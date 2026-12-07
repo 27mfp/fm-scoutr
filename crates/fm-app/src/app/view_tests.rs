@@ -481,11 +481,12 @@ fn with_catalog(
     cx.update(|_, app| {
         view.update(app, |this, cx| {
             this.view = View::Catalog(catalog_view);
-            this.catalog_headers = headers;
-            this.catalog_visible = std::rc::Rc::new((0..rows.len() as u32).collect());
-            this.catalog_rows = std::rc::Rc::new(rows);
-            this.catalog_table = None;
-            this.catalog_state = super::LoadState::Ready;
+            let slot = this.catalog_mut(catalog_view);
+            slot.headers = headers;
+            slot.visible = std::rc::Rc::new((0..rows.len() as u32).collect());
+            slot.rows = std::rc::Rc::new(rows);
+            slot.table = None;
+            slot.state = super::LoadState::Ready;
             cx.notify();
         })
     });
@@ -499,6 +500,8 @@ fn clicking_a_club_opens_its_profile_and_offers_its_squad(cx: &mut TestAppContex
     settle(&view, cx);
     let club = |uid: i64, name: &str| fm_store::CatalogRow {
         uid,
+        unique_id: None,
+        club_uid: Some(uid),
         cells: vec![
             Some(name.into()),
             None,
@@ -508,7 +511,7 @@ fn clicking_a_club_opens_its_profile_and_offers_its_squad(cx: &mut TestAppContex
     };
     with_clubs(&view, cx, vec![club(7, "FC Porto"), club(9, "Sporting CP")]);
     let table = cx
-        .update(|_, app| view.read(app).catalog_table.clone())
+        .update(|_, app| view.read(app).catalog(fm_store::View::Clubs).table.clone())
         .expect("the Clubs table drew");
     cx.update(|_, app| {
         table.update(app, |_, cx| {
@@ -558,6 +561,8 @@ fn clicking_a_staff_row_opens_a_read_only_profile_that_back_closes(cx: &mut Test
     settle(&view, cx);
     let staff = |uid: i64, name: &str| fm_store::CatalogRow {
         uid,
+        unique_id: None,
+        club_uid: None,
         cells: vec![
             Some(name.into()),
             Some("Zeta FC".into()),
@@ -575,7 +580,7 @@ fn clicking_a_staff_row_opens_a_read_only_profile_that_back_closes(cx: &mut Test
         vec![staff(11, "Ana Silva"), staff(12, "Bo Nunes")],
     );
     let table = cx
-        .update(|_, app| view.read(app).catalog_table.clone())
+        .update(|_, app| view.read(app).catalog(fm_store::View::Staff).table.clone())
         .expect("the Staff table drew");
     cx.update(|_, app| {
         table.update(app, |_, cx| {
@@ -716,6 +721,8 @@ fn a_resize_keeps_the_selected_save_in_view(cx: &mut TestAppContext) {
                     read_ms: 0.0,
                 });
             }
+            this.expanded_careers.insert(String::from("Synthetic"));
+            this.expanded_save_lists.insert(String::from("Synthetic"));
             this.selected = Some(39);
             cx.notify();
         });

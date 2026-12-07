@@ -18,10 +18,14 @@ Ask this at the start of every invocation, before any analysis tool runs, and wa
 > attribute ranges, no hidden attributes, no current or potential ability. Off means the save's
 > full truth as well.
 
-The answer holds for the rest of this invocation; record it with `server_fog_of_war_set`
-(`mode: "on"` or `"off"`). The server enforces this choice and refuses full-truth tools until it is
-set. When the user changes it, call `server_fog_of_war_set` again and say which earlier findings it
-invalidates.
+Use the answer for the rest of this invocation:
+
+- If the tool schema lists `fog_of_war`, pass `"on"` or `"off"` on each call that accepts it.
+- If the catalog exposes `server_fog_of_war_set`, call it with the chosen `mode` and `apply: true`.
+  Record any later change with the same tool.
+
+The full-truth tools require `"off"`. When the user changes their choice, say which earlier
+findings it invalidates.
 
 ### Tools per mode
 
@@ -31,7 +35,8 @@ invalidates.
 | **Off** | everything in both columns | nothing |
 
 With the fog on, a request that only a full-truth tool can answer (rank by potential, say) is
-answered with what the game shows, and the user is told what the fog hid.
+answered with what the game shows, and the user is told what the fog hid. Generic table and
+catalog reads can expose raw saved fields. Use the listed fog-on tools for that analysis.
 
 ## 2. Orient
 
@@ -56,13 +61,11 @@ answered with what the game shows, and the user is told what the fog hid.
 1. Present the plan: each change as current value → new value, and why.
 2. Wait for the user's yes on that plan. A yes covers the plan as shown; anything added later is
    asked again.
-3. Every writing tool takes `apply` (default `false`): run it without `apply: true` first to
-   dry-run without modifying game state. For batch writes (`game_squad_register`,
-   `game_squad_numbers_set`, `game_career_manage` `apply_all`, `game_advice_apply`), pass the dry
-   run's `planned_count` back as `expect` when calling with `apply: true`. On
-   `game_inbox_open_action`, `dialog_accept` (default `true`) controls whether an opening modal
-   confirmation dialog is accepted or declined. Non-match-day `game_*` writes fail closed whenever
-   `game_state.is_live_match` is true (or `game_state` cannot be checked).
+3. Check `tools/list` for the arguments. Preview with `apply: false`, then use `apply: true`
+   to commit the agreed change. A preview can stage pending changes in a live match panel.
+   When a batch preview returns `planned_count`, pass it back as `expect` when applying.
+   `dialog_accept` on `game_inbox_open_action` selects which dialog button to press.
+   Writes subject to the live-match guard need a known match state of false.
 4. After the change, read it back with the matching read tool and report what the game now
    shows. A change the read-back does not show is reported as not done.
 5. `game_save`, `game_continue`, `game_advance`, `game_match_play` and anything that spends money

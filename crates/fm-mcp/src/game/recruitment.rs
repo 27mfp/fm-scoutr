@@ -1737,7 +1737,7 @@ fn locked_card() -> ToolError {
         Code::PreconditionFailed,
         Backend::GameBridge,
         "the offer card cannot be edited, so no offer was sent",
-        "Read the card with submit false: it opened this way after an offer for the player was withdrawn, and the game then takes no new offer on it.",
+        "Read the card with apply: false: it opened this way after an offer for the player was withdrawn, and the game then takes no new offer on it.",
     )
 }
 
@@ -1860,7 +1860,7 @@ fn offer_with_terms(
         reply["submitted"] = json!(false);
         reply["undone"] = json!(undone);
         reply["next_step"] = json!(
-            "Nothing was sent, and the card's terms were undone to what they were. Call again with apply true to make this offer."
+            "Nothing was sent, and the card's terms were undone to what they were. Call again with apply: true to make this offer."
         );
         return Ok(reply);
     }
@@ -1909,7 +1909,7 @@ pub fn transfer_offer(arguments: &Value) -> ToolResult {
         // A loan's first money term is a monthly fee, not a transfer fee.
         return Err(ToolError::invalid(
             "fee is a transfer fee and a loan has none",
-            "Leave fee out for a loan, or pass use_suggestion; read the loan terms with submit false.",
+            "Leave fee out for a loan, or pass use_suggestion; read the loan terms with apply: false.",
         ));
     }
     if fee.is_some_and(|fee| fee < 0) {

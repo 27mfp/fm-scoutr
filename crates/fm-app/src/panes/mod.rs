@@ -11,3 +11,9 @@ pub mod staff_profile;
 pub mod tables_view;
 
 pub mod club_profile;
+pub mod dashboard_view;
+pub mod fixtures_view;
+pub mod manage_boards;
+pub mod manage_forms;
+pub mod manage_view;
+pub mod tactical_ai;

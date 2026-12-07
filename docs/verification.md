@@ -49,8 +49,8 @@ The window's own tests run on `gpui`'s test platform: the `test-support` feature
 dev-dependency only (the release build carries none of it), returns a window with no display
 behind it. The view mounts in it, `alt-4` travels through the same key bindings `main` installs,
 a click lands on a real element's bounds, and the pane reports that it laid out through a debug
-selector. Eight of those tests cover all seven tabs — by key and by click — in well under a
-second, with no display and no session to disturb.
+selector. The suite checks all ten view shortcuts and exercises the Manage, Home, Fixtures
+and Command Palette workflows with synthetic data or test bridges.
 
 What it cannot do is look at pixels: the test platform paints into an empty frame, so a visual
 regression passes. That is why the comparison pane was also looked at once in the running
@@ -63,6 +63,27 @@ session, and the dispatchers are reachable only through the live instance; a nes
 opens a window inside the session, and a second bare-metal instance wants the DRM master the
 session already holds. None of the three can assert that an element laid out, and each touches a
 desktop somebody is using.
+
+To reproduce the fixture speed comparison, run the two paths over the same fixture rows. The
+benchmark asserts identical results before timing nine samples per path. It includes a club UID
+that also appears in every fixture date.
+
+```sh
+cargo test --release --locked -p fm-app perf_bench -- --ignored --nocapture --test-threads=1
+```
+
+The property tests in `fm-app` exercise selected regressions such as stale pane replies, CSV
+escaping and keeping selections by UID. The Hungarian assignment test checks each generated
+matrix against brute force. Large integer sort keys have a concrete counterexample to equivalence
+with the floating-point sorter. `2^53` and `2^53 + 1` compare equal as `f64`.
+
+The solver checks model picker bounds and termination, the ordering of packed string prefixes,
+and the ranks used by stable counting sort. The regular Rust suite also runs the picker and sort
+implementations against independent reference behavior.
+
+```sh
+uv run tools/harness/prove_app_invariants.py
+```
 
 ### Table registry
 
@@ -195,7 +216,7 @@ slower from branch pressure and was reverted.
 
 
 ```
-fm perf ~/Games/FM27-test/scout/state/current.fm
+fm perf current.fm
   open (head)    0.84 ms
   metadata       7.18 ms
   all sections   763.65 ms (430.6 MiB decompressed)
@@ -314,7 +335,7 @@ agrees with the verifier: of the save's 80 sections, exactly one differs.
 
 And the game loads it. A save carrying five written attributes for one player — Prestianni's
 acceleration, pace, stamina, strength and agility at 20, where the save it came from holds 16,
-13, 14, 11 and 17 — was loaded in the game (then running in a QEMU lab, since retired), in FM27 build 27.0.0+2493426 at 25
+13, 14, 11 and 17 — was loaded in FM27 build 27.0.0+2493426 at 25
 July 2028. His profile shows 20 for each of the five, with the attributes beside them untouched
 (`Balance 16`, `Jumping Reach 3`), so the change reached the game as the change and nothing else
 moved.

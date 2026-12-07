@@ -1,185 +1,68 @@
-//! Display-only preferences. None of these settings changes the game date, the save on disk,
-//! the catalog's UTC timestamps, backups, or comparisons. Only rendered text changes.
-//!
-//! Money is stored in raw save units and is never rewritten. [`Preferences::money`] converts it
-//! for display only: an empty `currency_code` keeps those raw units and labels them (`12,345 raw`),
-//! while a configured code multiplies by `money_scale` and rounds to whole units. A one-character
-//! code is treated as a symbol and prefixed (`€1,234`); a longer code is suffixed (`1,234 EUR`).
-//! [`Preferences::wage`] shows the stored figure with no period until one is chosen; a chosen
-//! period reads the stored figure as weekly, converts it and appends `/wk`, `/mo` or `/yr`. Negative amounts are shown as `unavailable` rather than guessed at. CSV exports,
-//! backups, catalog timestamps and game dates keep their raw or UTC values unchanged.
-//!
-//! [`ThemeChoice`] intentionally has no `gpui_component::ThemeMode` mapping in this module:
-//! `System` must follow the operating system appearance, which `ThemeMode` cannot express, so the
-//! window layer resolves it when it applies the theme.
+//! Display-only preferences: date/time, currency/wage display, theme, zoom, and UI options.
 
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use fm_core::Date;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DateStyle {
-    #[default]
-    European,
-    Iso,
-    American,
-    Long,
-}
-
-impl DateStyle {
-    pub const ALL: [Self; 4] = [Self::European, Self::Iso, Self::American, Self::Long];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::European => "DD/MM/YYYY",
-            Self::Iso => "YYYY-MM-DD",
-            Self::American => "MM/DD/YYYY",
-            Self::Long => "D MMM YYYY",
+macro_rules! pref_enum {
+    ($name:ident, $n:expr; $first:ident => $fl:expr $(, $var:ident => $l:expr)*) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $name { #[default] $first, $($var),* }
+        #[allow(dead_code)]
+        impl $name {
+            pub const ALL: [Self; $n] = [Self::$first, $(Self::$var),*];
+            pub fn label(self) -> &'static str {
+                match self { Self::$first => $fl, $(Self::$var => $l),* }
+            }
         }
-    }
-
-    fn pattern(self) -> &'static str {
-        match self {
-            Self::European => "%d/%m/%Y",
-            Self::Iso => "%Y-%m-%d",
-            Self::American => "%m/%d/%Y",
-            Self::Long => "%-d %b %Y",
+    };
+    ($name:ident, $n:expr; $m:ident; $first:ident => ($fl:expr, $fm:expr) $(, $var:ident => ($l:expr, $vm:expr))*) => {
+        pref_enum!($name, $n; $first => $fl $(, $var => $l)*);
+        impl $name {
+            pub fn $m(self) -> &'static str {
+                match self { Self::$first => $fm, $(Self::$var => $vm),* }
+            }
         }
-    }
+    };
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TimeStyle {
-    #[default]
-    TwentyFour,
-    Twelve,
-}
+pref_enum!(DateStyle, 4; pattern; European => ("DD/MM/YYYY", "%d/%m/%Y"), Iso => ("YYYY-MM-DD", "%Y-%m-%d"), American => ("MM/DD/YYYY", "%m/%d/%Y"), Long => ("D MMM YYYY", "%-d %b %Y"));
+pref_enum!(TimeStyle, 2; TwentyFour => "24-hour", Twelve => "12-hour (AM/PM)");
+pref_enum!(Zone, 2; Local => "Local (device)", Utc => "UTC");
+pref_enum!(ImportTime, 2; Relative => "Relative", Exact => "Exact date & time");
+pref_enum!(WagePeriod, 4; suffix; AsStored => ("As stored", ""), Weekly => ("Weekly", "/wk"), Monthly => ("Monthly", "/mo"), Yearly => ("Yearly", "/yr"));
+pref_enum!(ThemeChoice, 3; System => "Match system", Light => "Light", Dark => "Dark");
 
-impl TimeStyle {
-    pub const ALL: [Self; 2] = [Self::TwentyFour, Self::Twelve];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::TwentyFour => "24-hour",
-            Self::Twelve => "12-hour (AM/PM)",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Zone {
-    #[default]
-    Local,
-    Utc,
-}
-
-impl Zone {
-    pub const ALL: [Self; 2] = [Self::Local, Self::Utc];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Local => "Local (device)",
-            Self::Utc => "UTC",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ImportTime {
-    #[default]
-    Relative,
-    Exact,
-}
-
-impl ImportTime {
-    pub const ALL: [Self; 2] = [Self::Relative, Self::Exact];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Relative => "Relative",
-            Self::Exact => "Exact date & time",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WagePeriod {
-    /// The figure the save stores, with no period named and nothing converted: the default,
-    /// because a reader who has not chosen a period has not said what the raw figure is.
-    #[default]
-    AsStored,
-    Weekly,
-    Monthly,
-    Yearly,
-}
-
-// The settings integration consumes these labels and formatters; until it lands, the binary has
-// no caller outside the tests.
-#[allow(dead_code)]
-impl WagePeriod {
-    pub const ALL: [Self; 4] = [Self::AsStored, Self::Weekly, Self::Monthly, Self::Yearly];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::AsStored => "As stored",
-            Self::Weekly => "Weekly",
-            Self::Monthly => "Monthly",
-            Self::Yearly => "Yearly",
-        }
-    }
-
-    /// Suffix used after a formatted wage, e.g. `€1,234/wk`.
-    pub fn suffix(self) -> &'static str {
-        match self {
-            Self::AsStored => "",
-            Self::Weekly => "/wk",
-            Self::Monthly => "/mo",
-            Self::Yearly => "/yr",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThemeChoice {
-    #[default]
-    System,
-    Light,
-    Dark,
-}
-
-#[allow(dead_code)]
-impl ThemeChoice {
-    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::System => "Match system",
-            Self::Light => "Light",
-            Self::Dark => "Dark",
-        }
-    }
-}
-
-/// Raw save units per displayed unit; `1.0` means the save's own numbers.
 pub const DEFAULT_MONEY_SCALE: f64 = 1.0;
 pub const DEFAULT_UI_SCALE: f64 = 1.0;
 pub const MIN_UI_SCALE: f64 = 0.75;
 pub const MAX_UI_SCALE: f64 = 2.0;
 
 #[allow(dead_code)]
-const UNAVAILABLE: &str = "unavailable";
+pub const OPTIONAL_PLAYER_COLUMNS: &[&str] = &[
+    "nationality",
+    "wage",
+    "value",
+    "est_value",
+    "contract_end",
+    "best_role",
+];
 
-/// Defaults favor everyday use in Europe while preserving UTC internally for correctness.
-/// `serde(default)` also lets older files survive newly added settings.
+pub fn default_player_columns() -> Vec<String> {
+    ["nationality", "value", "wage"].map(String::from).into()
+}
+
+#[allow(dead_code)]
+const UNAVAILABLE: &str = "unavailable";
+const PREVIEW_TIMESTAMP: i64 = 1_723_903_500;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -188,17 +71,18 @@ pub struct Preferences {
     pub zone: Zone,
     pub seconds: bool,
     pub import_time: ImportTime,
-    /// Opt-in: import a save automatically when the game writes it. Off unless chosen.
     pub auto_import: bool,
-    /// Empty keeps raw save units; otherwise a single character is a symbol (`€1,234`) and a
-    /// longer code is a suffix (`1,234 EUR`).
     pub currency_code: String,
-    /// Displayed units per raw save unit. Non-finite or non-positive values fall back to `1.0`.
     pub money_scale: f64,
     pub wage_period: WagePeriod,
     pub theme: ThemeChoice,
-    /// UI zoom factor, clamped to [`MIN_UI_SCALE`]..=[`MAX_UI_SCALE`] when loaded.
     pub ui_scale: f64,
+    pub bridge_addr: String,
+    pub fog_of_war: bool,
+    pub language: crate::i18n::Language,
+    pub auto_poll_live: bool,
+    #[serde(default = "default_player_columns")]
+    pub player_columns: Vec<String>,
 }
 
 impl Default for Preferences {
@@ -215,13 +99,16 @@ impl Default for Preferences {
             wage_period: WagePeriod::default(),
             theme: ThemeChoice::default(),
             ui_scale: DEFAULT_UI_SCALE,
+            bridge_addr: String::new(),
+            fog_of_war: false,
+            language: crate::i18n::Language::default(),
+            auto_poll_live: false,
+            player_columns: default_player_columns(),
         }
     }
 }
 
 impl Preferences {
-    /// Replace values that cannot be rendered with their safe defaults. File loading applies
-    /// this, so a hand-edited `display.json` can never produce a zero scale or an unreadable zoom.
     pub fn sanitized(mut self) -> Self {
         if !self.money_scale.is_finite() || self.money_scale <= 0.0 {
             self.money_scale = DEFAULT_MONEY_SCALE;
@@ -234,30 +121,40 @@ impl Preferences {
         self
     }
 
-    /// Format raw save units for display. This never changes the stored value.
     #[allow(dead_code)]
     pub fn money(&self, raw: i64) -> String {
         if raw < 0 {
             return UNAVAILABLE.to_owned();
         }
-        let code = self.currency_code.trim();
-        if code.is_empty() || !self.money_scale.is_finite() || self.money_scale <= 0.0 {
+        let (code, s) = (self.currency_code.trim(), self.money_scale);
+        let scaled = (raw as f64 * s).round();
+        if code.is_empty() || !s.is_finite() || s <= 0.0 || !scaled.is_finite() || scaled < 0.0 {
             return format!("{} raw", group_thousands(raw));
         }
-        let scaled = (raw as f64 * self.money_scale).round();
-        if !scaled.is_finite() || scaled < 0.0 {
-            return format!("{} raw", group_thousands(raw));
-        }
-        let units = group_thousands(scaled as i64);
+        let u = group_thousands(scaled as i64);
         if code.chars().count() == 1 {
-            format!("{code}{units}")
+            format!("{code}{u}")
         } else {
-            format!("{units} {code}")
+            format!("{u} {code}")
         }
     }
 
-    /// Format a weekly raw amount as the preferred wage period. This is display-only; the raw
-    /// weekly figure in the save and catalog is never converted.
+    #[allow(dead_code)]
+    pub fn signed_money(&self, raw: i64) -> String {
+        if raw >= 0 {
+            return self.money(raw);
+        }
+        let Some(abs) = raw.checked_neg() else {
+            return UNAVAILABLE.to_owned();
+        };
+        let pos = self.money(abs);
+        if pos == UNAVAILABLE || pos == self.money(0) {
+            pos
+        } else {
+            format!("-{pos}")
+        }
+    }
+
     #[allow(dead_code)]
     pub fn wage(&self, weekly_raw: i64) -> String {
         if weekly_raw < 0 {
@@ -265,33 +162,37 @@ impl Preferences {
         }
         let raw = match self.wage_period {
             WagePeriod::AsStored | WagePeriod::Weekly => weekly_raw,
-            WagePeriod::Monthly => (weekly_raw as f64 * 52.0 / 12.0).round() as i64,
+            WagePeriod::Monthly => {
+                let s = (weekly_raw as f64 * 52.0 / 12.0).round();
+                if s.is_finite() && s >= 0.0 && s < i64::MAX as f64 {
+                    s as i64
+                } else {
+                    i64::MAX
+                }
+            }
             WagePeriod::Yearly => weekly_raw.saturating_mul(52),
         };
         format!("{}{}", self.money(raw), self.wage_period.suffix())
     }
 
-    pub fn game_date(&self, date: Date) -> String {
-        NaiveDate::from_ymd_opt(date.year as i32, date.month as u32, date.day as u32)
-            .map(|date| date.format(self.date_style.pattern()).to_string())
-            .unwrap_or_else(|| date.to_string())
+    fn fmt_date(&self, d: NaiveDate) -> String {
+        d.format(self.date_style.pattern()).to_string()
     }
 
-    /// Game dates in the SQLite catalog arrive as ISO strings, not `fm_core::Date`.
-    /// Only known, complete calendar dates are reformatted; unknown raw values stay intact.
+    pub fn game_date(&self, date: Date) -> String {
+        NaiveDate::from_ymd_opt(date.year as i32, date.month as u32, date.day as u32)
+            .map_or_else(|| date.to_string(), |d| self.fmt_date(d))
+    }
+
     pub fn game_date_text(&self, raw: &str) -> String {
         NaiveDate::parse_from_str(raw, "%Y-%m-%d")
-            .map(|date| date.format(self.date_style.pattern()).to_string())
-            .unwrap_or_else(|_| raw.to_owned())
+            .map_or_else(|_| raw.to_owned(), |d| self.fmt_date(d))
     }
 
     pub fn optional_timestamp(&self, at: Option<SystemTime>) -> String {
-        at.map(|time| self.timestamp(time))
-            .unwrap_or_else(|| "unknown".into())
+        at.map_or_else(|| "unknown".into(), |t| self.timestamp(t))
     }
 
-    /// File timestamps are instants and must be converted using the selected zone; FM's
-    /// in-game date is a calendar date and must never be shifted by a timezone offset.
     pub fn timestamp(&self, at: SystemTime) -> String {
         let utc = DateTime::<Utc>::from(at);
         match self.zone {
@@ -318,59 +219,50 @@ impl Preferences {
     }
 
     pub fn preview(&self) -> String {
-        // A fixed example is stable, so changing settings immediately shows what changes. It is
-        // in the past, as every file time is, and its day is past the 12th so the European and
-        // American orders differ visibly: 17 August 2024, 14:05 UTC.
-        let example = DateTime::<Utc>::from_timestamp(PREVIEW_TIMESTAMP, 0)
-            .expect("the preview timestamp is valid");
-        self.timestamp(SystemTime::from(example))
+        let ex = DateTime::<Utc>::from_timestamp(PREVIEW_TIMESTAMP, 0).expect("valid");
+        self.timestamp(SystemTime::from(ex))
     }
 }
 
-/// The instant the date and time preview formats: 17 August 2024, 14:05 UTC.
-const PREVIEW_TIMESTAMP: i64 = 1_723_903_500;
-
-/// A whole number with its thousands separated by commas: `34,246`.
 pub(crate) fn group_thousands(value: i64) -> String {
-    let digits = value.unsigned_abs().to_string();
-    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3 + 1);
+    let d = value.unsigned_abs().to_string();
+    let mut out = String::with_capacity(d.len() + d.len() / 3 + 1);
     if value < 0 {
-        grouped.push('-');
+        out.push('-');
     }
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
-            grouped.push(',');
+    for (i, ch) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i) % 3 == 0 {
+            out.push(',');
         }
-        grouped.push(digit);
+        out.push(ch);
     }
-    grouped
+    out
 }
 
 #[cfg_attr(test, allow(dead_code))]
 pub fn config_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
+    let base = env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .unwrap_or_else(|| PathBuf::from(".config"));
     fm_core::paths::config_path(&base, "display.json")
 }
 
 pub fn load_from(path: &Path) -> Preferences {
-    std::fs::read(path)
+    fs::read(path)
         .ok()
-        .and_then(|contents| serde_json::from_slice::<Preferences>(&contents).ok())
+        .and_then(|c| serde_json::from_slice::<Preferences>(&c).ok())
         .unwrap_or_default()
         .sanitized()
 }
 
 pub fn save_to(path: &Path, preferences: &Preferences) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+    if let Some(p) = path.parent() {
+        fs::create_dir_all(p)?;
     }
-    let serialized = serde_json::to_vec_pretty(preferences)?;
-    let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, serialized)?;
-    std::fs::rename(temporary, path)
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(preferences)?)?;
+    fs::rename(tmp, path)
 }
 
 #[cfg(test)]
@@ -434,6 +326,15 @@ mod tests {
             wage_period: WagePeriod::Monthly,
             theme: ThemeChoice::Dark,
             ui_scale: 1.25,
+            bridge_addr: String::from("127.0.0.1:27128"),
+            fog_of_war: true,
+            language: crate::i18n::Language::Portuguese,
+            auto_poll_live: true,
+            player_columns: vec![
+                String::from("nationality"),
+                String::from("est_value"),
+                String::from("best_role"),
+            ],
         };
         save_to(&path, &prefs).unwrap();
         assert_eq!(load_from(&path), prefs);
@@ -447,6 +348,11 @@ mod tests {
         assert_eq!(older.wage_period, WagePeriod::AsStored);
         assert_eq!(older.theme, ThemeChoice::System);
         assert_eq!(older.ui_scale, DEFAULT_UI_SCALE);
+        assert_eq!(older.bridge_addr, "");
+        assert!(!older.fog_of_war);
+        assert_eq!(older.language, crate::i18n::Language::English);
+        assert!(!older.auto_poll_live);
+        assert_eq!(older.player_columns, default_player_columns());
         std::fs::write(&path, b"not json").unwrap();
         assert_eq!(load_from(&path), Preferences::default());
         std::fs::remove_dir_all(folder).unwrap();
@@ -498,6 +404,20 @@ mod tests {
         assert_eq!(prefs.money(1_234_567), "1,234,567 EUR");
         prefs.currency_code = String::from("  £  ");
         assert_eq!(prefs.money(999), "£999");
+    }
+
+    #[test]
+    fn signed_money_preserves_negative_club_balances() {
+        let mut prefs = Preferences {
+            currency_code: String::from("€"),
+            ..Preferences::default()
+        };
+        assert_eq!(prefs.signed_money(250_000), "€250,000");
+        assert_eq!(prefs.signed_money(-250_000), "-€250,000");
+        assert_eq!(prefs.signed_money(0), "€0");
+        prefs.currency_code.clear();
+        assert_eq!(prefs.signed_money(-12_345), "-12,345 raw");
+        assert_eq!(prefs.signed_money(i64::MIN), "unavailable");
     }
 
     #[test]

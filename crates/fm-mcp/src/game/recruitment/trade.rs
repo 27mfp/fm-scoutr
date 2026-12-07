@@ -244,8 +244,12 @@ fn trade_root() -> Result<Option<(Card, String)>, ToolError> {
 
 /// Open the offer of the inbox message at `index` through its "Ver Prop." action. Returns the
 /// card, its root and the message's id.
-fn open_trade(index: i64) -> Result<(Card, String, Option<String>), ToolError> {
+fn open_trade(
+    index: i64,
+    expected_id: Option<&str>,
+) -> Result<(Card, String, Option<String>), ToolError> {
     let (message, actions) = open_message(Some(index))?;
+    check_offer_id(expected_id, message.id.as_deref())?;
     let labels: Vec<String> = actions.iter().filter_map(plain).collect();
     let view = actions
         .iter()
@@ -274,7 +278,10 @@ fn open_trade(index: i64) -> Result<(Card, String, Option<String>), ToolError> {
 /// hides its secondary tabs so reopening through the inbox fails (#75). When the open card already
 /// shows `index`'s pending offer, reuse it; otherwise close the open card first and then open
 /// `index` from the inbox.
-fn resolve_trade_for_index(index: i64) -> Result<(Card, String, Option<String>), ToolError> {
+fn resolve_trade_for_index(
+    index: i64,
+    expected_id: Option<&str>,
+) -> Result<(Card, String, Option<String>), ToolError> {
     if let Some((card, root)) = trade_root()? {
         if card == Card::Transfer {
             let offer = parse_incoming_transfer(&card_texts(&root)?);
@@ -284,6 +291,7 @@ fn resolve_trade_for_index(index: i64) -> Result<(Card, String, Option<String>),
                 && message_names_offer(&message, player, club)
             {
                 let id = message["id"].as_str().map(str::to_string);
+                check_offer_id(expected_id, id.as_deref())?;
                 return Ok((Card::Transfer, root, id));
             }
         }
@@ -293,7 +301,38 @@ fn resolve_trade_for_index(index: i64) -> Result<(Card, String, Option<String>),
         // the inbox.
         leave_card(OFFER_TOOL)?;
     }
-    open_trade(index)
+    open_trade(index, expected_id)
+}
+
+fn check_offer_id(expected: Option<&str>, actual: Option<&str>) -> Result<(), ToolError> {
+    if expected.is_some() && expected != actual {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "The inbox message changed while opening the offer.",
+            "Refresh the inbox and open the intended offer again.",
+        ));
+    }
+    Ok(())
+}
+
+fn offer_index(arguments: &Value) -> Result<(Option<i64>, Option<&str>), ToolError> {
+    let Some(id) = arguments["message_id"].as_str() else {
+        return Ok((arguments["index"].as_i64(), None));
+    };
+    let message = crate::game::career::message_by_id(id)?;
+    let index = message
+        .filter(|message| message["responded"] == false)
+        .and_then(|message| message["index"].as_i64())
+        .ok_or_else(|| {
+            ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                "The inbox no longer lists this offer as pending.",
+                "Refresh the inbox to see which offers still need a response.",
+            )
+        })?;
+    Ok((Some(index), Some(id)))
 }
 
 /// The `game_trade_offer` tool: read the incoming offer that is open, or the one an inbox message
@@ -321,9 +360,10 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
                 })?,
         ),
     };
-    let (card, root) = match arguments.get("index").and_then(Value::as_i64) {
+    let (index, expected_id) = offer_index(arguments)?;
+    let (card, root) = match index {
         Some(index) => {
-            let (card, root, _) = resolve_trade_for_index(index)?;
+            let (card, root, _) = resolve_trade_for_index(index, expected_id)?;
             (card, root)
         }
         None => match trade_root()? {
@@ -346,7 +386,7 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
                 "Call again with action accept or reject to answer, or advice to ask the Director of Football first."
             }
             Card::Transfer => {
-                "Call again with action accept or reject to answer, or counter with submit false to shape other terms; the Director of Football's advice is already in advice and notes. A club's reply to a counteroffer can show no accept on the card: answer it from its message (game_inbox_respond)."
+                "Call again with apply: true and action accept or reject to answer, or counter with apply: false to shape other terms; the Director of Football's advice is already in advice and notes. A club's reply to a counteroffer can show no accept on the card: answer it from its message (game_inbox_respond)."
             }
         });
         return Ok(reply);
@@ -433,22 +473,20 @@ pub(crate) struct CounterRequest {
 
 /// Read a counteroffer's arguments. `submit` has no default: a counteroffer cannot be taken back.
 pub(crate) fn counter_request(arguments: &Value) -> Result<CounterRequest, ToolError> {
-    let index = arguments
-        .get("index")
-        .and_then(Value::as_i64)
-        .ok_or_else(|| {
-            ToolError::invalid(
-                "a counteroffer needs index, the inbox message holding the offer",
-                "Pass index (game_inbox_list): the counteroffer is checked on that message once sent.",
-            )
-        })?;
+    let (index, _) = offer_index(arguments)?;
+    let index = index.ok_or_else(|| {
+        ToolError::invalid(
+            "a counteroffer needs the inbox message holding the offer",
+            "Pass index (game_inbox_list): the counteroffer is checked on that message once sent.",
+        )
+    })?;
     let submit = arguments
         .get("submit")
         .and_then(Value::as_bool)
         .ok_or_else(|| {
             ToolError::invalid(
                 "a counteroffer needs submit",
-                "Pass submit false to shape the terms and read them back with nothing sent, or true to send them.",
+                "Pass apply: false to shape the terms and read them back with nothing sent, or apply: true to send them.",
             )
         })?;
     let suggestion = arguments
@@ -588,7 +626,8 @@ fn shape_counter(
 /// and send them back with "Negociar Proposta", or read them back and undo them.
 fn counter(arguments: &Value) -> ToolResult {
     let request = counter_request(arguments)?;
-    let (card, root, id) = resolve_trade_for_index(request.index)?;
+    let expected_id = arguments["message_id"].as_str();
+    let (card, root, id) = resolve_trade_for_index(request.index, expected_id)?;
     if card == Card::Trade {
         return Err(ToolError::new(
             Code::PreconditionFailed,
@@ -710,7 +749,7 @@ fn counter(arguments: &Value) -> ToolResult {
         reply["undone"] = json!(undone);
         reply["actions_restored"] = json!(now);
         reply["next_step"] = json!(
-            "Nothing was sent: the card's terms are undone to the offer's and the card is still open. Call again with submit true to send the counteroffer."
+            "Nothing was sent: the card's terms are undone to the offer's and the card is still open. Call again with apply: true to send the counteroffer."
         );
         return Ok(reply);
     }

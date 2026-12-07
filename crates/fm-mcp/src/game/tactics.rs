@@ -2013,7 +2013,7 @@ fn add_penalty_taker(
             "player": row.name,
             "add_enabled": button.enabled,
             "takers": taker_names(before),
-            "note": format!("Nothing was added: pass confirm: true to add the player. {SELECTION_KEPT}"),
+            "note": format!("Nothing was added: pass apply: true to add the player. {SELECTION_KEPT}"),
         }));
     }
     if !button.enabled {
@@ -2144,7 +2144,7 @@ fn add_set_piece_taker(
             "add_enabled": button.enabled,
             "left_foot": taker_names(left_before),
             "right_foot": taker_names(right_before),
-            "note": format!("Nothing was added: pass confirm: true to add the player. {SELECTION_KEPT}"),
+            "note": format!("Nothing was added: pass apply: true to add the player. {SELECTION_KEPT}"),
         }));
     }
     if !button.enabled {
@@ -2271,7 +2271,7 @@ pub(crate) fn refuse_delegated_set_pieces(root: &str) -> Result<(), ToolError> {
                 "set pieces are delegated to {}, so the screen shows no routines or takers",
                 staff.as_deref().unwrap_or("a staff member")
             ),
-            "Take control first: game_set_pieces_setup without confirm says what it would do; with confirm: true it presses Take Control (TakeControlSetter) and walks the set-piece wizard with the staff's suggestions.",
+            "Take control first: game_set_pieces_setup previews by default. With apply: true it presses Take Control (TakeControlSetter) and walks the set-piece wizard with the staff's suggestions.",
         )
         .with_details(json!({ "responsible": staff }))),
         SetPiecesScreen::Wizard => Err(refused(

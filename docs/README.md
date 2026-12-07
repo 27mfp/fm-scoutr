@@ -10,6 +10,7 @@ Every document in the repository, by the job it does. Start at the root
 | [`architecture.md`](architecture.md) | The stack, the rules for choosing a backend, and the failure modes that shaped it |
 | [`tables.md`](tables.md) | Every table, its key, and what is decoded from it |
 | [`app.md`](app.md) | The window in detail: state, workers, filtering, rendering |
+| [`mcp.md`](mcp.md) | Connecting a client, stdio examples for both protocol versions, tool discovery, fog of war and writes |
 
 ## Verify and change the readers
 
@@ -17,7 +18,7 @@ Every document in the repository, by the job it does. Start at the root
 |---|---|
 | [`verification.md`](verification.md) | How the readers are checked against the reference, table by table |
 | [`developing.md`](developing.md) | Building, testing, every environment variable, where saves live, the plugin build |
-| [`install.md`](install.md) | From a fresh machine to an MCP client driving the game on Linux (Steam + Proton + Flatpak) or Windows (native Steam): `fm-mcp setup`, `fm-mcp doctor`, prebuilt `FmAgent.dll`, the skill |
+| [`install.md`](install.md) | Install and check the FM27 plugin for the desktop app or an MCP client |
 
 ## Decide and name things
 
@@ -58,3 +59,6 @@ These stay beside the code they describe, because they change with it:
 | [`game/injection-spike.md`](game/injection-spike.md) | The retired DLL injection spike, and why it was retired (ADR 0008) |
 | [`../plugin/README.md`](../plugin/README.md) | The FmAgent plugin: bridge ops and what was observed live |
 | [`game/INBOX-PLAN.md`](game/INBOX-PLAN.md) | What the inbox exposes in-process, and what is native-only |
+| [`tools/live/`](../tools/live/README.md) | Launch isolated live tests and exercise the bridge and MCP server |
+| [`tools/lang/`](../tools/lang/README.md) | Capture labels and regenerate label IDs |
+| [`tools/rea/`](../tools/rea/README.md) | Query the game's IL2CPP metadata |

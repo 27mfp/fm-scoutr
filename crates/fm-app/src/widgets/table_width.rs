@@ -22,9 +22,18 @@ pub fn text_width(text: &str) -> f32 {
 
 /// A column fills its heading and observed content, plus pixel room for sort arrows, images and
 /// normal cell padding. Keep extreme outliers bounded; column dividers remain user-draggable.
+/// Non-finite inputs and inverted bounds are sanitized so clamping never panics.
 pub fn fit(observed: f32, heading: &str, decoration: f32, min: f32, max: f32) -> f32 {
+    let lo = if min.is_finite() { min } else { 0. };
+    let hi = if max.is_finite() { max.max(lo) } else { lo };
+    let obs = if observed.is_finite() { observed } else { 0. };
+    let dec = if decoration.is_finite() {
+        decoration
+    } else {
+        0.
+    };
     let label = text_width(heading) + 38.;
-    (observed + decoration + 24.).max(label).clamp(min, max)
+    (obs + dec + 24.).max(label).clamp(lo, hi)
 }
 
 /// The room a table keeps beyond its last column for the component's own trailing gutter and the

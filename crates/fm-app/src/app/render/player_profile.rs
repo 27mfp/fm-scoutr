@@ -1,414 +1,349 @@
-//! The selected player's lightweight, dismissible profile drawer. The table stays mounted
-//! underneath, so closing the drawer preserves horizontal/vertical scroll and manual widths.
-use super::super::*;
+//! The selected player's lightweight, dismissible profile drawer.
 
+use super::super::*;
+use super::player_profile_sections::{compact_money, compact_money_range, percent_bar, readable};
+use super::ui::{Btn::*, *};
+use crate::app::player_profile_data::*;
+use Glyph as G;
+use serde_json::Value;
+
+type RR = tactical_ai::RoleRating;
+type CachedJson = (Option<Rc<Value>>, Option<Rc<Vec<RR>>>);
+type HeroCtx<'a> = (Option<&'a Value>, Option<&'a [RR]>, Option<i32>);
+fn ds(s: &'static str, d: Div) -> Div {
+    d.debug_selector(move || s.into())
+}
+fn fl1(d: Div) -> Div {
+    d.flex_1().min_w(px(0.))
+}
+fn tip_b(sel: &'static str, b: Button, tip: impl Into<SharedString>) -> Div {
+    tagged(sel, b.tooltip(tip))
+}
+fn ttip(s: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
+    let s = s.into();
+    move |w, cx| gpui_component::tooltip::Tooltip::new(s.clone()).build(w, cx)
+}
 impl FmScoutr {
     pub(crate) fn render_player_profile(
         &mut self,
-        window: &Window,
+        w: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(profile) = self.player_profile.clone() else {
+        let Some(p) = self.player_profile.clone() else {
             return div().into_any_element();
         };
-        let player = &profile.row;
-        // Use the actual main-pane width, not the table's 320 px minimum, so a drawer still
-        // fits very narrow windows without pushing content behind the sidebar.
-        let main_width = f32::from(window.viewport_size().width)
-            - sidebar_width(window, self.sidebar_collapsed)
-            - 36.;
-        // When the strip of table left beside the drawer would be too narrow to read, the drawer
-        // takes the whole pane rather than cutting the filter bar mid-word.
-        let full_width = main_width - 470. < 240.;
-        let profile_width = if full_width {
-            main_width.max(210.)
-        } else {
-            470.
-        };
-
-        let portrait = crate::graphics::picture(
-            player
-                .unique_id
-                .and_then(|uid| self.graphics.face(i64::from(uid))),
-            &player.name,
-            66.,
-            cx.theme().muted,
-            cx.theme().muted_foreground,
-        );
-        let mut info = v_flex()
-            .gap_1()
-            .min_w(px(0.))
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .truncate()
-                    .child(player.name.clone()),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("Player ID · {}", player.uid)),
-            );
-        if let Some(club) = &player.club {
-            let filter_club = club.clone();
-            info = info.child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(crate::graphics::crest(
-                        player.club_uid.and_then(|uid| self.graphics.club(uid)),
-                        club,
-                        22.,
-                        cx.theme().muted,
-                        cx.theme().muted_foreground,
-                    ))
-                    // The club name is a link to the Players table filtered to that club.
-                    .child(
-                        div()
-                            .id("player-profile-club")
-                            .debug_selector(|| String::from("player-profile-club"))
-                            .min_w(px(0.))
-                            .text_sm()
-                            .truncate()
-                            .text_color(cx.theme().link)
-                            .cursor_pointer()
-                            .hover(|link| link.underline())
-                            .tooltip(|window, cx| {
-                                gpui_component::tooltip::Tooltip::new(
-                                    "Show this club's players in the table",
-                                )
-                                .build(window, cx)
-                            })
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.filter_by_club(&filter_club, window, cx);
-                            }))
-                            .child(club.clone()),
-                    ),
-            );
-        }
-        let mut stats = h_flex().gap_2().flex_wrap();
-        for (label, value) in [
-            (
-                "Age",
-                player
-                    .age
-                    .map_or_else(|| "—".to_string(), |age| age.to_string()),
-            ),
-            ("CA", player.current_ability.to_string()),
-            (
-                "PA",
-                player
-                    .potential_ability
-                    .map_or_else(|| "—".to_string(), |pa| pa.to_string()),
-            ),
-            (
-                "Position",
-                if player.positions.is_empty() {
-                    "—".into()
-                } else {
-                    player.positions.join(", ")
-                },
-            ),
-        ] {
-            stats = stats.child(
-                v_flex()
-                    .min_w(px(68.))
-                    .gap_1()
-                    .p_2()
-                    .rounded_md()
-                    .bg(cx.theme().group_box)
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(value),
-                    ),
-            );
-        }
-
-        let details: AnyElement = if self
-            .player_edit
-            .as_ref()
-            .is_some_and(|edit| edit.uid == profile.row.uid as u32)
-        {
-            self.render_player_edit(cx)
-        } else {
-            match &profile.detail {
-                PlayerProfileLoad::Loading => v_flex()
-                    .flex_1()
-                    .p_3()
-                    .gap_2()
-                    .child(div().text_sm().child("Loading this player's full profile…"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Reading one archived record; the save file is not reopened."),
-                    )
-                    .into_any_element(),
-                PlayerProfileLoad::Failed(error) => v_flex()
-                    .flex_1()
-                    .p_3()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().danger)
-                            .child("Profile unavailable"),
-                    )
-                    .child(div().text_xs().child(error.clone()))
-                    .into_any_element(),
-                PlayerProfileLoad::Ready(json) => {
-                    self.render_profile_sections(json, profile_width, cx)
-                }
-            }
-        };
-
-        let compare_ready = match &profile.detail {
-            PlayerProfileLoad::Ready(json) => Some(json.clone()),
+        let pl = &p.row;
+        let sw = sidebar_width(w, self.sidebar_collapsed);
+        let (pw, full) = drawer_width(w, sw, 500.);
+        let e_yr = |e: &SaveEntry| Some(i32::from(e.info.as_ref()?.game_date?.year));
+        let sn = self.selected_snapshot();
+        let s_yr = || sn?.game_date.as_deref()?.get(..4)?.parse().ok();
+        let sy = self.selected_entry().and_then(e_yr).or_else(s_yr);
+        let editing = matches!(&self.player_edit, Some(e) if e.uid == pl.uid as u32);
+        let ready_json = match &p.detail {
+            PlayerProfileLoad::Ready(j) => Some(j),
             _ => None,
         };
-        let compare_row = profile.row.clone();
-        let compare_uid = compare_row.uid;
-        let candidate = self.compare_candidate.clone();
-        let compare_action = compare_ready.map(|json| {
-            let (label, tooltip) = crate::player_compare::compare_button_text(
-                candidate
-                    .as_ref()
-                    .map(|candidate| (candidate.uid, candidate.name.as_str())),
-                compare_row.uid,
-            );
-            div()
-                .debug_selector(|| String::from("player-compare-select"))
-                .child(
-                    Button::new("select-player-for-compare")
-                        .small()
-                        .outline()
-                        .icon(Glyph::Compare)
-                        .label(label)
-                        .tooltip(tooltip)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.select_for_comparison(compare_row.clone(), json.clone(), cx);
-                        })),
-                )
-                .into_any_element()
-        });
-        let compare_note: AnyElement = match (&candidate, &self.compare_error) {
-            (_, Some(error)) => div()
-                .text_xs()
-                .text_color(cx.theme().danger)
-                .child(error.clone())
-                .into_any_element(),
-            (Some(candidate), None)
-                if !candidate.name.is_empty() && candidate.uid != compare_uid =>
-            {
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!(
-                        "{} is selected for comparison; open another player to compare.",
-                        candidate.name
-                    ))
-                    .into_any_element()
-            }
-            _ => div().into_any_element(),
-        };
-
-        let editing = self
-            .player_edit
-            .as_ref()
-            .is_some_and(|edit| edit.uid == profile.row.uid as u32);
-        let edit_ready = matches!(&profile.detail, PlayerProfileLoad::Ready(_));
-        let edit_uid = profile.row.uid as u32;
-        // A refusal known before the click disables the button and is said beside it, rather
-        // than a click that seems to do nothing.
-        let edit_refusal = (!editing).then(|| self.player_edit_refusal()).flatten();
-        let edit_action: AnyElement = if edit_ready || editing {
-            div()
-                .debug_selector(|| String::from("player-edit-toggle"))
-                .child(
-                    Button::new("toggle-player-edit")
-                        .small()
-                        .outline()
-                        .icon(Glyph::FileText)
-                        .label(if editing { "Stop editing" } else { "Edit" })
-                        .disabled(edit_refusal.is_some())
-                        .tooltip(edit_refusal.unwrap_or(
-                            "Stage fixed-width changes and write them to a verified copy",
-                        ))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if this
-                                .player_edit
-                                .as_ref()
-                                .is_some_and(|edit| edit.uid == edit_uid)
-                            {
-                                this.player_edit = None;
-                                this.edit_error = None;
-                            } else {
-                                this.start_player_edit(cx);
-                            }
-                            cx.notify();
-                        })),
-                )
-                .into_any_element()
-        } else {
-            div().into_any_element()
-        };
-        let edit_note: AnyElement = match (&self.edit_error, &self.player_edit) {
-            (None, _) if edit_ready && edit_refusal.is_some() => div()
-                .debug_selector(|| String::from("player-edit-refusal"))
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(edit_refusal.unwrap_or_default())
-                .into_any_element(),
-            (Some(error), _) => div()
-                .text_xs()
-                .text_color(cx.theme().danger)
-                .child(error.clone())
-                .into_any_element(),
-            (None, Some(edit)) if edit.uid == profile.row.uid as u32 => div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(match &edit.status {
-                    EditStatus::Applied { .. } => String::from(
-                        "Applied to a new save copy. The editor keeps the journal for undo.",
-                    ),
-                    EditStatus::Undone { .. } => {
-                        String::from("The edit was undone into a new save copy.")
-                    }
-                    _ => format!(
-                        "{} change(s) staged. Editing writes a new save copy; the source is never touched.",
-                        edit.changed_count()
-                    ),
-                })
-                .into_any_element(),
-            _ => div().into_any_element(),
-        };
-
-        let star_uid = profile.row.uid;
-        let starred = self.is_shortlisted(star_uid);
-        let star_action = div()
-            .debug_selector(|| String::from("player-shortlist-toggle"))
-            .child({
-                let button = Button::new("toggle-player-shortlist")
-                    .small()
-                    .label(if starred {
-                        "★ Shortlisted"
-                    } else {
-                        "☆ Shortlist"
-                    })
-                    .tooltip(if starred {
-                        "Remove this player from the career's shortlist"
-                    } else {
-                        "Star this player in the career's shortlist; the save is not changed"
-                    })
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.toggle_shortlist(star_uid, cx);
-                    }));
-                if starred {
-                    button.primary()
-                } else {
-                    button.outline()
-                }
+        let (parsed, roles) = self.cached_profile_json(ready_json);
+        let (uid, starred) = (pl.uid, self.is_shortlisted(pl.uid));
+        let f_st = on!(cx, move |t, cx| t.toggle_shortlist(uid, cx));
+        let st_l = ["Shortlist", "Saved"][usize::from(starred)];
+        let t0 = "Star this player in the career's shortlist; the save is not changed";
+        let t1 = "Remove this player from the career's shortlist";
+        let (sid, sst) = ("toggle-player-shortlist", Btn::ctoggle(starred));
+        let st_b = ibtn(sid, G::Star, st_l, sst, f_st);
+        let star_act = tip_b(
+            "player-shortlist-toggle",
+            st_b,
+            [t0, t1][usize::from(starred)],
+        );
+        let cand = self.compare_candidate.clone();
+        let cmp_act = ready_json.cloned().map(|json| {
+            let row = pl.clone();
+            let is_c = matches!(&cand, Some(c) if c.uid == row.uid);
+            let cur = cand.as_ref().map(|c| (c.uid, c.name.as_str()));
+            let (_, tip) = crate::player_compare::compare_button_text(cur, row.uid);
+            let fc = on!(cx, move |t, cx| {
+                t.select_for_comparison(row.clone(), &json, cx);
             });
-
-        let panel = v_flex()
-            .debug_selector(|| String::from("player-profile-popup"))
-            .occlude()
-            .w(px(profile_width))
-            .when(full_width, |panel| panel.flex_1())
-            .h_full()
-            .gap_3()
-            .p_4()
-            .bg(cx.theme().background)
-            .border_l_1()
-            .border_color(cx.theme().border)
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("PLAYER PROFILE"),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| String::from("player-profile-close"))
-                            .child(
-                                Button::new("close-player-profile")
-                                    .ghost()
-                                    .small()
-                                    .icon(Glyph::ArrowLeft)
-                                    .label("Back")
-                                    .tooltip("Return to the players table")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.player_profile = None;
-                                        this.player_edit = None;
-                                        this.edit_error = None;
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-            )
-            .child(h_flex().gap_3().items_center().child(portrait).child(info))
-            .child(stats)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .flex_wrap()
-                    .child(star_action)
-                    .children(compare_action)
-                    .child(edit_action),
-            )
-            .child(compare_note)
-            .child(edit_note)
-            .child(div().h(px(1.)).w_full().bg(cx.theme().border))
-            .child(details)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("From the selected imported snapshot"),
-            );
-
-        div()
-            .debug_selector(|| String::from("player-profile-backdrop"))
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_end()
-            // A backdrop sibling must not be an ancestor of the panel's buttons; otherwise
-            // mouse-down propagation is blocked and real clicks fail (unlike headless clicks).
-            .child(
-                div()
-                    .occlude()
-                    .flex_1()
-                    .h_full()
-                    // Dim what the drawer covers, so the strip of table beside it reads as
-                    // set aside rather than as part of the drawer.
-                    .bg(gpui::black().opacity(if cx.theme().is_dark() { 0.5 } else { 0.28 }))
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.player_profile = None;
-                            this.player_edit = None;
-                            this.edit_error = None;
-                            cx.notify();
-                        }),
-                    ),
-            )
-            .child(panel)
-            .into_any_element()
+            let lbl = ["Compare", "Comparing"][usize::from(is_c)];
+            let (id, st) = ("select-player-for-compare", Btn::ctoggle(is_c));
+            let b = ibtn(id, G::Compare, lbl, st, fc);
+            tip_b("player-compare-select", b, tip)
+        });
+        let cmp_note = match (&cand, &self.compare_error) {
+            (_, Some(e)) => Some(danger_xs(e.clone(), cx)),
+            (Some(c), None) if !c.name.is_empty() && c.uid != uid => {
+                let n = &c.name;
+                let m = format!("{n} is selected for comparison; open another player to compare.");
+                Some(muted_xs(m, cx))
+            }
+            _ => None,
+        };
+        let (edit_ready, edit_uid) = (ready_json.is_some(), uid as u32);
+        let refusal = (!editing).then(|| self.player_edit_refusal()).flatten();
+        let edit_act = (edit_ready || editing).then(|| {
+            let lbl = ["Edit", "Stop editing"][usize::from(editing)];
+            let dtip = "Stage fixed-width changes and write them to a verified copy";
+            let tip = refusal.unwrap_or(dtip);
+            let fe = on!(cx, move |t, cx| {
+                match &t.player_edit {
+                    Some(e) if e.uid == edit_uid => (t.player_edit, t.edit_error) = (None, None),
+                    _ => t.start_player_edit(cx),
+                }
+                cx.notify();
+            });
+            let b = ibtn("toggle-player-edit", G::FileText, lbl, COutline, fe);
+            tip_b("player-edit-toggle", b.disabled(refusal.is_some()), tip)
+        });
+        let edit_note = match (&self.edit_error, &self.player_edit) {
+            (None, _) if edit_ready && refusal.is_some() => {
+                let el = muted_xs(refusal.unwrap_or_default(), cx);
+                Some(ds("player-edit-refusal", el))
+            }
+            (Some(e), _) => Some(danger_xs(e.clone(), cx)),
+            (None, Some(e)) if e.uid == edit_uid => {
+                let a = "Applied to a new save copy. The editor keeps the journal for undo.";
+                let s = "change(s) staged. Editing writes a new save copy; the source is never touched.";
+                let m = match &e.status {
+                    EditStatus::Applied { .. } => a.into(),
+                    EditStatus::Undone { .. } => "The edit was undone into a new save copy.".into(),
+                    _ => format!("{} {s}", e.changed_count()),
+                };
+                Some(muted_xs(m, cx))
+            }
+            _ => None,
+        };
+        let f_cl = on!(cx, |t, cx| t.close_profile(cx));
+        let b = ibtn("close-player-profile", G::ArrowLeft, "Back", CGhost, f_cl);
+        let back = tip_b("player-profile-close", b, "Return to the players table");
+        let t_nm = fl1(title_sm(pl.name.clone())).truncate();
+        let left = h_flex().flex_1().min_w(px(150.)).gap_1p5();
+        let left = left.items_center().children([back.flex_shrink_0(), t_nm]);
+        let right = h_flex().gap_1().items_center().flex_shrink_0();
+        let right = right.child(star_act).children(cmp_act).children(edit_act);
+        let top = h_flex().gap_2().items_center().justify_between();
+        let top = top.flex_wrap().children([left, right]);
+        let fixed_tabs = (!editing && edit_ready).then(|| self.render_profile_tabs(cx));
+        let body: AnyElement = if editing {
+            self.render_player_edit(cx)
+        } else {
+            let (pr, rs) = (parsed.as_deref(), roles.as_deref().map(Vec::as_slice));
+            let hero = self.hero(&p, (pr, rs, sy), cx);
+            let msg = |h, sub| v_flex().p_3().gap_2().children([h, sub]).into_any_element();
+            let tab_body = match &p.detail {
+                PlayerProfileLoad::Loading => {
+                    let h = div().text_sm().child("Loading this player's full profile…");
+                    let m = "Reading one archived record; the save file is not reopened.";
+                    msg(h, muted_xs(m, cx))
+                }
+                PlayerProfileLoad::Failed(e) => {
+                    let h = div().text_sm().text_color(cx.theme().danger);
+                    msg(h.child("Profile unavailable"), text_xs(e.clone()))
+                }
+                PlayerProfileLoad::Ready(j) => self.render_profile_tab_body(j, pr, pw, sy, cx),
+            };
+            let all = self.player_profile_all_fields;
+            let sc_id = self.player_profile_section.scroller_id(all);
+            let inner = v_flex().gap_3().pb_3().child(hero).child(h_rule(cx));
+            let sc = div().id(sc_id).flex_1().min_h(px(0.)).overflow_y_scroll();
+            sc.pr_1().child(inner.child(tab_body)).into_any_element()
+        };
+        let mut kids = vec![top.into_any_element()];
+        let ns = [cmp_note, edit_note].into_iter().flatten();
+        kids.extend(ns.map(IntoElement::into_any_element));
+        kids.extend(fixed_tabs);
+        let foot = muted_xs("From the selected imported snapshot", cx);
+        kids.extend([body, foot.into_any_element()]);
+        let ov = gpui::black().opacity(if cx.theme().is_dark() { 0.5 } else { 0.28 });
+        let on_bg = cx.listener(|t, _, _, cx| t.close_profile(cx));
+        let (bd, pop) = ("player-profile-backdrop", "player-profile-popup");
+        drawer(bd, pop, pw, full, ov, kids, on_bg, cx)
+    }
+    fn close_profile(&mut self, cx: &mut Context<Self>) {
+        (self.player_profile, self.player_edit, self.edit_error) = (None, None, None);
+        cx.notify();
+    }
+    fn cached_profile_json(&mut self, json: Option<&Rc<str>>) -> CachedJson {
+        let Some(j) = json else {
+            return (None, None);
+        };
+        if let Some((_, v, r)) = self
+            .profile_json_cache
+            .as_ref()
+            .filter(|c| Rc::ptr_eq(&c.0, j))
+        {
+            return (Some(v.clone()), Some(r.clone()));
+        }
+        let Ok(val) = serde_json::from_str::<Value>(j) else {
+            return (None, None);
+        };
+        let roles = Rc::new(tactical_ai::evaluate_player_value(&val));
+        let val = Rc::new(val);
+        self.profile_json_cache = Some((j.clone(), val.clone(), roles.clone()));
+        (Some(val), Some(roles))
+    }
+    fn hero(&self, p: &OpenPlayerProfile, h: HeroCtx<'_>, cx: &mut Context<Self>) -> AnyElement {
+        let ((parsed, roles, sy), pl) = (h, &p.row);
+        let t = cx.theme();
+        let (m, mf, pri, link) = (t.muted, t.muted_foreground, t.primary, t.link);
+        let (gb, bdr, sec) = (t.group_box, t.border, t.secondary);
+        let (warn_r, ok_r) = (readable(t.warning, cx), readable(t.success, cx));
+        let pri_r = readable(pri, cx);
+        let face = self.graphics.player_portrait(pl);
+        let pic = crate::graphics::picture(face, &pl.name, 76., m, mf);
+        let j_nat = parsed.and_then(|v| match v.get("nation_id")? {
+            Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+            Value::Number(num) => num.as_i64().map(|id| crate::nations::label(Some(id)).text),
+            _ => None,
+        });
+        let nation = j_nat.or_else(|| pl.nation_id.map(|id| crate::nations::label(Some(id)).text));
+        let pos_pill = (!pl.positions.is_empty()).then(|| {
+            tinted_pill(pl.positions.join(", "), pri.opacity(0.14), pri_r).flex_shrink_0()
+        });
+        let pnm = fl1(div()).text_base().truncate().child(pl.name.clone());
+        let pnm = pnm.font_weight(gpui::FontWeight::SEMIBOLD);
+        let club_el = if let Some(club) = &pl.club {
+            let fc = club.clone();
+            let cid = pl.club_uid.and_then(|u| self.graphics.club(u));
+            let cr = crate::graphics::crest(cid, club, 20., m, mf);
+            let f = on_w!(cx, move |t, w, cx| t.filter_by_club(&fc, w, cx));
+            let lnk = ds("player-profile-club", fl1(div())).id("player-profile-club");
+            let lnk = lnk.text_sm().truncate().text_color(link).cursor_pointer();
+            let lnk = lnk.hover(|l| l.underline());
+            let lnk = lnk.tooltip(ttip("Show this club's players in the table"));
+            let row = h_flex().gap_1p5().items_center().child(cr);
+            row.child(lnk.on_click(f).child(club.clone()))
+        } else {
+            muted_xs("Free agent", cx)
+        };
+        let mut meta = h_flex().gap_2().items_center().flex_wrap();
+        meta = meta.text_xs().text_color(mf);
+        if let Some(n) = nation {
+            let r = h_flex().gap_1().items_center();
+            meta = meta.child(r.child(small_icon(G::Globe, mf)).child(n));
+        }
+        meta = meta.children(pl.age.map(|a| format!("Age {a}")));
+        let top_h = h_flex().gap_1p5().items_center();
+        let top_h = top_h.child(pnm).children(pos_pill);
+        let id_m = meta.child(format!("ID · {}", pl.uid));
+        let info = fl1(v_flex().gap_1()).children([top_h, club_el, id_m]);
+        let pa_d = pl.potential_ability.map(|v| v.to_string());
+        let pa_d = pa_d.or_else(|| parsed.and_then(potential_range_label));
+        let pa_d = pa_d.unwrap_or_else(|| "—".into());
+        let tv = parsed.and_then(|v| v.get("transfer_value")?.as_i64());
+        let real = pl.transfer_value.or(tv);
+        let (a, w, ca) = (pl.age, pl.wage, pl.current_ability);
+        let (pa, ce) = (pl.potential_ability, pl.contract_end.as_deref());
+        let est = estimate_market_value(a, Some(ca), pa, w, ce, sy);
+        let c3 = [None, Some(ok_r), Some(warn_r)];
+        let tier = |v, h, m| c3[usize::from(v >= m) + usize::from(v >= h)];
+        let ca_c = tier(ca, 160, 135).or((ca >= 110).then_some(pri_r));
+        let pa_c = pl.potential_ability.and_then(|v| tier(v, 170, 145));
+        let prefs = &self.display_preferences;
+        let val_s = real.map_or_else(|| "Not listed".into(), |v| compact_money(v, prefs));
+        let est_s = est.map_or_else(|| "—".into(), |(a, b)| compact_money_range(a, b, prefs));
+        let fm = |v| prefs.money(v);
+        let est_t = est.map(|(a, b)| format!("Estimated market value: {} – {}", fm(a), fm(b)));
+        let wg_s = pl.wage.map_or_else(|| "—".into(), |w| prefs.wage(w));
+        let kpis = [
+            ("CA", pl.current_ability.to_string(), ca_c, None),
+            ("PA", pa_d, pa_c, None),
+            ("Value", val_s, None, real.map(|v| prefs.money(v))),
+            ("Est. Value", est_s, None, est_t),
+            ("Wage", wg_s, None, None),
+        ];
+        let mut stats = h_flex().gap_1p5().flex_wrap();
+        for (i, (lbl, val, col, tip)) in kpis.into_iter().enumerate() {
+            let v_el = bold_xs(val).truncate();
+            let v_el = v_el.when_some(col, |d, c| d.text_color(c));
+            let mw = px([66., 92.][usize::from(i == 3)]);
+            let tile = v_flex().id(("player-hero-kpi", i)).min_w(mw).flex_1();
+            let tile = tile.gap_0p5().px_2().py_1p5().rounded_md().bg(gb);
+            let tile = tile.border_1().border_color(bdr);
+            let tile = tile.children([muted_xs(lbl, cx).truncate(), v_el]);
+            stats = stats.child(tile.when_some(tip, |d, t| d.tooltip(ttip(t))));
+        }
+        let cond = parsed.and_then(condition_percent);
+        let sharp = parsed.and_then(sharpness_percent);
+        let fitness = (cond.is_some() || sharp.is_some()).then(|| {
+            let c = cond.map(|v| percent_bar(G::HeartPulse, "Condition", v, cx));
+            let s = sharp.map(|v| percent_bar(G::Activity, "Sharpness", v, cx));
+            h_flex().gap_3().flex_wrap().children(c).children(s)
+        });
+        let best_roles = roles.and_then(|rs| {
+            let top: Vec<_> = rs.iter().filter(|r| r.score > 0.0).take(3).collect();
+            if top.is_empty() {
+                return None;
+            }
+            let pills = top.into_iter().map(|r| {
+                let sc =
+                    [mf, pri_r, ok_r][usize::from(r.score >= 60.0) + usize::from(r.score >= 75.0)];
+                let p = h_flex().gap_1().items_center().px_2().py_0p5();
+                let p = p.rounded_sm().bg(sec).text_xs();
+                let s_el = bold_xs(format!("{:.0}/100", r.score)).text_color(sc);
+                let rn = format!("{} ({})", r.role_name, r.best_position);
+                p.child(rn).child(s_el)
+            });
+            let r = ds("player-best-roles", h_flex().gap_1p5().items_center());
+            let r = r.flex_wrap().child(muted_xs("Best Roles:", cx));
+            Some(r.children(pills))
+        });
+        let acts = "Report:game_player_read,Offer:game_transfer_offer,Shortlist:game_shortlist_manage,Status:game_transfer_status,Talk:game_player_talk,Actions:game_player_action";
+        let mut live = ds("player-live-actions", h_flex().gap_1().items_center());
+        live = live.flex_wrap().child(muted_xs("Live:", cx));
+        for (i, pair) in acts.split(',').enumerate() {
+            if let Some((lbl, act)) = pair.split_once(':') {
+                let n = pl.name.clone();
+                let tip = format!("Open {lbl} for {n} in Manage");
+                let f = on_w!(cx, move |t, w, cx| t
+                    .open_player_live_action(act, &n, w, cx));
+                let b = btn(("player-live-action", i), lbl, CGhost, f);
+                live = live.child(b.tooltip(tip));
+            }
+        }
+        let nc = self.note_card(pl.uid, cx);
+        let hero = h_flex().gap_3().items_center().child(pic).child(info);
+        let col = v_flex().gap_2().children([hero, stats]).children(fitness);
+        let col = col.children(best_roles).children([live, nc]);
+        col.into_any_element()
+    }
+    fn note_card(&self, uid: i64, cx: &mut Context<Self>) -> Div {
+        let k = NoteKind::Player;
+        let ent = self.selected_entry();
+        let saved = ent.and_then(|e| self.notes.get(&e.name, k, uid));
+        let saved = saved.map(str::to_owned);
+        let editing = self.note_target == Some((k, uid));
+        let t = cx.theme();
+        let (mf, bdr, gb) = (t.muted_foreground, t.border, t.group_box);
+        let mut c = ds("player-note-section", v_flex().gap_1().p_2());
+        c = c.rounded_md().border_1().border_color(bdr).bg(gb);
+        if editing {
+            let fs = on!(cx, move |t, cx| t.save_entity_note(k, uid, cx));
+            let fd = on!(cx, |t, cx| (t.note_target = None, cx.notify()));
+            let inp = fl1(div()).child(gpui_component::input::Input::new(&self.note_input));
+            let (s, id) = ("player-note-save", "save-player-note");
+            let sb = tbtn(s, id, "Save note", Primary, fs);
+            let db = btn("done-player-note", "Done", Ghost, fd);
+            let row = h_flex().gap_1p5().items_center().children([inp, sb]);
+            let h = bold_xs("Manager Note").text_color(mf);
+            c = c.children([h, row.child(db)]);
+        } else {
+            let fe = on_w!(cx, move |t, w, cx| (
+                t.sync_note_input_for(k, uid, w, cx),
+                cx.notify()
+            ));
+            let (s, id) = ("player-note-edit", "edit-player-note");
+            let lbl = ["Add note", "Edit note"][usize::from(saved.is_some())];
+            let eb = tbtn(s, id, lbl, COutline, fe);
+            let s_txt = saved.as_deref().unwrap_or("No note yet").to_owned();
+            let txt = fl1(text_xs(s_txt)).truncate();
+            let txt = txt.when(saved.is_none(), |d| d.text_color(mf));
+            let h = bold_xs("Manager Note:").text_color(mf);
+            let lhs = fl1(h_flex().gap_1p5().items_center()).children([h, txt]);
+            let row = h_flex().gap_2().items_center().justify_between();
+            c = c.child(row.children([lhs, eb]));
+        }
+        c.children(self.notes_error.clone().map(|e| danger_xs(e, cx)))
     }
 }

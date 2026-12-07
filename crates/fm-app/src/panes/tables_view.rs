@@ -1,139 +1,47 @@
-//! The Tables tab: one table of the selected save, read out of the save file itself.
-//!
-//! Nothing here opens a save, decodes a table or reads the catalog: the window starts each read
-//! on a worker thread and hands the rows back through this module. What lives here is the
-//! pane's state — the picked table, the read in flight, the row whose detail is open, the order
-//! a header click put the list in, the season the history table is narrowed to — and every pure
-//! rule that turns one row's JSON into the lines the pane shows: the leading fields of a list
-//! line, the full field list of the detail pane with its nesting, the shortening of a value, and
-//! the order the rows stand in. That keeps the shape of every line testable without a window.
-
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
-
-use serde_json::{Map, Value};
+//! The Tables tab: reading, formatting, sorting, and inspecting one save table.
 
 use crate::labels;
 use crate::panes::Sort;
+use serde_json::{Map, Value};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-/// How many rows one read keeps. The pane is for reading a table, not for paging through one: a
-/// couple of hundred rows scroll, while the summary still counts every row the table holds.
 pub const ROW_CAP: usize = 200;
-
-/// The table a fresh pane picks, and the one most readers open the tab for.
 pub const DEFAULT_TABLE: &str = "players";
-
-/// The only table whose rows carry a season, and so the only one the pane offers a season for.
-/// The current season's statistics are that season by construction, and the other thirty tables
-/// hold no season at all.
 pub const SEASON_TABLE: &str = "player-season-history";
-
-/// The button that reads every season of the history table rather than one.
 pub const ALL_SEASONS: &str = "All seasons";
-
-/// How many of a row's fields its line in the list leads with, in the JSON's own order.
 pub const ROW_FIELDS: usize = 6;
-
-/// How many characters of one value a row's line keeps: enough to recognise it, not enough to
-/// push the rest of the row off the line.
 pub const VALUE_CHARS: usize = 48;
-
-/// How many characters of one value a list cell keeps.
 pub const CELL_CHARS: usize = 28;
+pub const INDENT: f32 = 14.0;
+pub const PICKER_LABEL: &str = "Choose table";
 
-/// A list column's width for a cell of `chars` characters at the list's small text size.
 pub fn column_width(chars: usize) -> f32 {
     (chars.clamp(3, CELL_CHARS) as f32) * 7.0 + 12.0
 }
 
-/// What one level of a nested object indents in the detail pane.
-pub const INDENT: f32 = 14.0;
-
-/// One line of the detail pane: the field's text, and how deep the object it belongs to sits.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FieldLine {
-    pub depth: usize,
-    pub text: String,
+macro_rules! def_types {
+    ($( $item:item )+) => { $( $item )+ };
 }
 
-/// One row of a table as the pane shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Row {
-    /// The row's position in the table, from zero. The list and the detail number it from one.
-    pub index: usize,
-    /// The line the list shows: the leading fields, `key=value`, shortened.
-    pub line: String,
-    /// Every field of the row, in the JSON's own order, nested objects split out by depth.
-    pub fields: Vec<FieldLine>,
-    /// The row's own fields by name, as a sort reads them: the value as text, `None` where the
-    /// row holds null or has no such field.
-    pub values: Vec<(String, Option<String>)>,
-    /// Why the row is not shown field by field, when it could not be read as an object.
-    pub note: Option<String>,
-    /// The row exactly as the reader wrote it, for a row with no fields to show.
-    pub raw: Option<String>,
-}
-
-/// The chooser's label, the same whether the table list is open or folded.
-pub const PICKER_LABEL: &str = "Choose table";
-
-/// What one read produced: the summary `read_limited` wrote, and the rows it kept.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TableData {
-    pub summary: String,
-    pub rows: Vec<Row>,
-    /// Each row's values under [`TableData::headers`], shortened, so a list line is a row of
-    /// cells under its header rather than one `key=value` string beside it.
-    pub cells: Vec<Vec<String>>,
-    /// Each header column's width in pixels, from its longest label or cell.
-    pub widths: Vec<f32>,
-}
-
-/// What the pane holds for the picked table of the selected save.
-#[derive(Debug, Clone, PartialEq)]
-pub enum TableState {
-    /// Nothing has been read for this save and table yet.
-    Idle,
-    /// A worker thread is reading the table.
-    Reading { table: &'static str },
-    /// The rows, and the summary the reader wrote for them.
-    Ready { data: Rc<TableData> },
-    /// The read stopped; the picker stays usable and the message stays in the pane.
-    Failed { table: &'static str, error: String },
-}
-
-/// The Tables pane's state. It outlives a visit to the tab, so leaving and coming back shows the
-/// rows that were read rather than decoding the table again.
-pub struct TablesView {
-    /// The save the pane was pointed at: another save forgets what was read.
-    save: Option<PathBuf>,
-    /// The table the picker marks.
-    table: &'static str,
-    picker_open: bool,
-    state: TableState,
-    /// The row whose detail is open, by position in the read.
-    selected: Option<usize>,
-    /// The order the list stands in: the leading field a header click picked, if any. Part of
-    /// the pane, so it survives opening one row's detail and is lost only when the rows are
-    /// replaced, which is when the fields a sort can pick by change too.
-    sort: Sort,
-    /// The save's own in-game year, which is the season the history table opens on. `None` where
-    /// the save's date could not be read, which opens the table on every season.
-    save_year: Option<u16>,
-    /// The season the pane asked the history table for: `None` reads all of them. The other
-    /// thirty tables hold no season, so it is `Some` only for [`SEASON_TABLE`].
-    season: Option<u16>,
-    /// The seasons the save's history table holds, newest first, once the save has been walked
-    /// for them. Walked once per save rather than once per picker click.
-    seasons: Option<Vec<u16>>,
-    /// The row list's scroll position, so opening a row's detail does not scroll it away.
-    pub rows_scroll: gpui::ScrollHandle,
+def_types! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct FieldLine { pub depth: usize, pub text: String }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct Row { pub index: usize, pub line: String, pub fields: Vec<FieldLine>, pub values: Vec<(String, Option<String>)>, pub note: Option<String>, pub raw: Option<String> }
+    #[derive(Debug, Clone, PartialEq)] pub struct TableData { pub summary: String, pub rows: Vec<Row>, pub cells: Vec<Vec<String>>, pub widths: Vec<f32> }
+    #[derive(Debug, Clone, PartialEq, Default)] pub enum TableState { #[default] Idle, Reading { table: &'static str }, Ready { data: Rc<TableData> }, Failed { table: &'static str, error: String } }
+    pub struct TablesView { save: Option<PathBuf>, table: &'static str, picker_open: bool, state: TableState, selected: Option<usize>, sort: Sort, save_year: Option<u16>, season: Option<u16>, seasons: Option<Vec<u16>>, pub rows_scroll: gpui::ScrollHandle }
 }
 
 impl Default for TablesView {
     fn default() -> Self {
         Self::new()
     }
+}
+
+macro_rules! getters {
+    ($( $name:ident -> $ty:ty : |$s:ident| $body:expr );* $(;)?) => {
+        $( pub fn $name(&self) -> $ty { let $s = self; $body } )*
+    };
 }
 
 impl TablesView {
@@ -151,102 +59,51 @@ impl TablesView {
             rows_scroll: gpui::ScrollHandle::new(),
         }
     }
-
-    /// The table the picker marks.
-    pub fn table(&self) -> &'static str {
-        self.table
+    getters! {
+        table -> &'static str: |s| s.table;
+        picker_open -> bool: |s| s.picker_open;
+        state -> &TableState: |s| &s.state;
+        selected -> Option<usize>: |s| s.selected;
+        sort -> Sort: |s| s.sort;
+        save_year -> Option<u16>: |s| s.save_year;
+        season -> Option<u16>: |s| s.season;
+        seasons -> Option<&[u16]>: |s| s.seasons.as_deref();
+        needs_seasons -> bool: |s| s.table == SEASON_TABLE && s.seasons.is_none();
+        is_reading -> bool: |s| matches!(s.state, TableState::Reading { .. });
+        pending -> Option<&'static str>: |s| matches!(s.state, TableState::Idle | TableState::Failed { .. }).then_some(s.table);
     }
-
-    /// Whether the full table list is visible.
-    pub fn picker_open(&self) -> bool {
-        self.picker_open
-    }
-
     pub fn toggle_picker(&mut self) {
         self.picker_open = !self.picker_open;
     }
-
-    /// What the pane holds for it.
-    pub fn state(&self) -> &TableState {
-        &self.state
-    }
-
-    /// The row whose detail is open.
-    pub fn selected(&self) -> Option<usize> {
-        self.selected
-    }
-
-    /// Where the list's order stands, for the header row to write.
-    pub fn sort(&self) -> Sort {
-        self.sort
-    }
-
-    /// The save's own in-game year, which the season picker offers first.
-    pub fn save_year(&self) -> Option<u16> {
-        self.save_year
-    }
-
-    /// The season the picked table is read with: `None` reads every season, which is what a
-    /// table that holds no season is read with and what picking all seasons asks for.
-    pub fn season(&self) -> Option<u16> {
-        self.season
-    }
-
-    /// The seasons the picked table holds, newest first, once the save has been walked for them.
-    pub fn seasons(&self) -> Option<&[u16]> {
-        self.seasons.as_deref()
-    }
-
-    /// Whether the pane is showing the one table a season narrows and does not yet know which
-    /// seasons it holds, which is when a read also walks the save for them.
-    pub fn needs_seasons(&self) -> bool {
-        self.table == SEASON_TABLE && self.seasons.is_none()
-    }
-
-    /// Take the seasons a worker walked out of the save, unless the pane has moved to another
-    /// save. An empty list is taken too: a save whose archive could not be walked is not walked
-    /// again for every click of the picker.
-    pub fn take_seasons(&mut self, save: &Path, seasons: Vec<u16>) -> bool {
-        if self.save.as_deref() != Some(save) {
-            return false;
-        }
-        self.seasons = Some(seasons);
-        true
-    }
-
-    /// Order the list by one of its leading fields, as a click on that header asks: the same
-    /// field again reverses the order, and a third click gives the read's own order back.
     pub fn sort_by(&mut self, column: usize) {
         self.sort = self.sort.cycle(column);
     }
+    pub fn select_row(&mut self, index: usize) {
+        self.selected = (self.selected != Some(index)).then_some(index);
+    }
+    pub fn take_seasons(&mut self, save: &Path, seasons: Vec<u16>) -> bool {
+        (self.save.as_deref() == Some(save))
+            .then(|| self.seasons = Some(seasons))
+            .is_some()
+    }
 
-    /// The rows in the order the list shows them: the read's own order, or the one a header
-    /// click asked for. A row is compared by the value that field holds, so the order follows
-    /// what the detail pane would write for it, and a row without the field comes last.
     pub fn order(&self, data: &TableData) -> Vec<usize> {
         let rows: Vec<usize> = (0..data.rows.len()).collect();
         let Some(field) = self
             .sort
             .column()
-            .and_then(|column| data.headers().get(column).copied())
+            .and_then(|c| data.headers().get(c).copied())
         else {
             return rows;
         };
-        let keys: Vec<Option<String>> = data
+        let keys: Vec<_> = data
             .rows
             .iter()
-            .map(|row| row.value(field).map(str::to_owned))
+            .map(|r| r.value(field).map(str::to_owned))
             .collect();
         self.sort.order(&rows, &keys)
     }
 
-    /// Whether a read is running, which is what disables the picker.
-    pub fn is_reading(&self) -> bool {
-        matches!(self.state, TableState::Reading { .. })
-    }
-
-    /// Point the pane at a save and its in-game year, forgetting what was read of another one.
-    /// Returns whether the save moved, which is when the caller has to read again.
     pub fn begin(&mut self, save: &Path, save_year: Option<u16>) -> bool {
         if self.save.as_deref() == Some(save) {
             return false;
@@ -254,74 +111,36 @@ impl TablesView {
         self.save = Some(save.to_path_buf());
         self.picker_open = false;
         self.state = TableState::Idle;
-        self.selected = None;
-        self.save_year = save_year;
-        self.season = self.opening_season(self.table);
-        // Another save's seasons are not this save's.
-        self.seasons = None;
+        (self.selected, self.save_year, self.seasons) = (None, save_year, None);
+        self.season = (self.table == SEASON_TABLE).then_some(save_year).flatten();
         true
     }
 
-    /// The season a table opens on: the save's own year for the one table whose rows carry a
-    /// season, and nothing at all for every other table.
-    fn opening_season(&self, table: &str) -> Option<u16> {
-        if table == SEASON_TABLE {
-            self.save_year
-        } else {
-            None
-        }
-    }
-
-    /// The table to read: the picked one, unless the pane already shows it or is reading it. A
-    /// pane whose last read failed offers the table again, so a failed read is one click away
-    /// from another try rather than a dead pane.
-    pub fn pending(&self) -> Option<&'static str> {
-        match self.state {
-            TableState::Reading { .. } | TableState::Ready { .. } => None,
-            TableState::Idle | TableState::Failed { .. } => Some(self.table),
-        }
-    }
-
-    /// Pick a table. Returns the table to read, or `None` when the click changed nothing.
     pub fn pick(&mut self, table: &'static str) -> Option<&'static str> {
         self.picker_open = false;
         if self.table == table && self.pending().is_none() {
             return None;
         }
-        // Another table forgets the season the last one was read with, so a table that holds no
-        // season cannot be read as if it did, and neither does retrying a failed read of the
-        // same table: that keeps the season the reader chose.
         let moved = self.table != table;
-        self.table = table;
-        self.selected = None;
-        self.state = TableState::Idle;
+        (self.table, self.selected, self.state) = (table, None, TableState::Idle);
         if moved {
-            self.season = self.opening_season(table);
+            self.season = (table == SEASON_TABLE).then_some(self.save_year).flatten();
         }
         Some(table)
     }
 
-    /// Narrow the picked table to one season, or to all of them. Returns whether the click
-    /// changed anything, which is when the caller has to read again.
     pub fn pick_season(&mut self, season: Option<u16>) -> bool {
         if self.table != SEASON_TABLE || self.season == season {
             return false;
         }
-        self.season = season;
-        self.selected = None;
-        self.state = TableState::Idle;
+        (self.season, self.selected, self.state) = (season, None, TableState::Idle);
         true
     }
 
-    /// Record that the picked table is being read, and drop the detail of the last one.
     pub fn reading(&mut self, table: &'static str) {
-        self.table = table;
-        self.state = TableState::Reading { table };
-        self.selected = None;
+        (self.table, self.state, self.selected) = (table, TableState::Reading { table }, None);
     }
 
-    /// Take what a worker read, unless the pane has moved on to another save, table or season.
-    /// Returns whether it was taken.
     pub fn finish(
         &mut self,
         save: &Path,
@@ -330,58 +149,37 @@ impl TablesView {
         rows: Vec<String>,
         summary: String,
     ) -> bool {
-        if !self.holds(save, table) || self.season != season {
+        if self.save.as_deref() != Some(save) || self.table != table || self.season != season {
             return false;
         }
-        self.state = TableState::Ready {
-            data: Rc::new(TableData::new(summary, &rows)),
-        };
-        self.selected = None;
+        let data = Rc::new(TableData::new(summary, &rows));
+        (self.state, self.selected, self.sort) =
+            (TableState::Ready { data }, None, Sort::default());
         self.rows_scroll.set_offset(gpui::Point::default());
-        // The fields a sort can pick by belong to the rows that were just replaced.
-        self.sort = Sort::default();
         true
     }
 
-    /// Take a failed read. The picker keeps working: the message stays in the pane, beside a
-    /// table list that is still clickable.
     pub fn failed(&mut self, save: &Path, table: &'static str, error: String) -> bool {
-        if !self.holds(save, table) {
+        if self.save.as_deref() != Some(save) || self.table != table {
             return false;
         }
-        self.state = TableState::Failed { table, error };
-        self.selected = None;
+        (self.state, self.selected) = (TableState::Failed { table, error }, None);
         true
-    }
-
-    /// Open a row's detail, or close it when it is the one already open.
-    pub fn select_row(&mut self, index: usize) {
-        self.selected = match self.selected {
-            Some(open) if open == index => None,
-            _ => Some(index),
-        };
-    }
-
-    /// Whether a read that just arrived is still the one the pane is waiting for.
-    fn holds(&self, save: &Path, table: &'static str) -> bool {
-        self.save.as_deref() == Some(save) && self.table == table
     }
 }
 
 impl TableData {
-    /// The rows of one read, each parsed once: the list line and the detail of a row are built
-    /// here rather than on every redraw.
     pub fn new(summary: String, lines: &[String]) -> Self {
         let rows: Vec<Row> = lines
             .iter()
             .enumerate()
-            .map(|(index, line)| Row::new(index, line))
+            .map(|(i, l)| Row::new(i, l))
             .collect();
         let mut data = Self {
             summary,
             rows,
-            cells: Vec::new(),
-            widths: Vec::new(),
+            cells: vec![],
+            widths: vec![],
         };
         let headers: Vec<String> = data.headers().into_iter().map(String::from).collect();
         data.cells = data
@@ -390,11 +188,9 @@ impl TableData {
             .map(|row| {
                 headers
                     .iter()
-                    .map(|field| match row.value(field) {
-                        Some(value) => shorten(value, CELL_CHARS),
-                        None if row.values.iter().any(|(name, _)| name == field) => {
-                            String::from("null")
-                        }
+                    .map(|f| match row.value(f) {
+                        Some(v) => shorten(v, CELL_CHARS),
+                        None if row.values.iter().any(|(n, _)| n == f) => "null".into(),
                         None => String::new(),
                     })
                     .collect()
@@ -403,13 +199,13 @@ impl TableData {
         data.widths = headers
             .iter()
             .enumerate()
-            .map(|(column, field)| {
+            .map(|(c, f)| {
                 let widest = data
                     .cells
                     .iter()
-                    .filter_map(|cells| cells.get(column))
-                    .map(|cell| cell.chars().count())
-                    .chain(std::iter::once(labels::label(field).chars().count() + 2))
+                    .filter_map(|cs| cs.get(c))
+                    .map(|s| s.chars().count())
+                    .chain(std::iter::once(labels::label(f).chars().count() + 2))
                     .max()
                     .unwrap_or(4);
                 column_width(widest)
@@ -418,47 +214,38 @@ impl TableData {
         data
     }
 
-    /// The summary as the pane shows it: the reader's own words, with its leading row count
-    /// grouped like every other count in the window (`77,205 rows decoded in …`).
     pub fn summary_text(&self) -> String {
-        match self.counted() {
-            Some(count) => {
-                let digits = self.summary.trim_start();
-                let rest = digits.trim_start_matches(|c: char| c.is_ascii_digit());
-                format!(
-                    "{}{rest}",
-                    crate::preferences::group_thousands(count as i64)
-                )
-            }
-            None => self.summary.clone(),
-        }
+        self.counted().map_or_else(
+            || self.summary.clone(),
+            |n| {
+                let rest = self
+                    .summary
+                    .trim_start()
+                    .trim_start_matches(|c: char| c.is_ascii_digit());
+                format!("{}{rest}", crate::preferences::group_thousands(n as i64))
+            },
+        )
     }
 
-    /// How many rows the read counted, where its summary says so: `77205 rows decoded in …`.
-    /// A reader that stops once it holds the rows the pane keeps counts only those.
     pub fn counted(&self) -> Option<usize> {
-        let mut words = self.summary.split_whitespace();
-        let count = words.next()?.parse().ok()?;
-        (words.next()? == "rows").then_some(count)
+        let mut w = self.summary.split_whitespace();
+        let n = w.next()?.parse().ok()?;
+        (w.next()? == "rows").then_some(n)
     }
 
-    /// The row whose detail is open.
     pub fn row(&self, index: usize) -> Option<&Row> {
         self.rows.get(index)
     }
 
-    /// The fields the list leads with: the first readable row's own field names, as many as one
-    /// line carries. This is what the header row is built from, so a header names a field the
-    /// rows actually hold rather than one a table is expected to.
     pub fn headers(&self) -> Vec<&str> {
         self.rows
             .iter()
-            .find(|row| !row.values.is_empty())
-            .map(|row| {
-                row.values
+            .find(|r| !r.values.is_empty())
+            .map(|r| {
+                r.values
                     .iter()
                     .take(ROW_FIELDS)
-                    .map(|(field, _)| field.as_str())
+                    .map(|(f, _)| f.as_str())
                     .collect()
             })
             .unwrap_or_default()
@@ -466,197 +253,150 @@ impl TableData {
 }
 
 impl Row {
-    /// One row of the reader's JSON lines. A row that does not parse as an object is kept with
-    /// its raw text and a note, never dropped: the pane is where a reader finds out that a row
-    /// is not what the table promised.
     pub fn new(index: usize, line: &str) -> Self {
         match serde_json::from_str::<Value>(line) {
-            Ok(Value::Object(object)) => {
-                let fields = field_lines(&object);
-                let leading = leading_fields(&object);
+            Ok(Value::Object(obj)) => {
+                let leading = leading_fields(&obj);
+                let values = obj
+                    .iter()
+                    .map(|(f, v)| {
+                        let s = match v {
+                            Value::Null => None,
+                            Value::String(s) => Some(s.clone()),
+                            other => Some(compact(other)),
+                        };
+                        (f.clone(), s)
+                    })
+                    .collect();
                 Self {
                     index,
                     line: if leading.is_empty() {
-                        String::from("{}")
+                        "{}".into()
                     } else {
                         leading
                     },
-                    fields,
-                    values: row_values(&object),
+                    fields: field_lines(&obj),
+                    values,
                     note: None,
                     raw: None,
                 }
             }
-            Ok(other) => Self {
-                index,
-                line: shorten(&compact(&other), VALUE_CHARS),
-                fields: Vec::new(),
-                values: Vec::new(),
-                note: Some(format!(
-                    "the row is a JSON {}, not an object, so it has no fields",
-                    kind(&other)
-                )),
-                raw: Some(String::from(line)),
-            },
-            Err(error) => Self {
-                index,
-                line: shorten(line, VALUE_CHARS),
-                fields: Vec::new(),
-                values: Vec::new(),
-                note: Some(format!("the row did not parse as JSON: {error}")),
-                raw: Some(String::from(line)),
-            },
+            Ok(other) => {
+                let kind = match other {
+                    Value::Null => "null",
+                    Value::Bool(_) => "bool",
+                    Value::Number(_) => "number",
+                    Value::String(_) => "string",
+                    Value::Array(_) => "array",
+                    Value::Object(_) => "object",
+                };
+                let note = Some(format!(
+                    "the row is a JSON {kind}, not an object, so it has no fields"
+                ));
+                Self {
+                    index,
+                    line: shorten(&compact(&other), VALUE_CHARS),
+                    fields: vec![],
+                    values: vec![],
+                    note,
+                    raw: Some(line.into()),
+                }
+            }
+            Err(e) => {
+                let note = Some(format!("the row did not parse as JSON: {e}"));
+                Self {
+                    index,
+                    line: shorten(line, VALUE_CHARS),
+                    fields: vec![],
+                    values: vec![],
+                    note,
+                    raw: Some(line.into()),
+                }
+            }
         }
     }
 
-    /// The value one field holds as a sort compares it, `None` where the row has no such field
-    /// or holds null there.
     fn value(&self, field: &str) -> Option<&str> {
         self.values
             .iter()
-            .find(|(name, _)| name == field)
-            .and_then(|(_, value)| value.as_deref())
+            .find(|(n, _)| n == field)
+            .and_then(|(_, v)| v.as_deref())
     }
 }
 
-/// The row's own fields as a sort reads them: the value as text, numbers as themselves so that
-/// 9 comes before 10, and `None` where the row holds null there.
-fn row_values(object: &Map<String, Value>) -> Vec<(String, Option<String>)> {
-    object
-        .iter()
-        .map(|(field, value)| {
-            let text = match value {
-                Value::Null => None,
-                // A string is compared as its own text, without the quotes the pane writes
-                // around it, so a name sorts by its letters.
-                Value::String(text) => Some(text.clone()),
-                other => Some(compact(other)),
-            };
-            (field.clone(), text)
-        })
-        .collect()
-}
-
-/// Every field of one object, in the JSON's own order. A nested object names itself on its own
-/// line and its fields follow, one level deeper each time; an empty object and an array stay on
-/// the line of the field that holds them, so `clauses[3]` does not unfold into forty lines.
 pub fn field_lines(object: &Map<String, Value>) -> Vec<FieldLine> {
+    fn push(obj: &Map<String, Value>, depth: usize, out: &mut Vec<FieldLine>) {
+        for (k, v) in obj {
+            match v {
+                Value::Object(n) if !n.is_empty() => {
+                    out.push(FieldLine {
+                        depth,
+                        text: format!("{}:", labels::label(k)),
+                    });
+                    push(n, depth + 1, out);
+                }
+                other => {
+                    let s = match other {
+                        Value::String(t) => format!("{:?}", labels::value(k, t)),
+                        _ => compact(other),
+                    };
+                    out.push(FieldLine {
+                        depth,
+                        text: format!("{}={s}", labels::label(k)),
+                    });
+                }
+            }
+        }
+    }
     let mut lines = Vec::new();
-    push_fields(object, 0, &mut lines);
+    push(object, 0, &mut lines);
     lines
 }
 
-fn push_fields(object: &Map<String, Value>, depth: usize, out: &mut Vec<FieldLine>) {
-    for (key, value) in object {
-        match value {
-            Value::Object(nested) if !nested.is_empty() => {
-                out.push(FieldLine {
-                    depth,
-                    text: format!("{}:", labels::label(key)),
-                });
-                push_fields(nested, depth + 1, out);
-            }
-            other => out.push(FieldLine {
-                depth,
-                text: format!("{}={}", labels::label(key), shown(key, other)),
-            }),
+pub fn compact(value: &Value) -> String {
+    match value {
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => format!("{s:?}"),
+        Value::Array(xs) => format!(
+            "[{}]",
+            xs.iter().map(compact).collect::<Vec<_>>().join(", ")
+        ),
+        Value::Object(m) => {
+            let body = m
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", compact(v)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{{{body}}}")
         }
     }
 }
 
-/// A value as the detail pane writes it: a string quoted as it was written, unless the field's
-/// values are codes — a staff member's `job`, a season line's `kind` — which read as words.
-fn shown(field: &str, value: &Value) -> String {
-    match value {
-        Value::String(text) => quote(&labels::value(field, text)),
-        other => compact(other),
-    }
-}
-
-/// A value on one line: a string quoted, a number and a bool as themselves, `null` as `null`,
-/// an array as `[a, b]` and an object as `{key: value}`. Nothing is left out; nothing is
-/// pretty-printed into a tree of its own.
-pub fn compact(value: &Value) -> String {
-    match value {
-        Value::Null => String::from("null"),
-        Value::Bool(flag) => flag.to_string(),
-        Value::Number(number) => number.to_string(),
-        Value::String(text) => quote(text),
-        Value::Array(items) => format!(
-            "[{}]",
-            items.iter().map(compact).collect::<Vec<_>>().join(", ")
-        ),
-        Value::Object(object) => format!(
-            "{{{}}}",
-            object
-                .iter()
-                .map(|(key, value)| format!("{key}: {}", compact(value)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    }
-}
-
-/// A string as the pane shows it: quoted, so an empty name or a name with a trailing space
-/// cannot be mistaken for a missing value.
-fn quote(text: &str) -> String {
-    format!("{text:?}")
-}
-
-/// A row's line in the list: the first [`ROW_FIELDS`] fields, `key=value`, values shortened.
 pub fn leading_fields(object: &Map<String, Value>) -> String {
     object
         .iter()
         .take(ROW_FIELDS)
-        .map(|(key, value)| format!("{key}={}", shorten(&compact(value), VALUE_CHARS)))
+        .map(|(k, v)| format!("{k}={}", shorten(&compact(v), VALUE_CHARS)))
         .collect::<Vec<_>>()
         .join("  ")
 }
 
-/// A value cut to `limit` characters with the cut marked. Counted in characters, so a
-/// multi-byte name is never split in half.
 pub fn shorten(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_owned();
     }
-    let mut cut = text
-        .chars()
-        .take(limit.saturating_sub(1))
-        .collect::<String>();
-    cut.push('…');
-    cut
+    let mut s: String = text.chars().take(limit.saturating_sub(1)).collect();
+    s.push('…');
+    s
 }
 
-/// What the pane says when the list holds every row the read kept. Where the read counted more
-/// rows than it kept, the summary above holds the table's size; where it counted exactly the
-/// cap, the reader stopped decoding there and the table may hold more, which the note says
-/// instead of claiming the summary counts the whole table.
 pub fn cap_note(shown: usize, cap: usize, counted: Option<usize>) -> Option<String> {
-    if shown < cap {
-        return None;
-    }
-    Some(match counted {
-        Some(total) if total > shown => format!(
-            "The list holds the first {cap} of the {} rows counted above.",
-            crate::preferences::group_thousands(total as i64)
-        ),
-        _ => format!(
-            "The list holds the first {cap} rows; the read stops decoding there, so the table may \
-             hold more."
-        ),
+    (shown >= cap).then(|| match counted {
+        Some(total) if total > shown => format!("The list holds the first {cap} of the {} rows counted above.", crate::preferences::group_thousands(total as i64)),
+        _ => format!("The list holds the first {cap} rows; the read stops decoding there, so the table may hold more."),
     })
-}
-
-/// What a JSON value is, for the note a row that is not an object carries.
-fn kind(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "bool",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    }
 }
 
 #[cfg(test)]

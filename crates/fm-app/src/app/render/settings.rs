@@ -1,688 +1,267 @@
 //! Low-frequency configuration and diagnostic information belongs here, not in the save list.
 
 use super::super::*;
-use crate::preferences::{
-    DateStyle, ImportTime, MAX_UI_SCALE, MIN_UI_SCALE, ThemeChoice, TimeStyle, WagePeriod, Zone,
-};
+use super::ui::{Btn::*, *};
+use crate::preferences::*;
+use Glyph as G;
+use gpui::FontWeight as FW;
+use gpui_component::Size as Sz;
 
-#[derive(Clone, Copy)]
-enum DisplayChange {
-    Date(DateStyle),
-    Time(TimeStyle),
-    Zone(Zone),
-    Seconds(bool),
-    Imported(ImportTime),
-    Theme(ThemeChoice),
-    Scale(f64),
-    Currency(&'static str),
-    MoneyScale(f64),
-    Wage(WagePeriod),
-    AutoImport(bool),
-    Reset,
+type P = Preferences;
+fn hw() -> Div {
+    h_flex().gap_2().items_center().flex_wrap()
 }
-
+fn ds(s: &'static str, d: Div) -> Div {
+    d.debug_selector(move || s.into())
+}
+fn err_sm(e: &Option<String>, cx: &App) -> Option<Div> {
+    e.as_ref().map(|s| danger_xs(s.clone(), cx).text_sm())
+}
+fn scard_r(ic: G, t: impl Into<SharedString>, sub: &'static str, r: Option<Div>, cx: &App) -> Div {
+    let i = Icon::new(ic).with_size(Sz::Large);
+    let hl = h_flex().gap_2().items_center().child(i).child(title_lg(t));
+    let hdr = h_flex().gap_2().items_center().justify_between();
+    let c = v_flex().w_full().gap_3().p_4().rounded_lg().border_1();
+    let c = c.border_color(cx.theme().border);
+    c.children([hdr.child(hl).children(r), muted_sm(sub, cx)])
+}
+fn preview(sel: &'static str, lines: Vec<String>, cx: &App) -> Div {
+    let b = v_flex().gap_1().p_3().rounded_md().bg(cx.theme().group_box);
+    ds(sel, b).child(muted_xs("Preview", cx)).children(lines)
+}
+macro_rules! blk {
+    ($t:expr; $c:expr) => {
+        v_flex().gap_1().child(medium_xs($t)).child($c)
+    };
+}
+macro_rules! act {
+    ($cx:expr; $id:expr; $l:expr; $st:expr; |$t:ident, $c:ident| $e:expr) => {
+        btn($id, $l, $st, on!($cx, move |$t, $c| $e))
+    };
+    ($cx:expr; $id:expr; $l:expr; $st:expr; |$t:ident, $w:ident, $c:ident| $e:expr) => {
+        btn($id, $l, $st, on_w!($cx, move |$t, $w, $c| $e))
+    };
+    ($cx:expr; $id:expr; $ic:expr; $l:expr; $st:expr; |$t:ident, $c:ident| $e:expr) => {
+        ibtn($id, $ic, $l, $st, on!($cx, move |$t, $c| $e))
+    };
+    ($cx:expr; $sel:expr => $id:expr; $l:expr; $st:expr; $dis:expr; |$t:ident, $c:ident| $e:expr) => {{
+        let b = act!($cx; $id; $l; $st; |$t, $c| $e);
+        tagged($sel, b.disabled($dis))
+    }};
+    ($cx:expr; $sel:expr => $id:expr; $ic:expr; $l:expr; $st:expr; $dis:expr; |$t:ident, $c:ident| $e:expr) => {{
+        let b = act!($cx; $id; $ic; $l; $st; |$t, $c| $e);
+        tagged($sel, b.disabled($dis))
+    }};
+}
+macro_rules! orow {
+    ($cx:expr; $l:expr; $id:expr; $a:expr; $xs:expr; $set:expr) => {{
+        let (id, set) = ($id, $set);
+        let mut btns = hw();
+        for (i, (nm, sel, v)) in $xs.into_iter().enumerate() {
+            let f = on_w!($cx, move |t, w, cx| t.sp($a, w, cx, |p| set(p, v)));
+            let w = div().debug_selector(move || format!("{id}-{i}"));
+            btns = btns.child(w.child(btn((id, i), nm, Btn::toggle(sel), f)));
+        }
+        let h = div().text_sm().font_weight(FW::MEDIUM).child($l);
+        v_flex().gap_2().children([h, btns])
+    }};
+    ($p:expr; $cx:expr; $T:ty => $l:expr; $id:expr; $a:expr; $f:ident) => {
+        orow!($cx; $l; $id; $a; <$T>::ALL.map(|v| (v.label(), $p.$f == v, v)); |p: &mut P, v| p.$f = v)
+    };
+    ($p:expr; $cx:expr; b => $l:expr; $id:expr; $a0:expr; $a1:expr; $f:ident) => {
+        orow!($cx; $l; $id; false; [($a0, !$p.$f, false), ($a1, $p.$f, true)]; |p: &mut P, v| p.$f = v)
+    };
+}
 impl FmScoutr {
-    fn change_display(
-        &mut self,
-        change: DisplayChange,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let mut appearance_changed = false;
-        let preferences = &mut self.display_preferences;
-        match change {
-            DisplayChange::Date(style) => preferences.date_style = style,
-            DisplayChange::Time(style) => preferences.time_style = style,
-            DisplayChange::Zone(zone) => preferences.zone = zone,
-            DisplayChange::Seconds(seconds) => preferences.seconds = seconds,
-            DisplayChange::Imported(style) => preferences.import_time = style,
-            DisplayChange::Theme(theme) => {
-                preferences.theme = theme;
-                appearance_changed = true;
-            }
-            DisplayChange::Scale(scale) => {
-                preferences.ui_scale = scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE);
-                appearance_changed = true;
-            }
-            DisplayChange::Currency(code) => preferences.currency_code = code.to_owned(),
-            DisplayChange::MoneyScale(scale) => preferences.money_scale = scale,
-            DisplayChange::Wage(period) => preferences.wage_period = period,
-            DisplayChange::AutoImport(enabled) => preferences.auto_import = enabled,
-            DisplayChange::Reset => {
-                *preferences = Preferences::default();
-                appearance_changed = true;
-            }
-        }
-        self.display_preferences_error =
-            preferences::save_to(&self.display_preferences_path, preferences)
-                .err()
-                .map(|error| format!("Couldn't save these preferences: {error}"));
-        if appearance_changed {
-            apply_appearance(&self.display_preferences, window, cx);
-        }
-        if matches!(change, DisplayChange::AutoImport(true)) {
-            self.maybe_auto_import(cx);
-        }
+    fn scard(&self, ic: G, k: &'static str, sub: &'static str, cx: &App) -> Div {
+        scard_r(ic, self.tr(k), sub, None, cx)
+    }
+    fn sp(&mut self, a: bool, w: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut P)) {
+        let was = self.display_preferences.auto_import;
+        f(&mut self.display_preferences);
+        let p = &self.display_preferences;
+        let err = preferences::save_to(&self.display_preferences_path, p).err();
+        let msg = err.map(|e| format!("Couldn't save these preferences: {e}"));
+        self.display_preferences_error = msg;
+        a.then(|| apply_appearance(&self.display_preferences, w, cx));
+        (!was && self.display_preferences.auto_import).then(|| self.maybe_auto_import(cx));
         cx.notify();
     }
-
-    fn display_choices(
-        label: &'static str,
-        id: &'static str,
-        choices: impl IntoIterator<Item = (&'static str, bool, DisplayChange)>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut buttons = h_flex().gap_2().flex_wrap().items_center();
-        for (index, (name, selected, change)) in choices.into_iter().enumerate() {
-            let button = Button::new((id, index)).small().label(name);
-            let button = if selected {
-                button.primary()
-            } else {
-                button.outline()
-            };
-            buttons = buttons.child(div().debug_selector(move || format!("{id}-{index}")).child(
-                button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.change_display(change, window, cx);
-                })),
-            ));
-        }
-        v_flex()
-            .gap_2()
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(label),
-            )
-            .child(buttons)
-            .into_any_element()
-    }
-
     pub(crate) fn render_date_time_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let prefs = self.display_preferences.clone();
-        let date_choices = Self::display_choices(
-            "Date format",
-            "date-format",
-            DateStyle::ALL.map(|style| {
-                (
-                    style.label(),
-                    prefs.date_style == style,
-                    DisplayChange::Date(style),
-                )
-            }),
-            cx,
+        let p = self.display_preferences.clone();
+        let ps = p.preview();
+        let ex = format!("Data imported {ps}");
+        let exact = p.import_time == ImportTime::Exact;
+        let imp = ["Data imported 2 days ago", &ex][usize::from(exact)].to_owned();
+        let (l1, l2) = (
+            format!("In-game: {}", p.game_date_text("2028-07-25")),
+            format!("Last saved: {ps}"),
         );
-        let time_choices = Self::display_choices(
-            "Time format",
-            "time-format",
-            TimeStyle::ALL.map(|style| {
-                (
-                    style.label(),
-                    prefs.time_style == style,
-                    DisplayChange::Time(style),
-                )
-            }),
-            cx,
-        );
-        let second_choices = Self::display_choices(
-            "Seconds",
-            "seconds-format",
-            [
-                ("Hidden", !prefs.seconds, DisplayChange::Seconds(false)),
-                ("Show seconds", prefs.seconds, DisplayChange::Seconds(true)),
-            ],
-            cx,
-        );
-        let zone_choices = Self::display_choices(
-            "Time zone for saved files",
-            "zone-format",
-            Zone::ALL.map(|zone| (zone.label(), prefs.zone == zone, DisplayChange::Zone(zone))),
-            cx,
-        );
-        let import_choices = Self::display_choices(
-            "Imported data timestamp",
-            "import-format",
-            ImportTime::ALL.map(|style| {
-                (
-                    style.label(),
-                    prefs.import_time == style,
-                    DisplayChange::Imported(style),
-                )
-            }),
-            cx,
-        );
-        let import_example = match prefs.import_time {
-            ImportTime::Relative => String::from("Data imported 2 days ago"),
-            ImportTime::Exact => format!("Data imported {}", prefs.preview()),
-        };
-        let mut card = v_flex()
-            .w_full()
-            .gap_4()
-            .p_4()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(Icon::new(Glyph::CalendarClock).with_size(gpui_component::Size::Large))
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Dates & time"),
-                    ),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Choose how dates and times appear in Scoutr. The game and your save files are not changed."),
-            )
-            .child(date_choices)
-            .child(time_choices)
-            .child(second_choices)
-            .child(zone_choices)
-            .child(import_choices)
-            .child(
-                v_flex()
-                    .debug_selector(|| String::from("date-time-preview"))
-                    .gap_2()
-                    .p_3()
-                    .rounded_md()
-                    .bg(cx.theme().group_box)
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Preview"),
-                    )
-                    .child(format!(
-                        "In-game: {}",
-                        prefs.game_date(fm_core::Date { year: 2028, month: 7, day: 25 }),
-                    ))
-                    .child(format!("Last saved: {}", prefs.preview()))
-                    .child(import_example),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Changes are saved automatically."),
-                    )
-                    .child(
-                        Button::new("reset-date-time")
-                            .small()
-                            .ghost()
-                            .label("Restore defaults")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.change_display(DisplayChange::Reset, window, cx);
-                            })),
-                    ),
-            );
-        if let Some(error) = &self.display_preferences_error {
-            card = card.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().danger)
-                    .child(error.clone()),
-            );
-        }
-        card.into_any_element()
+        let prev = preview("date-time-preview", vec![l1, l2, imp], cx).gap_2();
+        let rst = act!(cx; "reset-date-time"; "Restore defaults"; Ghost; |t, w, cx| t.sp(true, w, cx, |p| *p = P::default()));
+        let n = muted_xs("Changes are saved automatically.", cx);
+        let foot = h_flex().gap_2().items_center().justify_between();
+        let foot = foot.child(n).child(rst);
+        let r1 = orow!(p; cx; DateStyle => "Date format"; "date-format"; false; date_style);
+        let r2 = orow!(p; cx; TimeStyle => "Time format"; "time-format"; false; time_style);
+        let r3 = orow!(p; cx; b => "Seconds"; "seconds-format"; "Hidden"; "Show seconds"; seconds);
+        let r4 = orow!(p; cx; Zone => "Time zone for saved files"; "zone-format"; false; zone);
+        let r5 = orow!(p; cx; ImportTime => "Imported data timestamp"; "import-format"; false; import_time);
+        let sub = "Choose how dates and times appear in Scoutr. The game and your save files are not changed.";
+        let c = self.scard(G::CalendarClock, "Dates & time", sub, cx);
+        let c = c.gap_4().children([r1, r2, r3, r4, r5, prev, foot]);
+        let err = err_sm(&self.display_preferences_error, cx);
+        c.children(err).into_any_element()
     }
-
-    /// Appearance and money choices share one page with dates: all of them are display-only.
     pub(crate) fn render_appearance_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        use crate::preferences::{MAX_UI_SCALE, MIN_UI_SCALE, ThemeChoice};
-
-        let prefs = self.display_preferences.clone();
-        let theme_choices = Self::display_choices(
-            "Theme",
-            "theme-choice",
-            ThemeChoice::ALL.map(|theme| {
-                (
-                    theme.label(),
-                    prefs.theme == theme,
-                    DisplayChange::Theme(theme),
-                )
-            }),
-            cx,
-        );
-        let scale_values = [
-            (0.75, "75%"),
-            (0.90, "90%"),
-            (1.0, "100%"),
-            (1.10, "110%"),
-            (1.25, "125%"),
-            (1.50, "150%"),
-        ];
-        let scale_choices = Self::display_choices(
-            "Interface scale",
-            "ui-scale",
-            scale_values.into_iter().map(|(scale, label)| {
-                (
-                    label,
-                    (prefs.ui_scale - scale).abs() < 0.001,
-                    DisplayChange::Scale(scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE)),
-                )
-            }),
-            cx,
-        );
-        let auto_choices = Self::display_choices(
-            "Automatic import",
-            "auto-import",
-            [
-                ("Off", !prefs.auto_import, DisplayChange::AutoImport(false)),
-                ("On", prefs.auto_import, DisplayChange::AutoImport(true)),
-            ],
-            cx,
-        );
-        v_flex()
-            .w_full()
-            .gap_4()
-            .p_4()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(Icon::new(Glyph::Settings).with_size(gpui_component::Size::Large))
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Appearance & updates"),
-                    ),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Choose how Scoutr looks and whether a save the game writes is imported automatically."),
-            )
-            .child(theme_choices)
-            .child(scale_choices)
-            .child(auto_choices)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(
-                        "Automatic import reads the save in the background and adds a snapshot. \
-                         It can take up to a minute and about 400 MB per snapshot.",
-                    ),
-            )
-            .into_any_element()
+        let p = self.display_preferences.clone();
+        let sv = [0.75_f64, 0.90, 1.0, 1.10, 1.25, 1.50].map(|s| {
+            let l = format!("{:.0}%", s * 100.);
+            (l, (p.ui_scale - s).abs() < 0.001, s)
+        });
+        let r1 = orow!(p; cx; ThemeChoice => "Theme"; "theme-choice"; true; theme);
+        let r2 = orow!(cx; "Interface scale"; "ui-scale"; true; sv; |p: &mut P, v: f64| p.ui_scale = v.clamp(MIN_UI_SCALE, MAX_UI_SCALE));
+        let r3 = orow!(p; cx; b => "Automatic import"; "auto-import"; "Off"; "On"; auto_import);
+        let s =
+            "Choose how Scoutr looks and whether a save the game writes is imported automatically.";
+        let note = "Automatic import reads the save in the background and adds a snapshot. It can take up to a minute and about 400 MB per snapshot.";
+        let c = self.scard(G::Settings, "Appearance & updates", s, cx);
+        let c = c.gap_4().children([r1, r2, r3, muted_xs(note, cx)]);
+        c.into_any_element()
     }
-
     pub(crate) fn render_money_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        use crate::preferences::WagePeriod;
-
-        let prefs = self.display_preferences.clone();
-        let currency_choices = Self::display_choices(
-            "Currency",
-            "currency-choice",
-            [
-                (
-                    "Raw save units",
-                    prefs.currency_code.is_empty(),
-                    DisplayChange::Currency(""),
-                ),
-                (
-                    "€",
-                    prefs.currency_code == "€",
-                    DisplayChange::Currency("€"),
-                ),
-                (
-                    "£",
-                    prefs.currency_code == "£",
-                    DisplayChange::Currency("£"),
-                ),
-                (
-                    "$",
-                    prefs.currency_code == "$",
-                    DisplayChange::Currency("$"),
-                ),
-                (
-                    "EUR",
-                    prefs.currency_code == "EUR",
-                    DisplayChange::Currency("EUR"),
-                ),
-            ],
-            cx,
-        );
-        let scale_choices = Self::display_choices(
-            "Divide raw values by (with a currency chosen)",
-            "money-scale",
-            [
-                (
-                    "1 · as stored",
-                    (prefs.money_scale - 1.0).abs() < f64::EPSILON,
-                    DisplayChange::MoneyScale(1.0),
-                ),
-                (
-                    "10",
-                    (prefs.money_scale - 0.1).abs() < f64::EPSILON,
-                    DisplayChange::MoneyScale(0.1),
-                ),
-                (
-                    "100",
-                    (prefs.money_scale - 0.01).abs() < f64::EPSILON,
-                    DisplayChange::MoneyScale(0.01),
-                ),
-                (
-                    "1,000",
-                    (prefs.money_scale - 0.001).abs() < f64::EPSILON,
-                    DisplayChange::MoneyScale(0.001),
-                ),
-            ],
-            cx,
-        );
-        let wage_choices = Self::display_choices(
-            "Wage period",
-            "wage-period",
-            WagePeriod::ALL.map(|period| {
-                (
-                    period.label(),
-                    prefs.wage_period == period,
-                    DisplayChange::Wage(period),
-                )
-            }),
-            cx,
-        );
-        v_flex()
-            .w_full()
-            .gap_4()
-            .p_4()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(Icon::new(Glyph::Money).with_size(gpui_component::Size::Large))
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Money & wages"),
-                    ),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Display only. Scoutr never converts or rewrites the raw values in your save."),
-            )
-            .child(currency_choices)
-            .child(scale_choices)
-            .child(wage_choices)
-            .child(
-                v_flex()
-                    .debug_selector(|| String::from("money-preview"))
-                    .gap_1()
-                    .p_3()
-                    .rounded_md()
-                    .bg(cx.theme().group_box)
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Preview"),
-                    )
-                    .child(format!("Transfer value: {}", prefs.money(12_000_000)))
-                    .child(format!("Wage: {}", prefs.wage(95_000))),
-            )
-            .into_any_element()
+        let p = self.display_preferences.clone();
+        let curs = ["", "€", "£", "$", "EUR"].map(|c| {
+            let l = [c, "Raw save units"][usize::from(c.is_empty())];
+            (l, p.currency_code == c, c)
+        });
+        let (ms, a) = (p.money_scale, [1.0, 0.1, 0.01, 0.001]);
+        let dv = a.into_iter().zip(["1 · as stored", "10", "100", "1,000"]);
+        let dv = dv.map(|(s, l)| (l, (ms - s).abs() < f64::EPSILON, s));
+        let r1 = orow!(cx; "Currency"; "currency-choice"; false; curs; |p: &mut P, v: &str| p.currency_code = v.to_owned());
+        let r2 = orow!(cx; "Divide raw values by (with a currency chosen)"; "money-scale"; false; dv; |p: &mut P, v: f64| p.money_scale = v);
+        let r3 = orow!(p; cx; WagePeriod => "Wage period"; "wage-period"; false; wage_period);
+        let l1 = format!("Transfer value: {}", p.money(12_000_000));
+        let l2 = format!("Wage: {}", p.wage(95_000));
+        let prev = preview("money-preview", vec![l1, l2], cx);
+        let sub = "Display only. Scoutr never converts or rewrites the raw values in your save.";
+        let c = self.scard(G::Money, "Money & wages", sub, cx);
+        c.gap_4().children([r1, r2, r3, prev]).into_any_element()
     }
-
-    /// Keep the lower-left corner quiet and give technical preferences one predictable home.
+    pub(crate) fn render_language_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let cur = self.display_preferences.language;
+        let alt = ["Idioma", "Language"][usize::from(cur == Language::Portuguese)];
+        let title = format!("{} / {alt}", self.tr("Language"));
+        let bs = Language::ALL.into_iter().enumerate().map(|(i, l)| {
+            let (c, st) = (l.code(), Btn::toggle(cur == l));
+            let b = act!(cx; ("settings-lang", i); l.label(); st; |t, cx| t.set_language(l, cx));
+            let w = div().debug_selector(move || format!("settings-lang-{c}"));
+            w.child(b)
+        });
+        let sub = "Choose the interface language / Escolha o idioma da interface.";
+        let c = scard_r(G::Settings, title, sub, None, cx);
+        let c = ds("settings-language-card", c).child(hw().children(bs));
+        c.into_any_element()
+    }
     pub(crate) fn render_settings_access(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let button = Button::new("settings-toggle")
-            .small()
-            .icon(Glyph::Settings)
-            .label("Settings")
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.show_settings = !this.show_settings;
-                cx.notify();
-            }));
-        let button = if self.show_settings {
-            button.outline()
-        } else {
-            button.ghost()
-        };
-        div()
-            .pt_3()
-            .border_t_1()
-            .border_color(cx.theme().sidebar_border)
-            .child(
-                div()
-                    .debug_selector(|| String::from("settings-navigation"))
-                    .child(button),
-            )
-            .into_any_element()
+        let b = act!(cx; "settings-navigation" => "settings-toggle"; G::Settings; self.tr("Settings"); [Ghost, Outline][usize::from(self.show_settings)]; false; |t, cx| (t.show_settings = !t.show_settings, cx.notify()));
+        let d = div().pt_3().border_t_1();
+        let d = d.border_color(cx.theme().sidebar_border);
+        d.child(b).into_any_element()
     }
-
-    /// A quiet settings pane with only two everyday tasks: choose graphics and rescan them.
-    /// Paths, imported snapshot counts and other implementation details are collapsed by default.
     pub(crate) fn render_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let artwork_status = if self.graphics_ready {
-            self.graphics.summary()
-        } else {
-            String::from("Checking installed graphics…")
-        };
-        let has_artwork = !artwork_status.starts_with("No ");
-        let artwork_detail = self
-            .graphics_folder
-            .as_ref()
-            .map(|path| format!("Using folder: {}", path.display()))
-            .unwrap_or_else(|| {
-                String::from("Searching standard Football Manager folders automatically")
-            });
-        let mut graphics = v_flex()
-            .w_full()
-            .gap_3()
-            .p_4()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(Icon::new(Glyph::Images).with_size(gpui_component::Size::Large))
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Player photos & club logos"),
-                    ),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Scoutr uses graphics already installed on your computer. Missing images are shown as initials."),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(if self.graphics_ready && !has_artwork {
-                        cx.theme().muted_foreground
-                    } else {
-                        cx.theme().foreground
-                    })
-                    .child(artwork_status),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        Button::new("choose-graphics-folder")
-                            .outline()
-                            .icon(Glyph::FolderOpen)
-                            .label("Choose folder")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.choose_graphics_folder(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("rescan-graphics")
-                            .ghost()
-                            .icon(Glyph::Refresh)
-                            .label("Rescan")
-                            .disabled(!self.graphics_ready)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.graphics_ready = false;
-                                this.start_graphics_scan();
-                                cx.notify();
-                            })),
-                    ),
-            );
-        if let Some(error) = &self.graphics_error {
-            graphics = graphics.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().danger)
-                    .child(error.clone()),
-            );
+        let rdy = self.graphics_ready;
+        let def_a = || "Checking installed graphics…".into();
+        let art = rdy.then(|| self.graphics.summary()).unwrap_or_else(def_a);
+        let b1 = act!(cx; "choose-graphics-folder"; G::FolderOpen; "Choose folder"; Outline; |t, cx| t.choose_graphics_folder(cx));
+        let b2 = act!(cx; "rescan-graphics"; G::Refresh; "Rescan"; Ghost; |t, cx| (t.graphics_ready = false, t.start_graphics_scan(), cx.notify()));
+        let t = cx.theme();
+        let ac = [t.foreground, t.muted_foreground][usize::from(rdy && art.starts_with("No "))];
+        let g_sub = "Scoutr uses graphics already installed on your computer. Missing images are shown as initials.";
+        let gfx = self.scard(G::Images, "Player photos & club logos", g_sub, cx);
+        let art_el = div().text_sm().text_color(ac).child(art);
+        let gfx = gfx.children([art_el, hw().children([b1, b2.disabled(!rdy)])]);
+        let gfx = gfx.children(err_sm(&self.graphics_error, cx));
+        let adv = self.show_advanced_settings;
+        let ab = act!(cx; "settings-details-toggle" => "settings-advanced"; G::Info; ["Show technical details", "Hide technical details"][usize::from(adv)]; Ghost; false; |t, cx| (t.show_advanced_settings = !t.show_advanced_settings, cx.notify()));
+        let s_sub = "Your saves stay on your computer. Imported player data is stored locally for faster browsing.";
+        let stg = self.scard(G::Database, "Local data", s_sub, cx);
+        let mut stg = stg.gap_2().child(ab);
+        if adv {
+            let def_d = || "Searching standard Football Manager folders automatically".into();
+            let fp = |p: &PathBuf| format!("Using folder: {}", p.display());
+            let detail = self.graphics_folder.as_ref().map_or_else(def_d, fp);
+            let l1 = muted_xs(format!("{} imported snapshots", self.snapshots.len()), cx);
+            let l2 = muted_xs(format!("Catalog: {}", self.catalog_path.display()), cx);
+            let ce = err_sm(&self.catalog_error, cx);
+            stg = stg.children([l1, l2, muted_xs(detail, cx)]).children(ce);
         }
-
-        let mut storage = v_flex()
-            .w_full()
-            .gap_2()
-            .p_4()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(Icon::new(Glyph::Database).with_size(gpui_component::Size::Large))
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Local data"),
-                    ),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Your saves stay on your computer. Imported player data is stored locally for faster browsing."),
-            )
-            .child(
-                div()
-                    .debug_selector(|| String::from("settings-details-toggle"))
-                    .child(
-                        Button::new("settings-advanced")
-                            .small()
-                            .ghost()
-                            .icon(Glyph::Info)
-                            .label(if self.show_advanced_settings {
-                                "Hide technical details"
-                            } else {
-                                "Show technical details"
-                            })
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.show_advanced_settings = !this.show_advanced_settings;
-                                cx.notify();
-                            })),
-                    ),
-            );
-        if self.show_advanced_settings {
-            storage = storage
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("{} imported snapshots", self.snapshots.len())),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("Catalog: {}", self.catalog_path.display())),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(artwork_detail),
-                );
-            if let Some(error) = &self.catalog_error {
-                storage = storage.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(error.clone()),
-                );
+        let back = act!(cx; "settings-back"; G::ArrowLeft; self.tr("Back"); Ghost; |t, cx| (t.show_settings = false, cx.notify()));
+        let ttl = div().text_2xl().font_weight(FW::BOLD);
+        let hdr = h_flex().items_center().gap_3().child(back);
+        let hdr = hdr.child(ttl.child(self.tr("Settings")));
+        let v = env!("CARGO_PKG_VERSION");
+        let m = muted_xs(format!("Scoutr v{v} · All processing is local"), cx);
+        let ic = small_icon(G::Shield, cx.theme().muted_foreground);
+        let foot = h_flex().gap_2().items_center().child(ic).child(m);
+        let body = v_flex().max_w(px(760.)).gap_3();
+        let body = body.child(self.render_date_time_settings(cx));
+        let body = body.child(self.render_appearance_settings(cx));
+        let body = body.child(self.render_money_settings(cx));
+        let body = body.child(self.render_language_settings(cx));
+        let body = body.child(self.render_live_bridge_settings(cx));
+        let body = body.children([gfx, stg, foot]);
+        let root = ds("settings-panel", v_flex()).id("settings-scroll");
+        let root = root.w_full().h_full().overflow_y_scroll().gap_4();
+        root.children([hdr, body]).into_any_element()
+    }
+    pub(crate) fn render_live_bridge_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let (dp, m, t) = (&self.display_preferences, &self.manage, cx.theme());
+        let (fog, poll, prob) = (dp.fog_of_war, dp.auto_poll_live, m.probing_live);
+        let (doc, setup, copied) = (m.doctor_running, m.setup_running, m.launch_option_copied);
+        let (ok_c, mf, gb) = (t.success, t.muted_foreground, t.group_box);
+        let (st_txt, conn) = m.connection_summary();
+        let outcome = m.setup_outcome.clone();
+        let status = medium_xs(st_txt).text_color([mf, ok_c][usize::from(conn)]);
+        let b_sv = act!(cx; "save-bridge-addr"; self.tr("Save & Test"); Outline; |t, cx| t.save_bridge_addr_setting(cx));
+        let b_df = act!(cx; "reset-bridge-addr"; self.tr("Use default"); Ghost; |t, w, cx| (t.bridge_addr_input.update(cx, |i, cx| i.set_value("", w, cx)), t.save_bridge_addr_setting(cx)));
+        let addr = blk!("Bridge address (blank uses FM_BRIDGE_ADDR or 127.0.0.1:27127)"; hw().child(div().w(px(260.)).child(gpui_component::input::Input::new(&self.bridge_addr_input))).children([b_sv.disabled(prob), b_df]));
+        let fb0 = act!(cx; "settings-fog-off"; "Off · Full save data"; Btn::toggle(!fog); |t, cx| t.set_fog_of_war(false, cx));
+        let fb1 = act!(cx; "settings-fog-on"; "On · Hide CA/PA & rivals"; Btn::toggle(fog); |t, cx| t.set_fog_of_war(true, cx));
+        let fog =
+            blk!("Fog of War for save actions in Manage"; h_flex().gap_2().children([fb0, fb1]));
+        let pb = act!(cx; "settings-autopoll-toggle" => "settings-autopoll-toggle"; self.tr(["Auto-poll · Off", "Auto-poll · On"][usize::from(poll)]); Btn::toggle(poll); false; |t, cx| t.set_auto_poll_live(!poll, cx));
+        let poll_b = blk!("Auto-poll Live Bridge (5s)"; hw().children([pb, muted_xs("Refreshes live game connection state every 5 seconds on Manage and Home.", cx)]));
+        let opt = fm_mcp::setup::LAUNCH_OPTION;
+        let code = div().px_2().py_1().rounded_sm().bg(gb).text_xs().child(opt);
+        let cb = act!(cx; "settings-copy-launch-opt"; ["Copy launch option", "Copied"][usize::from(copied)]; Ghost; |t, cx| (cx.write_to_clipboard(gpui::ClipboardItem::new_string(opt.to_owned())), t.manage.launch_option_copied = true, cx.notify()));
+        let launch_b = blk!("Steam launch option (Linux / Proton)"; hw().child(code).child(cb));
+        let busy = doc || setup;
+        let a1 = act!(cx; "settings-bridge-doctor" => "settings-run-doctor"; G::Refresh; ["Check Bridge Setup (Doctor)", "Checking setup…"][usize::from(doc)]; Outline; busy; |t, cx| t.start_bridge_doctor(cx));
+        let a2 = act!(cx; "settings-setup-preview" => "settings-setup-preview"; "Preview Plugin Setup"; Outline; busy; |t, cx| t.start_bridge_setup(true, cx));
+        let a3 = act!(cx; "settings-setup-install" => "settings-setup-install"; ["Install / Update Plugin", "Installing…"][usize::from(setup)]; Primary; busy; |t, cx| t.start_bridge_setup(false, cx));
+        let a4 = act!(cx; "settings-open-manage"; "Open Manage Workspace"; Ghost; |t, cx| t.open_manage_view(cx));
+        let acts = hw().children([a1, a2, a3]).child(a4);
+        let out_el = outcome.map(|(dry, res)| match res {
+            Ok(steps) => {
+                let h0 = "Plugin Setup Completed";
+                let h1 = "Plugin Setup Preview (no files written)";
+                let ls = steps.into_iter().map(|s| {
+                    let (ch, c) = [("•", mf), ("✓", ok_c)][usize::from(s.done)];
+                    text_xs(format!("{ch} {}", s.what)).text_color(c)
+                });
+                let b = v_flex().gap_1().p_2().rounded_md().bg(gb);
+                let b = ds("settings-setup-steps", b);
+                b.child(bold_xs([h0, h1][usize::from(dry)])).children(ls)
             }
-        }
-
-        v_flex()
-            .id("settings-scroll")
-            .debug_selector(|| String::from("settings-panel"))
-            .w_full()
-            .h_full()
-            .overflow_y_scroll()
-            .gap_4()
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        Button::new("settings-back")
-                            .small()
-                            .ghost()
-                            .icon(Glyph::ArrowLeft)
-                            .label("Back")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.show_settings = false;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .text_2xl()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child("Settings"),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .max_w(px(760.))
-                    .gap_3()
-                    .child(self.render_date_time_settings(cx))
-                    .child(self.render_appearance_settings(cx))
-                    .child(self.render_money_settings(cx))
-                    .child(graphics)
-                    .child(storage)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(Icon::new(Glyph::Shield).with_size(gpui_component::Size::Small))
-                            .child(format!(
-                                "Scoutr v{} · All processing is local",
-                                env!("CARGO_PKG_VERSION")
-                            )),
-                    ),
-            )
-            .into_any_element()
+            Err(err) => danger_xs(format!("Setup failed: {err}"), cx),
+        });
+        let has_d = !self.manage.doctor_checks.is_empty();
+        let doc_el = has_d.then(|| self.render_doctor_checks_list(cx));
+        let sub = "Connect directly to Football Manager through the FmAgent BepInEx plugin — no MCP client needed.";
+        let ttl = self.tr("Live game bridge");
+        let c = scard_r(G::Shield, ttl, sub, Some(status), cx);
+        let c = ds("settings-live-bridge", c).children([addr, fog, poll_b, launch_b, acts]);
+        c.children(out_el).children(doc_el).into_any_element()
     }
 }

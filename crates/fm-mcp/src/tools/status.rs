@@ -10,6 +10,10 @@ use crate::save::saves;
 
 /// Changes nothing and never fails: an unreachable bridge is reported, not raised.
 pub fn run(_: &Value) -> ToolResult {
+    status(fog::get())
+}
+
+pub(super) fn status(fog_of_war: FogOfWar) -> ToolResult {
     let roots = saves::roots();
     let found = saves::scan_in(&roots);
     let bridge = match bridge::ping() {
@@ -18,7 +22,7 @@ pub fn run(_: &Value) -> ToolResult {
     };
     Ok(json!({
         "version": env!("CARGO_PKG_VERSION"),
-        "fog_of_war": fog::get().as_str(),
+        "fog_of_war": fog_of_war.as_str(),
         "backends": {
             "game_bridge": bridge,
             "save_reader": true,

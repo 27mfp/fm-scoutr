@@ -1,155 +1,214 @@
-//! The staff drawer: a read-only panel over the Staff table with the staff member's archived
-//! fields under headings. The table stays mounted underneath, so closing keeps its scroll.
+//! The staff drawer: a read-only panel over the Staff table with portrait, KPIs and fields.
+
 use super::super::*;
-use crate::staff_profile::Detail;
+use super::player_profile_sections::readable;
+use super::ui::{Btn::*, *};
+use crate::graphics::picture;
+use crate::staff_profile::{Detail, Group};
+use Glyph as G;
+
+fn ftrunc(d: Div) -> Div {
+    d.flex_1().min_w(px(0.)).truncate()
+}
+fn any(e: impl IntoElement) -> AnyElement {
+    e.into_any_element()
+}
+fn ic_row(g: G, col: gpui::Hsla, c: impl IntoElement) -> Div {
+    h_flex()
+        .gap_1()
+        .items_center()
+        .child(small_icon(g, col))
+        .child(c)
+}
+fn ds(s: &'static str, d: Div) -> Div {
+    d.debug_selector(move || s.into())
+}
 
 impl FmScoutr {
     pub(crate) fn render_staff_profile(
         &mut self,
-        window: &Window,
+        w: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(profile) = self.staff_profile.clone() else {
+        let Some(p) = self.staff_profile.clone() else {
             return div().into_any_element();
         };
-        let main_width = f32::from(window.viewport_size().width)
-            - sidebar_width(window, self.sidebar_collapsed)
-            - 36.;
-        let width = main_width.clamp(210., 470.);
+        let sw = sidebar_width(w, self.sidebar_collapsed);
+        let (dw, full) = drawer_width(w, sw, 500.);
+        let fc = on!(cx, |t, cx| t.close_staff_profile(cx));
+        let b = ibtn("close-staff-profile", G::ArrowLeft, "Back", CGhost, fc);
+        let b = b.tooltip("Return to the staff table");
+        let back = tagged("staff-profile-close", b).flex_shrink_0();
+        let nm = ftrunc(title_sm(p.name.clone()));
+        let left = h_flex().flex_1().min_w(px(0.)).gap_1p5();
+        let left = left.items_center().children([back, nm]);
+        let stf = muted_xs("STAFF", cx).flex_shrink_0();
+        let top = h_flex().gap_2().items_center().justify_between();
+        let top = top.children([left, stf]);
 
-        let details: AnyElement = match &profile.detail {
-            Detail::Loading => div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("Reading this staff member's fields…")
-                .into_any_element(),
-            Detail::Failed(error) => div()
-                .debug_selector(|| String::from("staff-profile-error"))
-                .text_sm()
-                .text_color(cx.theme().danger)
-                .child(format!("Could not read the profile: {error}"))
-                .into_any_element(),
+        let t = cx.theme();
+        let (m, mf, pri, ov) = (t.muted, t.muted_foreground, t.primary, t.overlay);
+        let face = p.unique_id.and_then(|id| self.graphics.face(id));
+        let pic = picture(face, &p.name, 64., m, mf);
+        let mut meta = h_flex().gap_2().items_center().flex_wrap();
+        meta = meta.text_xs().text_color(mf);
+        if let Some(n) = &p.nation {
+            meta = meta.child(ic_row(G::Globe, mf, n.clone()));
+        }
+        if let Some(age) = p.age {
+            meta = meta.child(format!("Age {age}"));
+        }
+        let jc = readable(pri, cx);
+        let job = p
+            .job
+            .clone()
+            .map(|j| tinted_pill(j, pri.opacity(0.14), jc).flex_shrink_0());
+        let club = p
+            .club_name
+            .clone()
+            .map(|c| ic_row(G::Building, mf, ftrunc(div().text_sm().child(c))));
+        let hrow = h_flex().gap_1p5().items_center();
+        let hrow = hrow.child(ftrunc(title_lg(p.name.clone()))).children(job);
+        let hinfo = v_flex().flex_1().min_w(px(0.)).gap_1().child(hrow);
+        let hinfo = hinfo
+            .children(club)
+            .child(meta.child(format!("ID · {}", p.uid)));
+
+        let has_kpi =
+            p.ca.is_some() || p.pa.is_some() || p.wage.is_some() || p.contract_end.is_some();
+        let kpis = has_kpi.then(|| {
+            let warn = readable(cx.theme().warning, cx);
+            let ok = readable(cx.theme().success, cx);
+            let tier = |v, hi, mid, lo| match v {
+                Some(x) if x >= hi => Some(warn),
+                Some(x) if x >= mid => Some(ok),
+                Some(x) if x >= lo => Some(jc),
+                _ => None,
+            };
+            let d = |v: Option<i64>| v.map_or_else(|| "—".into(), |x| x.to_string());
+            let s = |v: &Option<String>| v.clone().unwrap_or_else(|| "—".into());
+            let t1 = kpi_tile(None, "CA", d(p.ca), tier(p.ca, 150, 125, 100), cx);
+            let t2 = kpi_tile(None, "PA", d(p.pa), tier(p.pa, 160, 135, i64::MAX), cx);
+            let t3 = kpi_tile(Some(G::Money), "Wage", s(&p.wage), None, cx);
+            let t4 = kpi_tile(
+                Some(G::CalendarClock),
+                "Contract end",
+                s(&p.contract_end),
+                None,
+                cx,
+            );
+            h_flex().gap_1p5().flex_wrap().children([t1, t2, t3, t4])
+        });
+
+        let acts = [
+            ("Offer Contract", "game_staff_hire"),
+            ("Dismiss Staff", "game_staff_dismiss"),
+            ("Responsibilities", "game_staff_responsibility_assign"),
+        ];
+        let mut live = ds("staff-live-actions", h_flex().gap_1().items_center());
+        live = live.flex_wrap().child(muted_xs("Live:", cx));
+        for (i, (lbl, act)) in acts.into_iter().enumerate() {
+            let n = p.name.clone();
+            let tip = format!("Open {lbl} for {n} in Manage");
+            let f = on_w!(cx, move |t, w, cx| t
+                .open_player_live_action(act, &n, w, cx));
+            let b = btn(("staff-live-action", i), lbl, CGhost, f);
+            live = live.child(b.tooltip(tip));
+        }
+
+        let details = match &p.detail {
+            Detail::Loading => any(muted_sm("Reading this staff member's fields…", cx)),
+            Detail::Failed(e) => {
+                let d = danger_xs(format!("Could not read the profile: {e}"), cx).text_sm();
+                any(ds("staff-profile-error", d))
+            }
             Detail::Ready(groups) => {
-                let mut list = v_flex()
-                    .debug_selector(|| String::from("staff-profile-fields"))
-                    .gap_3();
-                for (group_ix, group) in groups.iter().enumerate() {
-                    let mut section = v_flex().gap_1().child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(cx.theme().muted_foreground)
-                            .child(group.title.to_uppercase()),
-                    );
-                    for (field_ix, field) in group.fields.iter().enumerate() {
-                        let mut value = div()
-                            .id(("staff-field", group_ix * 1000 + field_ix))
-                            .min_w(px(0.))
-                            .text_right()
-                            .child(field.value.clone());
-                        if let Some(note) = field.note {
-                            value = value.tooltip(move |window, cx| {
-                                gpui_component::tooltip::Tooltip::new(note).build(window, cx)
-                            });
-                        }
-                        section = section.child(
-                            h_flex()
-                                .gap_3()
-                                .justify_between()
-                                .text_sm()
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(field.label.clone()),
-                                )
-                                .child(value),
-                        );
-                    }
-                    list = list.child(section);
-                }
-                list.into_any_element()
+                let cs = groups
+                    .iter()
+                    .enumerate()
+                    .map(|(i, g)| staff_group_card(g, i, cx));
+                any(ds("staff-profile-fields", v_flex().gap_3()).children(cs))
             }
         };
-
-        let panel = v_flex()
-            .debug_selector(|| String::from("staff-profile-popup"))
-            .occlude()
-            .w(px(width))
-            .h_full()
-            .gap_3()
-            .p_4()
-            .bg(cx.theme().background)
-            .border_l_1()
-            .border_color(cx.theme().border)
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("STAFF PROFILE · READ-ONLY"),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| String::from("staff-profile-close"))
-                            .child(
-                                Button::new("close-staff-profile")
-                                    .ghost()
-                                    .small()
-                                    .icon(Glyph::ArrowLeft)
-                                    .label("Back")
-                                    .tooltip("Return to the staff table")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.close_staff_profile(cx);
-                                    })),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(profile.name.clone()),
-            )
-            .child(div().h(px(1.)).w_full().bg(cx.theme().border))
-            .child(
-                div()
-                    .id("staff-profile-scroll")
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .child(details),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("From the selected imported snapshot"),
-            );
-
-        div()
-            .debug_selector(|| String::from("staff-profile-backdrop"))
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_end()
-            // The backdrop is the panel's sibling, not its ancestor, so the panel's buttons still
-            // receive their mouse-down.
-            .child(
-                div()
-                    .occlude()
-                    .flex_1()
-                    .h_full()
-                    .bg(cx.theme().overlay)
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.close_staff_profile(cx)),
-                    ),
-            )
-            .child(panel)
-            .into_any_element()
+        let hero = h_flex().gap_3().items_center().child(pic).child(hinfo);
+        let body = v_flex().gap_3().pb_3().child(hero).children(kpis);
+        let body = body.children([live, h_rule(cx)]).child(details);
+        let sc = div().id("staff-profile-scroll").flex_1().min_h(px(0.));
+        let sc = sc.overflow_y_scroll().pr_1().child(body);
+        let foot = muted_xs("From the selected imported snapshot", cx);
+        let kids = [any(top), any(h_rule(cx)), any(sc), any(foot)];
+        let on_bg = cx.listener(|t, _, _, cx| t.close_staff_profile(cx));
+        let (bd, pop) = ("staff-profile-backdrop", "staff-profile-popup");
+        drawer(bd, pop, dw, full, ov, kids, on_bg, cx)
     }
+}
+
+fn kpi_tile(ic: Option<G>, lbl: &str, val: String, acc: Option<gpui::Hsla>, cx: &App) -> Div {
+    let t = cx.theme();
+    let ic_el = ic.map(|g| small_icon(g, t.muted_foreground));
+    let hdr = h_flex().gap_1().items_center().children(ic_el);
+    let hdr = hdr.child(muted_xs(lbl.to_owned(), cx).truncate());
+    let v_el = bold_xs(val).truncate();
+    let v_el = v_el.when_some(acc, |d, c| d.text_color(c));
+    let tile = v_flex().min_w(px(74.)).flex_1().gap_0p5().px_2().py_1p5();
+    let tile = tile.rounded_md().bg(t.group_box).border_1();
+    tile.border_color(t.border).children([hdr, v_el])
+}
+
+fn rating_colors(r: u64, graded: bool, cx: &App) -> (gpui::Hsla, gpui::Hsla, gpui::Hsla) {
+    let t = cx.theme();
+    let tier = |b: gpui::Hsla, op| {
+        let c = readable(b, cx);
+        (c, b.opacity(op), c)
+    };
+    let mf = t.muted_foreground;
+    match (graded, r) {
+        (false, _) => (t.foreground, t.secondary, t.primary.opacity(0.6)),
+        (true, 18..) => tier(t.warning, 0.20),
+        (true, 15..) => tier(t.success, 0.16),
+        (true, 11..) => tier(t.primary, 0.14),
+        (true, 6..) => (t.foreground, t.secondary, mf.opacity(0.65)),
+        _ => (mf, t.muted, mf.opacity(0.35)),
+    }
+}
+
+fn staff_group_card(group: &Group, gix: usize, cx: &App) -> Div {
+    let low = group.title.to_ascii_lowercase();
+    let rated = low.contains("attribute") || low.contains("personality");
+    let graded = low.contains("attribute");
+    let cnt = rated.then(|| muted_xs(format!("{} ratings", group.fields.len()), cx));
+    let hdr = h_flex().items_center().justify_between();
+    let hdr = hdr.child(title_sm(group.title.clone())).children(cnt);
+    let mut card = border_card(cx).gap_1p5().child(hdr);
+    let t = cx.theme();
+    let (fg_d, mf, bdr) = (t.foreground, t.muted_foreground, t.border);
+    for (fix, f) in group.fields.iter().enumerate() {
+        let id = ("staff-field", gix * 1000 + fix);
+        if rated
+            && let Ok(r) = f.value.trim().parse::<u64>()
+            && r <= 20
+        {
+            let (fg, bg, bar) = rating_colors(r, graded, cx);
+            let col = if graded && r >= 15 { fg_d } else { mf };
+            let lbl = ftrunc(text_xs(f.label.clone())).text_color(col);
+            let trk = bar_track((r as f32) / 20.0, Some(64.), 4., bar, cx);
+            let bdg = bold_xs(r.to_string()).w(px(26.)).py_0p5().rounded_sm();
+            let bdg = bdg.bg(bg).text_center().text_color(fg);
+            let rhs = h_flex().gap_1p5().items_center().flex_shrink_0();
+            let rhs = rhs.children([trk, bdg]);
+            let row = h_flex().id(id).gap_2().items_center().py_1().border_b_1();
+            card = card.child(row.border_color(bdr).children([lbl, rhs]));
+        } else {
+            let mut val = div().id(id).flex_1().min_w(px(0.)).text_right();
+            val = val.text_sm().child(f.value.clone());
+            if let Some(note) = f.note {
+                val = val
+                    .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(note).build(w, cx));
+            }
+            let lbl = muted_xs(f.label.clone(), cx).w(px(136.)).flex_shrink_0();
+            let row = h_flex().gap_2().items_start().py_1().border_b_1();
+            card = card.child(row.border_color(bdr).child(lbl).child(val));
+        }
+    }
+    card
 }

@@ -1,9 +1,4 @@
-//! The staged player-edit model.
-//!
-//! The window never writes while the reader is typing. Every field is read from the archived
-//! profile into a local `PlayerEdit`, the arrows change only that copy, and `Apply` hands the
-//! changed values to `fm_core::patch::apply`, which writes a verified copy and a journal. This
-//! module is deliberately window-free so its clamping and JSON extraction can be tested.
+//! Window-free staged player-edit model, range clamping, and JSON extraction.
 
 use std::path::{Path, PathBuf};
 
@@ -12,7 +7,6 @@ use serde_json::Value;
 
 use crate::app::player_profile_data::{ATTRIBUTE_GROUPS, attribute_label};
 
-/// Which family a field belongs to, for grouping and display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditKind {
     Ability,
@@ -26,36 +20,27 @@ pub enum EditKind {
 }
 
 impl EditKind {
-    fn step(self) -> u32 {
-        match self {
-            Self::Condition | Self::Sharpness | Self::Reputation => 100,
-            Self::TransferValue => 100_000,
-            _ => 1,
-        }
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn range(self) -> (u32, u32) {
+        self.spec().0
     }
-
-    /// The range the writer enforces, asked from the one place that knows it.
-    ///
-    /// The layout carries each field's range, so the window cannot be stricter or looser than
-    /// `fm patch`: ability is the layout's `edited_ability_maximum` (255 in both registered
-    /// builds), not the 200 a profile displays.
-    fn range(self) -> (u32, u32) {
+    fn spec(self) -> ((u32, u32), u32, &'static str) {
+        use FixedField as F;
         match self {
-            Self::Ability => Field::AbilityCurrent.range(),
-            Self::Attribute | Self::Foot => Field::Attribute(String::new()).range(),
-            Self::Condition => FixedField::Condition.range(),
-            Self::Sharpness => FixedField::MatchSharpness.range(),
-            Self::TransferValue => FixedField::TransferValue.range(),
-            Self::Height => FixedField::Height.range(),
-            Self::Reputation => FixedField::ReputationCurrent.range(),
+            Self::Ability => (Field::AbilityCurrent.range(), 1, "Ability"),
+            Self::Attribute => (Field::Attribute(String::new()).range(), 1, ""),
+            Self::Condition => (F::Condition.range(), 100, "Match readiness"),
+            Self::Sharpness => (F::MatchSharpness.range(), 100, "Match readiness"),
+            Self::TransferValue => (F::TransferValue.range(), 100_000, "Club & contract"),
+            Self::Height => (F::Height.range(), 1, "Club & contract"),
+            Self::Reputation => (F::ReputationCurrent.range(), 100, "Reputation"),
+            Self::Foot => (Field::Attribute(String::new()).range(), 1, "Feet"),
         }
     }
 }
 
-/// One editable field with its original and currently staged value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditField {
-    /// The canonical name `fm_core::patch::Field` uses.
     pub key: String,
     pub label: String,
     pub group: &'static str,
@@ -68,73 +53,42 @@ pub struct EditField {
 }
 
 impl EditField {
-    fn new(
-        key: impl Into<String>,
-        label: impl Into<String>,
-        group: &'static str,
-        kind: EditKind,
-        value: u32,
-    ) -> Self {
-        let (min, max) = kind.range();
-        let value = value.clamp(min, max);
-        Self {
-            key: key.into(),
-            label: label.into(),
-            group,
-            kind,
-            original: value,
-            staged: value,
-            min,
-            max,
-            step: kind.step(),
-        }
-    }
-
     pub fn changed(&self) -> bool {
         self.original != self.staged
     }
-
-    /// Move by one step, staying inside the field's range.
     pub fn nudge(&mut self, steps: i64) {
-        let delta = i64::from(self.step).saturating_mul(steps);
-        let next = i64::from(self.staged).saturating_add(delta);
-        self.staged = next.clamp(i64::from(self.min), i64::from(self.max)) as u32;
+        let d = i64::from(self.step).saturating_mul(steps);
+        let (lo, hi) = (i64::from(self.min), i64::from(self.max));
+        self.staged = i64::from(self.staged).saturating_add(d).clamp(lo, hi) as u32;
     }
-
     pub fn reset(&mut self) {
         self.staged = self.original;
     }
-
-    /// The value as a profile shows it. The raw value stays in `staged`.
-    pub fn display(&self, value: u32, preferences: &crate::preferences::Preferences) -> String {
+    pub fn display(&self, v: u32, prefs: &crate::preferences::Preferences) -> String {
+        use EditKind as K;
         match self.kind {
-            EditKind::Condition | EditKind::Sharpness => {
-                format!("{value} ({:.0}%)", f64::from(value) / 100.0)
-            }
-            EditKind::TransferValue => preferences.money(i64::from(value)),
-            EditKind::Height => format!("{value} cm"),
-            EditKind::Reputation => value.to_string(),
-            EditKind::Foot | EditKind::Attribute => format!("{value}/20"),
-            EditKind::Ability => value.to_string(),
+            K::Condition | K::Sharpness => format!("{v} ({:.0}%)", f64::from(v) / 100.0),
+            K::TransferValue => prefs.money(i64::from(v)),
+            K::Height => format!("{v} cm"),
+            K::Foot | K::Attribute => format!("{v}/20"),
+            K::Reputation | K::Ability => v.to_string(),
         }
     }
-
-    /// The patch field this row maps to.
     pub fn field(&self) -> Option<Field> {
-        if self.key == "ability.current" {
-            return Some(Field::AbilityCurrent);
+        let k = self.key.as_str();
+        match k {
+            "ability.current" => Some(Field::AbilityCurrent),
+            "ability.potential" => Some(Field::AbilityPotential),
+            _ => {
+                let a = k
+                    .strip_prefix("attribute.")
+                    .map(|a| Field::Attribute(a.into()));
+                a.or_else(|| FixedField::named(k).map(Field::Fixed))
+            }
         }
-        if self.key == "ability.potential" {
-            return Some(Field::AbilityPotential);
-        }
-        if let Some(attribute) = self.key.strip_prefix("attribute.") {
-            return Some(Field::Attribute(attribute.to_owned()));
-        }
-        FixedField::named(&self.key).map(Field::Fixed)
     }
 }
 
-/// The state of one staged edit, including the copy it would write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerEdit {
     pub uid: u32,
@@ -142,11 +96,9 @@ pub struct PlayerEdit {
     pub name: String,
     pub fields: Vec<EditField>,
     pub preview: bool,
-    /// The borrowed-layout acknowledgement, required only when the save's build is unknown.
     pub confirm_borrowed: bool,
     pub status: EditStatus,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditStatus {
     Editing,
@@ -164,228 +116,121 @@ pub enum EditStatus {
 }
 
 impl PlayerEdit {
-    /// Read every writable value the archived profile carries.
-    ///
-    /// A field the snapshot does not carry is omitted rather than defaulted to zero, and a
-    /// potential ability stored as a negative range code is omitted because the writer has no
-    /// number to replace it with.
     pub fn from_profile(
         uid: u32,
         save: impl Into<PathBuf>,
         name: impl Into<String>,
         json: &str,
     ) -> Result<Self, String> {
-        let object = serde_json::from_str::<Value>(json)
-            .map_err(|error| format!("the archived profile is not valid JSON: {error}"))?
-            .as_object()
-            .cloned()
-            .ok_or_else(|| String::from("the archived profile is not a JSON object"))?;
+        use EditKind::*;
+        let k0 = [Ability, Attribute, Condition, Sharpness];
+        let k1 = [TransferValue, Height, Reputation, Foot];
+        const SPECS: &str = "ability.current|ability.current|Current ability|0;ability.potential|ability.potential|Potential ability|0;|||1;condition|raw_condition|Condition|2;match_sharpness|raw_match_sharpness|Match sharpness|3;transfer_value|transfer_value|Transfer value|4;height|height_cm|Height|5;reputation.home|reputation.home|Home reputation|6;reputation.current|reputation.current|Current reputation|6;reputation.world|reputation.world|World reputation|6;left_foot|left_foot|Left foot|7;right_foot|right_foot|Right foot|7";
+        let val: Value = serde_json::from_str(json)
+            .map_err(|e| format!("the archived profile is not valid JSON: {e}"))?;
+        let obj_err = "the archived profile is not a JSON object";
+        let obj = val.as_object().ok_or(obj_err)?;
         let mut fields = Vec::new();
-        if let Some(ability) = object.get("ability").and_then(Value::as_object) {
-            push_number(
-                &mut fields,
-                "ability.current",
-                "Current ability",
-                "Ability",
-                EditKind::Ability,
-                ability.get("current"),
-            );
-            push_number(
-                &mut fields,
-                "ability.potential",
-                "Potential ability",
-                "Ability",
-                EditKind::Ability,
-                ability.get("potential"),
-            );
-        }
-        if let Some(attributes) = object.get("attributes").and_then(Value::as_object) {
-            for group in &ATTRIBUTE_GROUPS {
-                for &key in group.keys {
-                    push_number(
-                        &mut fields,
-                        format!("attribute.{key}"),
-                        attribute_label(key),
-                        group.label,
-                        EditKind::Attribute,
-                        attributes.get(key),
-                    );
-                }
-            }
-        }
-        push_number(
-            &mut fields,
-            "condition",
-            "Condition",
-            "Match readiness",
-            EditKind::Condition,
-            object.get("raw_condition"),
-        );
-        push_number(
-            &mut fields,
-            "match_sharpness",
-            "Match sharpness",
-            "Match readiness",
-            EditKind::Sharpness,
-            object.get("raw_match_sharpness"),
-        );
-        push_number(
-            &mut fields,
-            "transfer_value",
-            "Transfer value",
-            "Club & contract",
-            EditKind::TransferValue,
-            object.get("transfer_value"),
-        );
-        push_number(
-            &mut fields,
-            "height",
-            "Height",
-            "Club & contract",
-            EditKind::Height,
-            object.get("height_cm"),
-        );
-        if let Some(reputation) = object.get("reputation").and_then(Value::as_object) {
-            for (key, label) in [
-                ("home", "Home reputation"),
-                ("current", "Current reputation"),
-                ("world", "World reputation"),
-            ] {
-                push_number(
-                    &mut fields,
-                    format!("reputation.{key}"),
+        let mut add = |key, label, g: &'static str, kind: EditKind, v: Option<&Value>| {
+            if let Some(raw) = v.and_then(|x| u32::try_from(x.as_u64()?).ok()) {
+                let ((min, max), step, def) = kind.spec();
+                let group = if g.is_empty() { def } else { g };
+                let (original, staged) = (raw.clamp(min, max), raw.clamp(min, max));
+                fields.push(EditField {
+                    key,
                     label,
-                    "Reputation",
-                    EditKind::Reputation,
-                    reputation.get(key),
-                );
+                    group,
+                    kind,
+                    original,
+                    staged,
+                    min,
+                    max,
+                    step,
+                });
             }
+        };
+        for row in SPECS.split(';') {
+            let mut it = row.split('|');
+            let (k, p, l) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
+            let ix = (it.next().unwrap().as_bytes()[0] - b'0') as usize;
+            let kind = if ix < 4 { k0[ix] } else { k1[ix - 4] };
+            if kind == Attribute {
+                if let Some(attrs) = obj.get("attributes").and_then(Value::as_object) {
+                    for g in &ATTRIBUTE_GROUPS {
+                        for &ak in g.keys {
+                            let (fk, fl) = (format!("attribute.{ak}"), attribute_label(ak));
+                            add(fk, fl, g.label, kind, attrs.get(ak));
+                        }
+                    }
+                }
+                continue;
+            }
+            let sp = p.split_once('.');
+            let v = sp.map_or_else(|| obj.get(p), |(s, j)| obj.get(s)?.get(j));
+            add(k.into(), l.into(), "", kind, v);
         }
-        push_number(
-            &mut fields,
-            "left_foot",
-            "Left foot",
-            "Feet",
-            EditKind::Foot,
-            object.get("left_foot"),
-        );
-        push_number(
-            &mut fields,
-            "right_foot",
-            "Right foot",
-            "Feet",
-            EditKind::Foot,
-            object.get("right_foot"),
-        );
         if fields.is_empty() {
-            return Err(String::from(
-                "this snapshot carries no fixed-width field this build can write",
-            ));
+            return Err("this snapshot carries no fixed-width field this build can write".into());
         }
+        let (save, name, status) = (save.into(), name.into(), EditStatus::Editing);
         Ok(Self {
             uid,
-            save: save.into(),
-            name: name.into(),
+            save,
+            name,
             fields,
             preview: false,
             confirm_borrowed: false,
-            status: EditStatus::Editing,
+            status,
         })
     }
-
     pub fn changed_fields(&self) -> Vec<&EditField> {
-        self.fields.iter().filter(|field| field.changed()).collect()
+        self.fields.iter().filter(|f| f.changed()).collect()
     }
-
     pub fn changed_count(&self) -> usize {
-        self.fields.iter().filter(|field| field.changed()).count()
+        self.fields.iter().filter(|f| f.changed()).count()
     }
-
-    /// The `(uid, field, value)` triples the writer applies.
     pub fn edits(&self) -> Result<Vec<(u32, Field, u32)>, String> {
-        self.changed_fields()
-            .into_iter()
-            .map(|field| {
-                let field_kind = field
-                    .field()
-                    .ok_or_else(|| format!("{} is not a field this build writes", field.key))?;
-                Ok((self.uid, field_kind, field.staged))
-            })
-            .collect()
+        let one = |f: &EditField| {
+            let err = || format!("{} is not a field this build writes", f.key);
+            Ok((self.uid, f.field().ok_or_else(err)?, f.staged))
+        };
+        self.changed_fields().into_iter().map(one).collect()
     }
-
-    pub fn nudge(&mut self, index: usize, steps: i64) {
-        if let Some(field) = self.fields.get_mut(index) {
-            field.nudge(steps);
-        }
+    pub fn nudge(&mut self, ix: usize, steps: i64) {
+        let _ = self.fields.get_mut(ix).map(|f| f.nudge(steps));
     }
-
-    pub fn reset(&mut self, index: usize) {
-        if let Some(field) = self.fields.get_mut(index) {
-            field.reset();
-        }
+    pub fn reset(&mut self, ix: usize) {
+        let _ = self.fields.get_mut(ix).map(EditField::reset);
     }
-
     pub fn reset_all(&mut self) {
-        for field in &mut self.fields {
-            field.reset();
-        }
+        self.fields.iter_mut().for_each(EditField::reset);
     }
 }
 
-// A tiny helper keeps the long `push_number` call above readable without a second constructor.
-fn push_number(
-    fields: &mut Vec<EditField>,
-    key: impl Into<String>,
-    label: impl Into<String>,
-    group: &'static str,
-    kind: EditKind,
-    value: Option<&Value>,
-) {
-    let Some(value) = value.and_then(Value::as_u64) else {
-        return;
+fn stamped(
+    d: &Path,
+    s: &Path,
+    f: &str,
+    c: char,
+    m: impl Fn(&str, &str, &str) -> String,
+) -> PathBuf {
+    let stem = s.file_stem().and_then(|s| s.to_str()).unwrap_or("save");
+    let stamp = chrono::Local::now().format(f).to_string();
+    let one = |i: usize| {
+        let x = (i > 1).then(|| format!("{c}{i}")).unwrap_or_default();
+        d.join(m(stem, &stamp, &x))
     };
-    let Ok(value) = u32::try_from(value) else {
-        return;
-    };
-    fields.push(EditField::new(key, label, group, kind, value));
+    (1usize..).map(one).find(|p| !p.exists()).unwrap()
 }
-
-/// A new path beside the source, never the source itself.
-pub fn edited_output_path(save: &Path, suffix: &str) -> PathBuf {
-    let parent = save.parent().unwrap_or_else(|| Path::new("."));
-    let stem = save
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("save");
-    let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M");
-    let mut candidate = parent.join(format!("{stem} ({suffix} {stamp}).fm"));
-    let mut index = 2;
-    while candidate.exists() {
-        candidate = parent.join(format!("{stem} ({suffix} {stamp} {index}).fm"));
-        index += 1;
-    }
-    candidate
+pub fn edited_output_path(save: &Path, suf: &str) -> PathBuf {
+    let d = save.parent().unwrap_or_else(|| Path::new("."));
+    let mk = |s: &str, t: &str, x: &str| format!("{s} ({suf} {t}{x}).fm");
+    stamped(d, save, "%Y-%m-%d %H-%M", ' ', mk)
 }
-
-/// The journal folder beside the catalog, so journals outlive the window.
-pub fn journal_path(catalog: &Path, save: &Path) -> PathBuf {
-    let folder = catalog
-        .parent()
-        .map(|parent| parent.join("edits"))
-        .unwrap_or_else(|| PathBuf::from("edits"));
-    let stem = save
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("save");
-    let stamp = chrono::Local::now().format("%Y-%m-%d-%H%M%S");
-    let mut candidate = folder.join(format!("{stem}-{stamp}.jsonl"));
-    let mut index = 2;
-    while candidate.exists() {
-        candidate = folder.join(format!("{stem}-{stamp}-{index}.jsonl"));
-        index += 1;
-    }
-    candidate
+pub fn journal_path(cat: &Path, save: &Path) -> PathBuf {
+    let d = cat.parent().map_or("edits".into(), |p| p.join("edits"));
+    let mk = |s: &str, t: &str, x: &str| format!("{s}-{t}{x}.jsonl");
+    stamped(&d, save, "%Y-%m-%d-%H%M%S", '-', mk)
 }
 
 #[cfg(test)]

@@ -17,6 +17,7 @@ gpui = { version = "0.2.2", features = ["test-support"] }
 
 [dependencies]
 fm-core = { path = "../fm-core" }
+fm-mcp = { path = "../fm-mcp" }
 fm-store = { path = "../fm-store" }
 gpui = "0.2.2"
 gpui-component = "0.5.1"

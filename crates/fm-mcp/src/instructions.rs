@@ -1,33 +1,34 @@
-//! What the server tells every client at `initialize`, and the skill it installs.
+//! What the server tells clients during discovery or initialization, and the skill it installs.
 //!
 //! `instructions` is the one channel that reaches any MCP client without installing anything, so
 //! the working rules live here. The skill (`skills/fm-scoutr-analysis/SKILL.md`) carries the
 //! longer method; `fm-mcp setup` installs the copy compiled into this binary.
 
-/// The `instructions` field of the `initialize` result.
+/// The MCP server's instructions for both protocol revisions.
 pub const INSTRUCTIONS: &str = "\
 fm-scoutr reads Football Manager saves (save_* tools: a snapshot with the database's full truth) \
 and drives the running game (game_* tools: live, as the game shows it).
 
 Working rules:
-1. Fog of war: before the first analysis in a conversation, ask the user whether the fog of war \
+1. Fog of war: before starting an analysis, ask the user whether the fog of war \
 is on (only what the game shows: game_* reads, ranges, no current or potential ability) or off \
-(save_* player data as well), and record their answer with server_fog_of_war_set. save_squad_list, \
+(save_* player data as well). Pass their answer as fog_of_war on each tool that accepts it. \
+In the legacy protocol, record it for the session with server_fog_of_war_set. save_squad_list, \
 save_squad_analyze, save_transfers_search, save_squad_planner_read, save_staff_list, \
-save_staff_search and save_youth_and_loans_list return ability; the server refuses them until \
-server_fog_of_war_set is called and blocks them when mode is \"on\". With the fog on, \
+save_staff_search and save_youth_and_loans_list return ability and require the choice \"off\". \
+With the fog on, \
 save_tactics_read, save_finances_read and save_facilities_read read the managed club only: \
-another club's stored tactic is more than the game shows.
+an explicit club argument requires fog off. Avoid generic table and catalog reads when \
+analysing with the fog on, since they can expose raw saved fields.
 2. Read before you assume: every claim about the user's career comes from a tool result in this \
 conversation, and every change starts by reading the current value with the matching read tool.
 3. Change only with agreement: show each change as current value -> new value and wait for the \
 user's yes. Every writing tool (read_only: false) takes `apply` with default `false`: calling it \
-without `apply: true` dry-runs without changing game state (and on batch writes returns \
-`planned_count`, which you pass back as `expect` with `apply: true`; on \
-`game_inbox_open_action`, `dialog_accept` separately controls how a confirmation dialog is \
-answered). The live-match write guard fails closed: non-match-day writes require \
-`game_state.is_live_match == false` and are refused during a live match or whenever live-match \
-state is unknown. Saving, continuing, playing a match, spending money and ending a \
+without `apply: true` previews the action. Match substitutions and tactical previews can stage pending \
+changes in the match panel. When a batch preview returns `planned_count`, pass it back as \
+`expect` with `apply: true`. On game_inbox_open_action, dialog_accept controls the response \
+to a dialog. Guarded live writes require a known non-match state. Saving, \
+continuing, playing a match, spending money and ending a \
 contract each need their own yes, unless the user gave a standing instruction that covers them \
 (\"play on until the window closes\"); stop at the first thing it does not cover.
 4. Read back: after a change, read it again and report what the game now shows.
@@ -85,7 +86,7 @@ mod tests {
 
     #[test]
     fn initialize_sends_the_instructions() {
-        let result = crate::initialize_result(None);
+        let result = crate::initialize_result();
         assert_eq!(result["instructions"], INSTRUCTIONS);
     }
 

@@ -283,6 +283,7 @@ fn setup_installs_the_plugin_and_skill_and_is_idempotent() {
     install_bepinex_files(&game, BEPINEX_VERSION);
     fs::create_dir_all(scratch.0.join("home/.claude")).unwrap();
     let dll = scratch.write("build/FmAgent.dll", "new plugin");
+    scratch.write("build/FmAgent.build", "26797085\n");
     let machine = machine(&scratch, root);
     let options = SetupOptions {
         plugin: Some(dll),
@@ -314,6 +315,10 @@ fn setup_installs_the_plugin_and_skill_and_is_idempotent() {
     assert_eq!(
         fs::read_to_string(game.join(layout::PLUGIN)).unwrap(),
         "new plugin"
+    );
+    assert_eq!(
+        fs::read_to_string(game.join(layout::PLUGIN_BUILD)).unwrap(),
+        "26797085\n"
     );
     let skill = scratch
         .0

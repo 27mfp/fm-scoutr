@@ -1,14 +1,16 @@
 # The live game
 
-The control surface for Football Manager 27. It reads what the save already knows, asks the running
-game for what the save does not, and falls back to the Linux desktop only when neither can answer.
+The live game tools control Football Manager 27 through FmAgent. Scoutr's **Manage** view
+and `fm-mcp` use the same Rust engine. See the [installation guide](../install.md) for setup
+and the [MCP guide](../mcp.md) for client requests.
 
 ## Stack
 
 ```
-MCP client ──stdio──> fm-mcp ──> fm-core      (save files)
-                              ├─> game bridge (TCP, BepInEx 6 plugin in the game)
-                              └─> linux_ui.py (screenshots and clicks, fallback)
+MCP client ──stdio──> fm-mcp ────┐
+                                  ├─> shared tools ─┬─> fm-core (save files)
+Scoutr Manage ──in-process───────┘                  ├─> FmAgent (TCP)
+                                                     └─> linux_ui.py (desktop fallback)
 ```
 
 The server is `crates/fm-mcp`, a Rust MCP server over stdio: JSON-RPC 2.0, one object per line,
@@ -18,10 +20,9 @@ stdout reserved for protocol traffic and diagnostics on stderr.
 cargo run -p fm-mcp
 ```
 
-It exposes squad and fixture reads, the transfer search, finances, save discovery, the game
-bridge, and the desktop fallback. The tool registry, input/output schemas and write guard in
-`crates/fm-mcp/src/tools/mod.rs`, `crates/fm-mcp/src/tools/schema.rs` and
-`crates/fm-mcp/src/write_guard.rs` are the contract a client reads.
+Use `tools/list` for the current tool names and argument schemas. Game examples below use
+`apply: true` to commit a write. The default `apply: false` previews it. See
+[preview and apply](../mcp.md#preview-and-apply).
 
 ## Save files
 
@@ -41,9 +42,12 @@ caller-supplied catalog. The `save_backup_*` tools reuse the reader's backup and
 
 Saves are searched under `Sports Interactive/Football Manager <n>` in the local `games/` folder and
 in the Steam cloud folder `cloud/games/`. A Proton install keeps both inside its prefix, one per
-Steam app id, so the search also walks `compatdata/*/pfx/drive_c/users/*/Documents` and the
-`AppData/Local` cloud location. The game defaults to cloud saves, so `cloud/games` is usually the
-one that is current.
+Steam app id across the primary Steam root and any secondary libraries declared in
+`steamapps/libraryfolders.vdf`, so the search walks `compatdata/*/pfx/drive_c/users/*/Documents`
+and the `AppData/Local` cloud location. Native Linux (`~/Documents` and `~/.local/share`), macOS
+(`~/Documents` and `~/Library/Application Support`), and Windows (`$USERPROFILE/Documents`,
+`OneDrive/Documents`, and `$USERPROFILE/AppData/Local/.../cloud/games`) are probed the same way.
+The game defaults to cloud saves, so `cloud/games` is usually the one that is current.
 
 `FM_SCOUTR_SAVES` replaces the search with a list of directories, separated the way the platform
 separates `PATH` entries:
@@ -130,9 +134,8 @@ is the game's own save; `event_log_start`,
 `event_log_read` and `event_log_stop` are one MCP surface (`game_event_log`) that starts, drains and
 stops the passive observer of every event the game dispatches.
 
-The listener is hosted by a BepInEx 6 C# plugin running inside the game. That placement is the
-point: the plugin already lives in the game's managed runtime, so it runs requests on the game's
-own thread instead of calling IL2CPP from a foreign one, and it needs no proxy DLL or crack slot.
+FmAgent is a BepInEx 6 C# plugin running inside the game. It services bridge requests on the
+game's own thread. `FM_BRIDGE_PORT` sets the listener port in the game's environment.
 
 `FM_BRIDGE_ADDR` points the client at another address:
 
@@ -377,7 +380,7 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   `game_set_pieces_setup` tells the three states apart by what each shows (the responsibility
   view, the wizard with a choice or an enabled button, or the editor with a set piece type) and
   waits for one: on the delegated
-  view it says who is responsible and presses nothing unless `apply` is true; with `apply: true`, it
+  view it reports who is responsible. With `apply: true` it
   presses Take Control and walks the wizard, and reads the editor back.
 - `game_penalties_manage` and `game_set_piece_takers_manage` add a taker (`action: add`). The
   squad list beside the takers (`LHSPanel`) is a streamed table: each `streamed-table__row` holds
@@ -385,7 +388,7 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   again keeps it selected, so a selection cannot be cleared, and it adds nothing by itself. The
   add buttons stay disabled until a row is selected: one `SIButton` under `Buttons` for
   penalties; `AddToLeftFootTakersButton`, `AddToRightFootTakersButton` and the both-feet button
-  under `CanAddToBothEnabled` in `SetPieceTakerPopupCard`. With `apply: false` (the default) the tool stops after
+  under `CanAddToBothEnabled` in `SetPieceTakerPopupCard`. A dry run stops after
   the selection and reports whether the button is enabled. A new taker joins at the bottom, and
   survives leaving and reopening the screen. Takers belong to the set piece type the popup shows,
   and its `SetPieceTypeDropdown` nests types: "Livres" / "Free Kicks" and "Lançamentos" /
@@ -455,8 +458,9 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   a dozen rounds on first options (league, cup, promises, code of conduct), and the first options
   make promises ("podemos alcançar o Play-off").
 - `game_match_play` reads the stage from `open_panels` and the flow state, and resumes from it.
-  By default it takes the team selection's own instant result: "Jogos de Hoje" → "Confirmar
-  Equipa" → `FullScreenTeamSelection` (quick pick when the eleven are not filled) → "Resultado
+  With `apply: true` and the default mode it takes the team selection's instant result:
+  "Jogos de Hoje" → "Confirmar Equipa" → `FullScreenTeamSelection` (quick pick when the
+  eleven are not filled) → "Resultado
   Instantâneo" (the `label` under `InstantResultEnabled` in `TeamSelectionTitleBar`, beside "Ir
   para o Jogo") → `InstantResultPanel` ("Tem a certeza que pretende deixar a gestão deste jogo ao
   cuidado da sua equipa", its primary button) → `TeamSelectionInfoDialog` ("Continuar com a
@@ -526,7 +530,7 @@ a loss) was played through `until: "team_talk"`, `mode: "watch"` and the instant
 the rest; Leones F.C. and CT United (away, 1 - 3 and 1 - 5, both wins) matched the news. Not
 composed: giving a team talk, orienting a neutral venue's score. Then the instant result from
 the team selection: Austin FC by the primitives, and St. Louis CITY (home, 2 - 0, a win) by
-`game_match_play` with no arguments in under seven seconds, no match screen opened. Two inbox
+`game_match_play` in instant-result mode in under seven seconds, with no match screen opening. Two inbox
 blockers on the way were cleared by the primitives, not composed: "Numeração do plantel … a
 decidir" (`SquadNumbersTool`: "Pedir a adjunto para atribuir", "Confirmar Numeração do
 Plantel", then "Sim" in `GenericModalDialog`) and "Houston envia lista" (`SquadRegistrationCard`:
@@ -535,8 +539,7 @@ button). For both, `game_advance` stops on a `needs_navigation` "Responder" opti
 
 ### Transfers and staff hiring
 
-Ten tools across `crates/fm-mcp/src/game/recruitment.rs`, `crates/fm-mcp/src/game/recruitment/`
-and `crates/fm-mcp/src/game/player_actions.rs` compose these screens on the primitives:
+The Rust recruitment flows compose these screens on bridge primitives:
 `game_recruitment_read` (the tiles and every scout report row, scrolling the virtualised table),
 `game_player_read` (a player report by name, found on screen, in the scout reports, through the
 player database or, for the club's own players, on the squad screen), `game_transfer_offer` (a fee,
@@ -615,7 +618,7 @@ ao Casa Pia por 2,5M €?" / "Are you sure you want to buy André Gomes back fro
 Proposta de Transferência", and `game_transfer_activity_read` lists it as "Proposta feita" / "Offer
 Made" at the price. Casa Pia accepted within days ("André Gomes certo no Benfica" / "André Gomes
 set to sign for Benfica"). After `game_transfer_offer_withdraw`, the buy-back is offered again.
-With `apply: false` (the default), the tool reads the question, answers no and checks the entry is still listed. A
+With `apply: false`, the tool reads the question, answers no and checks the entry is still listed. A
 question that does not name the player is answered no and reported as an error (a guard, not seen
 live). The report is opened by the player's link on the clauses card; a player out of its view is
 opened elsewhere, where the entry was often missing (#81). Release clauses and options to buy were
@@ -934,8 +937,9 @@ A tool that reports a label as a key uses a fixed English key instead (`oppositi
 ## Desktop fallback
 
 `linux_ui.py` is the sensor and hand of last resort on this Hyprland desktop: it lists windows,
-captures one with `grim`, clicks, presses keys and types with `wtype`. Point `FM_UI_DRIVER` at it
-when it is not in the checkout, and `FM_UI_PYTHON` at the interpreter.
+captures one with `grim`, clicks, presses keys and types with `wtype`. The release tarball
+contains the Rust binaries. For the fallback, point `FM_UI_DRIVER` at the checkout's
+`desktop/linux_ui.py`, and set `FM_UI_PYTHON` if you need a different Python 3 interpreter.
 
 Clicks go through `vptr`, a virtual pointer, not the shared cursor, so the person at the keyboard
 cannot steal the press between the move and the button. It binds
@@ -998,6 +1002,10 @@ override with `FM_AGENT_SKIP_INTRO=0` when testing startup itself). The
 override lives only in that Steam's environment, so the host's Steam launches the game without
 BepInEx and no launch option is needed. `tools/live/mcp-call.sh` finds the session through
 `/tmp/fm-scoutr-isolated-current`.
+
+The launcher also supports a nested window initially placed on Omarchy's hidden
+`special:ghost` workspace. It moves only the compositor it just launched to `fm-agent`
+and verifies its placement before starting Steam.
 
 Run live action proofs through `tools/live/experiment-session.py`. Give it the source save,
 the local Documents game directory and the active preference version directory. The source can

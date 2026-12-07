@@ -34,15 +34,9 @@ The checklist of what the agent surface covers in the live game, and its coverag
     progress; `fm catalog-prune` bounds the catalog's own growth. The window compares and manages
     saves too, as its fourth and fifth tabs.
 17. **Editing — the first writable fields.** `fm patch` writes a player's ability and attributes
-    into a copy, verifies every unedited section byte-identical, and reads the value back. The
-    window's edit surface closed in Wave 2 below. **Still open:** variable-length edits (names,
-    contracts, transfers between clubs) and the other entities a save holds. The game loading a
-    written save is no longer an open question: it does.
-
-Disk was at 94% with about 24 GB free when that was measured; it is at 88% with 47 GB free
-now, with the `target` tree at 6.0 GB. The catalog's growth is now bounded by the retention
-policy above rather than by disk luck: the three snapshots the comparison was measured on are a
-1.2 GB catalog, and `fm catalog-prune --keep 1` takes it to 679 MB.
+    into a copy, verifies every unedited section byte-identical, and reads the value back.
+    Football Manager loaded a written copy during verification. The window gained an editor
+    in Wave 2.
 
 18. **Wave 1 — the everyday surface of a live editor, without the live attach.** Advanced player
     filters (age, wage, contract end, transfer value, familiarity, My club only), side-by-side
@@ -204,3 +198,58 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     - **Scope decision ([ADR 0014](adr/0014-simulate-matches-defer-live-match-ui.md)):** matches
       are simulated via `game_match_play` (instant result), and further live match-engine UI
       controls are intentionally deferred until explicitly requested.
+
+24. **Done — Standalone desktop career & save management (`fm-app` + `fm_mcp::engine`).** The
+    desktop window (`fm-scoutr`) embeds the live-game and save-management engine directly
+    in-process without requiring an MCP client or stdio transport. The eighth tab (**Manage**,
+    `Alt+8`, plus sidebar **Manage Game**) exposes the registered actions in domain groups
+    and searchable **All Actions**. The app builds forms from the tool schemas, previews
+    writes before applying them and displays structured results. **Settings → Live Game
+    Bridge** includes bridge configuration, diagnostics and the plugin installer. See the
+    [desktop guide](app.md#manage-the-live-game).
+
+25. **Done — Desktop Wave 2 (dashboard, fixtures, tactical solver, notes & workflow polish).**
+    Expanded `fm-app` to ten tabs (`Alt+1`–`Alt+0`) plus a window-wide **Command Palette**
+    (`Ctrl+K`) and English / Português UI localization:
+    - **Home (`Alt+9`):** manager dashboard with next match, recent results, squad health
+      (including offline active typed injuries and loaned-out counts), latest monthly finances,
+      live bridge status with **Blocker Alert Banner**, and quick navigation.
+    - **Fixtures (`Alt+0`):** managed club schedule with `All` / `Upcoming` / `Played` filters and
+      clickable per-player match depth stats (`player-match-stats`).
+    - **Players & Clubs:** bidirectional live **shortlist** sync (**Sync from Live Game**), player
+      **profile drawer** FM **Role Suitability** badges (19 roles), multi-snapshot **Progression**
+      across imported career snapshots, and per-career **Manager Notes** / **Club Notes**
+      (`notes.json`).
+    - **Squad & Editing:** offline **Injured** and **Loaned-out** counts, collapsible **Best XI &
+      Roles** solver (19 roles across 6 formations with a 2D pitch and live lineup jump), full
+      63-field multi-field **Custom Edit** drafts with atomic saved custom **presets**
+      (`custom-presets.json`), direct player stat edit, and post-edit **Load edited copy in Live
+      Game** (plus **Load in Live Game** in **Saves**).
+
+26. **Done — Desktop performance and regression coverage.** Player view preparation runs on
+    workers. The app caches palette matches and thumbnails, filters fixtures by club before
+    building display rows, and uses an exact assignment solver for Best XI. Synthetic
+    benchmarks and invariant tests are in the [verification guide](verification.md#the-window-without-a-display).
+
+27. **Done — Modern and legacy MCP over stdio.** The server implements `2026-07-28` with
+    per-request metadata and fog-of-war arguments, and keeps the `2025-06-18` handshake and
+    session fog-of-war tool. Binary-level tests exercise both revisions. See the [MCP guide](mcp.md).
+
+28. **Done — Desktop write previews and incoming offers.** Apply matches the current form's
+    preview. The app keeps pending actions visible until they finish. An incoming offer that
+    blocks Advance opens directly from Home or Manage by its inbox message ID. The
+    [career smoke test](../tools/live/README.md#career-smoke-test) exercises the offer and
+    verifies the experiment save.
+
+29. **Done — Plugin release companion.** The [packaging command](install.md#packaging-the-plugin-for-a-release)
+    builds a ZIP with the DLL and Steam build ID for installation alongside the Rust binaries.
+
+## Open work
+
+The [live capability checklist](progress.md) records partial actions and their live evidence.
+International participation restrictions still need a confirmed write during a friendly
+call-up window. The [match scope decision](adr/0014-simulate-matches-defer-live-match-ui.md)
+keeps instant result as the default for career runs.
+
+The save patch writer handles fixed-width fields. Variable-length save edits include names,
+contracts and transfers between clubs.
