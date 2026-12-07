@@ -49,8 +49,8 @@ The window's own tests run on `gpui`'s test platform: the `test-support` feature
 dev-dependency only (the release build carries none of it), returns a window with no display
 behind it. The view mounts in it, `alt-4` travels through the same key bindings `main` installs,
 a click lands on a real element's bounds, and the pane reports that it laid out through a debug
-selector. Eight of those tests cover all seven tabs — by key and by click — in well under a
-second, with no display and no session to disturb.
+selector. The suite checks all ten view shortcuts and exercises the Manage, Home, Fixtures
+and Command Palette workflows with synthetic data or test bridges.
 
 What it cannot do is look at pixels: the test platform paints into an empty frame, so a visual
 regression passes. That is why the comparison pane was also looked at once in the running
