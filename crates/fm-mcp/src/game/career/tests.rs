@@ -1176,6 +1176,57 @@ fn uefa_registration_titles_route_to_game_squad_register() {
         open_screen_tool(&["PlayerAndAgentMeetingDynamicCard".to_string()]),
         Some("game_meeting")
     );
+    assert_eq!(
+        open_screen_tool(&["BoardMeetingDynamicCard".to_string()]),
+        Some("game_meeting")
+    );
+    assert_eq!(
+        tool_for(&[], &["Gil Vicente propõe entrevista", "Ir a Entrevista"]),
+        Some("game_job_interview")
+    );
+    assert_eq!(
+        tool_for(&[], &["Club offers job interview", "Attend Interview"]),
+        Some("game_job_interview")
+    );
+}
+
+#[test]
+fn job_interview_reject_dispatches_decline_option() {
+    let server = ScriptedServer::start(|line| {
+        let req: Value = serde_json::from_str(line).unwrap();
+        let id = id_of(line);
+        match req["op"].as_str() {
+            Some("inbox_options") => json!({
+                "id": id,
+                "ok": true,
+                "result": {
+                    "options": [
+                        {"index": 0, "label": "Rejeitar Entrevista", "dispatchable": true},
+                        {"index": 1, "label": "Ir a Entrevista", "dispatchable": false}
+                    ]
+                }
+            })
+            .to_string(),
+            Some("inbox_respond") => {
+                assert_eq!(req["index"], json!(2));
+                assert_eq!(req["option_index"], json!(0));
+                json!({"id": id, "ok": true, "result": {"verified": true}}).to_string()
+            }
+            other => panic!("unexpected op: {other:?}"),
+        }
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let out = job_interview(&json!({"index": 2, "action": "reject"})).unwrap();
+    assert_eq!(out["action"], json!("reject"));
+    assert_eq!(out["label"], json!("Rejeitar Entrevista"));
+}
+
+#[test]
+fn job_interview_validates_action() {
+    let err = job_interview(&json!({"action": "bogus"})).unwrap_err();
+    assert_eq!(err.code, Code::InvalidArgument);
+    let err2 = job_interview(&json!({"action": "reject"})).unwrap_err();
+    assert_eq!(err2.code, Code::InvalidArgument);
 }
 
 #[test]

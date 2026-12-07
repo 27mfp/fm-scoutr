@@ -12,6 +12,7 @@
 use serde_json::{Value, json};
 
 use crate::game::bridge;
+use crate::game::ui::{Element, find, not_confirmed, pause, plain, press, shown, wait_for};
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
 /// A FourCC record key as the game stores it: the four ASCII bytes, big-endian.
@@ -401,9 +402,324 @@ pub fn lineup_clear(arguments: &Value) -> ToolResult {
     }))
 }
 
+const QUICK_PICK_HOST: &str = "SpeakToActionsVisible-QuickPick";
+const FLOATING_MENU: &str = "FloatingElement";
+
+/// Quick Pick dropdown mode choice (index 0..6, alias, or PT/EN label).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum QuickPickMode {
+    Index(usize),
+    Label(String),
+}
+
+/// Canonical aliases for the 7 fixed slots in `SpeakToActionsVisible-QuickPick` -> `SIDropdown` ->
+/// `FloatingElement` (live 2026-12-07 on FM 27):
+/// 0: Escolha Rápida / Quick Pick
+/// 1: Escolher Sem Restrições / Pick Without Restrictions
+/// 2: Escolher Rotação do Plantel / Pick Squad Rotation
+/// 3: Escolher Jovens Promessas / Pick Hot Prospects
+/// 4: Gerir formação inicial da equipa / Manage Team Starting XI
+/// 5: Escolher funções / Pick Roles
+/// 6: Limpar / Clear Selection
+const QUICK_PICK_ALIASES: [(usize, &[&str]); 7] = [
+    (
+        0,
+        &[
+            "quick_pick",
+            "quick pick",
+            "default",
+            "escolha rápida",
+            "escolha rapida",
+        ],
+    ),
+    (
+        1,
+        &[
+            "unrestricted",
+            "no_restrictions",
+            "without_restrictions",
+            "sem restrições",
+            "sem restricoes",
+        ],
+    ),
+    (
+        2,
+        &["rotate", "rotation", "squad_rotation", "rotação", "rotacao"],
+    ),
+    (
+        3,
+        &[
+            "youth",
+            "youngsters",
+            "prospects",
+            "hot_prospects",
+            "jovens",
+            "jovens promessas",
+        ],
+    ),
+    (
+        4,
+        &[
+            "manage_starting_xi",
+            "manage_xi",
+            "manage",
+            "gerir formação",
+            "gerir formacao",
+        ],
+    ),
+    (
+        5,
+        &[
+            "pick_roles",
+            "roles",
+            "funções",
+            "funcoes",
+            "escolher funções",
+        ],
+    ),
+    (6, &["clear", "clear_selection", "limpar"]),
+];
+
+fn normalize_mode_key(s: &str) -> String {
+    s.trim()
+        .to_lowercase()
+        .replace('-', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Resolve a `QuickPickMode` against the live labels shown in the Quick Pick `FloatingElement` menu.
+pub(crate) fn resolve_quick_pick_mode(choice: &QuickPickMode, labels: &[String]) -> Option<usize> {
+    match choice {
+        QuickPickMode::Index(idx) => (*idx < labels.len()).then_some(*idx),
+        QuickPickMode::Label(raw) => {
+            let q = normalize_mode_key(raw);
+            if q.is_empty() {
+                return None;
+            }
+            let q_space = q.replace('_', " ");
+            // 1. Exact case-insensitive match against live labels.
+            if let Some(idx) = labels
+                .iter()
+                .position(|l| normalize_mode_key(l) == q || normalize_mode_key(l) == q_space)
+            {
+                return Some(idx);
+            }
+            // 2. Canonical slot index when the 7-entry menu is present (language-independent).
+            if labels.len() == QUICK_PICK_ALIASES.len() {
+                for (slot, aliases) in QUICK_PICK_ALIASES {
+                    if aliases
+                        .iter()
+                        .any(|a| *a == q || *a == q_space || a.replace('_', " ") == q_space)
+                    {
+                        return Some(slot);
+                    }
+                }
+            }
+            // 3. Alias substring against live labels.
+            for (_, aliases) in QUICK_PICK_ALIASES {
+                if aliases
+                    .iter()
+                    .any(|a| *a == q || *a == q_space || a.replace('_', " ") == q_space)
+                    && let Some(idx) = labels.iter().position(|l| {
+                        let ln = normalize_mode_key(l);
+                        aliases.iter().any(|a| ln.contains(&a.replace('_', " ")))
+                    })
+                {
+                    return Some(idx);
+                }
+            }
+            // 4. Direct substring match against live labels.
+            labels
+                .iter()
+                .position(|l| normalize_mode_key(l).contains(&q_space))
+        }
+    }
+}
+
+fn parse_quick_pick_mode(arguments: &Value) -> Result<Option<QuickPickMode>, ToolError> {
+    let Some(v) = arguments.get("mode") else {
+        return Ok(None);
+    };
+    if v.is_null() {
+        return Ok(None);
+    }
+    if let Some(idx) = v.as_u64() {
+        return Ok(Some(QuickPickMode::Index(idx as usize)));
+    }
+    if let Some(s) = v.as_str() {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(QuickPickMode::Label(trimmed.to_string())));
+    }
+    Err(ToolError::invalid(
+        "mode must be a 0-based index or a Quick Pick mode name/alias",
+        "Pass mode as 0..6, an alias (quick_pick, unrestricted, rotate, youth, manage_starting_xi, pick_roles, clear), or a menu label.",
+    ))
+}
+
+fn quick_pick_dropdown(mode: Option<&QuickPickMode>, list_only: bool) -> ToolResult {
+    const STEP: &str = "quick_pick_mode";
+    if !crate::game::ui::open_panels()?
+        .iter()
+        .any(|p| p == "FullScreenTeamSelection")
+    {
+        bridge::open_tab(Some("FullScreenTeamSelection")).map_err(refused)?;
+        crate::game::ui::wait_for_panel(STEP, "FullScreenTeamSelection")?;
+        pause();
+    }
+    let host = wait_for(
+        STEP,
+        "SpeakToActionsVisible-QuickPick on team selection screen",
+        || {
+            Ok(shown(json!({ "name": QUICK_PICK_HOST, "limit": 3 }))?
+                .into_iter()
+                .next())
+        },
+    )?;
+    let dropdown = shown(json!({ "type": "SIDropdown", "under": host.path, "limit": 3 }))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| not_confirmed(STEP, "Quick Pick SIDropdown not found"))?;
+
+    let open_floating = || -> Result<Option<Element>, ToolError> {
+        Ok(find(json!({ "name": FLOATING_MENU, "limit": 5 }))?
+            .into_iter()
+            .find(|el| el.shown && el.children > 0))
+    };
+    let menu = if let Some(existing) = open_floating()? {
+        existing
+    } else {
+        press(&dropdown)?;
+        wait_for(STEP, "Quick Pick dropdown menu opening", open_floating)?
+    };
+    let items: Vec<(String, Element)> = shown(json!({
+        "type": "SIText",
+        "name": "text",
+        "under": menu.path,
+        "limit": 30
+    }))?
+    .into_iter()
+    .filter_map(|el| {
+        let s = plain(&el)?;
+        (!s.is_empty()).then_some((s, el))
+    })
+    .collect();
+    let labels: Vec<String> = items.iter().map(|(l, _)| l.clone()).collect();
+    let aliases: Vec<&str> = QUICK_PICK_ALIASES.iter().map(|(_, a)| a[0]).collect();
+
+    if list_only || mode.is_none() {
+        let _ = press(&dropdown);
+        return Ok(json!({
+            "listed": true,
+            "options": labels,
+            "aliases": aliases,
+            "next_step": "Call game_quick_pick with mode (0-based index, alias, or label).",
+        }));
+    }
+
+    let want = mode.expect("checked is_some above");
+    let Some(picked_idx) = resolve_quick_pick_mode(want, &labels) else {
+        let _ = press(&dropdown);
+        return Err(ToolError::invalid(
+            format!("no Quick Pick mode matches {want:?}"),
+            "Pass mode as 0..6, an alias (quick_pick, unrestricted, rotate, youth, manage_starting_xi, pick_roles, clear), or one of details.options.",
+        )
+        .with_details(json!({ "options": labels, "aliases": aliases })));
+    };
+    let (chosen_label, chosen_el) = items[picked_idx].clone();
+    let canonical = QUICK_PICK_ALIASES
+        .get(picked_idx)
+        .map(|(_, a)| a[0])
+        .unwrap_or("custom");
+    let before = selection().ok();
+    press(&chosen_el)?;
+    pause();
+
+    let is_clear = canonical == "clear";
+    let is_non_xi = matches!(canonical, "clear" | "pick_roles" | "manage_starting_xi");
+
+    let old: Option<Vec<Selected>> = before
+        .as_ref()
+        .and_then(|b| eleven(b).map(|old| old.into_iter().cloned().collect()));
+    let after = if is_clear {
+        read_back(|people| {
+            people
+                .iter()
+                .all(|p| p.selection_index.is_none_or(|idx| idx < 0))
+        })?
+        .1
+    } else if is_non_xi {
+        selection().unwrap_or_default()
+    } else {
+        read_back(|people| match (&old, eleven(people)) {
+            (_, None) => false,
+            (None, Some(_)) => true,
+            (Some(old), Some(new)) => new.into_iter().ne(old.iter()),
+        })?
+        .1
+    };
+
+    let mut pitch: Vec<&Selected> = after
+        .iter()
+        .filter(|p| {
+            p.selection_index
+                .is_some_and(|i| (0..PITCH_SLOTS).contains(&i))
+        })
+        .collect();
+    pitch.sort_by_key(|p| p.selection_index);
+    let mut bench: Vec<&Selected> = after
+        .iter()
+        .filter(|p| p.selection_index.is_some_and(|i| i >= PITCH_SLOTS))
+        .collect();
+    bench.sort_by_key(|p| p.selection_index);
+
+    if !is_non_xi && eleven(&after).is_none() {
+        return Err(ToolError::new(
+            Code::NotConfirmed,
+            Backend::GameBridge,
+            format!(
+                "Quick Pick mode {chosen_label:?} was pressed but {} of {PITCH_SLOTS} pitch slots hold one person",
+                pitch.len()
+            ),
+            "Call game_lineup_read to inspect the selection.",
+        )
+        .with_details(json!({ "mode": canonical, "label": chosen_label, "filled": pitch.len() })));
+    }
+    let changed = before
+        .as_ref()
+        .and_then(|b| eleven(b))
+        .zip(eleven(&after))
+        .map(|(old_xi, new_xi)| old_xi != new_xi)
+        .unwrap_or(true);
+
+    Ok(json!({
+        "confirmed": true,
+        "mode": canonical,
+        "label": chosen_label,
+        "options": labels,
+        "changed": changed,
+        "pitch": pitch.iter().map(|p| p.to_json()).collect::<Vec<_>>(),
+        "bench": bench.iter().map(|p| p.to_json()).collect::<Vec<_>>(),
+    }))
+}
+
 /// The `game_quick_pick` tool: the game's own quick pick, confirmed when the eleven pitch slots
-/// each hold one person.
-pub fn quick_pick(_: &Value) -> ToolResult {
+/// each hold one person. Supports optional `mode` (0..6, alias such as `rotate`, `youth`,
+/// `unrestricted`, `pick_roles`, `clear`, or menu label) and `list_only: true` via the
+/// `SpeakToActionsVisible-QuickPick` dropdown (#140).
+pub fn quick_pick(arguments: &Value) -> ToolResult {
+    let list_only = arguments
+        .get("list_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mode = parse_quick_pick_mode(arguments)?;
+    if list_only || mode.is_some() {
+        return quick_pick_dropdown(mode.as_ref(), list_only);
+    }
     let before = selection()?;
     let dispatch =
         bridge::send_event(EVENT_QUICK_PICK, TEAM_TACTIC, Value::Null).map_err(refused)?;
@@ -732,5 +1048,100 @@ mod tests {
         let error = quick_pick(&json!({})).unwrap_err();
         assert_eq!(error.code, Code::NotConfirmed);
         assert!(error.message.contains("10 of the 11"), "{}", error.message);
+    }
+
+    #[test]
+    fn resolve_quick_pick_mode_handles_indices_aliases_and_labels() {
+        let pt: Vec<String> = vec![
+            "Escolha Rápida",
+            "Escolher Sem Restrições",
+            "Escolher Rotação do Plantel",
+            "Escolher Jovens Promessas",
+            "Gerir formação inicial da equipa",
+            "Escolher funções",
+            "Limpar",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        assert_eq!(
+            resolve_quick_pick_mode(&QuickPickMode::Index(2), &pt),
+            Some(2)
+        );
+        assert_eq!(resolve_quick_pick_mode(&QuickPickMode::Index(9), &pt), None);
+        assert_eq!(
+            resolve_quick_pick_mode(&QuickPickMode::Label("rotate".into()), &pt),
+            Some(2)
+        );
+        assert_eq!(
+            resolve_quick_pick_mode(&QuickPickMode::Label("youth".into()), &pt),
+            Some(3)
+        );
+        assert_eq!(
+            resolve_quick_pick_mode(&QuickPickMode::Label("unrestricted".into()), &pt),
+            Some(1)
+        );
+        assert_eq!(
+            resolve_quick_pick_mode(&QuickPickMode::Label("pick_roles".into()), &pt),
+            Some(5)
+        );
+        assert_eq!(
+            resolve_quick_pick_mode(&QuickPickMode::Label("clear".into()), &pt),
+            Some(6)
+        );
+        assert_eq!(
+            resolve_quick_pick_mode(&QuickPickMode::Label("Rotação do Plantel".into()), &pt),
+            Some(2)
+        );
+        assert_eq!(
+            resolve_quick_pick_mode(&QuickPickMode::Label("nonexistent".into()), &pt),
+            None
+        );
+
+        // Language-independent slot resolution on English labels.
+        let en: Vec<String> = vec![
+            "Quick Pick",
+            "Pick Without Restrictions",
+            "Pick Squad Rotation",
+            "Pick Hot Prospects",
+            "Manage Team Starting XI",
+            "Pick Roles",
+            "Clear Selection",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(
+            resolve_quick_pick_mode(&QuickPickMode::Label("rotate".into()), &en),
+            Some(2)
+        );
+        assert_eq!(
+            resolve_quick_pick_mode(&QuickPickMode::Label("jovens promessas".into()), &en),
+            Some(3)
+        );
+        assert_eq!(
+            resolve_quick_pick_mode(&QuickPickMode::Label("limpar".into()), &en),
+            Some(6)
+        );
+    }
+
+    #[test]
+    fn parse_quick_pick_mode_validates_types() {
+        assert_eq!(parse_quick_pick_mode(&json!({})).unwrap(), None);
+        assert_eq!(
+            parse_quick_pick_mode(&json!({"mode": 3})).unwrap(),
+            Some(QuickPickMode::Index(3))
+        );
+        assert_eq!(
+            parse_quick_pick_mode(&json!({"mode": "rotate"})).unwrap(),
+            Some(QuickPickMode::Label("rotate".into()))
+        );
+        assert_eq!(
+            parse_quick_pick_mode(&json!({"mode": true}))
+                .unwrap_err()
+                .code,
+            Code::InvalidArgument
+        );
     }
 }
