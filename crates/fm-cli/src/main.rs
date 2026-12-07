@@ -41,13 +41,20 @@ Usage:
   fm search <catalog.sqlite> <save-id> <name> [--limit N]
                                   search player, staff, club and stadium names
   fm catalog-players <catalog.sqlite> <save-id> [--name TEXT] [--club TEXT]
-          [--position CODE] [--min-ca N] [--max-ca N] [--min-pa N] [--max-pa N]
-          [--limit N]
-                                  one snapshot's players, one JSON object per line, with
-                                  club, positions, contract and value; --name searches
-                                  names, --club matches part of the club name, --position
-                                  any natural position, and the ability bounds are
-                                  inclusive
+          [--position CODE] [--min-familiarity N] [--min-ca N] [--max-ca N]
+          [--min-pa N] [--max-pa N] [--min-age N] [--max-age N] [--max-wage N]
+          [--max-value N] [--contract-before YYYY-MM-DD] [--gender men|women]
+          [--my-club] [--sort name|age|ca|pa|value|wage|contract [--reverse]]
+          [--limit N] [--csv]
+                                  one snapshot's players filtered as the Players tab
+                                  filters them, one JSON object per line or the tab's
+                                  CSV; --name searches names, --club matches part of the
+                                  club name and --position the start of a natural
+                                  position, both ignoring case and accents; bounds are
+                                  inclusive and a player with no value for one fails it;
+                                  --gender keeps free agents; --my-club is the human
+                                  manager's club; --sort puts the largest numbers and
+                                  the earliest name or contract first
   fm catalog-player <catalog.sqlite> <save-id> <uid>
                                   one player's whole archived record as JSON
   fm catalog-player-history <catalog.sqlite> <save-id> <uid>

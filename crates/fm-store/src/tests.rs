@@ -1196,3 +1196,22 @@ fn a_player_profile_is_found_by_uid_alone() {
         Err(Error::MissingSnapshot(_))
     ));
 }
+
+#[test]
+fn the_managed_club_is_the_first_one_recorded() {
+    let mut catalog = catalog();
+    let save = imported(
+        &mut catalog,
+        "managed-clubs",
+        &[
+            r#"{"club_uid":1487,"club_name":"SL Benfica","manager_staff_uid":9}"#.to_owned(),
+            r#"{"club_uid":7,"club_name":"Other","manager_staff_uid":10}"#.to_owned(),
+        ],
+    );
+    assert_eq!(
+        catalog.managed_club(save).unwrap(),
+        Some((1487, "SL Benfica".to_owned()))
+    );
+    let empty = imported(&mut catalog, "players", &[player(1, "A", 50)]);
+    assert_eq!(catalog.managed_club(empty).unwrap(), None);
+}

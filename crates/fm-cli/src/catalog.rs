@@ -55,12 +55,12 @@ pub(super) fn run(
             table_rows(database, id, table, offset, limit)
         }
         ("catalog-players", [database, id, options @ ..]) => {
-            let (Ok(id), Some(filter)) =
-                (id.parse(), super::catalog_players::Filter::parse(options))
+            let (Ok(id), Some(request)) =
+                (id.parse(), super::catalog_players::Request::parse(options))
             else {
                 return Some(super::usage_error());
             };
-            super::catalog_players::run(database, id, &filter)
+            return Some(super::catalog_players::run(database, id, &request));
         }
         ("search", [database, id, name, options @ ..]) => {
             let (Ok(id), Some((0, limit))) = (id.parse(), page(options, 20)) else {
