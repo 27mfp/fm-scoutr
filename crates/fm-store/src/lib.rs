@@ -17,7 +17,7 @@ mod views;
 pub use compare::{ABSENT, Change, FieldChange, RowDiff, SnapshotDiff, TableDiff};
 pub use ingest::Progress;
 pub use players::{PlayerProgressionPoint, PlayerRow};
-pub use views::{CatalogRow, CatalogTable, View};
+pub use views::{CLUB_HEADERS, CatalogRow, CatalogTable, STAFF_HEADERS, View};
 
 const MAX_ROW_BYTES: usize = 64 * 1024 * 1024;
 const DICTIONARY_BYTES: usize = 32 * 1024;

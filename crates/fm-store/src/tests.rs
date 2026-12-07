@@ -1176,3 +1176,23 @@ fn a_source_is_matched_by_its_path_rather_than_its_spelling() {
 
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn a_player_profile_is_found_by_uid_alone() {
+    let mut catalog = catalog();
+    let save = imported(
+        &mut catalog,
+        "players",
+        &[player(11, "First", 100), player(22, "Second", 120)],
+    );
+    let profile = catalog
+        .player_profile_by_uid(save, 22)
+        .unwrap()
+        .expect("uid 22 is the second row");
+    assert!(profile.contains("\"name\":\"Second\""));
+    assert_eq!(catalog.player_profile_by_uid(save, 33).unwrap(), None);
+    assert!(matches!(
+        catalog.player_profile_by_uid(save + 1, 22),
+        Err(Error::MissingSnapshot(_))
+    ));
+}
