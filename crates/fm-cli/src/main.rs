@@ -13,6 +13,7 @@ mod catalog_views;
 mod patch;
 mod reader_lists;
 mod saves;
+mod tools;
 
 use args::{expand_option_values, options, positionals};
 
@@ -20,6 +21,25 @@ const USAGE: &str = "\
 fm inspects Football Manager saves.
 
 Usage:
+  fm tools [--domain SLUG] [--json]
+                                  the MCP server's tool registry: name, domain, backend,
+                                  read or write, and title; --json adds each tool's
+                                  description and parameters
+  fm tool <name> --schema         one tool's input schema
+  fm tool <name> [--args JSON] [--arg KEY=VALUE ...] [--fog on|off] [--apply]
+          [--pretty]
+                                  run one tool in process, as the window does: the same
+                                  schema check, fog of war and write guard; a VALUE that
+                                  parses as JSON is JSON, otherwise text; a write tool
+                                  only previews unless --apply is passed; --fog sets the
+                                  fog of war, which save tools that reveal ability need;
+                                  game_* tools need the game and its bridge plugin, and
+                                  desktop_* tools click on this desktop
+  fm live                         what the game bridge reports the game is doing, as
+                                  JSON; exits 1 when the bridge does not answer
+  fm doctor [--game-dir DIR] [--json]
+                                  check the chain the bridge needs, from the game files
+                                  to the plugin answering, as fm-mcp doctor does
   fm saves [--json] [--root DIR ...]
                                   every save on this machine, newest first, found by the
                                   window's own walk: in-game date, game, name, size and
@@ -138,7 +158,8 @@ Any ported table name also works as a command, so `fm clubs <save.fm> --json` is
 `fm table <save.fm> clubs --json`.
 
 fm writes a save only with `fm restore`, `fm patch`, `fm undo` and `fm bulk`, and each
-writes to a file you name: no command here edits a save in place.";
+writes to a file you name: no command here edits a save in place. `fm tool --apply` runs
+a write tool, which changes what that tool changes: the running game, or the files it names.";
 
 fn main() -> ExitCode {
     // A piped reader that exits early must not turn into a panic.
@@ -175,6 +196,9 @@ fn main() -> ExitCode {
         None => None,
     };
     let names = names.as_ref();
+    if let Some(result) = tools::run(command, rest) {
+        return result;
+    }
     if let Some(result) = reader_lists::run(command, rest) {
         return result;
     }

@@ -37,7 +37,8 @@
   their Python source, down to the exact 64-bit float pattern. Byte offsets are data, not
   logic, so transcribing them by hand would be a slow way to introduce silent drift.
 
-`crates/fm-cli` — `fm`, which needs no game install and no Python:
+`crates/fm-cli` — `fm`, which needs no game install and no Python for anything but the
+`game_*` and `desktop_*` tools `fm tool` runs:
 
 ```
 fm info <save.fm> [--json]
@@ -117,7 +118,24 @@ fm undo <journal.jsonl> --out <new.fm> [--force]
 fm presets
 fm bulk <save.fm> --out <new.fm> --preset NAME --uid UID [--uid ...] [--force]
         [--journal <journal.jsonl>] [--allow-borrowed-layout]
+fm tools [--domain SLUG] [--json]
+fm tool <name> --schema
+fm tool save_squad_list --fog off --arg limit=10
+fm tool save_patch --args '{"save": "a.fm", "output": "b.fm", "journal": "b.jsonl",
+        "edits": [{"uid": 7458280, "field": "condition", "value": 9000}]}' [--apply]
+fm live
+fm doctor [--game-dir DIR] [--json]
 ```
+
+`fm tools` lists the MCP server's tool registry and `fm tool` runs one tool through
+`fm_mcp::engine`, in process, as the window runs it: the input schema is checked, the fog of
+war is enforced and a write tool previews unless `--apply` is passed, which is the only way
+`apply` is set. Arguments come from `--args JSON` and `--arg KEY=VALUE`, where a value that
+parses as JSON is JSON and anything else is text (`--arg 'name="12"'` keeps a number-like
+string). A process starts with the fog of war unset, so a save tool that reveals ability or
+another club's data needs `--fog on` or `--fog off`. A result is printed as JSON on stdout; a
+failure is the tool error's JSON on stderr, with exit 1. `fm live` is one `game_state` probe and
+exits 1 when the bridge does not answer; `fm doctor` runs `fm-mcp doctor`'s checks.
 
 `fm compare` reads two committed snapshots of one catalog and reports, per table, how many
 rows are unchanged, added and removed, and how many keys appeared, went or changed. `--table`

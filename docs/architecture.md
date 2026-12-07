@@ -20,7 +20,7 @@ flowchart LR
 | Piece | Where | Role |
 |---|---|---|
 | Desktop window | `crates/fm-app` | GPUI window over the save reader, SQLite catalog and `fm_mcp::engine`. `fm-scoutr` runs live actions in-process. |
-| Command line | `crates/fm-cli` | the same readers and writer from a terminal; the `fm` binary |
+| Command line | `crates/fm-cli` | the same readers and writer from a terminal, and every MCP tool through `fm_mcp::engine` (`fm tool`); the `fm` binary |
 | Catalog | `crates/fm-store` | SQLite snapshots, row hashes, name search and comparison |
 | MCP server | `crates/fm-mcp` | Stdio JSON-RPC in `lib.rs`, the shared desktop API in `engine.rs`, the tool registry and schemas in `tools/`, and the implementations in `save/`, `game/` and `desktop.rs` |
 | Save reader | `crates/fm-core` | container, metadata, tables and players straight from a `.fm` file |
