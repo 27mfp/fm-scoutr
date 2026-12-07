@@ -12,7 +12,12 @@ gpui::actions!(
         ShowSaves,
         ShowTables,
         ShowSquad,
-        ToggleSidebar
+        ShowManage,
+        ShowHome,
+        ShowFixtures,
+        ToggleSidebar,
+        ToggleCommandPalette,
+        CloseOverlay
     ]
 );
 
@@ -28,13 +33,35 @@ pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScoutr>) {
         KeyBinding::new("alt-5", ShowSaves, None),
         KeyBinding::new("alt-6", ShowTables, None),
         KeyBinding::new("alt-7", ShowSquad, None),
+        KeyBinding::new("alt-8", ShowManage, None),
+        KeyBinding::new("alt-9", ShowHome, None),
+        KeyBinding::new("alt-0", ShowFixtures, None),
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
+        KeyBinding::new("ctrl-k", ToggleCommandPalette, None),
+        KeyBinding::new("escape", CloseOverlay, None),
     ]);
     let sidebar = view.clone();
     cx.on_action(move |_: &ToggleSidebar, cx| {
         let _ = sidebar.update(cx, |this, cx| {
             this.sidebar_collapsed = !this.sidebar_collapsed;
             cx.notify();
+        });
+    });
+    let palette = view.clone();
+    cx.on_action(move |_: &ToggleCommandPalette, cx| {
+        let _ = palette.update(cx, |this, cx| {
+            this.palette_open = !this.palette_open;
+            this.palette_selected = 0;
+            cx.notify();
+        });
+    });
+    let esc = view.clone();
+    cx.on_action(move |_: &CloseOverlay, cx| {
+        let _ = esc.update(cx, |this, cx| {
+            if this.palette_open {
+                this.palette_open = false;
+                cx.notify();
+            }
         });
     });
     let players = view.clone();
@@ -59,6 +86,9 @@ pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScoutr>) {
     });
     let tables = view.clone();
     let squad = view.clone();
+    let manage = view.clone();
+    let home = view.clone();
+    let fixtures = view.clone();
     cx.on_action(move |_: &ShowSaves, cx| {
         let _ = view.update(cx, |this, cx| this.set_view(View::Saves, cx));
     });
@@ -67,5 +97,14 @@ pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScoutr>) {
     });
     cx.on_action(move |_: &ShowSquad, cx| {
         let _ = squad.update(cx, |this, cx| this.set_view(View::Squad, cx));
+    });
+    cx.on_action(move |_: &ShowManage, cx| {
+        let _ = manage.update(cx, |this, cx| this.set_view(View::Manage, cx));
+    });
+    cx.on_action(move |_: &ShowHome, cx| {
+        let _ = home.update(cx, |this, cx| this.set_view(View::Home, cx));
+    });
+    cx.on_action(move |_: &ShowFixtures, cx| {
+        let _ = fixtures.update(cx, |this, cx| this.set_view(View::Fixtures, cx));
     });
 }

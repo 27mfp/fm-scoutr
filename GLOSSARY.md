@@ -1,16 +1,12 @@
 # Scoutr
 
-Scoutr reads Football Manager save files directly — no game install, no injection, no scripting
-runtime — and writes a narrow, verified set of fixed-width values into copies of them. This
-glossary is the vocabulary the Rust workspace (`fm-core`, `fm-store`, `fm-cli`, `fm-app`,
-`fm-mcp`) and these docs share. Terms are grouped by the layer they belong to; a short code
-reference follows the terms whose home is not obvious.
+Scoutr reads Football Manager saves, writes verified copies with fixed-width edits and manages
+live FM27 careers through the game bridge. This glossary is shared by the workspace and its docs.
 
 ## The save file
 
 **Save**:
-One `.fm` file written by Football Manager; the only input Scoutr reads and the only thing it can
-write, always by producing a new file rather than replacing one.
+One `.fm` file holding a **career** at an **in-game date**.
 _Avoid_: savegame, game file, save file (as a noun for the data inside it)
 _(`Container`, `crates/fm-core/src/save/container.rs`)_
 
@@ -192,7 +188,7 @@ _(`(save_id, ordinal)`, `Error::WrongCatalog`)_
 **Profile drawer**:
 The panel a row click opens over the Players, Clubs or Staff table, showing the person or club's
 archived records from the selected **snapshot** while the table stays mounted underneath.
-Club and staff drawers only read; the player drawer also stages edits.
+The player drawer also stages **fixed-width edits**.
 _Avoid_: popup, modal, detail page
 
 **Catalog table**:
@@ -330,8 +326,8 @@ A **graphics pack** built from the game's own bundles by `tools/gen/import-base-
 indexed before any downloaded pack so official artwork wins.
 
 **Shortlist**:
-The players a reader has starred, kept per **career** by player uid in the app's data directory;
-it is the reader's own list and is never written into a **save** or the **catalog**.
+The players a reader has starred in Scoutr, kept per **career**. The live shortlist is the
+game's own list, which the app can import or change through the **game bridge**.
 _Avoid_: favourites, watchlist, bookmarks
 _(`crates/fm-app/src/shortlist.rs`)_
 
@@ -358,7 +354,7 @@ The `fm-core` path: opens a `.fm` and answers from it with no game running; the 
 answers are reproducible.
 _Avoid_: parser, offline mode
 
-**Game bridge** (the live attach):
+**Game bridge**:
 The TCP channel (`127.0.0.1:27127`, one JSON object per line) to a BepInEx plugin running inside the
 game, which answers what the save does not hold: live objects, the UI tree, the inbox, actions.
 _Avoid_: API, socket, RPC, plugin
@@ -866,8 +862,7 @@ land the press somewhere else.
 _(`desktop/vptr.c`)_
 
 **Live editor** / **live attach**:
-An external tool that edits the running game's memory (Touchline27, fm-editor); Scoutr's contrast
-case, since it edits saves and never attaches.
+An external tool that edits the running game's memory (Touchline27, fm-editor).
 _Avoid_: cheat tool, editor
 
 **Fog of war**:

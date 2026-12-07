@@ -1,737 +1,662 @@
 //! Read-only, structured player details from the archived snapshot JSON.
-//! There is no second read of the .fm file, and the table remains mounted under the drawer.
 use super::super::*;
-use crate::app::player_profile_data::{
-    ATTRIBUTE_GROUPS, AttributeGroup, HIDDEN_ATTRIBUTES, ProfileSection, attribute_label,
-};
+use super::ui::{self, Btn};
+use crate::app::player_profile_data::*;
+use crate::preferences::{Preferences, group_thousands};
+use gpui::{FontWeight as FW, Hsla};
 use serde_json::{Map, Value};
 
+type Obj = Map<String, Value>;
+type Rows = Vec<(String, String)>;
+type TblRow = (Vec<String>, Option<(usize, Hsla)>);
+
+fn yn<T>(c: bool, a: T, b: T) -> T {
+    if c { a } else { b }
+}
+fn flex_el(d: Div) -> Div {
+    d.flex_1().min_w(px(0.))
+}
+fn row_b(bd: Hsla) -> Div {
+    h_flex().gap_1p5().py_1().border_b_1().border_color(bd)
+}
+fn dash<T: ToString>(v: Option<T>) -> String {
+    v.map_or_else(|| "—".into(), |x| x.to_string())
+}
+fn obj_u64(o: &Obj, k: &str) -> Option<u64> {
+    o.get(k).and_then(Value::as_u64)
+}
+fn obj_map<'a>(o: &'a Obj, k: &str) -> Option<&'a Obj> {
+    o.get(k).and_then(Value::as_object)
+}
+fn obj_arr<'a>(o: &'a Obj, k: &str) -> Option<&'a [Value]> {
+    o.get(k).and_then(Value::as_array).map(Vec::as_slice)
+}
+fn h2() -> Div {
+    h_flex().gap_2().items_center()
+}
+fn kv(vs: &mut Rows, o: &Obj, p: &Preferences, spec: &str) {
+    for (k, l) in spec.split('|').filter_map(|s| s.split_once(':')) {
+        if let Some(d) = k.strip_prefix('@') {
+            let ds = o.get(d).and_then(Value::as_str);
+            let _ = ds.map(|s| vs.push((l.into(), p.game_date_text(s))));
+        } else if let Some(w) = k.strip_prefix('#') {
+            let _ = obj_u64(o, w).map(|n| vs.push((l.into(), p.wage(n as i64))));
+        } else {
+            push_value(vs, o, k, l);
+        }
+    }
+}
+
 impl FmScoutr {
-    pub(crate) fn render_profile_sections(
+    pub(crate) fn render_profile_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (sel, raw) = (self.player_profile_section, self.player_profile_all_fields);
+        let tabs = ProfileSection::ALL.into_iter().enumerate().map(|(i, sec)| {
+            let cb = on!(cx, move |t, cx| {
+                t.player_profile_section = sec;
+                t.player_profile_all_fields = false;
+                if sec == ProfileSection::History {
+                    t.load_player_history(cx);
+                    if let Some(uid) = t.player_profile.as_ref().map(|p| p.row.uid) {
+                        t.start_player_progression(uid, cx);
+                    }
+                }
+                cx.notify();
+            });
+            let st = Btn::tab(!raw && sel == sec);
+            let b = ui::btn(("player-profile-section", i), sec.label(), st, cb);
+            let d = div().debug_selector(move || format!("profile-tab-{i}"));
+            d.child(b)
+        });
+        let cb = on!(cx, |t, cx| {
+            t.player_profile_all_fields = true;
+            cx.notify();
+        });
+        let all = ui::btn("player-profile-fields", "All fields", Btn::tab(raw), cb);
+        let all = ui::tagged("player-profile-fields-toggle", all);
+        let nav = h_flex().gap_1().items_center().flex_wrap().pb_2();
+        let nav = nav.border_b_1().border_color(cx.theme().border);
+        nav.children(tabs).child(all).into_any_element()
+    }
+    pub(crate) fn render_profile_tab_body(
         &self,
         json: &str,
+        parsed: Option<&Value>,
         width: f32,
+        save_year: Option<i32>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let selected = self.player_profile_section;
-        let raw = self.player_profile_all_fields;
-        let mut navigation = h_flex()
-            .gap_1()
-            .items_center()
-            .flex_wrap()
-            .pb_2()
-            .border_b_1()
-            .border_color(cx.theme().border);
-        for (index, section) in ProfileSection::ALL.into_iter().enumerate() {
-            let button = Button::new(("player-profile-section", index))
-                .small()
-                .compact()
-                .label(section.label());
-            let button = if !raw && selected == section {
-                button.primary()
-            } else {
-                button.ghost()
+        if self.player_profile_all_fields {
+            let sub = "Every archived field, in the record's order · read-only · — is a field the record holds empty";
+            let h = intro("Full record", sub, cx);
+            let t = all_fields_table(json, cx);
+            return v_flex().gap_0().children([h, t]).into_any_element();
+        }
+        let Some(v @ Value::Object(obj)) = parsed else {
+            let d = div().p_3().text_sm().text_color(cx.theme().danger);
+            let m = "The archived player record could not be decoded.";
+            return d.child(m).into_any_element();
+        };
+        match self.player_profile_section {
+            ProfileSection::Attributes => {
+                let Some(attrs) = obj_map(obj, "attributes") else {
+                    return empty("No attributes are available in this snapshot.", cx);
+                };
+                let cols = yn(width < 400., 1, 2);
+                let h = intro("Player attributes", "Football Manager ratings · 1–20", cx);
+                let cs = ATTRIBUTE_GROUPS.iter().filter_map(|g| {
+                    let vs = pick_attrs(g.keys, attrs);
+                    (!vs.is_empty()).then(|| attribute_card(g.label, vs, cols, true, cx))
+                });
+                v_flex().gap_3().child(h).children(cs).into_any_element()
+            }
+            ProfileSection::Info => self.render_profile_info(v, obj, save_year, cx),
+            ProfileSection::Traits => self.render_profile_traits(v, cx),
+            ProfileSection::Contract => self.render_profile_contract(obj, save_year, cx),
+            ProfileSection::History => self.render_profile_history(cx),
+        }
+    }
+    fn render_player_progression(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(uid) = self.player_profile.as_ref().map(|p| p.row.uid) else {
+            return div().into_any_element();
+        };
+        let career = self.selected_entry().map(|e| e.name.as_str());
+        let ok = |p: &&PlayerProgression| p.uid == uid && career == Some(p.career.as_str());
+        let load = self.player_progression.as_ref().filter(ok).map(|p| &p.load);
+        let can_load = load.is_none() || matches!(load, Some(ProgressionLoad::Failed(_)));
+        let load_btn = can_load.then(|| {
+            let cb = on!(cx, move |t, cx| t.start_player_progression(uid, cx));
+            let (id, l) = ("load-player-progression", "Load progression");
+            ui::tagged("player-progression-load", ui::btn(id, l, Btn::Outline, cb))
+        });
+        let ic = ui::small_icon(Glyph::Activity, cx.theme().muted_foreground);
+        let ttl = h_flex().gap_1p5().items_center().child(ic);
+        let ttl = ttl.child(ui::title_sm("Career progression"));
+        let hdr = h2().justify_between().child(ttl).children(load_btn);
+        let card = ui::border_card(cx).child(hdr);
+        let card = card.debug_selector(|| "player-progression-section".into());
+        let m = match load {
+            Some(ProgressionLoad::Failed(e)) => {
+                let s = format!("Could not load progression: {e}");
+                return card.child(ui::danger_xs(s, cx)).into_any_element();
+            }
+            Some(ProgressionLoad::Loading) => "Loading progression across career snapshots…",
+            Some(ProgressionLoad::Ready(pts)) if !pts.is_empty() => "",
+            Some(ProgressionLoad::Ready(_)) => "No career snapshots found for this player.",
+            None => "Compare CA, PA, value, and wage across imported snapshots of this career.",
+        };
+        let Some(ProgressionLoad::Ready(pts)) = load.filter(|_| m.is_empty()) else {
+            return card.child(ui::muted_xs(m, cx)).into_any_element();
+        };
+        let (p, t) = (&self.display_preferences, cx.theme());
+        let (ok_c, dg_c) = (readable(t.success, cx), readable(t.danger, cx));
+        let first_ca = pts.first().and_then(|pt| pt.current_ability);
+        let ws = [74., 28., 62., 30., 84., 86.];
+        let hs = ["Date", "Age", "CA", "PA", "Value", "Wage"];
+        let mut rows = Vec::with_capacity(pts.len());
+        for (ri, pt) in pts.iter().enumerate() {
+            let date = pt.game_date.as_deref().map(|d| p.game_date_text(d));
+            let date = date.unwrap_or_else(|| pt.imported_at.clone());
+            let (ca_t, ca_c) = match (pt.current_ability, first_ca) {
+                (Some(c), Some(b)) if ri > 0 && c > b => (format!("{c} (+{})", c - b), Some(ok_c)),
+                (Some(c), Some(b)) if ri > 0 && c < b => (format!("{c} ({})", c - b), Some(dg_c)),
+                (Some(c), _) => (c.to_string(), None),
+                (None, _) => ("—".into(), None),
             };
-            navigation = navigation.child(
-                div()
-                    .debug_selector(move || format!("profile-tab-{index}"))
-                    .child(
-                        button.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.player_profile_section = section;
-                            this.player_profile_all_fields = false;
-                            if section == ProfileSection::History {
-                                this.load_player_history(cx);
-                            }
-                            cx.notify();
-                        })),
-                    ),
-            );
+            let tv = pt.transfer_value;
+            let val = tv.map_or_else(|| "—".into(), |v| compact_money(v, p));
+            let wage = pt.wage.map_or_else(|| "—".into(), |w| p.wage(w));
+            let (age, pa) = (dash(pt.age), dash(pt.potential_ability));
+            rows.push((vec![date, age, ca_t, pa, val, wage], ca_c.map(|c| (2, c))));
         }
-        navigation = navigation.child(
-            div()
-                .debug_selector(|| String::from("player-profile-fields-toggle"))
-                .child({
-                    // One more tab, styled and named like the others: it is selected rather
-                    // than toggled, and a section tab leaves it.
-                    let button = Button::new("player-profile-fields")
-                        .small()
-                        .compact()
-                        .label("All fields");
-                    let button = if raw {
-                        button.primary()
-                    } else {
-                        button.ghost()
-                    };
-                    button.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.player_profile_all_fields = true;
-                        cx.notify();
-                    }))
-                }),
-        );
-
-        let content: AnyElement = if raw {
-            self.render_profile_raw(json, cx)
-        } else {
-            match serde_json::from_str::<Value>(json) {
-                Ok(Value::Object(ref object)) => match selected {
-                    ProfileSection::Attributes => self.render_profile_attributes(object, width, cx),
-                    ProfileSection::Info => self.render_profile_info(object, cx),
-                    ProfileSection::Traits => self.render_profile_traits(object, cx),
-                    ProfileSection::Contract => self.render_profile_contract(object, cx),
-                    ProfileSection::History => self.render_profile_history(cx),
-                },
-                _ => div()
-                    .p_3()
-                    .text_sm()
-                    .text_color(cx.theme().danger)
-                    .child("The archived player record could not be decoded.")
-                    .into_any_element(),
-            }
-        };
-        v_flex()
-            .flex_1()
-            .min_h(px(0.))
-            .gap_2()
-            .child(navigation)
-            .child(
-                div()
-                    .id(selected.scroller_id(raw))
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .child(content),
-            )
-            .into_any_element()
+        let sp = ("player-progression-table-scroll", 394., &ws[..], 1);
+        let m = "Import more saves from this career to track progression over time.";
+        let h = (pts.len() == 1).then(|| ui::muted_xs(m, cx));
+        let wrap = div().w_full().child(tbl(sp, &hs, rows, cx));
+        card.child(wrap).children(h).into_any_element()
     }
-
-    fn render_profile_attributes(
-        &self,
-        object: &Map<String, Value>,
-        width: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let Some(attributes) = object.get("attributes").and_then(Value::as_object) else {
-            return empty_section("No attributes are available in this snapshot.", cx);
-        };
-        // At narrow widths every value gets the full line. Otherwise two readable columns
-        // fit the drawer without making long names overlap numeric ratings.
-        let columns = if width < 370. { 1 } else { 2 };
-        let mut body = v_flex().gap_3().pb_3().child(section_intro(
-            "Player attributes",
-            "Football Manager ratings · 1–20",
-            cx,
-        ));
-        for group in &ATTRIBUTE_GROUPS {
-            let values = group_attributes(group, attributes);
-            if values.is_empty() {
-                continue;
-            }
-            body = body.child(attribute_card(group.label, values, columns, true, cx));
-        }
-        body.into_any_element()
-    }
-
-    /// The seasons the catalog archived for this player, one line per club and competition.
     fn render_profile_history(&self, cx: &mut Context<Self>) -> AnyElement {
-        let intro = section_intro(
-            "Season history",
-            "Past seasons from the snapshot's player-season-history table",
-            cx,
-        );
-        let uid = self.player_profile.as_ref().map(|profile| profile.row.uid);
-        let load = self
-            .player_history
-            .as_ref()
-            .filter(|history| Some(history.uid) == uid)
-            .map(|history| &history.load);
-        let body: AnyElement = match load {
-            None | Some(HistoryLoad::Loading) => empty_section("Reading the season history…", cx),
-            Some(HistoryLoad::NotImported) => empty_section(
-                "This snapshot was imported without the player-season-history table, so there \
-                 is no season history to show. Import the save again with that table to read it.",
-                cx,
-            ),
-            Some(HistoryLoad::Failed(error)) => div()
-                .p_4()
-                .rounded_md()
-                .bg(cx.theme().group_box)
-                .text_sm()
-                .text_color(cx.theme().danger)
-                .child(format!("Could not read the season history: {error}"))
-                .into_any_element(),
-            Some(HistoryLoad::Ready(lines)) if lines.is_empty() => {
-                empty_section("The snapshot holds no past seasons for this player.", cx)
+        let uid = self.player_profile.as_ref().map(|p| p.row.uid);
+        let h_ref = self.player_history.as_ref();
+        let load = h_ref.filter(|h| Some(h.uid) == uid).map(|h| &h.load);
+        let body = match load {
+            None | Some(HistoryLoad::Loading) => empty("Reading the season history…", cx),
+            Some(HistoryLoad::NotImported) => {
+                let m = "This snapshot was imported without the player-season-history table, so there is no season history to show. Import the save again with that table to read it.";
+                empty(m, cx)
             }
-            Some(HistoryLoad::Ready(lines)) => season_table(lines, cx),
-        };
-        v_flex()
-            .debug_selector(|| String::from("player-history"))
-            .gap_3()
-            .pb_3()
-            .child(intro)
-            .child(body)
-            .into_any_element()
-    }
-
-    fn render_profile_traits(
-        &self,
-        object: &Map<String, Value>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let traits = object
-            .get("traits")
-            .and_then(Value::as_array)
-            .map(|traits| {
-                traits
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .filter(|trait_name| !trait_name.trim().is_empty())
-                    .map(crate::labels::label)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        if traits.is_empty() {
-            return v_flex()
-                .gap_3()
-                .pb_3()
-                .child(section_intro(
-                    "Player traits",
-                    "Preferred moves the player has learned",
-                    cx,
-                ))
-                .child(empty_section("This player has learned no traits.", cx))
-                .into_any_element();
-        }
-        let count = match traits.len() {
-            1 => String::from("1 learned trait"),
-            count => format!("{count} learned traits"),
-        };
-        let body = v_flex()
-            .gap_3()
-            .pb_3()
-            .child(section_intro("Player traits", &count, cx));
-        let mut card = v_flex().gap_2();
-        for trait_name in traits {
-            card = card.child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .p_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().group_box)
-                    .child(div().size(px(5.)).rounded_full().bg(cx.theme().primary))
-                    .child(div().text_sm().child(trait_name)),
-            );
-        }
-        body.child(card).into_any_element()
-    }
-
-    fn render_profile_raw(&self, json: &str, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
-            .gap_0()
-            .pb_3()
-            .child(section_intro(
-                "Full record",
-                "Every archived field, in the record's order · read-only · — is a field the \
-                 record holds empty",
-                cx,
-            ))
-            .child(all_fields_table(json, cx))
-            .into_any_element()
-    }
-
-    fn render_profile_info(
-        &self,
-        object: &Map<String, Value>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut body = v_flex().gap_3().pb_3().child(section_intro(
-            "Player information",
-            "Identity, playing profile and other saved details",
-            cx,
-        ));
-        let mut personal = Vec::new();
-        push_value(&mut personal, object, "full_name", "Full name");
-        push_date(
-            &mut personal,
-            object,
-            "birth_date",
-            "Date of birth",
-            &self.display_preferences,
-        );
-        if let Some(height) = object.get("height_cm").and_then(Value::as_u64) {
-            personal.push(("Height".into(), format!("{height} cm")));
-        }
-        push_value(&mut personal, object, "nation_id", "Nation ID");
-        push_value(
-            &mut personal,
-            object,
-            "second_nation_ids",
-            "Other nation IDs",
-        );
-        push_value(
-            &mut personal,
-            object,
-            "natural_positions",
-            "Natural positions",
-        );
-        push_value(
-            &mut personal,
-            object,
-            "accomplished_positions",
-            "Accomplished positions",
-        );
-        if let Some(left) = object.get("left_foot").and_then(Value::as_u64) {
-            personal.push(("Left foot".into(), format!("{left}/20")));
-        }
-        if let Some(right) = object.get("right_foot").and_then(Value::as_u64) {
-            personal.push(("Right foot".into(), format!("{right}/20")));
-        }
-        if !personal.is_empty() {
-            body = body.child(info_card("Personal details", None, personal, cx));
-        }
-
-        let mut club = Vec::new();
-        push_value(&mut club, object, "club_name", "Club");
-        push_date(
-            &mut club,
-            object,
-            "club_join_date",
-            "Joined",
-            &self.display_preferences,
-        );
-        push_value(&mut club, object, "team_club_name", "Registered team");
-        push_value(
-            &mut club,
-            object,
-            "home_grown_club_names",
-            "Homegrown clubs",
-        );
-        if let Some(value) = object.get("transfer_value").and_then(Value::as_u64) {
-            club.push((
-                "Transfer value".into(),
-                self.display_preferences.money(value as i64),
-            ));
-        } else {
-            push_value(&mut club, object, "transfer_value_state", "Transfer status");
-        }
-        if !club.is_empty() {
-            body = body.child(info_card(
-                "Club & transfers",
-                Some("Amounts use your display currency; the save keeps its raw values."),
-                club,
-                cx,
-            ));
-        }
-
-        let mut hidden = Vec::new();
-        if let Some(attributes) = object.get("attributes").and_then(Value::as_object) {
-            for key in HIDDEN_ATTRIBUTES {
-                if let Some(rating) = attributes.get(key).and_then(Value::as_u64) {
-                    hidden.push((attribute_label(key), rating));
+            Some(HistoryLoad::Failed(e)) => {
+                let d = div().p_4().rounded_md().bg(cx.theme().group_box);
+                let d = d.text_sm().text_color(cx.theme().danger);
+                let m = format!("Could not read the season history: {e}");
+                d.child(m).into_any_element()
+            }
+            Some(HistoryLoad::Ready(ls)) if ls.is_empty() => {
+                empty("The snapshot holds no past seasons for this player.", cx)
+            }
+            Some(HistoryLoad::Ready(ls)) => {
+                let ws = [46., 0., 74., 34., 28., 28., 40.];
+                let hs = ["Season", "Club", "Comp", "Apps", "Gls", "Ast", "Rating"];
+                let mut rows = Vec::with_capacity(ls.len());
+                for l in ls {
+                    let rat = l.rating.map_or_else(|| "—".into(), |r| format!("{r:.2}"));
+                    let (a, g, s) = (dash(l.appearances), dash(l.goals), dash(l.assists));
+                    let c = dash(l.club.as_deref());
+                    let vs = [dash(l.season), c, l.kind.to_owned(), a, g, s, rat];
+                    rows.push((vs.into(), None));
                 }
+                let sp = ("player-season-table-scroll", 386., &ws[..], 3);
+                tbl(sp, &hs, rows, cx).into_any_element()
             }
+        };
+        let sub = "Past seasons from the snapshot's player-season-history table";
+        let h = intro("Season history", sub, cx);
+        let el = v_flex().debug_selector(|| "player-history".into()).gap_3();
+        let kids = [self.render_player_progression(cx), h, body];
+        el.children(kids).into_any_element()
+    }
+    fn render_profile_traits(&self, value: &Value, cx: &App) -> AnyElement {
+        let (named, unmapped) = clean_traits(value);
+        let sub = match (named.len(), unmapped) {
+            (0, 0) => "Preferred moves the player has learned".into(),
+            (0, 1) => "1 unmapped engine trait".into(),
+            (0, n) => format!("{n} unmapped engine traits"),
+            (1, _) => "1 learned trait".into(),
+            (n, _) => format!("{n} learned traits"),
+        };
+        let mut body = v_flex().gap_3().child(intro("Player traits", &sub, cx));
+        if named.is_empty() && unmapped == 0 {
+            let e = empty("This player has learned no traits.", cx);
+            return body.child(e).into_any_element();
         }
-        if !hidden.is_empty() {
-            body = body
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("HIDDEN RATINGS · NOT NORMALLY SHOWN IN THE GAME"),
-                )
-                .child(attribute_card("Hidden attributes", hidden, 1, false, cx));
+        let has_n = !named.is_empty();
+        if has_n {
+            let t = cx.theme();
+            let (bd, gb, pr) = (t.border, t.group_box, readable(t.primary, cx));
+            let chips = named.into_iter().map(|s| {
+                let c = h_flex().gap_1p5().items_center().px_2().py_1();
+                let c = c.rounded_md().border_1().border_color(bd).bg(gb);
+                let ic = ui::small_icon(Glyph::Sparkles, pr);
+                c.child(ic).child(ui::medium_xs(s))
+            });
+            body = body.child(h_flex().gap_2().flex_wrap().children(chips));
         }
-        if let Some(personality) = object.get("personality").and_then(Value::as_object) {
-            let mut ratings: Vec<_> = personality
-                .iter()
-                .filter_map(|(key, value)| {
-                    value.as_u64().map(|number| (attribute_label(key), number))
-                })
-                .collect();
-            ratings.sort_by(|a, b| a.0.cmp(&b.0));
-            if !ratings.is_empty() {
-                body = body.child(attribute_card("Personality ratings", ratings, 1, false, cx));
+        if unmapped > 0 {
+            let ex = yn(has_n, "additional ", "");
+            let nn = yn(unmapped == 1, "trait", "traits");
+            let m = format!("{unmapped} {ex}unmapped engine {nn}");
+            body = body.child(ui::muted_xs(m, cx));
+        }
+        body.into_any_element()
+    }
+    fn render_profile_info(&self, v: &Value, o: &Obj, sy: Option<i32>, cx: &App) -> AnyElement {
+        let t = cx.theme();
+        let sub = "Identity, playing profile, fitness, reputation and hidden ratings";
+        let mut body = v_flex().gap_3().child(intro("Player information", sub, cx));
+        let fam = position_familiarity(v);
+        if !fam.is_empty() {
+            let badges = fam.iter().map(|(pos, r)| {
+                let (fg, bg) = match *r {
+                    18.. => (readable(t.success, cx), t.success.opacity(0.16)),
+                    15..=17 => (readable(t.primary, cx), t.primary.opacity(0.14)),
+                    _ => (t.muted_foreground, t.secondary),
+                };
+                let num = ui::text_xs(r.to_string()).text_color(fg.opacity(0.85));
+                let p_el = ui::bold_xs(pos.clone()).text_color(fg);
+                let b = h_flex().gap_1().items_center().px_2().py_1();
+                b.rounded_md().bg(bg).children([p_el, num])
+            });
+            let tl = ui::title_sm("Position familiarity");
+            let lg = ui::muted_xs("Natural 18+ · Accomp. 15–17", cx);
+            let hdr = h2().justify_between().children([tl, lg]);
+            let row = h_flex().gap_1p5().flex_wrap().children(badges);
+            body = body.child(ui::border_card(cx).children([hdr, row]));
+        }
+        let (c, s) = (condition_percent(v), sharpness_percent(v));
+        if c.is_some() || s.is_some() {
+            let c = c.map(|p| percent_bar(Glyph::HeartPulse, "Condition", p, cx));
+            let s = s.map(|p| percent_bar(Glyph::Activity, "Match sharpness", p, cx));
+            let card = ui::border_card(cx).child(ui::title_sm("Condition & match sharpness"));
+            body = body.child(card.children(c).children(s));
+        }
+        let p = &self.display_preferences;
+        let mut pers = Vec::new();
+        let ps = "full_name:Full name|@birth_date:Date of birth";
+        kv(&mut pers, o, p, ps);
+        let _ = obj_u64(o, "height_cm").map(|h| pers.push(("Height".into(), format!("{h} cm"))));
+        let has_s = |k| obj_arr(o, k).is_some_and(|xs| xs.iter().any(Value::is_string));
+        let ns = matches!(o.get("nation_id"), Some(Value::String(_)));
+        let (ss, hs) = (has_s("second_nation_ids"), has_s("home_grown_nation_ids"));
+        let nl = yn(ns, "Nationality", "Nation ID");
+        let sl = yn(ss, "Second nationalities", "Second nation IDs");
+        let hl = yn(hs, "Home-grown nations", "Home-grown nation IDs");
+        push_value(&mut pers, o, "nation_id", nl);
+        push_value(&mut pers, o, "second_nation_ids", sl);
+        push_value(&mut pers, o, "home_grown_nation_ids", hl);
+        let np =
+            "natural_positions:Natural positions|accomplished_positions:Accomplished positions";
+        if fam.is_empty() {
+            kv(&mut pers, o, p, np);
+        }
+        for (k, l) in [("left_foot", "Left foot"), ("right_foot", "Right foot")] {
+            let f = |r| pers.push((l.into(), format!("{r}/20 · {}", foot_strength_label(r))));
+            let _ = obj_u64(o, k).map(f);
+        }
+        let pc = (!pers.is_empty()).then(|| info_card("Personal details", None, pers, cx));
+        body = body.children(pc);
+        let reps = reputation_summary(v);
+        if !reps.is_empty() {
+            let ic = ui::small_icon(Glyph::Trophy, readable(t.warning, cx));
+            let hdr = h_flex().gap_1p5().items_center().child(ic);
+            let rs = reps.into_iter().map(|(lbl, rep)| {
+                let frac = (rep.clamp(0, 10_000) as f32) / 10_000.0;
+                let lo = yn(rep >= 5_000, t.success, t.primary);
+                let col = readable(yn(rep >= 7_500, t.warning, lo), cx);
+                let k = ui::muted_xs(lbl, cx).w(px(64.)).flex_shrink_0();
+                let bar = ui::bar_track(frac, None, 6., col, cx);
+                let vl = ui::bold_xs(group_thousands(rep)).w(px(48.));
+                h2().children([k, bar, vl.flex_shrink_0().text_right()])
+            });
+            let c = ui::border_card(cx).child(hdr.child(ui::title_sm("Reputation")));
+            body = body.child(c.children(rs));
+        }
+        let mut club = Vec::new();
+        let cs = "club_name:Club|@club_join_date:Joined|team_club_name:Registered team|home_grown_club_names:Home-grown clubs";
+        kv(&mut club, o, p, cs);
+        self.push_valuation_rows(&mut club, o, sy);
+        let note = "Amounts use your display currency; the save keeps its raw values.";
+        body = body.child(info_card("Club & valuation", Some(note), club, cx));
+        let hs = obj_map(o, "attributes").map(|a| pick_attrs(&HIDDEN_ATTRIBUTES, a));
+        if let Some(hs) = hs.filter(|v| !v.is_empty()) {
+            let hdr = ui::muted_xs("HIDDEN RATINGS · NOT NORMALLY SHOWN IN THE GAME", cx);
+            let c = attribute_card("Hidden attributes", hs, 1, false, cx);
+            body = body.child(hdr).child(c);
+        }
+        if let Some(pers_o) = obj_map(o, "personality") {
+            let f = |(k, v): (&String, &Value)| v.as_u64().map(|n| (attribute_label(k), n));
+            let mut rs: Vec<_> = pers_o.iter().filter_map(f).collect();
+            rs.sort_by(|a, b| a.0.cmp(&b.0));
+            if !rs.is_empty() {
+                body = body.child(attribute_card("Personality ratings", rs, 1, false, cx));
             }
         }
         body.into_any_element()
     }
-
-    fn render_profile_contract(
-        &self,
-        object: &Map<String, Value>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut body = v_flex().gap_3().pb_3().child(section_intro(
-            "Contract",
-            "Terms, loans, clauses and registration history",
-            cx,
-        ));
-        let Some(contract) = object.get("contract").and_then(Value::as_object) else {
-            return body
-                .child(empty_section(
-                    "There is no contract information in this snapshot.",
-                    cx,
-                ))
-                .into_any_element();
+    fn render_profile_contract(&self, obj: &Obj, sy: Option<i32>, cx: &App) -> AnyElement {
+        let p = &self.display_preferences;
+        let mut val = Vec::new();
+        self.push_valuation_rows(&mut val, obj, sy);
+        let sub = "Valuation, terms, loans, clauses and registration history";
+        let h = intro("Contract", sub, cx);
+        let vc = info_card("Valuation", None, val, cx);
+        let mut body = v_flex().gap_3().children([h, vc]);
+        let keys = ["club_name", "wage", "start", "end", "squad_status"];
+        let ct = obj_map(obj, "contract");
+        let has = |c: &&Obj| keys.iter().any(|k| c.get(*k).is_some_and(|v| !v.is_null()));
+        let Some(ct) = ct.filter(has) else {
+            let a = "There is no contract information in this snapshot.";
+            let b = "No active contract is recorded for this player.";
+            let e = empty(yn(ct.is_none(), a, b), cx);
+            return body.child(e).into_any_element();
         };
-        // An unsigned player still carries a contract-shaped object with null fields.
-        let exists = ["club_name", "wage", "start", "end", "squad_status"]
-            .into_iter()
-            .any(|key| contract.get(key).is_some_and(|value| !value.is_null()));
-        if !exists {
-            return body
-                .child(empty_section(
-                    "No active contract is recorded for this player.",
-                    cx,
-                ))
-                .into_any_element();
-        }
         let mut terms = Vec::new();
-        push_value(&mut terms, contract, "club_name", "Contracted club");
-        push_value(&mut terms, contract, "kind", "Contract type");
-        push_value(&mut terms, contract, "squad_status", "Squad status");
-        if let Some(wage) = contract.get("wage").and_then(Value::as_u64) {
-            terms.push(("Wage".into(), self.display_preferences.wage(wage as i64)));
-        }
-        push_date(
-            &mut terms,
-            contract,
-            "start",
-            "Start date",
-            &self.display_preferences,
-        );
-        push_date(
-            &mut terms,
-            contract,
-            "end",
-            "End date",
-            &self.display_preferences,
-        );
-        body = body.child(info_card(
-            "Current deal",
-            Some("Wage uses your display currency and period; the save keeps its raw values."),
-            terms,
-            cx,
-        ));
-
-        let on_loan = contract
-            .get("on_loan")
-            .and_then(Value::as_bool)
-            .or_else(|| object.get("on_loan").and_then(Value::as_bool));
-        if on_loan == Some(true) {
-            let mut loan = Vec::new();
-            loan.push(("Status".into(), "On loan".into()));
-            push_value(&mut loan, contract, "loan_parent_club_name", "Parent club");
-            push_date(
-                &mut loan,
-                contract,
-                "loan_start",
-                "Loan starts",
-                &self.display_preferences,
-            );
-            push_date(
-                &mut loan,
-                contract,
-                "loan_end",
-                "Loan ends",
-                &self.display_preferences,
-            );
+        let ts = "club_name:Contracted club|kind:Contract type|squad_status:Squad status|#wage:Wage|@start:Start date|@end:End date";
+        kv(&mut terms, ct, p, ts);
+        let note = "Wage uses your display currency and period; the save keeps its raw values.";
+        body = body.child(info_card("Current deal", Some(note), terms, cx));
+        let on_l = |m: &Obj| m.get("on_loan").and_then(Value::as_bool);
+        if on_l(ct).or_else(|| on_l(obj)) == Some(true) {
+            let mut loan = vec![("Status".into(), "On loan".into())];
+            let s = "loan_parent_club_name:Parent club|@loan_start:Loan starts|@loan_end:Loan ends";
+            kv(&mut loan, ct, p, s);
             body = body.child(info_card("Loan agreement", None, loan, cx));
         }
-
-        if let Some(clauses) = contract.get("clauses").and_then(Value::as_array)
-            && !clauses.is_empty()
-        {
-            let mut card = v_flex()
-                .gap_2()
-                .p_3()
-                .rounded_lg()
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(format!("Clauses · {}", clauses.len())),
-                );
-            for clause in clauses {
-                let Some(fields) = clause.as_object() else {
-                    continue;
-                };
-                let name = fields
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .map(crate::labels::label)
-                    .unwrap_or_else(|| "Contract clause".into());
-                let value = fields
-                    .get("value")
-                    .and_then(Value::as_u64)
-                    .map(|value| self.display_preferences.money(value as i64));
-                card = card.child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .justify_between()
-                        .py_2()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .child(div().text_xs().flex_1().min_w(px(0.)).child(name))
-                        .when_some(value, |line, value| {
-                            line.child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(value),
-                            )
-                        }),
-                );
+        if let Some(cs) = obj_arr(ct, "clauses").filter(|c| !c.is_empty()) {
+            let bd = cx.theme().border;
+            let ttl = ui::title_sm(format!("Clauses · {}", cs.len()));
+            let mut card = ui::border_card(cx).child(ttl);
+            for fs in cs.iter().filter_map(Value::as_object) {
+                let kr = fs.get("kind").and_then(Value::as_str).unwrap_or("");
+                let name = clause_display_label(kr, obj_u64(fs, "kind_code"));
+                let fv = format_clause_value(kr, fs, p).map(|v| ui::title_sm(v).flex_shrink_0());
+                let r = h2().justify_between().py_1p5().border_b_1();
+                let r = r.border_color(bd).child(flex_el(ui::text_xs(name)));
+                card = card.child(r.children(fv));
             }
             body = body.child(card);
         }
-        if let Some(chain) = contract.get("chain").and_then(Value::as_array)
-            && !chain.is_empty()
-        {
-            let mut history = v_flex().gap_2().child(section_intro(
-                "Registration history",
-                &format!("{} recorded entries", chain.len()),
-                cx,
-            ));
-            for (index, registration) in chain.iter().take(8).enumerate() {
-                let Some(fields) = registration.as_object() else {
-                    continue;
-                };
-                let mut values = Vec::new();
-                push_value(&mut values, fields, "club_name", "Club");
-                push_date(
-                    &mut values,
-                    fields,
-                    "start",
-                    "From",
-                    &self.display_preferences,
-                );
-                push_date(
-                    &mut values,
-                    fields,
-                    "end",
-                    "Until",
-                    &self.display_preferences,
-                );
-                if let Some(wage) = fields.get("wage").and_then(Value::as_u64) {
-                    values.push(("Wage".into(), self.display_preferences.wage(wage as i64)));
-                }
-                history = history.child(info_card(
-                    &format!("Registration {}", index + 1),
-                    None,
-                    values,
-                    cx,
-                ));
+        if let Some(ch) = obj_arr(ct, "chain").filter(|c| !c.is_empty()) {
+            let sub = format!("{} recorded entries", ch.len());
+            let hdr = intro("Registration history", &sub, cx);
+            let mut hist = v_flex().gap_2().child(hdr);
+            for (idx, fs) in ch.iter().take(8).filter_map(Value::as_object).enumerate() {
+                let mut vs = Vec::new();
+                let s = "club_name:Club|@start:From|@end:Until|#wage:Wage";
+                kv(&mut vs, fs, p, s);
+                let ttl = format!("Registration {}", idx + 1);
+                hist = hist.child(info_card(&ttl, None, vs, cx));
             }
-            if chain.len() > 8 {
-                history = history.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("{} more entries in All fields", chain.len() - 8)),
-                );
-            }
-            body = body.child(history);
+            let m = format!("{} more entries in All fields", ch.len().saturating_sub(8));
+            let more = (ch.len() > 8).then(|| ui::muted_xs(m, cx));
+            body = body.child(hist.children(more));
         }
         body.into_any_element()
     }
-}
-
-/// Every key of an archived record as a two-column table: humanized keys, values right-aligned,
-/// nested objects as indented headings and an empty field as a dim "—". The drawer's All fields
-/// tab and the Squad tab's open player both draw a record this way.
-pub(crate) fn all_fields_table(json: &str, cx: &App) -> AnyElement {
-    use crate::app::player_profile_data::{FieldValue, profile_fields};
-
-    let Ok(Value::Object(object)) = serde_json::from_str::<Value>(json) else {
-        return empty_section("The archived record could not be decoded.", cx);
-    };
-    let mut content = v_flex().gap_0();
-    for field in profile_fields(&object) {
-        let indent = px(12. * field.depth as f32);
-        let line = h_flex()
-            .pl(indent)
-            .py_1()
-            .gap_2()
-            .items_start()
-            .border_b_1()
-            .border_color(cx.theme().border);
-        let line = match field.value {
-            FieldValue::Heading => line.pt_2().child(
-                div()
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(field.label),
-            ),
-            FieldValue::Text(value) => line
-                .child(
-                    div()
-                        .w(px(150.))
-                        .flex_shrink_0()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(field.label),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .text_right()
-                        .text_xs()
-                        .child(value),
-                ),
-            FieldValue::Missing => line
-                .text_color(cx.theme().muted_foreground.opacity(0.6))
-                .child(
-                    div()
-                        .w(px(150.))
-                        .flex_shrink_0()
-                        .text_xs()
-                        .child(field.label),
-                )
-                .child(div().flex_1().text_right().text_xs().child("—")),
-        };
-        content = content.child(line);
-    }
-    content.into_any_element()
-}
-
-fn push_value(
-    items: &mut Vec<(String, String)>,
-    object: &Map<String, Value>,
-    key: &str,
-    label: &str,
-) {
-    if let Some(value) = object.get(key).and_then(readable_value) {
-        // A few FM contract layouts have no resolved name for the numeric kind/status.
-        // Keep their original code in All fields, rather than showing "Unknown" as a
-        // prominent part of an otherwise readable contract card.
-        if ["kind", "squad_status"].contains(&key) && value.eq_ignore_ascii_case("unknown") {
-            return;
+    fn push_valuation_rows(&self, rows: &mut Rows, obj: &Obj, sy: Option<i32>) {
+        let p = &self.display_preferences;
+        let tv = obj_u64(obj, "transfer_value");
+        let tv_s = tv.map_or_else(|| "Not listed".into(), |v| p.money(v as i64));
+        rows.push(("Transfer value".into(), tv_s));
+        let r = self.player_profile.as_ref().map(|x| &x.row);
+        let or_s = |v: Option<i64>, k, f| v.or_else(|| obj_map(obj, k)?.get(f)?.as_i64());
+        let age = r.and_then(|r| r.age).or_else(|| obj.get("age")?.as_i64());
+        let ca = or_s(r.map(|r| r.current_ability), "ability", "current");
+        let pa = or_s(r.and_then(|r| r.potential_ability), "ability", "potential");
+        let wage = or_s(r.and_then(|r| r.wage), "contract", "wage");
+        let ce = obj_map(obj, "contract").and_then(|c| c.get("end")?.as_str());
+        let end = r.and_then(|r| r.contract_end.as_deref()).or(ce);
+        if let Some((lo, hi)) = estimate_market_value(age, ca, pa, wage, end, sy) {
+            let est = format!("{} – {}", p.money(lo), p.money(hi));
+            rows.push(("Est. value".into(), est));
         }
-        let displayed = if ["kind", "squad_status", "transfer_value_state"].contains(&key) {
-            crate::labels::label(&value)
-        } else {
-            value
+    }
+}
+
+fn tbl(s: (&'static str, f32, &[f32], usize), h: &[&str], rs: Vec<TblRow>, cx: &App) -> AnyElement {
+    let (id, mw, ws, rf) = s;
+    let (bd, mf) = (cx.theme().border, cx.theme().muted_foreground);
+    let mk = |vs: Vec<String>, hi: Option<(usize, Hsla)>, hdr: bool| {
+        let cs = vs.into_iter().zip(ws).enumerate().map(|(i, (t, &w))| {
+            let c = ui::text_xs(t).truncate();
+            let c = c.when(w == 0., |c| c.flex_1().min_w(px(90.)));
+            let c = c.when(w > 0., |c| c.w(px(w)).flex_shrink_0());
+            let c = c.when(i >= rf, |c| c.text_right());
+            let c = c.when(hdr, |c| c.text_color(mf));
+            let col = hi.and_then(|(ci, c)| (ci == i).then_some(c));
+            c.when_some(col, |c, x| c.font_weight(FW::SEMIBOLD).text_color(x))
+        });
+        row_b(bd).children(cs)
+    };
+    let hdr = mk(h.iter().map(|&x| x.into()).collect(), None, true);
+    let rows = rs.into_iter().map(|(vals, hi)| mk(vals, hi, false));
+    let t = v_flex().min_w(px(mw)).child(hdr).children(rows);
+    div()
+        .id(id)
+        .w_full()
+        .overflow_x_scroll()
+        .child(t)
+        .into_any_element()
+}
+fn fmt_money(a: i64, b: Option<i64>, p: &Preferences) -> String {
+    if let Some(bv) = b {
+        if a < 0 || bv < 0 {
+            let (x, y) = (compact_money(a, p), compact_money(bv, p));
+            return format!("{x}–{y}");
+        }
+    } else if a < 0 {
+        return "unavailable".into();
+    }
+    let code = p.currency_code.trim();
+    let ok = !code.is_empty() && p.money_scale.is_finite() && p.money_scale > 0.0;
+    let sc = yn(ok, p.money_scale, 1.0);
+    let mag = |v: i64| {
+        let s = yn(ok, (v as f64 * sc).round(), v as f64);
+        (s.is_finite() && s >= 0.0).then(|| {
+            for (thr, u) in [(1e9, "B"), (1e6, "M")] {
+                if s >= thr {
+                    let t = format!("{:.1}", s / thr);
+                    return format!("{}{u}", t.strip_suffix(".0").unwrap_or(&t));
+                }
+            }
+            let k = format!("{}K", (s / 1e3).round() as i64);
+            yn(s >= 1e3, k, group_thousands(s as i64))
+        })
+    };
+    let sym = ok && code.chars().count() == 1;
+    let tag = |x: &str| yn(sym, format!("{code}{x}"), x.into());
+    let suf = yn(ok, format!(" {code}"), " raw".into());
+    let body = match (mag(a), b.and_then(&mag)) {
+        (Some(ma), None) if b.is_none() => tag(&ma),
+        (Some(ma), Some(mb)) => format!("{}–{}", tag(&ma), tag(&mb)),
+        _ if b.is_none() => return p.money(a),
+        _ => return format!("{}–{}", p.money(a), p.money(b.unwrap())),
+    };
+    yn(sym, body.clone(), format!("{body}{suf}"))
+}
+pub(crate) fn compact_money(raw: i64, prefs: &Preferences) -> String {
+    fmt_money(raw, None, prefs)
+}
+pub(crate) fn compact_money_range(low: i64, high: i64, prefs: &Preferences) -> String {
+    fmt_money(low, Some(high), prefs)
+}
+pub(crate) fn percent_bar(icon: Glyph, label: &str, percent: u8, cx: &App) -> AnyElement {
+    let (cl, t) = (percent.min(100), cx.theme());
+    let lo = yn(cl >= 60, t.warning, t.danger);
+    let col = readable(yn(cl >= 80, t.success, lo), cx);
+    let ic = ui::small_icon(icon, col);
+    let left = h_flex().gap_1().items_center().child(ic);
+    let left = left.child(ui::muted_xs(label.to_owned(), cx));
+    let pct = ui::bold_xs(format!("{cl}%")).text_color(col);
+    let top = h_flex().items_center().justify_between().gap_1();
+    let track = ui::bar_track(f32::from(cl) / 100.0, None, 5., col, cx);
+    let el = v_flex().flex_1().min_w(px(120.)).gap_1();
+    let el = el.children([top.children([left, pct]), h_flex().w_full().child(track)]);
+    el.into_any_element()
+}
+pub(crate) fn foot_strength_label(rating: u64) -> &'static str {
+    match rating {
+        18..=u64::MAX => "Very Strong",
+        15..=17 => "Strong",
+        12..=14 => "Fairly Strong",
+        9..=11 => "Reasonable",
+        5..=8 => "Weak",
+        _ => "Very Weak",
+    }
+}
+fn format_clause_value(kind: &str, fs: &Obj, prefs: &Preferences) -> Option<String> {
+    let pct = "percentage percent sell_on profit salary_drop wage_drop wage_rise salary_rise";
+    let param = fs.get("parameter").and_then(|v| match v {
+        Value::Number(n) => n.as_i64().filter(|&n| n != 0).map(|n| n.to_string()),
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+        _ => None,
+    });
+    let norm = kind.trim().to_ascii_lowercase();
+    let ext = norm.contains("extension") || norm.contains("years");
+    let main = fs.get("value").and_then(Value::as_i64).map(|v| match () {
+        _ if clause_is_monetary(kind) => prefs.money(v),
+        _ if pct.split(' ').any(|k| norm.contains(k)) => format!("{v}%"),
+        _ if ext => yn(v == 1, "1 yr".into(), format!("{v} yrs")),
+        _ => group_thousands(v),
+    });
+    match (main, param) {
+        (Some(m), Some(p)) => Some(format!("{m} ({p})")),
+        (a, b) => a.or(b),
+    }
+}
+pub(crate) fn all_fields_table(json: &str, cx: &App) -> AnyElement {
+    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(json) else {
+        return empty("The archived record could not be decoded.", cx);
+    };
+    let (bd, mf) = (cx.theme().border, cx.theme().muted_foreground);
+    let rows = profile_fields(&obj).into_iter().map(|f| {
+        let line = row_b(bd).gap_2().pl(px(12. * f.depth as f32)).items_start();
+        let (lbl, miss) = match f.value {
+            FieldValue::Heading => return line.pt_2().child(ui::bold_xs(f.label)),
+            FieldValue::Text(v) => (v, false),
+            FieldValue::Missing => ("—".into(), true),
         };
-        items.push((label.into(), displayed));
+        let k = ui::text_xs(f.label).w(px(150.)).flex_shrink_0();
+        let k = k.when(!miss, |d| d.text_color(mf));
+        let v = flex_el(ui::text_xs(lbl)).text_right();
+        let line = line.when(miss, |d| d.text_color(mf.opacity(0.6)));
+        line.children([k, v])
+    });
+    v_flex().gap_0().children(rows).into_any_element()
+}
+fn push_value(items: &mut Rows, obj: &Obj, key: &str, label: &str) {
+    if let Some(val) = obj.get(key).and_then(readable_value) {
+        let k2 = ["kind", "squad_status"].contains(&key);
+        if !(k2 && val.eq_ignore_ascii_case("unknown")) {
+            let fmt = k2 || key == "transfer_value_state";
+            items.push((label.into(), yn(fmt, crate::labels::label(&val), val)));
+        }
     }
 }
-
-fn push_date(
-    items: &mut Vec<(String, String)>,
-    object: &Map<String, Value>,
-    key: &str,
-    label: &str,
-    preferences: &crate::preferences::Preferences,
-) {
-    if let Some(date) = object.get(key).and_then(Value::as_str) {
-        items.push((label.into(), preferences.game_date_text(date)));
-    }
-}
-
-fn readable_value(value: &Value) -> Option<String> {
-    match value {
-        Value::Null => None,
-        // Names, club names and positions are display values, not machine field keys.
-        // Do not title-case proper names such as "van Dijk" or "de la Cruz".
-        Value::String(value) if !value.trim().is_empty() => Some(value.clone()),
-        Value::String(_) => None,
-        Value::Number(number) => Some(number.to_string()),
-        Value::Bool(value) => Some(if *value { "Yes" } else { "No" }.into()),
-        Value::Array(values) => {
-            let parts: Vec<_> = values.iter().filter_map(readable_value).collect();
-            (!parts.is_empty()).then(|| parts.join(", "))
+fn readable_value(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(yn(*b, "Yes", "No").into()),
+        Value::Array(vs) => {
+            let ps: Vec<_> = vs.iter().filter_map(readable_value).collect();
+            (!ps.is_empty()).then(|| ps.join(", "))
         }
         _ => None,
     }
+}
+fn info_card(title: &str, sub: Option<&str>, vs: Rows, cx: &App) -> AnyElement {
+    let (bd, is_e) = (cx.theme().border, vs.is_empty());
+    let card = ui::border_card(cx).child(ui::title_sm(title.to_owned()));
+    let card = card.children(sub.map(|s| ui::muted_xs(s.to_owned(), cx)));
+    let rows = vs.into_iter().map(|(k, v)| {
+        let kl = ui::muted_xs(k, cx).w(px(128.)).flex_shrink_0();
+        let vr = flex_el(div()).text_right().text_sm().child(v);
+        row_b(bd).gap_2().items_start().children([kl, vr])
+    });
+    let card = card.when(is_e, |c| c.child(ui::muted_xs("Not available", cx)));
+    card.children(rows).into_any_element()
+}
+fn pick_attrs(keys: &[&str], attrs: &Obj) -> Vec<(String, u64)> {
+    let f = |&k| obj_u64(attrs, k).map(|r| (attribute_label(k), r));
+    keys.iter().filter_map(f).collect()
+}
+fn intro(t: &str, d: &str, cx: &App) -> AnyElement {
+    let (a, b) = (ui::title_sm(t.to_owned()), ui::muted_xs(d.to_owned(), cx));
+    v_flex().gap_1().children([a, b]).into_any_element()
+}
+fn empty(msg: &str, cx: &App) -> AnyElement {
+    let t = cx.theme();
+    let d = div().p_4().rounded_md().bg(t.group_box).text_sm();
+    let d = d.text_color(t.muted_foreground).child(msg.to_owned());
+    d.into_any_element()
+}
+fn attribute_card(tl: &str, rs: Vec<(String, u64)>, cols: usize, gr: bool, cx: &App) -> AnyElement {
+    let t = cx.theme();
+    let (bd, fg_c, mf) = (t.border, t.foreground, t.muted_foreground);
+    let cnt = ui::muted_xs(format!("{} ratings", rs.len()), cx);
+    let hdr = h2().justify_between();
+    let hdr = hdr.children([ui::title_sm(tl.to_owned()), cnt]);
+    let mut card = ui::border_card(cx).child(hdr);
+    let bw = yn(cols == 1, 64., 38.);
+    let tier = |c: Hsla, op| (readable(c, cx), c.opacity(op), readable(c, cx));
+    for pair in rs.chunks(cols) {
+        let mut row = h_flex().gap_3();
+        for (lbl, val) in pair {
+            let cl = (*val).min(20);
+            let (fg, bg, bar_c) = match (gr, cl) {
+                (false, _) => (fg_c, t.secondary, t.primary.opacity(0.6)),
+                (true, 18..=20) => tier(t.warning, 0.20),
+                (true, 15..=17) => tier(t.success, 0.16),
+                (true, 11..=14) => tier(t.primary, 0.14),
+                (true, 6..=10) => (fg_c, t.secondary, mf.opacity(0.65)),
+                _ => (mf, t.muted, mf.opacity(0.35)),
+            };
+            let tc = yn(gr && cl >= 15, fg_c, mf);
+            let name = flex_el(ui::text_xs(lbl.clone())).truncate().text_color(tc);
+            let bar = ui::bar_track(cl as f32 / 20.0, Some(bw), 4., bar_c, cx);
+            let bg_el = ui::bold_xs(val.to_string()).w(px(26.)).py_0p5();
+            let badge = bg_el.rounded_sm().bg(bg).text_center().text_color(fg);
+            let right = h_flex().gap_1p5().items_center().flex_shrink_0();
+            let cell = flex_el(row_b(bd)).items_center().justify_between();
+            row = row.child(cell.children([name, right.children([bar, badge])]));
+        }
+        row = row.when(cols == 2 && pair.len() == 1, |r| r.child(flex_el(div())));
+        card = card.child(row);
+    }
+    card.into_any_element()
+}
+pub(crate) fn readable(mut c: Hsla, cx: &App) -> Hsla {
+    c.l = yn(cx.theme().is_dark(), c.l.max(0.68), c.l.min(0.36));
+    c.a = 1.;
+    c
 }
 
 #[cfg(test)]
 fn format_integer(number: u64) -> String {
     let text = number.to_string();
-    let mut result = String::with_capacity(text.len() + text.len() / 3);
-    for (index, digit) in text.bytes().enumerate() {
-        if index > 0 && (text.len() - index).is_multiple_of(3) {
-            result.push(' ');
+    let mut out = String::with_capacity(text.len() + text.len() / 3);
+    for (i, d) in text.bytes().enumerate() {
+        if i > 0 && (text.len() - i).is_multiple_of(3) {
+            out.push(' ');
         }
-        result.push(char::from(digit));
+        out.push(char::from(d));
     }
-    result
-}
-
-fn info_card(
-    title: &str,
-    subtitle: Option<&str>,
-    values: Vec<(String, String)>,
-    cx: &App,
-) -> AnyElement {
-    let mut card = v_flex()
-        .gap_2()
-        .p_3()
-        .rounded_lg()
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .text_sm()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(title.to_owned()),
-        );
-    if let Some(subtitle) = subtitle {
-        card = card.child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(subtitle.to_owned()),
-        );
-    }
-    if values.is_empty() {
-        card = card.child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("Not available"),
-        );
-    }
-    for (label, value) in values {
-        card = card.child(
-            h_flex()
-                .items_start()
-                .gap_2()
-                .py_1()
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .child(
-                    div()
-                        .w(px(120.))
-                        .flex_shrink_0()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .text_right()
-                        .text_sm()
-                        .child(value),
-                ),
-        );
-    }
-    card.into_any_element()
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preferences::Preferences;
 
     #[test]
     fn familiar_attributes_have_their_football_manager_categories() {
@@ -753,8 +678,7 @@ mod tests {
     fn info_labels_preserve_proper_names_and_empty_fields_stay_hidden() {
         let values: Map<String, Value> = serde_json::from_str(
             r#"{"club_name":"FC de la Cruz","squad_status":"important_player","nation_id":null,"second_nation_ids":[1,44]}"#,
-        )
-        .unwrap();
+        ).unwrap();
         let mut rows = Vec::new();
         push_value(&mut rows, &values, "club_name", "Club");
         push_value(&mut rows, &values, "squad_status", "Status");
@@ -765,196 +689,65 @@ mod tests {
             [
                 ("Club".into(), "FC de la Cruz".into()),
                 ("Status".into(), "Important Player".into()),
-                ("Other nations".into(), "1, 44".into()),
+                ("Other nations".into(), "1, 44".into())
             ]
         );
         assert_eq!(format_integer(12_000_000), "12 000 000");
         assert_eq!(format_integer(0), "0");
     }
-}
 
-fn group_attributes(group: &AttributeGroup, attributes: &Map<String, Value>) -> Vec<(String, u64)> {
-    group
-        .keys
-        .iter()
-        .filter_map(|&key| {
-            attributes
-                .get(key)
-                .and_then(Value::as_u64)
-                .map(|rating| (attribute_label(key), rating))
-        })
-        .collect()
-}
+    #[test]
+    fn foot_strength_tiers_and_clause_formatting_match_fm_conventions() {
+        assert_eq!(foot_strength_label(20), "Very Strong");
+        assert_eq!(foot_strength_label(18), "Very Strong");
+        assert_eq!(foot_strength_label(15), "Strong");
+        assert_eq!(foot_strength_label(12), "Fairly Strong");
+        assert_eq!(foot_strength_label(9), "Reasonable");
+        assert_eq!(foot_strength_label(5), "Weak");
+        assert_eq!(foot_strength_label(2), "Very Weak");
 
-fn section_intro(title: &str, description: &str, cx: &App) -> AnyElement {
-    v_flex()
-        .gap_1()
-        .child(
-            div()
-                .text_sm()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(title.to_owned()),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(description.to_owned()),
-        )
-        .into_any_element()
-}
-
-/// The history as a small table: numbers right-aligned under their headings, and a value the
-/// row does not carry shown as a dash rather than a zero.
-fn season_table(lines: &[crate::app::player_profile_data::SeasonLine], cx: &App) -> AnyElement {
-    let number = |value: Option<i64>| value.map_or_else(|| String::from("—"), |v| v.to_string());
-    let row = |cells: [String; 7], heading: bool| {
-        let widths = [52., 0., 92., 40., 36., 36., 40.];
-        let mut line = h_flex()
-            .gap_2()
-            .py_1()
-            .border_b_1()
-            .border_color(cx.theme().border);
-        for (index, (cell, width)) in cells.into_iter().zip(widths).enumerate() {
-            let mut cell = div().text_xs().truncate().child(cell);
-            cell = if width == 0. {
-                cell.flex_1().min_w(px(0.))
-            } else {
-                cell.w(px(width)).flex_shrink_0()
-            };
-            if index >= 3 {
-                cell = cell.text_right();
-            }
-            if heading {
-                cell = cell.text_color(cx.theme().muted_foreground);
-            }
-            line = line.child(cell);
-        }
-        line
-    };
-    let mut table = v_flex().child(row(
-        [
-            "Season",
-            "Club",
-            "Competition",
-            "Apps",
-            "Gls",
-            "Ast",
-            "Rating",
-        ]
-        .map(String::from),
-        true,
-    ));
-    for line in lines {
-        table = table.child(row(
-            [
-                number(line.season),
-                line.club.clone().unwrap_or_else(|| String::from("—")),
-                line.kind.to_owned(),
-                number(line.appearances),
-                number(line.goals),
-                number(line.assists),
-                line.rating
-                    .map_or_else(|| String::from("—"), |rating| format!("{rating:.2}")),
-            ],
-            false,
-        ));
-    }
-    table.into_any_element()
-}
-
-fn empty_section(message: &str, cx: &App) -> AnyElement {
-    div()
-        .p_4()
-        .rounded_md()
-        .bg(cx.theme().group_box)
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child(message.to_owned())
-        .into_any_element()
-}
-
-fn attribute_card(
-    title: &str,
-    ratings: Vec<(String, u64)>,
-    columns: usize,
-    graded: bool,
-    cx: &App,
-) -> AnyElement {
-    let mut card = v_flex()
-        .gap_2()
-        .p_3()
-        .rounded_lg()
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(title.to_owned()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("{} ratings", ratings.len())),
-                ),
+        let prefs = Preferences {
+            currency_code: String::from("€"),
+            ..Preferences::default()
+        };
+        assert_eq!(compact_money(15_500_000, &prefs), "€15.5M");
+        assert_eq!(compact_money(20_000_000, &prefs), "€20M");
+        assert_eq!(compact_money(450_000, &prefs), "€450K");
+        assert_eq!(
+            compact_money_range(10_000_000, 14_500_000, &prefs),
+            "€10M–€14.5M"
         );
-    for pair in ratings.chunks(columns) {
-        let mut row = h_flex().gap_3();
-        for (label, value) in pair {
-            let color = if graded && *value >= 16 {
-                readable(cx.theme().success, cx)
-            } else if graded && *value >= 13 {
-                readable(cx.theme().primary, cx)
-            } else {
-                cx.theme().foreground
-            };
-            row = row.child(
-                h_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap_1()
-                    .items_center()
-                    .justify_between()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        div()
-                            .text_xs()
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(label.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(color)
-                            .child(value.to_string()),
-                    ),
-            );
-        }
-        card = card.child(row);
-    }
-    card.into_any_element()
-}
+        assert_eq!(
+            compact_money_range(12_000, 17_000, &Preferences::default()),
+            "12K–17K raw"
+        );
+        let code_prefs = Preferences {
+            currency_code: String::from("EUR"),
+            ..Preferences::default()
+        };
+        assert_eq!(
+            compact_money_range(12_000, 17_000, &code_prefs),
+            "12K–17K EUR"
+        );
 
-/// A grading colour with enough contrast for small bold digits: lighter on a dark theme, darker
-/// on a light one, keeping its hue.
-fn readable(color: gpui::Hsla, cx: &App) -> gpui::Hsla {
-    let mut color = color;
-    if cx.theme().is_dark() {
-        color.l = color.l.max(0.68);
-    } else {
-        color.l = color.l.min(0.36);
+        let monetary: Map<String, Value> =
+            serde_json::from_str(r#"{"kind":"minimum_fee_release","value":50000000}"#).unwrap();
+        assert_eq!(
+            format_clause_value("minimum_fee_release", &monetary, &prefs).as_deref(),
+            Some("€50,000,000")
+        );
+        let pct: Map<String, Value> =
+            serde_json::from_str(r#"{"kind":"top_division_relegation_salary_drop","value":25}"#)
+                .unwrap();
+        assert_eq!(
+            format_clause_value("top_division_relegation_salary_drop", &pct, &prefs).as_deref(),
+            Some("25%")
+        );
+        let ext: Map<String, Value> =
+            serde_json::from_str(r#"{"kind":"optional_extension_by_club","value":2}"#).unwrap();
+        assert_eq!(
+            format_clause_value("optional_extension_by_club", &ext, &prefs).as_deref(),
+            Some("2 yrs")
+        );
     }
-    color.a = 1.;
-    color
 }

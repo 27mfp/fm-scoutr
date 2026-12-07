@@ -1,233 +1,206 @@
-//! The Saves tab: this save's backup copies, putting one back, and pruning the catalog.
-//!
-//! Nothing here copies, restores, prunes or reads a save: the window starts each of those on a
-//! worker thread and hands the outcome back through this module. What lives here is the pane's
-//! state and every word it shows — the folder line, one copy's row, the sentences that say what
-//! a button is about to do, and the rule that decides when a restore has to ask first — so all
-//! of it is tested without a window.
+//! The Saves tab: backup copies, restore confirmation, and catalog pruning.
 
 use crate::preferences::Preferences;
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
-
 use fm_core::Date;
 use fm_core::backup::Backup;
 use fm_store::Snapshot;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-/// How many snapshots of one save a prune keeps: the count `fm catalog-prune` keeps unless it is
-/// told another, and the one this pane lists against.
 pub const PRUNE_KEEP: u32 = 3;
-
-/// What a Restore button does, said before it is pressed: the save file is what changes, and the
-/// copy stays where it is.
 pub const RESTORE_EFFECT: &str =
     "Restore replaces this save file with the copy you pick; the copy is not touched.";
 
-/// What a Back up click copies, and what it leaves alone.
-pub fn backup_effect(keep: usize) -> String {
-    format!(
-        "Copy this save into its backup folder, keeping the newest {keep} copies. The save file \
-         itself is not touched."
-    )
-}
-
-/// What a Prune click deletes, and what it leaves alone. A snapshot records the size of the
-/// save it was imported from, not of its rows, so no byte count is promised here: the outcome
-/// names the catalog's size before and after.
-pub fn prune_effect(keep: u32, count: usize) -> String {
-    if count == 0 {
-        return format!("Nothing to prune: every save keeps its newest {keep} snapshots.");
-    }
-    format!(
-        "Prune deletes these {} and vacuums the catalog so the disk sees the space. Backups and \
-         save files are not touched.",
-        count_of(count, "snapshot"),
-    )
-}
-
-/// The line beside "Prune catalog": what the catalog holds now, across every save, and how much
-/// of it a prune would take. `catalog_bytes` is the catalog file's size, where it could be read.
-pub fn catalog_heading(snapshots: usize, catalog_bytes: Option<u64>, prunable: usize) -> String {
-    if snapshots == 0 {
-        return String::from("The catalog holds no snapshots yet");
-    }
-    let mut parts = vec![format!(
-        "{} in the catalog",
-        count_of(snapshots, "snapshot")
-    )];
-    if let Some(bytes) = catalog_bytes {
-        parts.push(format!("{} on disk", bytes_label(bytes)));
-    }
-    parts.push(match prunable {
-        0 => String::from("nothing to prune"),
-        count => format!("{count} to prune"),
-    });
-    parts.join("  ·  ")
-}
-
-/// The outcome of one action, as its section shows it: the line that names what happened, and
-/// what it touched below that line.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
     pub summary: String,
-    /// One line each: an evicted path, a snapshot a prune deleted.
     pub details: Vec<String>,
 }
-
-/// Where one of the pane's three actions stands, so a section can say that it is working,
-/// disable its buttons, and keep the last outcome until the next run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Action {
-    /// Nothing has been run yet.
     #[default]
     Idle,
-    /// A worker thread is running this action.
     Running,
-    /// The action stopped, and the message is what it stopped with.
     Failed(String),
-    /// The action finished, and the report is what it did.
     Done(Report),
 }
-
-/// What a section shows for its action: a line, the lines below it, and whether it reads as a
-/// failure. `None` for an action that is idle or running, whose section words those itself.
 pub struct Outcome<'a> {
     pub summary: &'a str,
     pub details: &'a [String],
     pub failed: bool,
 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Confirm {
+    pub backup: PathBuf,
+    pub save_date: Date,
+    pub backup_date: Date,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    Apply,
+    Confirm(Confirm),
+}
+#[derive(Default)]
+pub struct SavesView {
+    save: Option<PathBuf>,
+    save_date: Option<Date>,
+    root: PathBuf,
+    backups: Vec<Backup>,
+    folder_error: Option<String>,
+    backup: Action,
+    restore: Action,
+    prune: Action,
+    confirm: Option<Confirm>,
+    prunable: Vec<Snapshot>,
+    prunable_error: Option<String>,
+    show_paths: bool,
+}
+
+pub fn backup_effect(keep: usize) -> String {
+    format!(
+        "Copy this save into its backup folder, keeping the newest {keep} copies. The save file itself is not touched."
+    )
+}
+
+pub fn prune_effect(keep: u32, count: usize) -> String {
+    if count == 0 {
+        format!("Nothing to prune: every save keeps its newest {keep} snapshots.")
+    } else {
+        format!(
+            "Prune deletes these {} and vacuums the catalog so the disk sees the space. Backups and save files are not touched.",
+            count_of(count, "snapshot")
+        )
+    }
+}
+
+pub fn catalog_heading(snapshots: usize, catalog_bytes: Option<u64>, prunable: usize) -> String {
+    if snapshots == 0 {
+        return "The catalog holds no snapshots yet".into();
+    }
+    let mut parts = vec![format!(
+        "{} in the catalog",
+        count_of(snapshots, "snapshot")
+    )];
+    if let Some(b) = catalog_bytes {
+        parts.push(format!("{} on disk", bytes_label(b)));
+    }
+    parts.push(if prunable == 0 {
+        "nothing to prune".into()
+    } else {
+        format!("{prunable} to prune")
+    });
+    parts.join("  ·  ")
+}
 
 impl Action {
-    /// Whether this action is running, which is what disables its section's buttons.
     pub fn running(&self) -> bool {
         matches!(self, Action::Running)
     }
-
-    /// The last run's message, once there is one.
     pub fn outcome(&self) -> Option<Outcome<'_>> {
         match self {
             Action::Idle | Action::Running => None,
-            Action::Failed(error) => Some(Outcome {
-                summary: error,
+            Action::Failed(e) => Some(Outcome {
+                summary: e,
                 details: &[],
                 failed: true,
             }),
-            Action::Done(report) => Some(Outcome {
-                summary: &report.summary,
-                details: &report.details,
+            Action::Done(r) => Some(Outcome {
+                summary: &r.summary,
+                details: &r.details,
                 failed: false,
             }),
         }
     }
 }
 
-/// A restore the pane is asking about: the copy the reader clicked, and the two dates that show
-/// what restoring it would throw away.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Confirm {
-    pub backup: PathBuf,
-    /// The save's in-game date as the pane knows it, and the copy's.
-    pub save_date: Date,
-    pub backup_date: Date,
+fn done(summary: String, details: Vec<String>) -> Action {
+    Action::Done(Report { summary, details })
 }
 
 impl Confirm {
-    /// The question, naming both dates: neither is left for the reader to work out.
-    pub fn question(&self, display: &Preferences) -> String {
+    pub fn question(&self, d: &Preferences) -> String {
         format!(
-            "This copy is from {}; the save has been played to {}. Restoring it throws away \
-             every game since then.",
-            display.game_date(self.backup_date),
-            display.game_date(self.save_date)
+            "This copy is from {}; the save has been played to {}. Restoring it throws away every game since then.",
+            d.game_date(self.backup_date),
+            d.game_date(self.save_date)
         )
     }
 }
 
-/// What a click on one copy's Restore asks the window to do.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Step {
-    /// The copy is not older than the save, so the click is the whole decision.
-    Apply,
-    /// The copy predates the save, so the pane asks first.
-    Confirm(Confirm),
-}
-
-/// What a click on one copy's Restore would do, decided from the dates alone.
-///
-/// A copy whose date its name does not carry cannot be shown to be older, so the click stands:
-/// the store's own guard still refuses a target it can read as newer than the copy.
 pub fn restore_step(save_date: Option<Date>, backup: &Backup) -> Step {
     match (save_date, backup.game_date) {
-        (Some(save), Some(copy)) if copy < save => Step::Confirm(Confirm {
+        (Some(save_date), Some(backup_date)) if backup_date < save_date => Step::Confirm(Confirm {
             backup: backup.path.clone(),
-            save_date: save,
-            backup_date: copy,
+            save_date,
+            backup_date,
         }),
         _ => Step::Apply,
     }
 }
 
-/// The Saves pane's state. It outlives a visit to the tab, so leaving and coming back shows what
-/// was read; the actions themselves always run on a worker thread.
-pub struct SavesView {
-    /// The save the pane was prepared for, and its in-game date as the window read it. A restore
-    /// moves the date, because the save on disk then is the copy that was put back.
-    save: Option<PathBuf>,
-    save_date: Option<Date>,
-    /// The root the folders sit below, named when the save has no folder yet.
-    root: PathBuf,
-    /// The folder's copies, newest first, and why the folder could not be read.
-    backups: Vec<Backup>,
-    folder_error: Option<String>,
-    backup: Action,
-    restore: Action,
-    prune: Action,
-    /// The restore waiting on the reader's answer.
-    confirm: Option<Confirm>,
-    /// The snapshots a prune would delete, oldest first, and why the catalog could not be read.
-    prunable: Vec<Snapshot>,
-    prunable_error: Option<String>,
-    /// Whether the backup folder's path is shown; it is a technical detail the copies do not
-    /// need to be used.
-    show_paths: bool,
-}
-
-impl Default for SavesView {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl SavesView {
     pub fn new() -> Self {
-        Self {
-            save: None,
-            save_date: None,
-            root: PathBuf::new(),
-            backups: Vec::new(),
-            folder_error: None,
-            backup: Action::Idle,
-            restore: Action::Idle,
-            prune: Action::Idle,
-            confirm: None,
-            prunable: Vec::new(),
-            prunable_error: None,
-            show_paths: false,
-        }
+        Self::default()
     }
-
     pub fn shows_paths(&self) -> bool {
         self.show_paths
     }
-
     pub fn toggle_paths(&mut self) {
         self.show_paths = !self.show_paths;
     }
+    pub fn save_date(&self) -> Option<Date> {
+        self.save_date
+    }
+    pub fn backups(&self) -> &[Backup] {
+        &self.backups
+    }
+    pub fn backup_at(&self, path: &Path) -> Option<&Backup> {
+        self.backups.iter().find(|b| b.path == path)
+    }
+    pub fn folder_error(&self) -> Option<&str> {
+        self.folder_error.as_deref()
+    }
+    pub fn prunable(&self) -> &[Snapshot] {
+        &self.prunable
+    }
+    pub fn prunable_error(&self) -> Option<&str> {
+        self.prunable_error.as_deref()
+    }
+    pub fn backup_action(&self) -> &Action {
+        &self.backup
+    }
+    pub fn restore_action(&self) -> &Action {
+        &self.restore
+    }
+    pub fn prune_action(&self) -> &Action {
+        &self.prune
+    }
+    pub fn confirm(&self) -> Option<&Confirm> {
+        self.confirm.as_ref()
+    }
+    pub fn copies_label(&self) -> String {
+        if self.backups.is_empty() {
+            "no backups yet".into()
+        } else {
+            count_of(self.backups.len(), "backup")
+        }
+    }
+    pub fn folder_label(&self) -> String {
+        folder_line(backup_folder(&self.backups), &self.root, self.backups.len())
+    }
+    pub fn backing_up(&mut self) {
+        self.backup = Action::Running;
+    }
+    pub fn ask(&mut self, confirm: Confirm) {
+        (self.confirm, self.restore) = (Some(confirm), Action::Idle);
+    }
+    pub fn restoring(&mut self) {
+        (self.confirm, self.restore) = (None, Action::Running);
+    }
+    pub fn pruning(&mut self) {
+        self.prune = Action::Running;
+    }
 
-    /// Point the pane at a save. Returns whether it moved, which is when the caller has to read
-    /// the folder again: a pane that moved also forgets the question it was asking about another
-    /// save and the last backup or restore it reported. The prune is catalog-wide rather than
-    /// per save, so its outcome stays.
     pub fn begin(&mut self, save: &Path, save_date: Option<Date>, root: &Path) -> bool {
         self.root = root.to_path_buf();
         if self.save_date != save_date {
@@ -238,103 +211,37 @@ impl SavesView {
             return false;
         }
         self.save = Some(save.to_path_buf());
+        (self.backup, self.restore, self.confirm) = (Action::Idle, Action::Idle, None);
+        (self.folder_error, self.prunable_error) = (None, None);
         self.backups.clear();
-        self.folder_error = None;
-        self.backup = Action::Idle;
-        self.restore = Action::Idle;
-        self.confirm = None;
         self.prunable.clear();
-        self.prunable_error = None;
         true
     }
 
-    /// The save's in-game date the pane compares copies against.
-    pub fn save_date(&self) -> Option<Date> {
-        self.save_date
-    }
-
-    /// Take the backup folder's listing. A folder that could not be read keeps the copies the
-    /// pane already had: the reader's next click is about one of them, not about the error.
     pub fn folder(&mut self, listing: Result<Vec<Backup>, String>, root: &Path) {
         self.root = root.to_path_buf();
         match listing {
-            Ok(backups) => {
-                self.backups = backups;
-                self.folder_error = None;
-            }
-            Err(error) => self.folder_error = Some(error),
+            Ok(b) => (self.backups, self.folder_error) = (b, None),
+            Err(e) => self.folder_error = Some(e),
         }
     }
 
-    /// Take what a prune would delete, oldest first.
+    pub fn folder_for(&mut self, save: &Path, listing: Result<Vec<Backup>, String>, root: &Path) {
+        if self.save.as_deref() == Some(save) {
+            self.folder(listing, root);
+        }
+    }
+
     pub fn take_prunable(&mut self, listing: Result<Vec<Snapshot>, String>) {
         match listing {
-            Ok(mut snapshots) => {
-                // The store returns the newest first; a list of what is about to go reads the
-                // way it goes, oldest first.
-                snapshots.reverse();
-                self.prunable = snapshots;
-                self.prunable_error = None;
+            Ok(mut s) => {
+                s.reverse();
+                (self.prunable, self.prunable_error) = (s, None);
             }
-            Err(error) => self.prunable_error = Some(error),
+            Err(e) => self.prunable_error = Some(e),
         }
     }
 
-    pub fn backups(&self) -> &[Backup] {
-        &self.backups
-    }
-
-    pub fn backup_at(&self, path: &Path) -> Option<&Backup> {
-        self.backups.iter().find(|backup| backup.path == path)
-    }
-
-    pub fn folder_error(&self) -> Option<&str> {
-        self.folder_error.as_deref()
-    }
-
-    pub fn prunable(&self) -> &[Snapshot] {
-        &self.prunable
-    }
-
-    pub fn prunable_error(&self) -> Option<&str> {
-        self.prunable_error.as_deref()
-    }
-
-    pub fn backup_action(&self) -> &Action {
-        &self.backup
-    }
-
-    pub fn restore_action(&self) -> &Action {
-        &self.restore
-    }
-
-    pub fn prune_action(&self) -> &Action {
-        &self.prune
-    }
-
-    pub fn confirm(&self) -> Option<&Confirm> {
-        self.confirm.as_ref()
-    }
-
-    /// How many backups this save has, in words.
-    pub fn copies_label(&self) -> String {
-        match self.backups.len() {
-            0 => String::from("no backups yet"),
-            count => count_of(count, "backup"),
-        }
-    }
-
-    /// Where this save's copies are and how many, in one line, for the technical details.
-    pub fn folder_label(&self) -> String {
-        folder_line(backup_folder(&self.backups), &self.root, self.backups.len())
-    }
-
-    /// Record that a copy is being taken.
-    pub fn backing_up(&mut self) {
-        self.backup = Action::Running;
-    }
-
-    /// Take a finished backup run, and return the line the log gets.
     pub fn backed_up(
         &mut self,
         save: &Path,
@@ -353,19 +260,14 @@ impl SavesView {
         if self.save.as_deref() != Some(save) {
             return line;
         }
-        // The copy this run took is the newest whatever the clock says, which is the rule the
-        // backup module keeps its own list by.
-        self.backups.retain(|known| known.path != made.path);
+        self.backups.retain(|k| k.path != made.path);
         self.folder_error = None;
         let details = evicted
             .iter()
-            .map(|path| format!("evicted {}", file_label(path)))
+            .map(|p| format!("evicted {}", file_label(p)))
             .collect();
-        self.backups.insert(0, made.clone());
-        self.backup = Action::Done(Report {
-            summary: format!("Backed up as {}", file_label(&made.path)),
-            details,
-        });
+        self.backup = done(format!("Backed up as {}", file_label(&made.path)), details);
+        self.backups.insert(0, made);
         line
     }
 
@@ -377,19 +279,6 @@ impl SavesView {
         line
     }
 
-    /// Record that the reader answered the question, or asked another one.
-    pub fn ask(&mut self, confirm: Confirm) {
-        self.confirm = Some(confirm);
-        self.restore = Action::Idle;
-    }
-
-    /// Record that a copy is being put back. The question the click answered is gone with it.
-    pub fn restoring(&mut self) {
-        self.confirm = None;
-        self.restore = Action::Running;
-    }
-
-    /// Take a finished restore, and return the line the log gets.
     pub fn restored(
         &mut self,
         save: &Path,
@@ -405,25 +294,20 @@ impl SavesView {
         if self.save.as_deref() != Some(save) {
             return line;
         }
-        let date = self.backup_at(backup).and_then(|copy| copy.game_date);
-        let details = match date {
-            Some(date) => {
-                // The save on disk is this copy now, so a later click on an older copy is
-                // measured against the copy's date rather than against the one discovery read.
-                self.save_date = Some(date);
-                vec![format!("The save is back at {}.", display.game_date(date))]
-            }
-            None => Vec::new(),
-        };
-        self.restore = Action::Done(Report {
-            summary: format!("Restored {} over this save.", file_label(backup)),
+        let details = self
+            .backup_at(backup)
+            .and_then(|c| c.game_date)
+            .map_or_else(Vec::new, |d| {
+                self.save_date = Some(d);
+                vec![format!("The save is back at {}.", display.game_date(d))]
+            });
+        self.restore = done(
+            format!("Restored {} over this save.", file_label(backup)),
             details,
-        });
+        );
         line
     }
 
-    /// Take a refused or failed restore. The list the click came from stays, so the reader can
-    /// pick another copy without leaving the pane.
     pub fn restore_failed(&mut self, save: &Path, backup: &Path, error: String) -> String {
         let line = format!(
             "restoring {} over {} failed: {error}",
@@ -436,38 +320,18 @@ impl SavesView {
         line
     }
 
-    pub fn pruning(&mut self) {
-        self.prune = Action::Running;
-    }
-
-    /// Take a finished prune, and return the line the log gets. `before` and `after` are the
-    /// catalog file's own sizes, which is the space the disk actually got back.
-    pub fn pruned(
-        &mut self,
-        mut snapshots: Vec<Snapshot>,
-        before: u64,
-        after: u64,
-        ms: f64,
-    ) -> String {
-        let line = format!(
-            "pruned {} in {ms:.0} ms; the catalog went from {} to {}",
-            count_of(snapshots.len(), "snapshot"),
+    pub fn pruned(&mut self, mut snaps: Vec<Snapshot>, before: u64, after: u64, ms: f64) -> String {
+        let (cnt, b, a) = (
+            count_of(snaps.len(), "snapshot"),
             bytes_label(before),
-            bytes_label(after)
+            bytes_label(after),
         );
-        // The store returns what it deleted newest first; the list the reader was shown read
-        // oldest first, so the report does too.
-        snapshots.reverse();
-        self.prune = Action::Done(Report {
-            summary: format!(
-                "Pruned {}; the catalog went from {} to {}.",
-                count_of(snapshots.len(), "snapshot"),
-                bytes_label(before),
-                bytes_label(after),
-            ),
-            details: snapshot_lines(&snapshots),
-        });
-        // The list a prune acted on is exactly what it deleted, so it is empty now.
+        let line = format!("pruned {cnt} in {ms:.0} ms; the catalog went from {b} to {a}");
+        snaps.reverse();
+        self.prune = done(
+            format!("Pruned {cnt}; the catalog went from {b} to {a}."),
+            snapshot_lines(&snaps),
+        );
         self.prunable.clear();
         self.prunable_error = None;
         line
@@ -479,141 +343,88 @@ impl SavesView {
         line
     }
 
-    /// A dry run: the same listing a prune acts on, reported and not acted on.
     pub fn dry_run(&mut self, listing: Result<Vec<Snapshot>, String>) -> String {
         self.take_prunable(listing);
         if let Some(error) = self.prunable_error.clone() {
             self.prune = Action::Failed(error.clone());
             return format!("counting what a prune would delete failed: {error}");
         }
-        let count = self.prunable.len();
-        let line = format!("a dry run found {} to prune", count_of(count, "snapshot"));
-        self.prune = Action::Done(Report {
-            summary: format!(
-                "Would prune {}; the catalog is untouched.",
-                count_of(count, "snapshot"),
-            ),
-            details: snapshot_lines(&self.prunable),
-        });
-        line
+        let cnt = count_of(self.prunable.len(), "snapshot");
+        self.prune = done(
+            format!("Would prune {cnt}; the catalog is untouched."),
+            snapshot_lines(&self.prunable),
+        );
+        format!("a dry run found {cnt} to prune")
     }
 }
 
-/// The line above the copies: their folder and how many it holds, or that nothing has been
-/// backed up yet. The folder's name is the save file's reduced stem, which only the backup
-/// module knows how to make, so it is read from a copy rather than rebuilt here.
 pub fn folder_line(folder: Option<&Path>, root: &Path, count: usize) -> String {
-    match folder {
-        Some(folder) => format!("{}  ·  {}", folder.display(), count_of(count, "backup")),
-        None => format!("nothing backed up under {} yet", root.display()),
-    }
-}
-
-/// The folder one save's copies live in: the one its newest copy is in, or `None` before the
-/// first copy exists.
-pub fn backup_folder(backups: &[Backup]) -> Option<&Path> {
-    backups.first().and_then(|backup| backup.path.parent())
-}
-
-/// One copy as one row: when it was taken, the in-game date it was taken at, and its size.
-pub fn backup_row(backup: &Backup, display: &Preferences) -> String {
-    format!(
-        "{}  ·  {}  ·  {}",
-        taken_label(backup.created, display),
-        date_label(backup.game_date, display),
-        bytes_label(backup.bytes)
+    folder.map_or_else(
+        || format!("nothing backed up under {} yet", root.display()),
+        |f| format!("{}  ·  {}", f.display(), count_of(count, "backup")),
     )
 }
-
-/// When a copy was taken, read the way a reader reads a time rather than the compact stamp the
-/// file name carries. The milliseconds a name holds are for ordering, not for the reader.
-pub fn taken_label(created: SystemTime, display: &Preferences) -> String {
-    display.timestamp(created)
+pub fn backup_folder(backups: &[Backup]) -> Option<&Path> {
+    backups.first().and_then(|b| b.path.parent())
 }
-
-/// A copy's in-game date, or that its name carries none.
-pub fn date_label(date: Option<Date>, display: &Preferences) -> String {
-    match date {
-        Some(date) => display.game_date(date),
-        None => String::from("no date"),
-    }
+pub fn backup_row(b: &Backup, d: &Preferences) -> String {
+    format!(
+        "{}  ·  {}  ·  {}",
+        taken_label(b.created, d),
+        date_label(b.game_date, d),
+        bytes_label(b.bytes)
+    )
 }
-
-/// How many of something, in the reader's plural rules: `1 copy`, `4 copies`.
+pub fn taken_label(created: SystemTime, d: &Preferences) -> String {
+    d.timestamp(created)
+}
+pub fn date_label(date: Option<Date>, d: &Preferences) -> String {
+    date.map_or_else(|| "no date".into(), |dt| d.game_date(dt))
+}
 pub fn count_of(count: usize, noun: &str) -> String {
-    match count {
-        1 => format!("1 {noun}"),
-        _ => format!("{count} {noun}s"),
+    if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
     }
 }
-
-/// A size as a reader reads it: `72 KB`, `148 MB`, `1.4 GB`.
-pub fn bytes_label(bytes: u64) -> String {
-    match bytes {
-        0..1_000_000 => format!("{} KB", scaled(bytes as f64 / 1_000.0)),
-        1_000_000..1_000_000_000 => format!("{} MB", scaled(bytes as f64 / 1_000_000.0)),
-        _ => format!("{} GB", scaled(bytes as f64 / 1_000_000_000.0)),
-    }
-}
-
-/// One decimal place, except that a whole number keeps none: `148 MB`, not `148.0 MB`.
-fn scaled(value: f64) -> String {
-    let rounded = format!("{value:.1}");
-    match rounded.strip_suffix(".0") {
-        Some(whole) => whole.to_owned(),
-        None => rounded,
-    }
-}
-
-/// Every snapshot of a list as one line each, in the order the list holds them: which snapshot,
-/// which save, its in-game date, its size and the file it was imported from.
 pub fn snapshot_lines(snapshots: &[Snapshot]) -> Vec<String> {
     snapshots.iter().map(snapshot_line).collect()
 }
-
-/// Reformat only displayed game dates; snapshot IDs and catalog metadata remain untouched.
-pub fn snapshot_lines_formatted(snapshots: &[Snapshot], display: &Preferences) -> Vec<String> {
+pub fn snapshot_lines_formatted(snapshots: &[Snapshot], d: &Preferences) -> Vec<String> {
     snapshots
         .iter()
-        .map(|snapshot| {
-            format!(
-                "snapshot {}  ·  {}  ·  {}  ·  {}  ·  {}",
-                snapshot.id,
-                snapshot
-                    .game_date
-                    .as_deref()
-                    .map(|date| display.game_date_text(date))
-                    .unwrap_or_else(|| "no date".into()),
-                snapshot.save_name,
-                save_size(snapshot),
-                snapshot.source,
-            )
-        })
+        .map(|s| format_snapshot(s, s.game_date.as_deref().map(|g| d.game_date_text(g))))
         .collect()
 }
-
-pub fn snapshot_line(snapshot: &Snapshot) -> String {
+pub fn snapshot_line(s: &Snapshot) -> String {
+    format_snapshot(s, s.game_date.clone())
+}
+fn format_snapshot(s: &Snapshot, date: Option<String>) -> String {
     format!(
-        "snapshot {}  ·  {}  ·  {}  ·  {}  ·  {}",
-        snapshot.id,
-        snapshot.game_date.as_deref().unwrap_or("no date"),
-        snapshot.save_name,
-        save_size(snapshot),
-        snapshot.source,
+        "snapshot {}  ·  {}  ·  {}  ·  {} save  ·  {}",
+        s.id,
+        date.as_deref().unwrap_or("no date"),
+        s.save_name,
+        bytes_label(s.size_bytes.max(0) as u64),
+        s.source
+    )
+}
+fn file_label(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
     )
 }
 
-/// The size a snapshot records, which is its save file's, not its rows'.
-fn save_size(snapshot: &Snapshot) -> String {
-    format!("{} save", bytes_label(snapshot.size_bytes.max(0) as u64))
-}
-
-/// A file's own name, for a message that does not need the whole path: the row it names is
-/// already on screen.
-fn file_label(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string())
+pub fn bytes_label(bytes: u64) -> String {
+    let (div, unit) = match bytes {
+        0..1_000_000 => (1e3, "KB"),
+        1_000_000..1_000_000_000 => (1e6, "MB"),
+        _ => (1e9, "GB"),
+    };
+    let s = format!("{:.1}", bytes as f64 / div);
+    format!("{} {unit}", s.strip_suffix(".0").unwrap_or(&s))
 }
 
 #[cfg(test)]
@@ -1082,5 +893,21 @@ mod tests {
                 .outcome()
                 .is_some_and(|outcome| outcome.failed)
         );
+    }
+
+    #[test]
+    fn stale_async_folder_listings_for_another_save_are_ignored() {
+        let mut pane = pane();
+        let stale = copy("stale", Some(date(2033, 1, 1)), 1);
+        pane.folder_for(
+            Path::new("/saves/Other.fm"),
+            Ok(vec![stale]),
+            Path::new("/backups"),
+        );
+        assert!(pane.backups().is_empty());
+
+        let current = copy("current", Some(date(2034, 6, 30)), 2);
+        pane.folder_for(save(), Ok(vec![current.clone()]), Path::new("/backups"));
+        assert_eq!(pane.backups(), &[current]);
     }
 }

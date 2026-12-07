@@ -96,7 +96,7 @@ pub(crate) fn request(arguments: &Value) -> Result<Request, ToolError> {
         let Some(list) = list.as_array() else {
             return Err(ToolError::invalid(
                 "targets must be a list of club names",
-                "Pass targets as club names, for example [\"Pyramids\"]; read the clubs offered with apply false first.",
+                "Pass targets as club names, for example [\"Pyramids\"]; read the clubs offered with apply: false first.",
             ));
         };
         for club in list {
@@ -392,7 +392,7 @@ fn choose(block: &Element, club: &str) -> Result<(), ToolError> {
         Code::NotFound,
         Backend::GameBridge,
         format!("no target category lists {club:?}"),
-        "Read the clubs each category lists with apply false (categories), and pass one of them.",
+        "Read the clubs each category lists with apply: false (categories), and pass one of them.",
     )
     .with_details(json!({ "categories": read_categories(block)? })))
 }
@@ -560,7 +560,7 @@ pub fn offer_to_clubs(arguments: &Value) -> ToolResult {
         reply["submitted"] = json!(false);
         reply["undone"] = json!(undone);
         reply["next_step"] = json!(
-            "Nothing was sent and the card's edits were undone. Call again with apply true to offer him; targets (club names from categories) chooses the clubs; without targets the offer goes out with no club chosen."
+            "Nothing was sent and the card's edits were undone. Call again with apply: true to offer him; targets (club names from categories) chooses the clubs; without targets the offer goes out with no club chosen."
         );
         return Ok(reply);
     }

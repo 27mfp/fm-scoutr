@@ -1,1000 +1,464 @@
 //! Renders the window shell: the sidebar of saves, the main area and the shared table sizing.
 
 use super::super::*;
-use gpui_component::Selectable as _;
+use super::ui::{self, Btn, tagged as tg};
+use gpui::FontWeight as FW;
+use gpui_component::{Selectable as _, tooltip::Tooltip};
+use saves_list::DEFAULT_VISIBLE_SAVES as VIS;
+use std::collections::HashSet;
+
+fn toggle(set: &mut HashSet<String>, key: &str) {
+    let _ = set.remove(key) || set.insert(key.into());
+}
+fn gic(id: &'static str, ic: Glyph, tip: &'static str) -> Button {
+    Button::new(id).ghost().icon(ic).tooltip(tip)
+}
+fn yn<T>(c: bool, a: T, b: T) -> T {
+    if c { a } else { b }
+}
+fn h2() -> Div {
+    h_flex().gap_2().items_center()
+}
+fn gbox(cx: &App) -> Div {
+    v_flex().gap_2().p_3().rounded_md().bg(cx.theme().group_box)
+}
+fn dsel(s: &'static str) -> Div {
+    div().debug_selector(move || s.into())
+}
+fn push_item(list: &mut Vec<AnyElement>, el: AnyElement) {
+    let d = div().flex_shrink_0().when(!list.is_empty(), |d| d.mt_1());
+    list.push(d.child(el).into_any_element());
+}
+fn upd(
+    cx: &mut Context<FmScoutr>,
+    f: impl Fn(&mut FmScoutr) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    on!(cx, move |t, cx| {
+        f(t);
+        cx.notify();
+    })
+}
 
 impl FmScoutr {
-    /// The pixel height a virtual table gets. GPUI's table widget needs one, so it is measured:
-    /// the pane holding the table is drawn in a region whose height and content are read back as
-    /// they paint (see [`table_fit`]), which accounts for every filter row, error line, banner,
-    /// wrap and interface scale above the table. Before the first measurement it falls back to
-    /// an estimate of that chrome; the next frame corrects it.
-    pub(crate) fn data_table_height(&self, window: &Window, player_filters: bool) -> gpui::Pixels {
-        let viewport = f32::from(window.viewport_size().height);
-        let height = self
-            .table_fit
-            .height(self.view, viewport)
-            .unwrap_or_else(|| self.estimated_table_height(window, player_filters));
-        self.table_fit.requested(height);
-        px(height)
+    pub(crate) fn data_table_height(&self, w: &Window, pf: bool) -> gpui::Pixels {
+        let vp = f32::from(w.viewport_size().height);
+        let h = self.table_fit.height(self.view, vp).unwrap_or_else(|| {
+            let wid = w.viewport_size().width;
+            let n = yn(wid < px(780.), 95., yn(wid < px(1120.), 48., 0.));
+            let wrap = yn(pf, n + yn(self.show_ability_filters, 62., 0.), 0.);
+            let base = yn(pf, 402., 362.) + yn(self.import.is_some(), 145., 0.);
+            (vp - (base + wrap)).max(table_fit::MIN_TABLE_HEIGHT)
+        });
+        self.table_fit.requested(h);
+        px(h)
     }
-
-    /// The first frame's guess, before the pane has been measured once.
-    fn estimated_table_height(&self, window: &Window, player_filters: bool) -> f32 {
-        let width = window.viewport_size().width;
-        let filter_wrap = if player_filters {
-            let narrow = if width < px(780.) {
-                95.
-            } else if width < px(1120.) {
-                48.
-            } else {
-                0.
-            };
-            narrow + if self.show_ability_filters { 62. } else { 0. }
-        } else {
-            0.
-        };
-        let base = if player_filters { 402. } else { 362. };
-        let import_panel = if self.import.is_some() { 145. } else { 0. };
-        (f32::from(window.viewport_size().height) - (base + filter_wrap + import_panel))
-            .max(table_fit::MIN_TABLE_HEIGHT)
-    }
-
-    /// Lay a table pane out in the room left below the tabs, and measure it as it paints. The
-    /// region fills the column; the content inside it takes its natural height, so the two
-    /// heights differ by exactly what the table must give up or may take.
-    fn fit_table_pane(&self, body: AnyElement, window: &Window) -> AnyElement {
-        let view = self.view;
-        let viewport = f32::from(window.viewport_size().height);
-        let region = self.table_fit.clone();
-        let content = self.table_fit.clone();
-        // A window too short for the chrome and the shortest table scrolls the pane rather than
-        // cutting its bottom off; otherwise the content fits and there is nothing to scroll.
-        div()
-            .id("table-pane")
-            .debug_selector(|| String::from("table-pane"))
-            .relative()
-            .flex_1()
-            .min_h(px(0.))
-            .w_full()
-            .overflow_y_scroll()
-            .child(
-                gpui::canvas(
-                    move |bounds, _, _| region.region(f32::from(bounds.size.height)),
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
-            .child(
-                div()
-                    .debug_selector(|| String::from("table-pane-content"))
-                    .relative()
-                    .w_full()
-                    .child(body)
-                    .child(
-                        gpui::canvas(
-                            |bounds, _, _| bounds,
-                            move |bounds, _, window, _| {
-                                if content.content(view, viewport, f32::from(bounds.size.height)) {
-                                    window.on_next_frame(|window, _| window.refresh());
-                                }
-                            },
-                        )
-                        .absolute()
-                        .size_full(),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    pub(crate) fn render_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let target = sidebar_width(window, self.sidebar_collapsed);
-        // The GPUI headless test platform does not drive animation frames. Its layout
-        // tests use the final width; the interpolation itself has deterministic tests.
-        let (width, active) = self
-            .sidebar_animation
-            .width(target, Instant::now(), !cfg!(test));
-        if active {
-            window.request_animation_frame();
+    pub(crate) fn render_sidebar(&mut self, w: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let tgt = sidebar_width(w, self.sidebar_collapsed);
+        let anim = &mut self.sidebar_animation;
+        let (wid, act) = anim.width(tgt, Instant::now(), !cfg!(test));
+        if act {
+            w.request_animation_frame();
         }
-        // The expanded content keeps its full layout width while the outer sidebar clips it.
-        // Otherwise each frame rewraps career rows and makes the collapse feel like a snap.
-        // Switch to the rail when the animated width becomes too narrow for those controls.
-        let content = if width < 200. {
-            self.render_collapsed_sidebar(cx)
+        let body = if wid < 200. {
+            let o_cb = upd(cx, |t| t.sidebar_collapsed = false);
+            let tip = "Show careers and saves";
+            let open = gic("show-save-list", Glyph::FolderOpen, tip).on_click(o_cb);
+            let m_on = !self.show_settings && self.view == View::Manage;
+            let m_cb = on!(cx, |t, cx| t.open_manage_view(cx));
+            let m = gic("sidebar-rail-manage", Glyph::Shield, "Manage Game (Alt+8)");
+            let m = tg("manage-navigation", m.selected(m_on).on_click(m_cb));
+            let s_cb = upd(cx, |t| t.show_settings = !t.show_settings);
+            let s = gic("sidebar-rail-settings", Glyph::Settings, "Settings");
+            let s = s.selected(self.show_settings).on_click(s_cb);
+            let s = tg("settings-navigation", s);
+            let rail = v_flex().w(px(60.)).h_full().flex_shrink_0().gap_2();
+            let rail = rail.p_2().items_center().bg(cx.theme().sidebar);
+            let rail = rail.child(self.sidebar_toggle_btn("expand-sidebar", cx));
+            let rail = rail.child(open).children([div().flex_1(), m, s]);
+            rail.into_any_element()
         } else {
-            self.render_expanded_sidebar(window, cx)
+            self.render_expanded_sidebar(w, cx)
         };
-        v_flex()
-            .debug_selector(|| String::from("saves-sidebar"))
-            .w(px(width))
-            .h_full()
-            .flex_shrink_0()
-            .overflow_hidden()
-            .bg(cx.theme().sidebar)
-            .border_r_1()
-            .border_color(cx.theme().sidebar_border)
-            .child(content)
-            .into_any_element()
+        let t = cx.theme();
+        let el = v_flex().debug_selector(|| "saves-sidebar".into());
+        let el = el.w(px(wid)).h_full().flex_shrink_0().overflow_hidden();
+        let el = el.bg(t.sidebar).border_r_1().border_color(t.sidebar_border);
+        el.child(body).into_any_element()
     }
-
-    fn render_expanded_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let selected = self.selected;
+    fn sidebar_toggle_btn(&self, id: &'static str, cx: &mut Context<Self>) -> Div {
+        let c = self.sidebar_collapsed;
+        let ic = yn(c, Glyph::PanelLeftOpen, Glyph::PanelLeftClose);
+        let tip = yn(c, "Expand sidebar (Ctrl+B)", "Collapse sidebar (Ctrl+B)");
+        let cb = upd(cx, |t| t.sidebar_collapsed = !t.sidebar_collapsed);
+        let b = Button::new(id).outline().icon(ic).tooltip(tip);
+        tg("sidebar-toggle", b.on_click(cb))
+    }
+    fn render_expanded_sidebar(&mut self, w: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let (sel, sw) = (self.selected, sidebar_width(w, false));
         let groups = saves_list::group_saves(&self.saves);
-        let career_count = groups.len();
-        let sidebar_width = sidebar_width(window, false);
-        let mut blocks: Vec<AnyElement> = Vec::new();
-        // Which of the list's children is the selected save, for keeping it in view.
-        let mut selected_block = None;
-        for (position, group) in groups.iter().enumerate() {
-            let open = !self.collapsed.contains(&group.name);
-            blocks.push(self.render_group_header(position, group, open, cx));
+        let (mut list, mut sel_blk) = (Vec::new(), None);
+        for (pos, g) in groups.iter().enumerate() {
+            let open = self.expanded_careers.contains(&g.name);
+            let gh = self.render_group_header(pos, g, open, pos == 0, cx);
+            push_item(&mut list, gh);
             if open {
-                for index in &group.saves {
-                    if selected == Some(*index) {
-                        selected_block = Some(blocks.len());
-                    }
-                    let entry = &self.saves[*index];
-                    blocks.push(self.render_save_row(
-                        *index,
-                        entry,
-                        &group.name,
-                        selected == Some(*index),
-                        cx,
-                    ));
+                let exp = self.expanded_save_lists.contains(&g.name);
+                for (sp, &i) in g.saves.iter().take(yn(exp, g.saves.len(), VIS)).enumerate() {
+                    sel_blk = sel_blk.or((sel == Some(i)).then_some(list.len()));
+                    let s = &self.saves[i];
+                    let r = self.render_save_row(i, s, &g.name, sel == Some(i), sp == 0, cx);
+                    push_item(&mut list, r);
+                }
+                if g.saves.len() > VIS {
+                    let (name, n) = (g.name.clone(), g.saves.len() - VIS);
+                    let more = format!("Show {}…", saves_view::count_of(n, "older save"));
+                    let (hv, fg, mf) = (
+                        cx.theme().list_hover,
+                        cx.theme().foreground,
+                        cx.theme().muted_foreground,
+                    );
+                    let cb = upd(cx, move |t| toggle(&mut t.expanded_save_lists, &name));
+                    let el = div().id(("career-more-saves", pos)).px_2().py_1();
+                    let el = el.pl(px(22.)).rounded_md().cursor_pointer().text_xs();
+                    let el = el.debug_selector(move || format!("career-more-saves-{pos}"));
+                    let el = el.text_color(mf).on_click(cb);
+                    let el = el.hover(move |s| s.bg(hv).text_color(fg));
+                    let lbl = yn(exp, "Show fewer".into(), more);
+                    push_item(&mut list, el.child(lbl).into_any_element());
                 }
             }
         }
-        let list: Vec<AnyElement> = if blocks.is_empty() {
-            vec![
-                v_flex()
-                    .gap_2()
-                    .p_3()
-                    .rounded_md()
-                    .bg(cx.theme().group_box)
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(if self.scanning {
-                                "Finding saves…"
-                            } else {
-                                "No saves yet"
-                            }),
-                    )
-                    // The main pane explains where Scoutr looked and how to choose a folder; the
-                    // sidebar only says why its list is empty.
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(if self.scanning {
-                                "Checking your Football Manager save folders."
-                            } else {
-                                "New saves appear here automatically."
-                            }),
-                    )
-                    .into_any_element(),
-            ]
-        } else {
-            // Each block keeps its height: the column scrolls rather than squeezing rows.
-            blocks
-                .into_iter()
-                .enumerate()
-                .map(|(position, block)| {
-                    div()
-                        .flex_shrink_0()
-                        .when(position > 0, |block| block.mt_1())
-                        .child(block)
-                        .into_any_element()
-                })
-                .collect()
-        };
-        // A resize or a new interface scale rewraps the rows above the selected save and moves
-        // it while the scroll offset stays put; scroll just enough to bring it back into view.
-        let layout = (
-            f32::from(window.viewport_size().width),
-            f32::from(window.viewport_size().height),
-            f32::from(window.rem_size()),
-        );
-        // The scroll is asked for on this frame and the next: this frame measures against the
-        // list's previous height, the next against the height the new size gave it.
-        if self
-            .sidebar_layout
-            .replace(layout)
-            .is_some_and(|before| before != layout)
-        {
-            self.sidebar_follow = 2;
+        if list.is_empty() {
+            let t = yn(self.scanning, "Finding saves…", "No saves yet");
+            let s1 = "Checking your Football Manager save folders.";
+            let sub = yn(self.scanning, s1, "New saves appear here automatically.");
+            let b = gbox(cx).children([ui::title_sm(t), ui::muted_xs(sub, cx)]);
+            list.push(b.into_any_element());
         }
+        let vp = w.viewport_size();
+        let lay: (f32, f32, f32) = (vp.width.into(), vp.height.into(), w.rem_size().into());
+        let chg = self.sidebar_layout.replace(lay).is_some_and(|b| b != lay);
+        self.sidebar_follow = yn(chg, 2, self.sidebar_follow);
         if self.sidebar_follow > 0 {
             self.sidebar_follow -= 1;
-            if let Some(block) = selected_block {
-                self.sidebar_scroll.scroll_to_item(block);
+            if let Some(b) = sel_blk {
+                self.sidebar_scroll.scroll_to_item(b);
             }
             if self.sidebar_follow > 0 {
-                window.request_animation_frame();
+                w.request_animation_frame();
             }
         }
-        v_flex()
-            .w(px(sidebar_width))
-            .h_full()
-            .flex_shrink_0()
-            .gap_3()
-            .p_3()
-            .bg(cx.theme().sidebar)
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .items_center()
-                    .justify_between()
-                    .pb_3()
-                    .border_b_1()
-                    .border_color(cx.theme().sidebar_border)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .min_w(px(0.))
-                            .child(
-                                div().p_2().rounded_md().bg(cx.theme().group_box).child(
-                                    Icon::new(Glyph::FolderSearch)
-                                        .with_size(gpui_component::Size::Large)
-                                        .text_color(cx.theme().primary),
-                                ),
-                            )
-                            .child(
-                                v_flex()
-                                    .gap_0p5()
-                                    .min_w(px(0.))
-                                    .child(
-                                        div()
-                                            .text_xl()
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .child("Scoutr"),
-                                    )
-                                    .when(sidebar_width > 220., |header| {
-                                        header.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child("Football Manager saves"),
-                                        )
-                                    }),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .items_center()
-                            .child(
-                                div()
-                                    .debug_selector(|| String::from("refresh-saves"))
-                                    .child(
-                                        Button::new("refresh-saves")
-                                            .ghost()
-                                            .icon(Glyph::Refresh)
-                                            .tooltip("Refresh saves")
-                                            .on_click(cx.listener(
-                                                |this, _: &ClickEvent, _, cx| {
-                                                    this.refresh_saves(cx);
-                                                },
-                                            )),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(|| String::from("sidebar-toggle"))
-                                    .child(
-                                        Button::new("collapse-sidebar")
-                                            .outline()
-                                            .icon(if self.sidebar_collapsed {
-                                                Glyph::PanelLeftOpen
-                                            } else {
-                                                Glyph::PanelLeftClose
-                                            })
-                                            .tooltip(if self.sidebar_collapsed {
-                                                "Expand sidebar (Ctrl+B)"
-                                            } else {
-                                                "Collapse sidebar (Ctrl+B)"
-                                            })
-                                            .on_click(cx.listener(
-                                                |this, _: &ClickEvent, _, cx| {
-                                                    this.sidebar_collapsed =
-                                                        !this.sidebar_collapsed;
-                                                    cx.notify();
-                                                },
-                                            )),
-                                    ),
-                            ),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Careers"),
-                    )
-                    .when_some(
-                        saves_list::careers_count(career_count, self.saves.len()),
-                        |row, count| {
-                            row.child(
-                                div()
-                                    .debug_selector(|| String::from("careers-count"))
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(count),
-                            )
-                        },
-                    ),
-            )
-            // The handle outlives the list, so folding the sidebar away and back keeps the place.
-            .child(
-                // The rows are the scrolled element's own children, so the handle knows where
-                // each one is and can scroll the selected save into view.
-                v_flex()
-                    .id("saves")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.sidebar_scroll)
-                    .children(list),
-            )
-            .child(self.render_settings_access(cx))
-            .into_any_element()
+        let (gb, pr, sb_b, mf, sb_bg) = (
+            cx.theme().group_box,
+            cx.theme().primary,
+            cx.theme().sidebar_border,
+            cx.theme().muted_foreground,
+            cx.theme().sidebar,
+        );
+        let ic = Icon::new(Glyph::FolderSearch).with_size(gpui_component::Size::Large);
+        let logo = div().p_2().rounded_md().bg(gb);
+        let logo = logo.child(ic.text_color(pr));
+        let sc = div().text_xl().font_weight(FW::BOLD).child("Scoutr");
+        let sub = (sw > 220.).then(|| ui::muted_xs("FM saves", cx).whitespace_nowrap());
+        let bt = v_flex().gap_0p5().min_w(px(0.)).child(sc).children(sub);
+        let brand = h2().min_w(px(0.)).children([logo, bt]);
+        let p_cb = upd(cx, |t| (t.palette_open, t.palette_selected) = (true, 0));
+        let tip = "Command Palette (Ctrl+K)";
+        let pb = gic("sidebar-palette-button", Glyph::Search, tip).on_click(p_cb);
+        let r_cb = on!(cx, |t, cx| t.refresh_saves(cx));
+        let rb = gic("refresh-saves", Glyph::Refresh, "Refresh saves").on_click(r_cb);
+        let pal = tg("sidebar-palette-button", pb);
+        let rfr = tg("refresh-saves", rb);
+        let acts = h_flex().gap_1().items_center();
+        let acts = acts.children([pal, rfr, self.sidebar_toggle_btn("collapse-sidebar", cx)]);
+        let hdr = h2().w_full().justify_between().pb_3().border_b_1();
+        let hdr = hdr.border_color(sb_b).children([brand, acts]);
+        let cnt = saves_list::careers_count(groups.len(), self.saves.len());
+        let cnt = cnt.map(|c| ui::muted_xs(c, cx).debug_selector(|| "careers-count".into()));
+        let ch = ui::bold_xs("Careers").text_color(mf);
+        let c_hdr = h_flex().justify_between().items_center().child(ch);
+        let saves = v_flex().id("saves").flex_1().overflow_y_scroll();
+        let saves = saves.track_scroll(&self.sidebar_scroll).children(list);
+        let m_on = !self.show_settings && self.view == View::Manage;
+        let conn = self.manage.live.as_ref().is_some_and(|s| s.connected);
+        let lbl = yn(conn, "Manage · Live", "Manage Game");
+        let m_cb = on!(cx, |t, cx| t.open_manage_view(cx));
+        let mb = ui::btn("manage-sidebar-toggle", lbl, Btn::tab(m_on), m_cb);
+        let m = tg("manage-navigation", mb.icon(Glyph::Shield)).into_any_element();
+        let s = self.render_settings_access(cx);
+        let root = v_flex().w(px(sw)).h_full().flex_shrink_0().gap_3().p_3();
+        let root = root.bg(sb_bg).children([hdr, c_hdr.children(cnt)]);
+        root.child(saves).children([m, s]).into_any_element()
     }
-
-    /// Reduced sidebar frees space for the table without discarding the selected career,
-    /// expanded groups, current tab or filters. Its two destinations remain discoverable.
-    fn render_collapsed_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
-            .w(px(60.))
-            .h_full()
-            .flex_shrink_0()
-            .gap_2()
-            .p_2()
-            .items_center()
-            .bg(cx.theme().sidebar)
-            .child(
-                div()
-                    .debug_selector(|| String::from("sidebar-toggle"))
-                    .child(
-                        Button::new("expand-sidebar")
-                            .outline()
-                            .icon(if self.sidebar_collapsed {
-                                Glyph::PanelLeftOpen
-                            } else {
-                                Glyph::PanelLeftClose
-                            })
-                            .tooltip(if self.sidebar_collapsed {
-                                "Expand sidebar (Ctrl+B)"
-                            } else {
-                                "Collapse sidebar (Ctrl+B)"
-                            })
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.sidebar_collapsed = !this.sidebar_collapsed;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                Button::new("show-save-list")
-                    .ghost()
-                    .icon(Glyph::FolderOpen)
-                    .tooltip("Show careers and saves")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.sidebar_collapsed = false;
-                        cx.notify();
-                    })),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .debug_selector(|| String::from("settings-navigation"))
-                    .child(
-                        Button::new("sidebar-rail-settings")
-                            .ghost()
-                            .selected(self.show_settings)
-                            .icon(Glyph::Settings)
-                            .tooltip("Settings")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.show_settings = !this.show_settings;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    /// A career's heading: its name, what its saves are, and a click that folds them away.
     pub(crate) fn render_group_header(
         &self,
-        position: usize,
-        group: &Group,
+        pos: usize,
+        g: &Group,
         open: bool,
+        last: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let name = group.name.clone();
-        let heading =
-            saves_list::group_heading_parts(group, &self.saves, &self.display_preferences);
-        let marker = if open {
-            Glyph::ChevronDown
-        } else {
-            Glyph::ChevronRight
-        };
-        let toggled = name.clone();
-        let shown = name.clone();
-        v_flex()
-            .id(("career", position))
-            .debug_selector(move || format!("career-{name}"))
-            .gap_0p5()
-            .px_2()
-            .pt_2()
-            .pb_1()
-            .rounded_md()
-            .cursor_pointer()
-            .hover(|style| style.bg(cx.theme().list_hover))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                if !this.collapsed.remove(&toggled) {
-                    this.collapsed.insert(toggled.clone());
-                }
-                cx.notify();
-            }))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Icon::new(marker)
-                            .with_size(gpui_component::Size::Small)
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(shown),
-                    ),
-            )
-            .child(
-                whole_units(heading)
-                    .text_xs()
-                    .pl(px(16.))
-                    .text_color(cx.theme().muted_foreground),
-            )
-            .into_any_element()
+        let (name, mut pri, mut saved) = (g.name.clone(), Vec::new(), None);
+        for p in saves_list::group_heading_parts(g, &self.saves, &self.display_preferences) {
+            match p.strip_prefix("saved ") {
+                Some(r) => saved = Some(format!("Saved {r}")),
+                None => pri.push(p),
+            }
+        }
+        let (toggled, shown) = (name.clone(), name.clone());
+        let g_ic = yn(open, Glyph::ChevronDown, Glyph::ChevronRight);
+        let ic = ui::small_icon(g_ic, cx.theme().muted_foreground);
+        let top = h2().child(ic.flex_shrink_0());
+        let top = top.child(ui::title_sm(shown).flex_1().min_w(px(0.)));
+        let p_el = ui::muted_xs(pri.join(" · "), cx).whitespace_nowrap();
+        let sel_b = || "career-last-played-badge".into();
+        let lp = last.then(|| accent_badge(sel_b, Glyph::Clock, "Last played", cx));
+        let meta = h_flex().pl(px(16.)).gap_x_2().gap_y_0p5().items_center();
+        let meta = meta.justify_between().flex_wrap().child(p_el).children(lp);
+        let cb = upd(cx, move |t| toggle(&mut t.expanded_careers, &toggled));
+        let hv = cx.theme().list_hover;
+        let el = v_flex().id(("career", pos)).gap_0p5().px_2().pt_2().pb_1();
+        let el = el.debug_selector(move || format!("career-{name}"));
+        let el = el.rounded_md().cursor_pointer().on_click(cb);
+        let el = el.hover(move |s| s.bg(hv)).children([top, meta]);
+        let saved_el = saved.map(|s| ui::muted_xs(s, cx).pl(px(16.)).whitespace_nowrap());
+        el.children(saved_el).into_any_element()
     }
-
     pub(crate) fn render_save_row(
         &self,
-        index: usize,
+        i: usize,
         entry: &SaveEntry,
         career: &str,
-        selected: bool,
+        sel: bool,
+        latest: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut row = v_flex()
-            .id(("save", index))
-            .debug_selector(move || format!("save-{index}"))
-            .gap_0p5()
-            .px_2()
-            .py_2()
-            .rounded_md()
-            .cursor_pointer()
-            .hover(|style| style.bg(cx.theme().list_hover))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                this.select(index, cx);
-            }))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        Icon::new(Glyph::FileText)
-                            .with_size(gpui_component::Size::Small)
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                    // Wrapped only between the pieces of the name — after a `-`, `_`, `.` or
-                    // space — so a word and the extension stay whole; a piece too long for the
-                    // sidebar is cut with an ellipsis, and the tooltip names the whole file.
-                    .child({
-                        let file = entry.file_name.clone();
-                        h_flex()
-                            .id(("save-name", index))
-                            .flex_1()
-                            .min_w(px(0.))
-                            .flex_wrap()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .children(
-                                saves_list::name_units(&saves_list::row_name(entry, career))
-                                    .into_iter()
-                                    .map(|unit| {
-                                        div().min_w(px(0.)).whitespace_nowrap().truncate().child(
-                                            // A trailing space would collapse at a line end.
-                                            unit.replace(' ', "\u{a0}"),
-                                        )
-                                    }),
-                            )
-                            .tooltip(move |window, cx| {
-                                gpui_component::tooltip::Tooltip::new(file.clone())
-                                    .build(window, cx)
-                            })
-                    }),
-            )
-            .child(
-                // Wrapped rather than cut: in a narrow sidebar the two facts are worth two
-                // lines, and a truncated date reads as a different date.
-                whole_units(saves_list::save_parts(entry, &self.display_preferences))
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground),
-            );
-        if let Some(error) = &entry.error {
-            row = row.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(error.clone()),
-            );
-        }
-        if selected {
-            row = row
-                .bg(cx.theme().list_active)
-                .border_l_1()
-                .border_color(cx.theme().primary);
-        }
+        let file = entry.file_name.clone();
+        let units = saves_list::name_units(&saves_list::row_name(entry, career));
+        let units = units.into_iter().map(|u| {
+            let s = u.replace(' ', "\u{a0}");
+            div().min_w(px(0.)).whitespace_nowrap().truncate().child(s)
+        });
+        let ne = h_flex().id(("save-name", i)).flex_1().min_w(px(0.));
+        let ne = ne.flex_wrap().text_sm().font_weight(FW::SEMIBOLD);
+        let tip = move |w: &mut Window, cx: &mut App| Tooltip::new(file.clone()).build(w, cx);
+        let ne = ne.children(units).tooltip(tip);
+        let ic = ui::small_icon(Glyph::FileText, cx.theme().muted_foreground);
+        let s_b = move || format!("save-latest-badge-{i}");
+        let lb = latest.then(|| accent_badge(s_b, Glyph::FileCheck, "Latest", cx));
+        let top = h2().child(ic).child(ne).children(lb);
+        let parts = whole_units(saves_list::save_parts(entry, &self.display_preferences));
+        let parts = parts.text_xs().text_color(cx.theme().muted_foreground);
+        let cb = on!(cx, move |t, cx| t.select(i, cx));
+        let err = entry.error.as_ref().map(|e| ui::danger_xs(e.clone(), cx));
+        let t = cx.theme();
+        let (hv, bg, pr) = (t.list_hover, t.list_active, t.primary);
+        let row = v_flex().id(("save", i)).gap_0p5().px_2().py_2();
+        let row = row.debug_selector(move || format!("save-{i}"));
+        let row = row.rounded_md().cursor_pointer().on_click(cb);
+        let row = row.hover(move |s| s.bg(hv)).children([top, parts]);
+        let row = row.children(err);
+        let row = row.when(sel, |r| r.bg(bg).border_l_1().border_color(pr));
         row.into_any_element()
     }
-
     pub(crate) fn render_main(
         &mut self,
-        window: &mut Window,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        const T: [&str; 3] = ["Finding your saves", "No saves found yet", "Choose a save"];
+        const S: [&str; 3] = [
+            "Scoutr is checking the folders where Football Manager stores your saves.",
+            "Save a career in Football Manager to start exploring players, clubs and squads.",
+            "Choose a save in the sidebar to explore its players, clubs and squad.",
+        ];
         let content: AnyElement = if self.show_settings {
             self.render_settings(cx)
+        } else if let Some(e) = self.selected_entry().cloned() {
+            self.render_selected(e, w, cx)
+        } else if self.view == View::Manage {
+            self.render_manage(w, cx)
+        } else if self.view == View::Home {
+            self.render_home(w, cx)
+        } else if !self.scanning && self.saves.is_empty() {
+            self.render_empty_saves(cx)
         } else {
-            match self.selected_entry() {
-            Some(entry) => {
-                let entry = entry.clone();
-                self.render_selected(entry, window, cx)
-            }
-            // The local feature: with no saves at all, offer a folder to search this session.
-            None if !self.scanning && self.saves.is_empty() => self.render_empty_saves(cx),
-            None => v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .when_some(self.remove_message.as_ref(), |pane, message| {
-                    pane.child(
-                        div()
-                            .debug_selector(|| String::from("remove-save-feedback"))
-                            .text_sm()
-                            .text_color(if message.is_err() {
-                                cx.theme().danger
-                            } else {
-                                cx.theme().muted_foreground
-                            })
-                            .child(match message {
-                                Ok(text) | Err(text) => text.clone(),
-                            }),
-                    )
-                })
-                .child(
-                    div()
-                        .text_2xl()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(if self.scanning {
-                            "Finding your saves"
-                        } else if self.saves.is_empty() {
-                            "No saves found yet"
-                        } else {
-                            "Choose a save"
-                        }),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(if self.scanning {
-                            "Scoutr is checking the folders where Football Manager stores your saves."
-                        } else if self.saves.is_empty() {
-                            "Save a career in Football Manager to start exploring players, clubs and squads."
-                        } else {
-                            "Choose a save in the sidebar to explore its players, clubs and squad."
-                        }),
-                )
-                .into_any_element(),
-            }
+            let idx = yn(self.scanning, 0, yn(self.saves.is_empty(), 1, 2));
+            let rm = self.remove_message.as_ref();
+            let fb = rm.map(|m| remove_feedback(m, false, cx));
+            let h = div().text_2xl().font_weight(FW::SEMIBOLD).child(T[idx]);
+            let el = v_flex().size_full().items_center().justify_center();
+            let el = el.gap_3().children(fb);
+            let el = el.children([h, ui::muted_sm(S[idx], cx)]);
+            el.into_any_element()
         };
-        v_flex()
-            .flex_1()
-            .h_full()
-            .min_w(px(0.))
-            .p_4()
-            .gap_3()
-            .child(content)
+        let root = v_flex().flex_1().h_full().min_w(px(0.));
+        root.p_4().gap_3().child(content)
     }
-
     pub(crate) fn render_selected(
         &mut self,
         entry: SaveEntry,
-        window: &mut Window,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let identity: AnyElement = match &entry.info {
+        let identity = match &entry.info {
             Some(info) => self.render_identity(&entry, info, cx),
-            None => v_flex()
-                .gap_1()
-                .child(
-                    div()
-                        .text_lg()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(entry.name.clone()),
-                )
-                .child(
-                    div().text_sm().text_color(cx.theme().danger).child(
-                        entry
-                            .error
-                            .clone()
-                            .unwrap_or_else(|| String::from("Unable to read this save")),
-                    ),
-                )
-                .into_any_element(),
+            None => {
+                let err = entry.error.as_deref().unwrap_or("Unable to read this save");
+                let d = div().text_sm().text_color(cx.theme().danger);
+                let cs = [ui::title_lg(entry.name.clone()), d.child(err.to_string())];
+                v_flex().gap_1().children(cs).into_any_element()
+            }
         };
-        let header = h_flex()
-            .w_full()
-            .gap_3()
-            .items_center()
-            .justify_between()
-            .child(div().flex_1().min_w(px(0.)).child(identity))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(self.render_import_action(cx))
-                    .child(
-                        div()
-                            .debug_selector(|| String::from("remove-save-action"))
-                            .child(
-                                Button::new("remove-save")
-                                    .ghost()
-                                    .icon(Glyph::Trash)
-                                    .label(if self.remove_running.is_some() {
-                                        "Moving…"
-                                    } else {
-                                        "Remove"
-                                    })
-                                    .tooltip("Move this save to the system Trash")
-                                    .disabled(
-                                        self.remove_running.is_some()
-                                            || self.import_running()
-                                            || self.saves_pane.backup_action().running()
-                                            || self.saves_pane.restore_action().running(),
-                                    )
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.ask_remove_save(cx);
-                                    })),
-                            ),
-                    ),
-            );
-        let mut content = v_flex().flex_1().min_h(px(0.)).gap_3().child(header);
-        if let Some(message) = &self.remove_message {
-            content = content.child(
-                div()
-                    .debug_selector(|| String::from("remove-save-feedback"))
-                    .text_xs()
-                    .text_color(if message.is_err() {
-                        cx.theme().danger
-                    } else {
-                        cx.theme().muted_foreground
-                    })
-                    .child(match message {
-                        Ok(text) | Err(text) => text.clone(),
-                    }),
-            );
+        let sp = &self.saves_pane;
+        let busy = self.remove_running.is_some() || self.import_running();
+        let busy = busy || sp.backup_action().running() || sp.restore_action().running();
+        let lbl = yn(self.remove_running.is_some(), "Moving…", "Remove");
+        let tip = "Move this save to the system Trash";
+        let cb = on!(cx, |t, cx| t.ask_remove_save(cx));
+        let rm = gic("remove-save", Glyph::Trash, tip).label(lbl);
+        let rm = tg("remove-save-action", rm.disabled(busy).on_click(cb));
+        let right = h2().child(self.render_import_action(cx)).child(rm);
+        let id_box = div().flex_1().min_w(px(0.)).child(identity);
+        let hdr = h_flex().w_full().gap_3().items_center().justify_between();
+        let rm_msg = self.remove_message.as_ref();
+        let msg = rm_msg.map(|m| remove_feedback(m, true, cx));
+        let mut content = v_flex().flex_1().min_h(px(0.)).gap_3();
+        content = content.child(hdr.children([id_box, right])).children(msg);
+        let rp = self.remove_pending.as_ref();
+        if let Some(p) = rp.filter(|p| p.path == entry.path) {
+            let c_cb = upd(cx, |t| t.remove_pending = None);
+            let ok_cb = on!(cx, |t, cx| t.start_remove_save(cx));
+            let c = ui::btn("cancel-remove-save", "Cancel", Btn::Outline, c_cb);
+            let ok = ui::btn("confirm-remove-save", "Move to Trash", Btn::Danger, ok_cb);
+            let c = tg("remove-save-cancel", c);
+            let ok = tg("remove-save-confirm", ok.icon(Glyph::Trash));
+            let btns = h_flex().gap_2().children([c, ok]);
+            let s = "Only this .fm file will be moved. Imported snapshots and backups stay intact.";
+            let el = ui::card(cx).border_color(cx.theme().warning);
+            let el = el.debug_selector(|| "remove-save-confirmation".into());
+            let ttl = ui::title_sm(format!("Move {} to Trash?", p.file_name));
+            let note = ui::muted_xs(format!("{} · {s}", p.path.display()), cx);
+            content = content.child(el.children([ttl, note, btns]));
         }
-        if let Some(pending) = self
-            .remove_pending
-            .as_ref()
-            .filter(|pending| pending.path == entry.path)
-        {
-            content = content.child(
-                v_flex()
-                    .debug_selector(|| String::from("remove-save-confirmation"))
-                    .gap_2()
-                    .p_3()
-                    .rounded_md()
-                    .bg(cx.theme().group_box)
-                    .border_1()
-                    .border_color(cx.theme().warning)
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format!("Move {} to Trash?", pending.file_name)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!(
-                                "{} · Only this .fm file will be moved. Imported snapshots and backups stay intact.",
-                                pending.path.display()
-                            )),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .debug_selector(|| String::from("remove-save-cancel"))
-                                    .child(
-                                        Button::new("cancel-remove-save")
-                                            .small()
-                                            .outline()
-                                            .label("Cancel")
-                                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                                this.remove_pending = None;
-                                                cx.notify();
-                                            })),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(|| String::from("remove-save-confirm"))
-                                    .child(
-                                        Button::new("confirm-remove-save")
-                                            .small()
-                                            .danger()
-                                            .icon(Glyph::Trash)
-                                            .label("Move to Trash")
-                                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                                this.start_remove_save(cx);
-                                            })),
-                                    ),
-                            ),
-                    ),
-            );
-        }
-        let import_here = self
-            .import
-            .as_ref()
-            .is_some_and(|import| import.save == entry.path);
-        if import_here {
-            content = content.child(self.render_import(cx));
-        }
+        let show_imp = self.import.as_ref().is_some_and(|i| i.save == entry.path);
+        let imp = show_imp.then(|| self.render_import(cx));
         self.table_fit.begin();
-        let body: AnyElement = match self.view {
-            View::Players => {
-                let body = self.render_players(window, cx);
-                self.fit_table_pane(body, window)
-            }
-            View::Catalog(_) => {
-                let body = self.render_catalog_view(window, cx);
-                self.fit_table_pane(body, window)
-            }
+        let mut body = match self.view {
+            View::Players => self.render_players(w, cx),
+            View::Catalog(_) => self.render_catalog_view(w, cx),
             View::Compare => self.render_compare(cx),
             View::Saves => self.render_saves(cx),
-            View::Tables => self.render_tables(window, cx),
-            View::Squad => self.render_squad(window, cx),
+            View::Tables => self.render_tables(w, cx),
+            View::Squad => self.render_squad(w, cx),
+            View::Manage => self.render_manage(w, cx),
+            View::Home => self.render_home(w, cx),
+            View::Fixtures => self.render_fixtures(w, cx),
         };
-        content
-            .child(self.render_view_switcher(cx))
-            .child(body)
-            .into_any_element()
+        if matches!(self.view, View::Players | View::Catalog(_)) {
+            let (view, vp) = (self.view, f32::from(w.viewport_size().height));
+            let (reg, cnt) = (self.table_fit.clone(), self.table_fit.clone());
+            let rc = gpui::canvas(
+                move |b, _, _| reg.region(b.size.height.into()),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full();
+            let cc = gpui::canvas(
+                |b, _, _| b,
+                move |b, _, w, _| {
+                    if cnt.content(view, vp, b.size.height.into()) {
+                        w.on_next_frame(|w, _| w.refresh());
+                    }
+                },
+            )
+            .absolute()
+            .size_full();
+            let inner = dsel("table-pane-content").relative().w_full();
+            let inner = inner.child(body).child(cc).into_any_element();
+            let outer = dsel("table-pane").id("table-pane").relative();
+            let outer = outer.flex_1().min_h(px(0.)).w_full().overflow_y_scroll();
+            let outer = outer.children([rc.into_any_element(), inner]);
+            body = outer.into_any_element();
+        }
+        let sw = self.render_view_switcher(cx);
+        let content = content.children(imp).children([sw, body]);
+        content.into_any_element()
     }
-
     pub(crate) fn render_identity(
         &self,
         entry: &SaveEntry,
         info: &SaveInfo,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let date = info
-            .game_date
-            .map(|date| self.display_preferences.game_date(date))
-            .unwrap_or_else(|| String::from("date unreadable"));
-        let snapshot = self.selected_snapshot();
-        let mut identity = v_flex()
+        let p = &self.display_preferences;
+        let date = info.game_date.map(|d| p.game_date(d));
+        let date = date.unwrap_or_else(|| "date unreadable".into());
+        let snap = self.selected_snapshot();
+        let saved = format!("Saved {}", p.optional_timestamp(entry.modified));
+        let sz = saves_view::bytes_label(entry.size_bytes);
+        let dates = whole_units(vec![format!("In-game: {date}"), saved, sz]);
+        let dates = dates.debug_selector(|| "identity-dates".into());
+        let dates = dates.text_xs().text_color(cx.theme().muted_foreground);
+        let f_cat = || saves_list::catalog_line(snap, SystemTime::now(), p);
+        let cat = snap.map_or_else(|| "Not imported yet".into(), |_| f_cat());
+        let n = div().text_2xl().font_weight(FW::BOLD);
+        let n = n.child(entry.name.clone());
+        let f = div().text_sm().font_weight(FW::MEDIUM);
+        let f = f.child(entry.file_name.clone());
+        let m1 = "Compatibility mode · some values may differ from the game";
+        let w1 = (!info.known_build).then(|| warning_notice("compatibility-warning", m1, cx));
+        let m2 = "New save data available. Update the catalog to see the latest changes.";
+        let stale = snap.is_some_and(|s| saves_list::written_since_import(entry, s).is_some());
+        let w2 = stale.then(|| warning_notice("outdated-warning", m2, cx));
+        let el = v_flex()
             .gap_1()
-            .child(
-                div()
-                    .text_2xl()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .child(entry.name.clone()),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(entry.file_name.clone()),
-            )
-            .child(
-                whole_units(vec![
-                    format!("In-game: {date}"),
-                    format!(
-                        "Saved {}",
-                        self.display_preferences.optional_timestamp(entry.modified)
-                    ),
-                    saves_view::bytes_label(entry.size_bytes),
-                ])
-                .debug_selector(|| String::from("identity-dates"))
-                .text_xs()
-                .text_color(cx.theme().muted_foreground),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(if snapshot.is_some() {
-                        saves_list::catalog_line(
-                            snapshot,
-                            SystemTime::now(),
-                            &self.display_preferences,
-                        )
-                    } else {
-                        String::from("Not imported yet")
-                    }),
-            );
-        // The one warning worth a line: this reader borrows another build's layouts. A build it
-        // carries layouts for needs no line at all. Everything else about the read — the build,
-        // the database version, how long it took, which tables are ported — is in the log.
-        if !info.known_build {
-            identity = identity.child(warning_notice(
-                "compatibility-warning",
-                "Compatibility mode · some values may differ from the game",
-                cx,
-            ));
-        }
-        // The save was written after the snapshot was imported, so the catalog holds an older
-        // save than the file does. The import button below is the one that fixes it.
-        if snapshot
-            .and_then(|snapshot| saves_list::written_since_import(entry, snapshot))
-            .is_some()
-        {
-            identity = identity.child(warning_notice(
-                "outdated-warning",
-                "New save data available. Update the catalog to see the latest changes.",
-                cx,
-            ));
-        }
-        identity.into_any_element()
+            .children([n, f, dates, ui::muted_xs(cat, cx)]);
+        el.children(w1).children(w2).into_any_element()
     }
-
     pub(crate) fn render_import_action(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let imported = self.selected_snapshot_id();
-        let importing = self.import_running();
-        let readable = self
-            .selected_entry()
-            .is_some_and(|entry| entry.info.is_some());
-        let outdated = self
-            .selected_entry()
-            .zip(self.selected_snapshot())
-            .is_some_and(|(entry, snapshot)| {
-                saves_list::written_since_import(entry, snapshot).is_some()
-            });
-        let label = if importing {
-            "Importing…"
-        } else if outdated {
-            "Update data"
-        } else if imported.is_some() {
-            "Refresh data"
-        } else {
-            "Import save"
-        };
-        let button = if imported.is_some() && !outdated {
-            Button::new("import").outline()
-        } else {
-            Button::new("import").primary()
-        };
-        button
-            .icon(if imported.is_some() {
-                Glyph::Refresh
-            } else {
-                Glyph::Download
-            })
-            .label(label)
-            .disabled(importing || !readable || self.remove_running.is_some())
-            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                this.start_import(cx);
-            }))
+        let (imp, running) = (self.selected_snapshot_id().is_some(), self.import_running());
+        let ok = self.selected_entry().is_some_and(|e| e.info.is_some());
+        let pair = self.selected_entry().zip(self.selected_snapshot());
+        let out = pair.is_some_and(|(e, s)| saves_list::written_since_import(e, s).is_some());
+        let lbl = yn(out, "Update data", yn(imp, "Refresh data", "Import save"));
+        let lbl = yn(running, "Importing…", lbl);
+        let dis = running || !ok || self.remove_running.is_some();
+        let ic = yn(imp, Glyph::Refresh, Glyph::Download);
+        let cb = on!(cx, |t, cx| t.start_import(cx));
+        let b = ui::btn("import", lbl, Btn::toggle(!(imp && !out)), cb);
+        b.icon(ic).disabled(dis)
     }
-
     pub(crate) fn render_import(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(import) = &self.import else {
+        let Some(imp) = &self.import else {
             return div().into_any_element();
         };
-        let fraction = if import.total == 0 {
-            0.0
-        } else {
-            import.completed as f32 / import.total as f32
+        let raw = imp.completed as f32 / imp.total.max(1) as f32;
+        let frac = yn(imp.total == 0, 0.0, raw);
+        let (c, tot, tbl) = (imp.completed, imp.total, labels::label(&imp.table));
+        let txt = match &imp.error {
+            Some(e) => format!("Import stopped: {e}"),
+            None => format!("{c}/{tot} tables imported · {tbl}"),
         };
-        let status: AnyElement = match &import.error {
-            Some(error) => div()
-                .text_sm()
-                .text_color(cx.theme().danger)
-                .child(format!("Import stopped: {error}"))
-                .into_any_element(),
-            None => div()
-                .text_sm()
-                .child(format!(
-                    "{}/{} tables imported · {}",
-                    import.completed,
-                    import.total,
-                    labels::label(&import.table)
-                ))
-                .into_any_element(),
-        };
-        v_flex()
-            .gap_2()
-            .p_3()
-            .rounded_md()
-            .bg(cx.theme().group_box)
-            .child(
-                h_flex()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Import"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Keep browsing while data imports"),
-                    ),
-            )
-            .child(
-                div()
-                    .h(px(6.))
-                    .w_full()
-                    .rounded_full()
-                    .bg(cx.theme().muted)
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(fraction.clamp(0.0, 1.0)))
-                            .rounded_full()
-                            .bg(cx.theme().primary),
-                    ),
-            )
-            .child(status)
-            .child(
-                div()
-                    .id("import-lines")
-                    .max_h(px(110.))
-                    .overflow_y_scroll()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(import.lines.join("\n")),
-            )
-            .into_any_element()
+        let status = div().text_sm().child(txt);
+        let status = status.when(imp.error.is_some(), |d| d.text_color(cx.theme().danger));
+        let tr = ui::bar_track(frac, None, 6., cx.theme().primary, cx);
+        let bar = h_flex().w_full().child(tr);
+        let lines = div().id("import-lines").max_h(px(110.)).overflow_y_scroll();
+        let lines = lines.text_xs().text_color(cx.theme().muted_foreground);
+        let lines = lines.child(imp.lines.join("\n"));
+        let hdr = h_flex().justify_between().child(ui::title_sm("Import"));
+        let hdr = hdr.child(ui::muted_xs("Keep browsing while data imports", cx));
+        let el = gbox(cx).children([hdr, bar, status]).child(lines);
+        el.into_any_element()
     }
-
-    /// Seven views with their original keyboard shortcuts. The active view is visually distinct.
     pub(crate) fn render_view_switcher(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        // Seven tabs do not fit one line in a narrow window, and a clipped tab is a tab a
-        // reader cannot click, so the row wraps instead.
-        let mut row = h_flex()
-            .gap_1()
-            .items_center()
-            .flex_wrap()
-            .pb_2()
-            .border_b_1()
-            .border_color(cx.theme().border);
-        for (index, view) in View::ALL.into_iter().enumerate() {
-            let active = self.view == view;
-            let icon = match view {
+        let tabs = View::ALL.into_iter().map(|v| {
+            let label = self.tr(v.label());
+            let tip = format!("{label} ({})", v.shortcut_hint());
+            let b = ui::selected_btn(v.slug(), self.view == v, label);
+            let cb = on!(cx, move |t, cx| t.set_view(v, cx));
+            let ic = match v {
                 View::Players => Glyph::Players,
                 View::Catalog(CatalogView::Clubs) => Glyph::Building,
                 View::Catalog(CatalogView::Staff) => Glyph::Person,
@@ -1002,80 +466,52 @@ impl FmScoutr {
                 View::Saves => Glyph::Archive,
                 View::Tables => Glyph::Table,
                 View::Squad => Glyph::Squad,
+                View::Manage => Glyph::Shield,
+                View::Home => Glyph::Trophy,
+                View::Fixtures => Glyph::CalendarClock,
             };
-            // The showing table is filled, the others ghosted, which is the pair this
-            // component styles as selected and unselected tabs.
-            let button = if active {
-                Button::new(view.slug()).small().compact().primary()
-            } else {
-                Button::new(view.slug()).small().compact().ghost()
-            };
-            row = row.child(
-                div()
-                    .debug_selector(move || format!("tab-{}", view.slug()))
-                    .child(
-                        button
-                            .icon(icon)
-                            .label(view.label())
-                            .tooltip(format!("{} (Alt+{})", view.label(), index + 1))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.set_view(view, cx);
-                            })),
-                    ),
-            );
-        }
-        row.into_any_element()
+            let b = b.icon(ic).tooltip(tip).on_click(cb);
+            let d = div().debug_selector(move || format!("tab-{}", v.slug()));
+            d.child(b)
+        });
+        let row = h_flex().gap_1().items_center().flex_wrap().pb_2();
+        let row = row.border_b_1().border_color(cx.theme().border);
+        row.children(tabs).into_any_element()
     }
 }
 
-/// A line of facts that wraps between them and never inside one: gpui breaks text at `/`, at
-/// spaces and even at a no-break space, so a date such as `26/11/2026 23:43` would split across
-/// two lines in a narrow sidebar. Each unit is its own unwrapped piece; the dot that separates it
-/// from the one before travels with it.
-pub(crate) fn whole_units(parts: Vec<String>) -> gpui::Div {
-    h_flex()
-        .flex_wrap()
-        .children(parts.into_iter().enumerate().map(|(position, part)| {
-            let text = if position == 0 {
-                part
-            } else {
-                format!("\u{a0}\u{a0}·\u{a0}\u{a0}{part}")
-            };
-            div().whitespace_nowrap().child(text)
-        }))
+fn accent_badge(sel: impl Fn() -> String + 'static, g: Glyph, l: &'static str, cx: &App) -> Div {
+    let pr = cx.theme().primary;
+    let b = h_flex().debug_selector(sel).gap_1().items_center();
+    let b = b.flex_shrink_0().px_1p5().py_0p5().rounded_full();
+    let b = b.bg(pr.opacity(0.14)).text_xs().font_weight(FW::MEDIUM);
+    b.text_color(pr).child(ui::small_icon(g, pr)).child(l)
 }
-
-/// A warning under the identity. The text is drawn in the foreground colour on a warning-tinted
-/// panel with a warning rule and icon: the theme's warning yellow is a fill and an accent, and as
-/// text on the window background it is too faint to read in the light theme.
+fn remove_feedback(msg: &Result<String, String>, xs: bool, cx: &App) -> Div {
+    let t = cx.theme();
+    let c = yn(msg.is_err(), t.danger, t.muted_foreground);
+    let txt = msg.as_deref().unwrap_or_else(|e| e).to_string();
+    let el = dsel("remove-save-feedback").text_color(c).child(txt);
+    if xs { el.text_xs() } else { el.text_sm() }
+}
+pub(crate) fn whole_units(parts: Vec<String>) -> gpui::Div {
+    let items = parts.into_iter().enumerate().map(|(i, p)| {
+        let pre = yn(i == 0, "", "\u{a0}\u{a0}·\u{a0}\u{a0}");
+        div().whitespace_nowrap().child(format!("{pre}{p}"))
+    });
+    h_flex().flex_wrap().children(items)
+}
 pub(crate) fn warning_notice(
-    selector: &'static str,
+    sel: &'static str,
     text: &'static str,
     cx: &Context<FmScoutr>,
 ) -> AnyElement {
-    h_flex()
-        .debug_selector(move || String::from(selector))
-        .gap_2()
-        .items_center()
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .bg(cx.theme().warning.opacity(0.14))
-        .border_l_2()
-        .border_color(cx.theme().warning)
-        .child(
-            Icon::new(Glyph::Info)
-                .with_size(gpui_component::Size::Small)
-                .text_color(cx.theme().warning_active),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .text_xs()
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(cx.theme().foreground)
-                .child(text),
-        )
-        .into_any_element()
+    let t = cx.theme();
+    let body = ui::medium_xs(text).flex_1().min_w(px(0.));
+    let body = body.text_color(t.foreground);
+    let row = dsel(sel).flex().flex_row().gap_2().items_center();
+    let row = row.px_2().py_1().rounded_md().bg(t.warning.opacity(0.14));
+    let ic = ui::small_icon(Glyph::Info, t.warning_active);
+    let row = row.border_l_2().border_color(t.warning);
+    row.child(ic).child(body).into_any_element()
 }

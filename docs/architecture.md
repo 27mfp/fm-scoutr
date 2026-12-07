@@ -1,42 +1,28 @@
 # Architecture
 
-One page: the stack, the rules for choosing a backend, and the failure modes that shaped it. The
-diagram is the MCP stack; the window and the CLI sit on the same readers, and the table below
-places them.
+The MCP server and the desktop app's **Manage** view share the tool registry, validation,
+write guard and backends. The CLI and the save-browsing views use the save reader and catalog
+directly.
 
-```
-                        ┌───────────────────────────┐
-   MCP client / agent ──│ fm-mcp                    │
-        (stdio,         │ JSON-RPC 2.0, one per line│
-     one JSON object    └─────────────┬─────────────┘
-      per line)                       │
-                                      │  chooses a backend per tool
-              ┌───────────────────────┼────────────────────────┐
-              │                       │                        │
-              ▼                       ▼                        ▼
-   ┌────────────────────┐  ┌──────────────────────┐  ┌──────────────────────┐
-   │ fm-core save reader│  │ game bridge (TCP)    │  │ desktop fallback     │
-   │                    │  │ 127.0.0.1:27127      │  │ linux_ui.py          │
-   │ opens .fm directly │  │ one JSON object/line │  │ grim, hyprctl, wtype │
-   │ no game required   │  │ {"id","op",...}      │  │ vptr virtual pointer │
-   └────────────────────┘  └──────────┬───────────┘  └──────────┬───────────┘
-                                      │                         │
-                                      ▼                         ▼
-                         ┌────────────────────────┐   ┌──────────────────────┐
-                         │ BepInEx 6 C# plugin    │   │ Hyprland / Wayland   │
-                         │ inside the game        │   │ window, not game state│
-                         │ game thread, no DLL    │   └──────────────────────┘
-                         └────────────────────────┘
+```mermaid
+flowchart LR
+    MCP["MCP client"] -->|stdio| Server["fm-mcp"]
+    Server --> Engine["Tool registry and action engine"]
+    Manage["Scoutr Manage"] -->|in-process| Engine
+    Engine --> Save["fm-core save reader"]
+    Engine -->|TCP 127.0.0.1:27127| Agent["FmAgent in Football Manager 27"]
+    Engine --> Desktop["linux_ui.py desktop fallback"]
+    Desktop --> Hyprland["Hyprland session"]
 ```
 
 ## Components
 
 | Piece | Where | Role |
 |---|---|---|
-| Desktop window | `crates/fm-app` | GPUI window over the readers and the catalog; the `fm-scoutr` binary |
+| Desktop window | `crates/fm-app` | GPUI window over the save reader, SQLite catalog and `fm_mcp::engine`. `fm-scoutr` runs live actions in-process. |
 | Command line | `crates/fm-cli` | the same readers and writer from a terminal; the `fm` binary |
 | Catalog | `crates/fm-store` | SQLite snapshots, row hashes, name search and comparison |
-| MCP server | `crates/fm-mcp` | stdio JSON-RPC in `lib.rs`; tool registry and schemas in `tools/`; server-side gates in `validate.rs`, `fog.rs` and `write_guard.rs`; client rules and embedded skill in `instructions.rs`; cross-platform `setup`/`doctor` in `setup/`; one module per backend: `save/` (save reader), `game/` (game bridge and flows), `desktop.rs` (desktop fallback) |
+| MCP server | `crates/fm-mcp` | Stdio JSON-RPC in `lib.rs`, the shared desktop API in `engine.rs`, the tool registry and schemas in `tools/`, and the implementations in `save/`, `game/` and `desktop.rs` |
 | Save reader | `crates/fm-core` | container, metadata, tables and players straight from a `.fm` file |
 | Game bridge client | `crates/fm-mcp/src/game/bridge.rs` | TCP client; `FM_BRIDGE_ADDR`, default `127.0.0.1:27127` |
 | Game bridge host | BepInEx 6 plugin (C#) | runs inside the game's managed runtime, on the game's own thread |
@@ -56,36 +42,22 @@ places them.
    yet, not an alternative path to the same action. A click depends on window position, layout and
    focus, and it produces no structured answer; a bridge call does.
 
-Tool names carry the backend as prefix across 170 registered tools: `game_*` (134 tools) goes
-through the game bridge, `save_*` (29 tools) reads the save, `desktop_*` (5 tools) is the desktop
-fallback, and `server_*` (2 tools: `server_status` and `server_fog_of_war_set`) spans them.
+Tool prefixes identify the backend. `game_*` goes through the game bridge, `save_*` uses the
+save reader, and `desktop_*` uses the desktop fallback. `server_status` checks all three.
 
-Every tool answers in one shape (`crates/fm-mcp/src/reply.rs`): the payload in `structuredContent`,
-the same JSON as a text block, and an `outputSchema` in `tools/list`. A failure sets `isError` and
-carries `{"error": {code, message, next_step, backend, retryable}}`; `code` is a closed set and
-`next_step` names the tool or argument to try next. Every `tools/call` runs a fixed server-side
-pipeline (`tools::call`):
+The shared dispatch validates the input schema, enforces fog of war, and applies the write guard
+before running the handler. Legacy MCP clients set fog of war for the session. Modern MCP clients
+pass it with each relevant call. The app supplies its saved preference to the shared engine.
 
-1. `validate::check` — checks arguments against the tool's `inputSchema` (an unknown tool is
-   JSON-RPC `-32602`).
-2. `fog::enforce` — blocks full-truth `save_*` ability tools until `server_fog_of_war_set` is set
-   to `"off"`, and restricts `save_tactics_read`, `save_finances_read` and `save_facilities_read`
-   to the managed club while fog is `"on"`.
-3. `write_guard::enforce_and_prepare` — enforces `apply: false` dry-run defaults on every
-   `read_only: false` tool, checks `expect` on batch writes, and fails closed on non-match-day
-   `game_*` writes while `game_state.is_live_match` is true.
-4. Handler — runs the tool against its backend and renders the reply.
+MCP tool results carry `structuredContent`, the same JSON as a text block, and `isError`.
+`tools/list` includes the input and output schemas. The app consumes the Rust result directly.
+See the [MCP guide](mcp.md) for request examples and error fields.
 
 The bridge protocol is deliberately generic: a request is `{"id", "op", ...}`, a reply is
 `{"id", "ok", "result"}` or `{"id", "ok", "error"}`. Adding an op must not require a change to the
 Rust client, and `id` exists so a late reply can never be mistaken for another call's.
 
 ## Failure modes already hit
-
-**`winmm.dll` is the crack's loader.** The game directory's small forwarder-only `winmm.dll` is not
-a free injection slot: its import table pulls `artifact.dll` by ordinal, and loading it is the DRM
-bypass. Replacing it with an equivalent proxy removes the bypass and the game stops at "The server
-is not reachable". The working proxy slot was `version.dll`; BepInEx removes the need for both.
 
 **IL2CPP from a foreign thread breaks session loads.** A payload that calls `il2cpp_thread_attach`
 and walks the runtime from its own thread hangs inside IL2CPP and can stop the game loading a save.
@@ -109,8 +81,6 @@ device, which is why typing worked while clicks did not.
 
 ## Configuration
 
-Every variable this workspace reads, with its default, is in
-[`developing.md`](developing.md#environment-variables). The main ones that control backend
-routing and plugin runtime behaviour are `FM_SCOUTR_SAVES` (save search), `FM_BRIDGE_ADDR`
-(client bridge address), `FM_BRIDGE_PORT` (plugin listen port) and `FM_AGENT_SKIP_INTRO`
-(opt-in startup intro skip inside the plugin).
+Set `FM_SCOUTR_SAVES` to replace the save search, `FM_BRIDGE_ADDR` to change the bridge client
+address, and `FM_UI_DRIVER` to choose a desktop driver path. See the
+[environment reference](developing.md#environment-variables).

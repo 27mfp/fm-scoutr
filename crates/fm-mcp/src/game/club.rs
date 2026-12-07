@@ -5115,7 +5115,7 @@ pub fn holiday_go(arguments: &Value) -> ToolResult {
             "use_current_tactics": use_tactics,
             "use_current_selection": use_selection,
             "transfers": transfers,
-            "note": "Dry-run: GoOnHolidayCard is configured. Pass confirm: true to start the holiday.",
+            "note": "Dry-run: GoOnHolidayCard is configured. Pass apply: true to start the holiday.",
         }));
     }
 
@@ -6626,7 +6626,7 @@ pub fn friendly_arrange(arguments: &Value) -> ToolResult {
             "venue": want_venue,
             "category": matched_cat,
             "opponent": matched_opp,
-            "note": "Dry-run: opponent selected. Pass confirm: true to confirm the friendly.",
+            "note": "Dry-run: opponent selected. Pass apply: true to confirm the friendly.",
         }));
     }
 

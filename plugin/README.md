@@ -1,8 +1,9 @@
 # FmAgent (BepInEx 6 / IL2CPP)
 
-Minimal bridge plugin for Football Manager 27: a loopback TCP socket whose
-requests run on the game's main thread (`Update`), never on a foreign thread.
-No Harmony hooks and no compile-time game types.
+FmAgent is the BepInEx bridge plugin for Football Manager 27. It listens on loopback TCP
+and runs requests on the game's main thread through `Update`. The MCP server and the
+desktop app compose game actions from these primitives and the legacy composite ops.
+See the [live architecture](../docs/architecture.md).
 
 ## Layout
 
@@ -16,7 +17,10 @@ No Harmony hooks and no compile-time game types.
 | `tests/` | The standalone structured-string test project |
 
 ## Build
-Requires the .NET 6 SDK and an installed FM27 with BepInEx in `BepInEx/core/`.
+
+Build against an FM27 install with BepInEx in `BepInEx/core/` and the assemblies it generates
+in `BepInEx/interop/` on first launch. Use a .NET SDK that can target `net6.0`.
+
 ```sh
 ./build.sh                 # or: dotnet build -c Release -o dist
 ```
@@ -30,15 +34,23 @@ The structured-string helper has a dependency-free unit test suite:
 dotnet run -c Release --project tests/StructuredTextTests
 ```
 
-## Install
-Copy `dist/FmAgent.dll` to `<Football Manager 27>/BepInEx/plugins/`.
-On Linux/Proton, Wine must prefer the local proxy DLL:
+A maintainer can build the ZIP companion with
+[`tools/dev/package-plugin.sh`](../tools/dev/package-plugin.sh) from the checkout.
+See the [release packaging steps](../docs/install.md#packaging-the-plugin-for-a-release).
 
-```sh
-WINEDLLOVERRIDES="winhttp=n,b" %command%
-```
-The socket is `127.0.0.1:27127` (`FM_BRIDGE_PORT` overrides), one compact JSON
-object per line, one client at a time.
+## Install
+
+From the checkout run `fm-mcp setup --plugin plugin/dist/FmAgent.dll` with the game closed.
+It installs the DLL into `BepInEx/plugins/FmAgent/`. A manual install can copy the DLL to
+that same directory. Check platform-specific launch options and run `fm-mcp doctor` using
+the [installation guide](../docs/install.md).
+
+The listener is `127.0.0.1:27127` by default, with one JSON object per line and one active
+client at a time. Set `FM_BRIDGE_PORT` in the game's environment to change the listener and
+`FM_BRIDGE_ADDR` in the client to match.
+
+The sections below document raw bridge ops. Their arguments can differ from the
+[MCP tool schemas](../docs/mcp.md#backends-and-tool-discovery).
 
 ## Inbox
 

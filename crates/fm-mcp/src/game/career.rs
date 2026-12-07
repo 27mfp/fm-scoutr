@@ -2790,7 +2790,7 @@ pub fn set_pieces_setup(arguments: &Value) -> ToolResult {
                     "delegated_to": staff,
                     "take_control_enabled": enabled,
                     "next_step": format!(
-                        "Pass confirm: true to take control of set pieces from {}: it presses Take Control and walks the six-step wizard with the staff's suggestions. Once in control the screen showed no way to hand set pieces back, and the wizard's choices are known only as it runs.",
+                        "Pass apply: true to take control of set pieces from {}: it presses Take Control and walks the six-step wizard with the staff's suggestions. Once in control the screen showed no way to hand set pieces back, and the wizard's choices are known only as it runs.",
                         staff.as_deref().unwrap_or("the staff member")
                     ),
                 }));

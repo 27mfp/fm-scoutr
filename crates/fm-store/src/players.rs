@@ -44,6 +44,21 @@ impl PlayerRow {
     }
 }
 
+/// One historical snapshot point of a player across a career's imported snapshots.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerProgressionPoint {
+    pub save_id: i64,
+    pub game_date: Option<String>,
+    pub imported_at: String,
+    pub age: Option<i64>,
+    pub club: Option<String>,
+    pub current_ability: Option<i64>,
+    pub potential_ability: Option<i64>,
+    pub transfer_value: Option<i64>,
+    pub wage: Option<i64>,
+    pub attributes: std::collections::BTreeMap<String, u8>,
+}
+
 impl Catalog {
     /// Retrieve one player's complete archived JSON profile by immutable snapshot and ordinal.
     ///
@@ -296,6 +311,112 @@ impl Catalog {
             })?);
         }
         Ok(Some(decoded))
+    }
+
+    /// Track one player's CA, PA, value, wage and attributes across every snapshot of `career_name`
+    /// in chronological in-game date order (oldest -> newest). Decompresses at most one row per
+    /// snapshot.
+    pub fn player_progression(
+        &self,
+        career_name: &str,
+        player_uid: i64,
+    ) -> Result<Vec<PlayerProgressionPoint>> {
+        let mut snap_stmt = self.connection.prepare(
+            "SELECT id, game_date, imported_at FROM snapshots
+             WHERE save_name = ?1
+             ORDER BY (game_date IS NULL) ASC, game_date ASC, id ASC",
+        )?;
+        let snapshots: Vec<(i64, Option<String>, String)> = snap_stmt
+            .query_map([career_name], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        let mut points = Vec::new();
+        for (save_id, game_date, imported_at) in snapshots {
+            let dictionary: Option<Vec<u8>> = self
+                .connection
+                .query_row(
+                    "SELECT dictionary FROM imported_tables WHERE save_id = ?1 AND name = 'players'",
+                    [save_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(dictionary) = dictionary else {
+                continue;
+            };
+            let row: Option<(
+                Option<i64>,
+                Option<i64>,
+                Option<i64>,
+                Option<i64>,
+                Vec<u8>,
+                i64,
+            )> = self
+                .connection
+                .query_row(
+                    "SELECT age, current_ability, potential_ability, transfer_value, payload, payload_bytes
+                     FROM players WHERE save_id = ?1 AND uid = ?2 LIMIT 1",
+                    params![save_id, player_uid],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((age, ca, pa, value, compressed, size)) = row else {
+                continue;
+            };
+            if !(1..=crate::MAX_ROW_BYTES as i64).contains(&size) {
+                continue;
+            }
+            let mut decoder = zstd::bulk::Decompressor::with_dictionary(&dictionary)?;
+            let Ok(bytes) = decoder.decompress(&compressed, size as usize) else {
+                continue;
+            };
+            let Ok(json_str) = String::from_utf8(bytes) else {
+                continue;
+            };
+            let (wage, _) = archived_contract(&json_str);
+            let parsed: serde_json::Value =
+                serde_json::from_str(&json_str).unwrap_or(serde_json::Value::Null);
+            let club = parsed
+                .get("club_name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            let mut attributes = std::collections::BTreeMap::new();
+            if let Some(map) = parsed
+                .get("attributes")
+                .and_then(serde_json::Value::as_object)
+            {
+                for (k, v) in map {
+                    if let Some(n) = v.as_u64()
+                        && n <= 20
+                    {
+                        attributes.insert(k.clone(), n as u8);
+                    }
+                }
+            }
+            points.push(PlayerProgressionPoint {
+                save_id,
+                game_date,
+                imported_at,
+                age,
+                club,
+                current_ability: ca,
+                potential_ability: pa,
+                transfer_value: value,
+                wage,
+                attributes,
+            });
+        }
+        Ok(points)
     }
 }
 
@@ -701,5 +822,58 @@ mod tests {
         assert_eq!(rows[0].club_gender, Some(0));
         assert_eq!(rows[1].club_gender, Some(1));
         assert_eq!(rows[2].club_gender, None);
+    }
+
+    #[test]
+    fn player_progression_tracks_player_across_career_snapshots_oldest_first() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        schema::initialize(&mut connection).unwrap();
+        let mut catalog = Catalog { connection };
+        let tx = catalog.connection.transaction().unwrap();
+        let s2: i64 = tx
+            .execute(
+                "INSERT INTO snapshots(source, save_name, game, build, game_date, size_bytes)
+                 VALUES ('late.fm', 'Benfica', 'FM27', 'test', '2028-05-01', 1)",
+                [],
+            )
+            .map(|_| tx.last_insert_rowid())
+            .unwrap();
+        let s1: i64 = tx
+            .execute(
+                "INSERT INTO snapshots(source, save_name, game, build, game_date, size_bytes)
+                 VALUES ('early.fm', 'Benfica', 'FM27', 'test', '2027-08-01', 1)",
+                [],
+            )
+            .map(|_| tx.last_insert_rowid())
+            .unwrap();
+        insert_table(
+            &tx,
+            schema::table("players").unwrap(),
+            s1,
+            &[String::from(
+                r#"{"uid":42,"name":"Silva","club_name":"SL Benfica","age":21,"ability":{"current":145,"potential":175},"transfer_value":30000000,"contract":{"wage":40000},"attributes":{"passing":13,"tackling":15}}"#,
+            )],
+        )
+        .unwrap();
+        insert_table(
+            &tx,
+            schema::table("players").unwrap(),
+            s2,
+            &[String::from(
+                r#"{"uid":42,"name":"Silva","club_name":"SL Benfica","age":22,"ability":{"current":156,"potential":175},"transfer_value":52000000,"contract":{"wage":65000},"attributes":{"passing":15,"tackling":17}}"#,
+            )],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        let prog = catalog.player_progression("Benfica", 42).unwrap();
+        assert_eq!(prog.len(), 2);
+        assert_eq!(prog[0].game_date.as_deref(), Some("2027-08-01"));
+        assert_eq!(prog[0].current_ability, Some(145));
+        assert_eq!(prog[0].attributes.get("passing"), Some(&13));
+        assert_eq!(prog[1].game_date.as_deref(), Some("2028-05-01"));
+        assert_eq!(prog[1].current_ability, Some(156));
+        assert_eq!(prog[1].wage, Some(65000));
+        assert_eq!(prog[1].attributes.get("passing"), Some(&15));
     }
 }

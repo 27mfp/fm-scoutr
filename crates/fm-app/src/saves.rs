@@ -1,300 +1,189 @@
-//! Where the saves live, and reading each one's identity.
-//!
-//! The roots are the folders the game itself writes saves to, on whatever machine the window is
-//! running: the Wine/Proton prefix of a Steam install, a native install, a redirected Windows
-//! `Documents`, and the folders a reader names outright. [`roots`] resolves them once per scan;
-//! [`roots_from`] is the decision itself, so a test can hand it a fake home. Opening a save costs
-//! about 7 ms because the container is memory-mapped and only the two metadata sections are
-//! decompressed, which is why discovery can read every save's identity up front instead of
-//! guessing from file names.
+//! Save discovery, identity reads, folder stamping, and Trash removal.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
-use fm_core::backup;
-use fm_core::{Container, SaveInfo};
+use fm_core::{Container, SaveInfo, backup};
 
-/// How deep below a save root to look. Saves are copied one or two folders deep by the game
-/// and by hand; an unbounded walk would wander into the Proton prefix.
 const MAX_DEPTH: usize = 4;
 
-/// One save file and what its metadata sections say about it.
 #[derive(Clone)]
 pub struct SaveEntry {
     pub path: PathBuf,
-    /// The career, as the save's own container names it, which is not its file name.
     pub name: String,
     pub file_name: String,
     pub size_bytes: u64,
-    /// When the machine last received a write to this file: when the game last saved it.
-    ///
-    /// Two different facts from the in-game date beside it. The in-game date is the football
-    /// calendar the save holds inside, so a file written today can still say the season ended on
-    /// 2034-06-30; and a file copied or restored by hand keeps its in-game date under a new file
-    /// time. A save written after the import of it is exactly that: the same in-game date, a
-    /// newer file.
     pub modified: Option<SystemTime>,
     pub info: Option<SaveInfo>,
     pub error: Option<String>,
     pub read_ms: f64,
 }
 
-/// Move precisely the discovered save file to the operating system's Trash/Recycle Bin.
-/// The path, type, size and recorded modification time are checked immediately before the
-/// operation: a save replaced or rewritten since discovery must be scanned again instead.
-/// Imported catalog snapshots and backups are intentionally not touched.
 pub fn move_to_trash(entry: &SaveEntry) -> Result<(), String> {
-    move_to_trash_with(entry, |path| {
-        trash::delete(path).map_err(|error| error.to_string())
-    })
+    move_to_trash_with(entry, |p| trash::delete(p).map_err(|e| e.to_string()))
 }
-
 fn move_to_trash_with(
-    entry: &SaveEntry,
-    move_file: impl FnOnce(&Path) -> Result<(), String>,
+    e: &SaveEntry,
+    mv: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
-    let path = &entry.path;
-    if path.extension() != Some(OsStr::new("fm")) {
+    let p = &e.path;
+    if p.extension() != Some(OsStr::new("fm")) {
         return Err("Only Football Manager .fm save files can be moved to Trash.".into());
     }
-    // Do not follow a symlink or let a directory be passed to a Trash API that also accepts
-    // folders. A symlink target may be outside the save roots.
-    let metadata = std::fs::symlink_metadata(path)
-        .map_err(|error| format!("Cannot access {}: {error}", path.display()))?;
-    if !metadata.file_type().is_file() {
+    let m =
+        fs::symlink_metadata(p).map_err(|err| format!("Cannot access {}: {err}", p.display()))?;
+    if !m.file_type().is_file() {
         return Err(
             "The selected save is no longer a regular file. Rescan before removing it.".into(),
         );
     }
-    if metadata.len() != entry.size_bytes
-        || entry
-            .modified
-            .is_some_and(|recorded| metadata.modified().ok() != Some(recorded))
-    {
+    if m.len() != e.size_bytes || e.modified.is_some_and(|t| m.modified().ok() != Some(t)) {
         return Err("This save has changed since it was listed. Rescan before removing it.".into());
     }
-    move_file(path).map_err(|error| format!("Could not move {} to Trash: {error}", path.display()))
+    mv(p).map_err(|err| format!("Could not move {} to Trash: {err}", p.display()))
 }
-
-/// When the file system says a save was last written, or `None` when its metadata carries no
-/// usable time.
 pub fn file_time(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path)
-        .and_then(|metadata| metadata.modified())
-        .ok()
+    fs::metadata(path).and_then(|m| m.modified()).ok()
 }
-
-/// A save's last-saved time as `YYYY-MM-DD HH:MM`, or `unknown` when the file carries no time.
-///
-/// Minutes are enough: a reader compares saves with each other, not frames. The clock is UTC —
-/// the one SQLite writes `imported_at` on — so a row's last-saved time and a snapshot's import
-/// time can be read side by side without arithmetic.
-pub fn last_saved_label(modified: Option<SystemTime>) -> String {
-    let Some(modified) = modified else {
-        return String::from("unknown");
-    };
-    // `timestamp` always writes `YYYYMMDDTHHMMSSmmmZ`, so every field sits at a fixed offset.
-    let stamp = backup::timestamp(modified);
-    let field = |from: usize, to: usize| stamp.get(from..to).unwrap_or_default();
-    format!(
-        "{}-{}-{} {}:{}",
-        field(0, 4),
-        field(4, 6),
-        field(6, 8),
-        field(9, 11),
-        field(11, 13)
-    )
-}
-
-/// The folders the walk searches, in the order it searches them, read from this machine.
-///
-/// The save folders this machine's game writes to.
 pub fn roots() -> Vec<PathBuf> {
     fm_core::saves::roots()
 }
-
-/// Write the folders a scan will search, one per line, or say that there are none.
-///
-/// Called where the first scan starts rather than at window start, so a reader reporting "it finds
-/// nothing" gets the list the scan actually used without waiting for it to be instrumented.
+pub fn stamps_differ(before: &[Stamp], after: &[Stamp]) -> bool {
+    before != after
+}
+pub fn discover(roots: &[PathBuf], found: impl FnMut(SaveEntry)) -> Vec<PathBuf> {
+    discover_cached(roots, &[], found)
+}
+pub fn last_saved_label(modified: Option<SystemTime>) -> String {
+    let Some(m) = modified else {
+        return "unknown".into();
+    };
+    let s = backup::timestamp(m);
+    let f = |r: std::ops::Range<usize>| s.get(r).unwrap_or_default();
+    let (y, mo, d, h, mi) = (f(0..4), f(4..6), f(6..8), f(9..11), f(11..13));
+    format!("{y}-{mo}-{d} {h}:{mi}")
+}
 pub fn log_roots(roots: &[PathBuf]) {
     if roots.is_empty() {
         println!(
             "fm-scoutr: no save folders found; set FM_SCOUTR_SAVES to the folder holding them"
         );
-        return;
     }
-    for root in roots {
-        println!("fm-scoutr: searching for saves in {}", root.display());
+    for r in roots {
+        println!("fm-scoutr: searching for saves in {}", r.display());
     }
 }
-
-/// Read every save below the roots, reporting each one as it is read.
-///
-/// Order is the roots' order and then the file system's, so the live snapshot is the first row
-/// and does not move when a slower disk answer arrives late. Duplicates, which the Proton folder
-/// and the test folder can share, are listed once.
-pub fn discover(roots: &[PathBuf], mut found: impl FnMut(SaveEntry)) -> Vec<PathBuf> {
-    let paths = walk_roots(roots);
-    for path in &paths {
-        found(read(path));
-    }
-    paths
-}
-
-/// Read every save below the roots, reusing the entry already held for a file whose size and
-/// write time have not changed.
-///
-/// A watcher that saw one file change then pays one identity read, not one per save: this is
-/// what keeps a refresh immediate on a folder of large careers instead of re-reading every one.
 pub fn discover_cached(
     roots: &[PathBuf],
-    previous: &[SaveEntry],
+    prev: &[SaveEntry],
     mut found: impl FnMut(SaveEntry),
 ) -> Vec<PathBuf> {
-    let held: std::collections::HashMap<&Path, &SaveEntry> = previous
-        .iter()
-        .map(|entry| (entry.path.as_path(), entry))
-        .collect();
+    let held: HashMap<&Path, &SaveEntry> = prev.iter().map(|e| (e.path.as_path(), e)).collect();
     let paths = walk_roots(roots);
-    for path in &paths {
+    for p in &paths {
+        let m = fs::metadata(p).ok();
         let entry = held
-            .get(path.as_path())
-            .filter(|entry| unchanged(entry, path))
-            .map(|entry| (*entry).clone())
-            .unwrap_or_else(|| read(path));
+            .get(p.as_path())
+            .filter(|e| {
+                m.as_ref()
+                    .is_some_and(|m| m.len() == e.size_bytes && m.modified().ok() == e.modified)
+            })
+            .map_or_else(|| read(p), |e| (*e).clone());
         found(entry);
     }
     paths
 }
 
-/// Whether the file still has the size and write time the entry was read from.
-fn unchanged(entry: &SaveEntry, path: &Path) -> bool {
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return false;
-    };
-    metadata.len() == entry.size_bytes && metadata.modified().ok() == entry.modified
-}
-
-/// A save file as the file system describes it, without opening it.
-///
-/// A watcher compares these to answer "is the list I hold still the list on disk?", and opening
-/// every save to answer it would cost the identity read — about 10 ms each — every few seconds
-/// for a list that almost never changed. The size and the write time say the same thing for a
-/// file the game has just written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stamp {
     pub path: PathBuf,
     pub size: u64,
-    pub modified: Option<std::time::SystemTime>,
+    pub modified: Option<SystemTime>,
 }
-
-/// Every save below the roots, stamped: the walk [`discover`] makes, with no container read.
 pub fn stamps(roots: &[PathBuf]) -> Vec<Stamp> {
     walk_roots(roots)
         .into_iter()
         .map(|path| {
-            let metadata = std::fs::metadata(&path).ok();
+            let m = fs::metadata(&path).ok();
+            let (size, modified) = (
+                m.as_ref().map_or(0, |m| m.len()),
+                m.and_then(|m| m.modified().ok()),
+            );
             Stamp {
-                size: metadata.as_ref().map(|meta| meta.len()).unwrap_or_default(),
-                modified: metadata.and_then(|meta| meta.modified().ok()),
                 path,
+                size,
+                modified,
             }
         })
         .collect()
 }
-
-/// Whether the list on disk differs from the list a watcher last read: a save appeared, went, or
-/// was written again.
-pub fn stamps_differ(before: &[Stamp], after: &[Stamp]) -> bool {
-    before.len() != after.len() || before.iter().zip(after).any(|(old, new)| old != new)
-}
-
-/// The saves below the roots, in the roots' order and then by path, each once.
 fn walk_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
-    let mut seen = HashSet::new();
-    let mut paths = Vec::new();
+    let (mut seen, mut paths) = (HashSet::new(), Vec::new());
     for root in roots {
         let mut here = Vec::new();
         collect(root, 0, &mut here);
         here.sort();
-        for path in here {
-            let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
-            if !seen.insert(canonical) {
-                continue;
+        for p in here {
+            if seen.insert(p.canonicalize().unwrap_or_else(|_| p.clone())) {
+                paths.push(p);
             }
-            paths.push(path);
         }
     }
     paths
 }
-
 fn collect(folder: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if depth < MAX_DEPTH && !entry.file_name().to_string_lossy().starts_with('.') {
-                collect(&path, depth + 1, out);
+    if let Ok(entries) = fs::read_dir(folder) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                if depth < MAX_DEPTH && !entry.file_name().to_string_lossy().starts_with('.') {
+                    collect(&p, depth + 1, out);
+                }
+            } else if p.extension() == Some(OsStr::new("fm")) {
+                out.push(p);
             }
-        } else if path.extension().is_some_and(|extension| extension == "fm") {
-            out.push(path);
         }
     }
 }
-
 fn read(path: &Path) -> SaveEntry {
     let started = Instant::now();
-    let mut entry = SaveEntry {
-        path: path.to_path_buf(),
-        name: path
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        file_name: path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        // Even a save whose container cannot be parsed has a filesystem size. Retain that
-        // stamp so removal can detect replacements rather than treating zero as unknown.
-        size_bytes: std::fs::metadata(path)
-            .map(|metadata| metadata.len())
-            .unwrap_or_default(),
-        modified: file_time(path),
-        info: None,
-        error: None,
-        read_ms: 0.0,
-    };
-    let result = Container::open(path).and_then(|container| {
-        entry.size_bytes = container.file_size();
-        let info = SaveInfo::read(&container)?;
-        entry.name = container.save_name.clone();
-        Ok(info)
+    let m = fs::metadata(path).ok();
+    let lossy = |o: Option<&OsStr>| o.map_or_default(|s| s.to_string_lossy().into_owned());
+    let (mut name, mut size_bytes) = (lossy(path.file_stem()), m.as_ref().map_or(0, |m| m.len()));
+    let res = Container::open(path).and_then(|c| {
+        size_bytes = c.file_size();
+        let i = SaveInfo::read(&c)?;
+        name = c.save_name.clone();
+        Ok(i)
     });
-    match result {
-        Ok(info) => entry.info = Some(info),
-        Err(error) => entry.error = Some(error.to_string()),
+    let (info, error) = match res {
+        Ok(i) => (Some(i), None),
+        Err(e) => (None, Some(e.to_string())),
+    };
+    SaveEntry {
+        path: path.to_path_buf(),
+        name,
+        file_name: lossy(path.file_name()),
+        size_bytes,
+        modified: m.and_then(|m| m.modified().ok()),
+        info,
+        error,
+        read_ms: started.elapsed().as_secs_f64() * 1000.0,
     }
-    entry.read_ms = started.elapsed().as_secs_f64() * 1000.0;
-    entry
 }
-
-/// A save's identity as one line, for logs.
-pub fn describe(entry: &SaveEntry) -> String {
-    match &entry.info {
-        Some(info) => format!(
+pub fn describe(e: &SaveEntry) -> String {
+    match &e.info {
+        Some(i) => format!(
             "{} ({}, {})",
-            entry.name,
-            info.game,
-            info.game_date
-                .map(|date| date.to_string())
-                .unwrap_or_else(|| "no date".into()),
+            e.name,
+            i.game,
+            i.game_date
+                .map_or_else(|| "no date".into(), |d| d.to_string())
         ),
-        None => format!("{} (unreadable)", entry.name),
+        None => format!("{} (unreadable)", e.name),
     }
 }
 

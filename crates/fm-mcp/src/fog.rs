@@ -78,10 +78,30 @@ pub fn set(mode: FogOfWar) {
     storage::set(mode);
 }
 
+pub(crate) fn applies_to(tool_name: &str) -> bool {
+    FULL_TRUTH_TOOLS.contains(&tool_name) || MANAGED_CLUB_ONLY_WITH_FOG.contains(&tool_name)
+}
+
 /// Check whether `tool_name` with `arguments` is allowed under the current session fog-of-war mode.
 pub fn enforce(tool_name: &str, arguments: &Value) -> Result<(), ToolError> {
+    enforce_mode(tool_name, arguments, get())
+}
+
+pub(crate) fn enforce_request(tool_name: &str, arguments: &Value) -> Result<(), ToolError> {
+    let mode = arguments["fog_of_war"]
+        .as_str()
+        .and_then(FogOfWar::parse)
+        .unwrap_or(FogOfWar::Unset);
+    enforce_mode(tool_name, arguments, mode).map_err(|error| {
+        error.next(
+            "Ask the user about the fog of war. Pass fog_of_war \"off\" on this call only if the user agrees to use full save data. Otherwise, use a game_* read or omit club for the managed club where supported.",
+        )
+    })
+}
+
+fn enforce_mode(tool_name: &str, arguments: &Value, mode: FogOfWar) -> Result<(), ToolError> {
     if FULL_TRUTH_TOOLS.contains(&tool_name) {
-        return match get() {
+        return match mode {
             FogOfWar::Off => Ok(()),
             FogOfWar::Unset => Err(ToolError::new(
                 Code::PreconditionFailed,
@@ -115,7 +135,7 @@ pub fn enforce(tool_name: &str, arguments: &Value) -> Result<(), ToolError> {
         .and_then(Value::as_str)
         .is_some_and(|club| !club.trim().is_empty());
     if MANAGED_CLUB_ONLY_WITH_FOG.contains(&tool_name) && targets_other_club {
-        return match get() {
+        return match mode {
             FogOfWar::Off => Ok(()),
             FogOfWar::Unset => Err(ToolError::new(
                 Code::PreconditionFailed,
