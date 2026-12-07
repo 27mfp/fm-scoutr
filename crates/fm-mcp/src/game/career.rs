@@ -31,7 +31,8 @@ const INBOX: &str = "PortalMessagesTool";
 const POST_MATCH_NEWS: &str = "PostMatchNewsPanel";
 const MEETING: &str = "TeamSpeakToDynamicCard";
 const PLAYER_MEETING: &str = "PlayerAndAgentMeetingDynamicCard";
-const MEETING_PANELS: [&str; 2] = [MEETING, PLAYER_MEETING];
+const BOARD_MEETING: &str = "BoardMeetingDynamicCard";
+const MEETING_PANELS: [&str; 3] = [MEETING, PLAYER_MEETING, BOARD_MEETING];
 const TACTIC_TOOL: &str = "TacticalPlannerTool";
 const SET_PIECES_TOOL: &str = "OnThePitchSetPiecesTool";
 const REGISTRATION_CARD: &str = "SquadRegistrationCard";
@@ -551,11 +552,23 @@ fn is_decision(reason: &str) -> bool {
     [A_DECISION, AN_OFFER, NEEDS_NAVIGATION].contains(&reason)
 }
 
-fn open_meeting_panel(panels: &[String]) -> Option<&'static str> {
-    MEETING_PANELS
+fn open_meeting_panel(panels: &[String]) -> Option<String> {
+    if let Some(known) = MEETING_PANELS
         .iter()
         .copied()
         .find(|&name| panels.iter().any(|panel| panel == name))
+    {
+        return Some(known.to_string());
+    }
+    panels
+        .iter()
+        .find(|panel| {
+            panel.ends_with("MeetingDynamicCard")
+                || panel.ends_with("SpeakToDynamicCard")
+                || panel.contains("JobInterview")
+                || panel.contains("InterviewDynamicCard")
+        })
+        .cloned()
 }
 
 /// The tool that owns a blocking screen already listed in `panels`, by panel name in any language.
@@ -599,6 +612,17 @@ fn tool_for(panels: &[String], texts: &[&str]) -> Option<&'static str> {
         || has(&["visão do clube", "visão e expectativas", "club vision"])
     {
         return Some("game_club_vision_negotiate");
+    }
+    if has(&[
+        "propõe entrevista",
+        "ir a entrevista",
+        "rejeitar entrevista",
+        "job interview",
+        "attend interview",
+        "decline interview",
+        "interview offer",
+    ]) {
+        return Some("game_job_interview");
     }
     if has(&["expectativas da época", "season expectations"]) {
         return Some("game_season_expectations_set");
@@ -1926,14 +1950,11 @@ fn read_meeting() -> Result<Vec<Group>, ToolError> {
     let mut raw_options = Vec::new();
     let mut seen = BTreeSet::new();
     let mut containers = shown_named(MEETING_OPTIONS)?;
-    // 1-on-1 player/agent meetings (PlayerAndAgentMeetingDynamicCard) also place opening choices
-    // under SubActions/SpeakToMeetingAnswerActionButton before exit options appear under
-    // NewsResponseOptionalButtons.
-    if open_meeting_panel(&open_panels()?) == Some(PLAYER_MEETING) {
-        containers.extend(shown_named(MEETING_SUB_ACTIONS)?);
-    }
+    // Always inspect SubActions as well (used by PlayerAndAgentMeetingDynamicCard,
+    // BoardMeetingDynamicCard, job interviews, and some TeamSpeakToDynamicCard rounds).
+    containers.extend(shown_named(MEETING_SUB_ACTIONS)?);
     for container in containers {
-        for text in shown(json!({ "type": "SIText", "under": container.path }))? {
+        for text in shown(json!({ "type": "SIText", "under": container.path, "limit": 200 }))? {
             let Some(label) = text.text.clone().filter(|label| !label.trim().is_empty()) else {
                 continue;
             };
@@ -1947,8 +1968,52 @@ fn read_meeting() -> Result<Vec<Group>, ToolError> {
             }
         }
     }
+    // Fallback for large 13+ player TeamSpeakToDynamicCard / interview cards where container queries
+    // miss SpeakToMeetingAnswerActionButton nodes: scan answer buttons directly.
+    if raw_options.is_empty() {
+        for btn in shown_named("SpeakToMeetingAnswerActionButton")? {
+            for text in shown(json!({ "type": "SIText", "under": btn.path, "limit": 20 }))? {
+                let Some(label) = text.text.clone().filter(|label| !label.trim().is_empty()) else {
+                    continue;
+                };
+                if !seen.insert(text.path.clone()) {
+                    continue;
+                }
+                if text.name.as_deref() == Some(OPTION_TEXT) || text.under(OPTION_BUTTON) {
+                    raw_options.push((option_button_key(&text), text.path.clone(), label));
+                }
+            }
+        }
+    }
     let options = dedup_meeting_options(raw_options);
     Ok(group_options(&titles, &options))
+}
+
+/// Read the latest speaker / question lines displayed on the open meeting or job-interview card.
+fn read_meeting_prompts(panel: &str) -> Result<Vec<String>, ToolError> {
+    let Some(root) = shown(json!({ "name": panel, "limit": 2 }))?
+        .into_iter()
+        .next()
+    else {
+        return Ok(Vec::new());
+    };
+    let mut lines = Vec::new();
+    for text in shown(json!({ "type": "SIText", "under": root.path, "limit": 80 }))? {
+        if text.under(MEETING_OPTIONS)
+            || text.under(MEETING_SUB_ACTIONS)
+            || text.under(OPTION_BUTTON)
+        {
+            continue;
+        }
+        let Some(raw) = text.text.as_deref() else {
+            continue;
+        };
+        let cleaned = strip_markup(raw).trim().to_string();
+        if cleaned.len() >= 12 && !lines.contains(&cleaned) {
+            lines.push(cleaned);
+        }
+    }
+    Ok(lines)
 }
 
 fn groups_json(groups: &[Group]) -> Vec<Value> {
@@ -1966,7 +2031,7 @@ fn groups_json(groups: &[Group]) -> Vec<Value> {
         .collect()
 }
 
-fn active_meeting_panel() -> Result<Option<&'static str>, ToolError> {
+fn active_meeting_panel() -> Result<Option<String>, ToolError> {
     Ok(open_meeting_panel(&open_panels()?))
 }
 
@@ -2044,7 +2109,7 @@ pub fn meeting(arguments: &Value) -> ToolResult {
             Code::PreconditionFailed,
             Backend::GameBridge,
             format!(
-                "no meeting is open (neither {MEETING} nor {PLAYER_MEETING} is in open_panels)"
+                "no meeting is open (neither {MEETING}, {PLAYER_MEETING}, nor {BOARD_MEETING} is in open_panels)"
             ),
             "Open it with game_inbox_open_action (the message's meeting action), then call game_meeting.",
         ));
@@ -2055,10 +2120,12 @@ pub fn meeting(arguments: &Value) -> ToolResult {
             Card::Options(groups) => groups_json(groups),
             _ => Vec::new(),
         };
+        let prompts = read_meeting_prompts(&meeting_panel)?;
         return Ok(json!({
             "listed": true,
             "open": true,
             "panel": meeting_panel,
+            "prompts": prompts,
             "exit_only": matches!(card, Card::Exit),
             "groups": groups,
             "next_step": "Call game_meeting with choices, one option number or label per round.",
@@ -2070,13 +2137,14 @@ pub fn meeting(arguments: &Value) -> ToolResult {
     let ended_with = loop {
         let groups = match read_card()? {
             Card::Closed => break None,
-            Card::Exit => break Some(end_meeting(meeting_panel, &[])?),
+            Card::Exit => break Some(end_meeting(&meeting_panel, &[])?),
             Card::Options(groups) => groups,
         };
         let explicit_done = choices.as_ref().is_some_and(|given| round >= given.len());
         if explicit_done || round >= MAX_ROUNDS {
-            break Some(end_meeting(meeting_panel, &groups)?);
+            break Some(end_meeting(&meeting_panel, &groups)?);
         }
+        let prompts = read_meeting_prompts(&meeting_panel)?;
         let options = flat(&groups);
         let labels: Vec<String> = options.iter().map(|option| option.label.clone()).collect();
         let choice = choices
@@ -2102,6 +2170,7 @@ pub fn meeting(arguments: &Value) -> ToolResult {
         });
         transcript.push(json!({
             "round": round + 1,
+            "prompts": prompts,
             "groups": groups_json(&groups),
             "chosen": {
                 "index": option.index,
@@ -2132,7 +2201,7 @@ pub fn meeting(arguments: &Value) -> ToolResult {
         .map_err(|error| with_extra(error, vec![("transcript", json!(transcript))]))?;
         round += 1;
     };
-    wait_for_panel_closed("meeting", meeting_panel)
+    wait_for_panel_closed("meeting", &meeting_panel)
         .map_err(|error| with_extra(error, vec![("transcript", json!(transcript))]))?;
     // The exit leaves the meeting half held: live (2026-12-01) its message still waited for an
     // answer and reopening it resumed the conversation where it was left.
@@ -2140,6 +2209,7 @@ pub fn meeting(arguments: &Value) -> ToolResult {
     Ok(json!({
         "closed": true,
         "concluded": concluded,
+        "panel": meeting_panel,
         "rounds": round,
         "ended_with": ended_with,
         "transcript": transcript,
@@ -2151,6 +2221,113 @@ pub fn meeting(arguments: &Value) -> ToolResult {
              game_inbox_open_action and call game_meeting to resume where it stopped."
         },
     }))
+}
+
+/// The `game_job_interview` tool (#129): reject or attend a club job interview invitation from
+/// the inbox (`index`) and drive the open interview screen (`BoardMeetingDynamicCard`,
+/// `TeamSpeakToDynamicCard`, or any `*Interview*DynamicCard` / `*MeetingDynamicCard`) round by
+/// round, reporting interview questions/promises/budgets (`prompts`) and response groups.
+pub fn job_interview(arguments: &Value) -> ToolResult {
+    let action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_else(|| "attend".to_string());
+    if !matches!(action.as_str(), "attend" | "reject" | "decline") {
+        return Err(ToolError::invalid(
+            format!("game_job_interview: action must be \"attend\" or \"reject\", not {action:?}"),
+            "Pass action as \"attend\" (default) or \"reject\".",
+        ));
+    }
+    let inbox_index = arguments.get("index").and_then(Value::as_i64);
+
+    if matches!(action.as_str(), "reject" | "decline") {
+        let idx = inbox_index.ok_or_else(|| {
+            ToolError::invalid(
+                "game_job_interview: action \"reject\" requires the inbox message index",
+                "Pass index from game_inbox_list or game_advance's blocker.",
+            )
+        })?;
+        let opts_reply = bridge::inbox_options(idx, true)?;
+        let opts = opts_reply["options"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let reject_opt = opts
+            .iter()
+            .find(|o| {
+                let low = o["label"].as_str().unwrap_or_default().to_lowercase();
+                low.contains("rejeit") || low.contains("declin") || low.contains("reject")
+            })
+            .or_else(|| {
+                opts.iter()
+                    .find(|o| o["dispatchable"] == json!(true) && o["disabled"] != json!(true))
+            })
+            .ok_or_else(|| {
+                ToolError::new(
+                    Code::NotFound,
+                    Backend::GameBridge,
+                    format!("inbox message {idx} has no reject/decline interview option"),
+                    "Call game_inbox_options to inspect its buttons.",
+                )
+            })?;
+        let opt_idx = reject_opt["index"].as_i64().unwrap_or(0);
+        let res = bridge::inbox_respond(idx, opt_idx, true, true)?;
+        return Ok(json!({
+            "action": "reject",
+            "index": idx,
+            "label": reject_opt["label"],
+            "response": res,
+        }));
+    }
+
+    // Attend: if no meeting/interview panel is open yet and an inbox index was given, open
+    // "Ir a Entrevista" / "Attend Interview" first.
+    if active_meeting_panel()?.is_none()
+        && let Some(idx) = inbox_index
+    {
+        let opts_reply = bridge::inbox_options(idx, true)?;
+        let opts = opts_reply["options"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let attend_label = opts
+            .iter()
+            .find_map(|o| {
+                let lbl = o["label"].as_str()?;
+                let low = lbl.to_lowercase();
+                (low.contains("ir a entrevista")
+                    || low.contains("attend interview")
+                    || (low.contains("entrevista") && !low.contains("rejeit"))
+                    || (low.contains("interview")
+                        && !low.contains("declin")
+                        && !low.contains("reject")))
+                .then(|| lbl.to_string())
+            })
+            .ok_or_else(|| {
+                ToolError::new(
+                    Code::NotFound,
+                    Backend::GameBridge,
+                    format!("inbox message {idx} has no attend-interview action"),
+                    "Call game_inbox_options to inspect the message's available actions.",
+                )
+            })?;
+        inbox_open_action(&json!({
+            "index": idx,
+            "action": attend_label,
+            "dialog_accept": true,
+        }))?;
+        pause();
+    }
+
+    let mut out = meeting(arguments)?;
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("interview".into(), json!(true));
+        if let Some(idx) = inbox_index {
+            obj.insert("inbox_index".into(), json!(idx));
+        }
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------------------------

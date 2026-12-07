@@ -120,7 +120,9 @@ pub fn is_read_only_call(name: &str, arguments: &Value) -> bool {
                 && !bool_true(arguments, "auto")
                 && !bool_true(arguments, "leave")
         }
-        "game_meeting" => bool_true(arguments, "list_only"),
+        "game_meeting" | "game_job_interview" | "game_quick_pick" => {
+            bool_true(arguments, "list_only")
+        }
         "game_transfer_status" => !has_any_non_null(
             arguments,
             &["transfer_status", "loan_status", "asking_price"],

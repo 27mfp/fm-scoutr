@@ -227,16 +227,43 @@ pub fn tactics_set(arguments: &Value) -> ToolResult {
             "Pass at least one tactical field to change and call game_tactics_set again.",
         ));
     }
-    bridge::tactics_set(
-        formation,
-        mentality,
-        pressing_intensity,
-        passing_directness,
-        tempo,
-    )
-    .map_err(refused(
-        "Open the tactics screen with game_open_panel, then retry.",
-    ))
+    let has_other_fields = formation.is_some()
+        || pressing_intensity.is_some()
+        || passing_directness.is_some()
+        || tempo.is_some();
+    let mut writes: Vec<Value> = Vec::new();
+    let mut verified = true;
+    if has_other_fields {
+        let mut reply = bridge::tactics_set(
+            formation,
+            None,
+            pressing_intensity,
+            passing_directness,
+            tempo,
+        )
+        .map_err(refused(
+            "Open the tactics screen with game_open_panel, then retry.",
+        ))?;
+        if let Some(arr) = reply.get_mut("writes").and_then(Value::as_array_mut) {
+            writes.append(arr);
+        }
+        verified &= reply
+            .get("verified")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    }
+    if let Some(m) = mentality {
+        let write = crate::game::tactics::set_mentality_ui(m)?;
+        verified &= write
+            .get("verified")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        writes.push(write);
+    }
+    Ok(json!({
+        "writes": writes,
+        "verified": verified,
+    }))
 }
 
 /// The `game_people` tool: the persons the open screens have bound, with their identities.
@@ -399,15 +426,80 @@ mod tests {
     #[test]
     fn tactics_set_accepts_mentality_without_formation() {
         use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
-        let server = ScriptedServer::start(|line| {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let stage = AtomicUsize::new(0); // 0 = closed (Positiva), 1 = popup open, 2 = Equilibrada
+        let server = ScriptedServer::start(move |line| {
             let req: Value = serde_json::from_str(line).unwrap();
-            assert_eq!(req["op"], json!("tactics_set"));
-            assert!(req.get("formation").is_none() || req["formation"].is_null());
-            assert_eq!(req["mentality"], json!("positive"));
-            json!({"id": id_of(line), "ok": true, "result": {"verified": true}}).to_string()
+            let id = id_of(line);
+            match req["op"].as_str() {
+                Some("game_state") => json!({
+                    "id": id, "ok": true,
+                    "result": {"open_panels": ["TacticalPlannerTool"], "phase": "in_game"}
+                })
+                .to_string(),
+                Some("ui_find") => {
+                    let name = req.get("name").and_then(Value::as_str);
+                    let typ = req.get("type").and_then(Value::as_str);
+                    let under = req.get("under").and_then(Value::as_str);
+                    let cur = stage.load(Ordering::SeqCst);
+                    let matches = match (name, typ, under) {
+                        (None, Some("SIText"), None) => vec![
+                            json!({"path": "0/p/n", "name": "number", "type": "SIText", "shown": true, "text": "1", "ancestors": ["active", "tactics-picker"]}),
+                            json!({"path": "0/p/l", "name": "text", "type": "SIText", "shown": true, "text": "4-3-3", "ancestors": ["text-icon", "active", "tactics-picker"]}),
+                        ],
+                        (Some("mentality-tweaked-state"), _, _) => vec![
+                            json!({"path": "0/m", "name": "mentality-tweaked-state", "type": "SIStyleSetter", "shown": true, "enabled": true}),
+                        ],
+                        (Some("primary-text"), Some("SIText"), Some("0/m")) => {
+                            let txt = if cur >= 2 { "Equilibrada" } else { "Positiva" };
+                            vec![
+                                json!({"path": "0/m/t", "name": "primary-text", "type": "SIText", "shown": true, "text": txt}),
+                            ]
+                        }
+                        (None, Some("SIButton"), Some("0/m")) => vec![
+                            json!({"path": "0/m/b", "name": "button", "type": "SIButton", "button": true, "shown": true, "enabled": true}),
+                        ],
+                        (Some("MentalitiesEditCardOptionList"), _, _) if cur == 1 => vec![
+                            json!({"path": "0/list", "name": "MentalitiesEditCardOptionList", "type": "VisualElement", "shown": true, "children": 7}),
+                        ],
+                        (Some("title"), Some("SIText"), Some("0/list")) if cur == 1 => {
+                            let labels = [
+                                "Muito Defensiva",
+                                "Defensiva",
+                                "Cautelosa",
+                                "Equilibrada",
+                                "Positiva",
+                                "Atacante",
+                                "Muito Atacante",
+                            ];
+                            labels
+                                .iter()
+                                .enumerate()
+                                .map(|(i, l)| json!({"path": format!("0/list/{i}"), "name": "title", "type": "SIText", "shown": true, "text": l}))
+                                .collect()
+                        }
+                        _ => vec![],
+                    };
+                    json!({"id": id, "ok": true, "result": {"matches": matches}}).to_string()
+                }
+                Some("ui_press") => {
+                    let path = req["path"].as_str().unwrap_or("");
+                    if path == "0/m/b" {
+                        stage.store(1, Ordering::SeqCst);
+                    } else if path == "0/list/3" {
+                        stage.store(2, Ordering::SeqCst);
+                    }
+                    json!({"id": id, "ok": true, "result": {"pressed": true}}).to_string()
+                }
+                other => panic!("unexpected op in mentality test: {other:?}"),
+            }
         });
         let _env = BridgeEnv::set(server.addr());
-        let out = tactics_set(&json!({"mentality": "positive"})).unwrap();
+        let out = tactics_set(&json!({"mentality": "balanced"})).unwrap();
         assert_eq!(out["verified"], json!(true));
+        assert_eq!(out["writes"][0]["field"], json!("mentality"));
+        assert_eq!(out["writes"][0]["before"], json!("Positiva"));
+        assert_eq!(out["writes"][0]["after"], json!("Equilibrada"));
+        assert_eq!(out["writes"][0]["changed"], json!(true));
     }
 }
