@@ -99,9 +99,9 @@ fm catalog-players <catalog.sqlite> <save-id> --position ST --max-age 21 --sort 
 fm catalog-player <catalog.sqlite> <save-id> <uid>
 fm catalog-player-history <catalog.sqlite> <save-id> <uid>
 fm catalog-progression <catalog.sqlite> <save-id> <uid>
-fm catalog-clubs <catalog.sqlite> <save-id> [--name TEXT] [--limit N]
+fm catalog-clubs <catalog.sqlite> <save-id> [--name TEXT] [--limit N] [--table]
 fm catalog-club <catalog.sqlite> <save-id> <uid>
-fm catalog-staff <catalog.sqlite> <save-id> [--name TEXT] [--limit N]
+fm catalog-staff <catalog.sqlite> <save-id> [--name TEXT] [--limit N] [--table]
 fm catalog-staff-member <catalog.sqlite> <save-id> <uid>
 fm compare <catalog.sqlite> <old-id> <new-id> [--table NAME] [--limit N]
 fm catalog-prune <catalog.sqlite> [--keep N] [--source SAVE] [--dry-run]
@@ -163,7 +163,9 @@ the position to players rated at least that well there. Every bound is inclusive
 no value recorded for a bound (PA, age, wage, value, contract end) fails it. `--gender` keeps
 free agents, and `--my-club` reads the human manager's club from the snapshot's
 `managed-clubs` rows. `--sort` puts the largest numbers and the earliest name or contract end
-first, `--reverse` flips that, and rows without the key always sort last. Each JSON line carries
+first, `--reverse` flips that, and rows without the key always sort last. `--table`, here and on
+`catalog-clubs` and `catalog-staff`, prints an aligned table to read rather than to parse: long
+text is cut with an ellipsis, and a missing value is `-`. Each JSON line carries
 its `ordinal`, the row's place in the snapshot, which is the key a player's archived profile is
 read back by.
 

@@ -1,0 +1,121 @@
+//! Aligned text tables for `--table`: for reading in a terminal, where JSON lines and CSV are
+//! for other programs.
+
+/// One column: its header, the most characters a cell keeps, and whether it holds numbers,
+/// which align right.
+pub(super) struct Column {
+    pub(super) header: &'static str,
+    pub(super) max: usize,
+    pub(super) numeric: bool,
+}
+
+impl Column {
+    pub(super) const fn text(header: &'static str, max: usize) -> Self {
+        Self {
+            header,
+            max,
+            numeric: false,
+        }
+    }
+
+    pub(super) const fn number(header: &'static str) -> Self {
+        Self {
+            header,
+            max: usize::MAX,
+            numeric: true,
+        }
+    }
+}
+
+/// A cell cut to `max` characters, the last one an ellipsis when it was cut.
+fn clipped(cell: &str, max: usize) -> String {
+    if cell.chars().count() <= max {
+        return cell.to_owned();
+    }
+    let mut kept: String = cell.chars().take(max.saturating_sub(1)).collect();
+    kept.push('…');
+    kept
+}
+
+/// The header, a rule and every row, each column as wide as its widest cell, separated by two
+/// spaces. A missing value is `-`.
+pub(super) fn render(columns: &[Column], rows: &[Vec<Option<String>>]) -> Vec<String> {
+    let cells: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| {
+            columns
+                .iter()
+                .zip(row)
+                .map(|(column, cell)| clipped(cell.as_deref().unwrap_or("-"), column.max))
+                .collect()
+        })
+        .collect();
+    let widths: Vec<usize> = columns
+        .iter()
+        .enumerate()
+        .map(|(at, column)| {
+            cells
+                .iter()
+                .map(|row| row[at].chars().count())
+                .chain([column.header.chars().count()])
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let line = |row: &[String]| {
+        let mut out = String::new();
+        for (at, (column, cell)) in columns.iter().zip(row).enumerate() {
+            if at > 0 {
+                out.push_str("  ");
+            }
+            let pad = " ".repeat(widths[at] - cell.chars().count());
+            if column.numeric {
+                out.push_str(&pad);
+                out.push_str(cell);
+            } else {
+                out.push_str(cell);
+                if at + 1 < columns.len() {
+                    out.push_str(&pad);
+                }
+            }
+        }
+        out
+    };
+    let headers: Vec<String> = columns
+        .iter()
+        .map(|column| column.header.to_owned())
+        .collect();
+    let rule: Vec<String> = widths.iter().map(|width| "-".repeat(*width)).collect();
+    let mut lines = vec![line(&headers), line(&rule)];
+    lines.extend(cells.iter().map(|row| line(row)));
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_align_numbers_right_and_clip_long_text() {
+        let columns = [Column::text("Name", 6), Column::number("CA")];
+        let rows = vec![
+            vec![Some("Ana".to_owned()), Some("150".to_owned())],
+            vec![Some("Bernardo Silva".to_owned()), None],
+        ];
+        assert_eq!(
+            render(&columns, &rows),
+            ["Name     CA", "------  ---", "Ana     150", "Berna…    -"]
+        );
+    }
+
+    #[test]
+    fn accented_names_are_measured_in_characters() {
+        let columns = [Column::text("Name", 20), Column::number("N")];
+        let rows = vec![
+            vec![Some("João".to_owned()), Some("1".to_owned())],
+            vec![Some("Joao".to_owned()), Some("2".to_owned())],
+        ];
+        let lines = render(&columns, &rows);
+        assert_eq!(lines[2].chars().count(), lines[3].chars().count());
+    }
+}

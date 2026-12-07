@@ -37,7 +37,7 @@ pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
     }
     let result = match (command, args) {
         ("catalog-clubs" | "catalog-staff", [database, id, options @ ..]) => {
-            let (Ok(id), Some((name, limit))) = (id.parse(), list_options(options)) else {
+            let (Ok(id), Some(listing)) = (id.parse(), Listing::parse(options)) else {
                 return Some(super::usage_error());
             };
             let view = if command == "catalog-clubs" {
@@ -45,7 +45,7 @@ pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
             } else {
                 View::Staff
             };
-            list(database, id, view, name, limit)
+            list(database, id, view, &listing)
         }
         (_, [database, id, uid]) => {
             let (Ok(id), Ok(uid)) = (id.parse(), uid.parse()) else {
@@ -136,16 +136,10 @@ pub(super) fn progression_line(point: &PlayerProgressionPoint) -> String {
     .to_string()
 }
 
-fn list(
-    database: &str,
-    id: i64,
-    view: View,
-    name: Option<&str>,
-    limit: Option<usize>,
-) -> Result<(), Failure> {
+fn list(database: &str, id: i64, view: View, listing: &Listing<'_>) -> Result<(), Failure> {
     let catalog = Catalog::open_read_only(database)?;
     let table = view.read(&catalog, id)?;
-    let named: Option<HashSet<i64>> = match name {
+    let named: Option<HashSet<i64>> = match listing.name {
         Some(name) => Some(
             catalog
                 .search_kind(
@@ -159,11 +153,18 @@ fn list(
         ),
         None => None,
     };
-    let shown = table
+    let shown: Vec<&CatalogRow> = table
         .rows
         .iter()
         .filter(|row| named.as_ref().is_none_or(|uids| uids.contains(&row.uid)))
-        .take(limit.unwrap_or(usize::MAX));
+        .take(listing.limit.unwrap_or(usize::MAX))
+        .collect();
+    if listing.table {
+        for line in view_table(&table, &shown) {
+            println!("{line}");
+        }
+        return Ok(());
+    }
     for row in shown {
         println!("{}", view_line(&table, row));
     }
@@ -191,23 +192,56 @@ pub(super) fn view_line(table: &CatalogTable, row: &CatalogRow) -> String {
     Value::Object(object).to_string()
 }
 
-fn list_options(options: &[String]) -> Option<(Option<&str>, Option<usize>)> {
-    let mut name = None;
-    let mut limit = None;
-    for option in options.chunks(2) {
-        let [flag, value] = option else {
-            return None;
-        };
-        let free = match flag.as_str() {
-            "--name" => name.replace(value.as_str()).is_none(),
-            "--limit" => limit.replace(value.parse().ok()?).is_none(),
-            _ => return None,
-        };
-        if !free {
-            return None;
+/// A view as an aligned table: the uid, then the view's own columns.
+fn view_table(table: &CatalogTable, rows: &[&CatalogRow]) -> Vec<String> {
+    use super::table::{Column, render};
+    const NUMERIC: &[&str] = &["Nation id", "Reputation", "Age", "CA", "PA"];
+    let columns: Vec<Column> = [Column::number("UID")]
+        .into_iter()
+        .chain(table.headers.iter().map(|header| {
+            if NUMERIC.contains(header) {
+                Column::number(header)
+            } else {
+                Column::text(header, 30)
+            }
+        }))
+        .collect();
+    let cells: Vec<Vec<Option<String>>> = rows
+        .iter()
+        .map(|row| {
+            [Some(row.uid.to_string())]
+                .into_iter()
+                .chain(row.cells.iter().cloned())
+                .collect()
+        })
+        .collect();
+    render(&columns, &cells)
+}
+
+/// `[--name TEXT] [--limit N] [--table]`, each once.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Listing<'a> {
+    name: Option<&'a str>,
+    limit: Option<usize>,
+    table: bool,
+}
+
+impl<'a> Listing<'a> {
+    fn parse(options: &'a [String]) -> Option<Self> {
+        let mut listing = Self::default();
+        let mut rest = options.iter();
+        while let Some(flag) = rest.next() {
+            match flag.as_str() {
+                "--table" if !listing.table => listing.table = true,
+                "--name" if listing.name.is_none() => listing.name = Some(rest.next()?),
+                "--limit" if listing.limit.is_none() => {
+                    listing.limit = Some(rest.next()?.parse().ok()?);
+                }
+                _ => return None,
+            }
         }
+        Some(listing)
     }
-    Some((name, limit))
 }
 
 #[cfg(test)]
@@ -219,19 +253,49 @@ mod tests {
     }
 
     #[test]
-    fn list_options_take_a_name_and_a_limit_once_each() {
-        assert_eq!(list_options(&[]), Some((None, None)));
+    fn list_options_take_a_name_a_limit_and_table_once_each() {
+        assert_eq!(Listing::parse(&[]), Some(Listing::default()));
+        let given = options(&["--name", "Ben", "--table", "--limit", "5"]);
         assert_eq!(
-            list_options(&options(&["--name", "Ben", "--limit", "5"])),
-            Some((Some("Ben"), Some(5)))
+            Listing::parse(&given),
+            Some(Listing {
+                name: Some("Ben"),
+                limit: Some(5),
+                table: true
+            })
         );
-        assert_eq!(list_options(&options(&["--limit", "x"])), None);
-        assert_eq!(
-            list_options(&options(&["--name", "a", "--name", "b"])),
-            None
-        );
-        assert_eq!(list_options(&options(&["--offset", "1"])), None);
-        assert_eq!(list_options(&options(&["--name"])), None);
+        for refused in [
+            &["--limit", "x"][..],
+            &["--name", "a", "--name", "b"],
+            &["--table", "--table"],
+            &["--offset", "1"],
+            &["--name"],
+        ] {
+            assert_eq!(Listing::parse(&options(refused)), None, "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn a_view_table_leads_with_the_uid() {
+        let table = CatalogTable {
+            headers: fm_store::CLUB_HEADERS,
+            rows: Vec::new(),
+        };
+        let row = CatalogRow {
+            uid: 1487,
+            unique_id: None,
+            club_uid: None,
+            cells: vec![
+                Some("SL Benfica".into()),
+                Some("Benfica".into()),
+                Some("120".into()),
+                None,
+            ],
+        };
+        let lines = view_table(&table, &[&row]);
+        assert!(lines[0].starts_with(" UID  Name"));
+        assert!(lines[2].starts_with("1487  SL Benfica"));
+        assert!(lines[2].ends_with("-"));
     }
 
     #[test]

@@ -14,6 +14,7 @@ mod help;
 mod patch;
 mod reader_lists;
 mod saves;
+mod table;
 mod tools;
 
 use args::{expand_option_values, options, positionals};
@@ -87,7 +88,7 @@ Usage:
           [--min-pa N] [--max-pa N] [--min-age N] [--max-age N] [--max-wage N]
           [--max-value N] [--contract-before YYYY-MM-DD] [--gender men|women]
           [--my-club] [--sort name|age|ca|pa|value|wage|contract [--reverse]]
-          [--shortlist] [--saved-filter NAME] [--limit N] [--csv]
+          [--shortlist] [--saved-filter NAME] [--limit N] [--csv | --table]
                                   one snapshot's players filtered as the Players tab
                                   filters them, one JSON object per line or the tab's
                                   CSV; --name searches names, --club matches part of the
@@ -99,7 +100,7 @@ Usage:
                                   starred players; --saved-filter fills the flags left
                                   empty from a filter saved in the window; --sort puts
                                   the largest numbers and the earliest name or contract
-                                  first
+                                  first; --table prints an aligned table to read
   fm catalog-player <catalog.sqlite> <save-id> <uid>
                                   one player's whole archived record as JSON
   fm catalog-player-history <catalog.sqlite> <save-id> <uid>
@@ -108,10 +109,10 @@ Usage:
   fm catalog-progression <catalog.sqlite> <save-id> <uid>
                                   that player's CA, PA, value, wage and attributes in
                                   every snapshot of the same career, oldest first
-  fm catalog-clubs <catalog.sqlite> <save-id> [--name TEXT] [--limit N]
-  fm catalog-staff <catalog.sqlite> <save-id> [--name TEXT] [--limit N]
+  fm catalog-clubs <catalog.sqlite> <save-id> [--name TEXT] [--limit N] [--table]
+  fm catalog-staff <catalog.sqlite> <save-id> [--name TEXT] [--limit N] [--table]
                                   the club or staff list in name order, one JSON object
-                                  per line; --name searches names
+                                  per line or an aligned table; --name searches names
   fm catalog-club <catalog.sqlite> <save-id> <uid>
                                   one club with its finances, facilities, sponsorships,
                                   staff, stadiums and affiliates as one JSON object
@@ -184,6 +185,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let rest = &args[1..];
+    let _ = COMMAND.set(command.clone());
     if let Some(result) = help::run(USAGE, command, rest) {
         return result;
     }
@@ -283,8 +285,17 @@ fn main() -> ExitCode {
     }
 }
 
+/// The command this run was asked for, so a usage error can show that command's usage alone.
+static COMMAND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 fn usage_error() -> ExitCode {
-    eprintln!("{USAGE}");
+    let own = COMMAND
+        .get()
+        .and_then(|command| help::command_help(USAGE, command));
+    match own {
+        Some(own) => eprintln!("Usage:\n{own}\n\n`fm help` lists every command."),
+        None => eprintln!("{USAGE}"),
+    }
     ExitCode::from(2)
 }
 
