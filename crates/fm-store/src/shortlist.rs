@@ -39,6 +39,33 @@ impl Shortlist {
         starred
     }
 
+    /// Star the player; returns whether he was not starred before.
+    pub fn add(&mut self, career: &str, uid: i64) -> bool {
+        self.careers
+            .entry(career.to_owned())
+            .or_default()
+            .insert(uid)
+    }
+
+    /// Unstar the player; returns whether he was starred. A career left empty is dropped.
+    pub fn remove(&mut self, career: &str, uid: i64) -> bool {
+        let Some(players) = self.careers.get_mut(career) else {
+            return false;
+        };
+        let removed = players.remove(&uid);
+        if players.is_empty() {
+            self.careers.remove(career);
+        }
+        removed
+    }
+
+    /// Every career with a starred player, in name order, with its uids in order.
+    pub fn careers(&self) -> impl Iterator<Item = (&str, &BTreeSet<i64>)> {
+        self.careers
+            .iter()
+            .map(|(career, players)| (career.as_str(), players))
+    }
+
     /// The career's starred uids, for the table and the Shortlist only filter.
     pub fn players(&self, career: &str) -> HashSet<i64> {
         self.careers
@@ -109,5 +136,19 @@ mod tests {
         std::fs::write(&path, b"not json").expect("corrupt the file");
         assert_eq!(load_from(&path), Shortlist::default());
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn add_and_remove_are_explicit_and_drop_an_empty_career() {
+        let mut shortlist = Shortlist::default();
+        assert!(shortlist.add("A", 1));
+        assert!(!shortlist.add("A", 1));
+        assert!(shortlist.add("B", 2));
+        let careers: Vec<&str> = shortlist.careers().map(|(career, _)| career).collect();
+        assert_eq!(careers, ["A", "B"]);
+        assert!(shortlist.remove("A", 1));
+        assert!(!shortlist.remove("A", 1));
+        assert!(!shortlist.remove("C", 1));
+        assert_eq!(shortlist.careers().count(), 1);
     }
 }

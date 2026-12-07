@@ -363,7 +363,9 @@ distinctly in the game keeps its shortlist apart. It is written to
 rename, so an interrupted write leaves the previous list; a failed write is said above the table.
 Nothing about it is written into a save or the catalog. When the live **game bridge** is connected,
 **Sync from Live Game** pulls the live in-game shortlist into the career's local shortlist, and
-player actions can push starred targets back to the live game's shortlist.
+player actions can push starred targets back to the live game's shortlist. `fm shortlist`, `fm notes` and
+`fm saved-filters` read and write the same files from a terminal; the window loads them when it
+starts, so a change made there while it is open lasts until the window's next edit.
 
 **Manager Notes and Club Notes.** Per-career reader notes attach to any player (in the Players
 **profile drawer**) or club (in the Clubs **profile drawer**). Like the shortlist, notes are keyed

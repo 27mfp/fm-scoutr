@@ -105,6 +105,9 @@ fm catalog-staff-member <catalog.sqlite> <save-id> <uid>
 fm compare <catalog.sqlite> <old-id> <new-id> [--table NAME] [--limit N]
 fm catalog-prune <catalog.sqlite> [--keep N] [--source SAVE] [--dry-run]
 fm saves [--json] [--root DIR ...]
+fm shortlist [<career> [add|remove <uid> ...]]
+fm notes [<career> [player|club <uid> [--set TEXT | --clear]]]
+fm saved-filters [remove <name>]
 fm backup <save.fm> [--keep N]
 fm backups [<save.fm>]
 fm restore <backup.fm> <save.fm> [--force]
@@ -138,6 +141,13 @@ free agents, and `--my-club` reads the human manager's club from the snapshot's
 first, `--reverse` flips that, and rows without the key always sort last. Each JSON line carries
 its `ordinal`, the row's place in the snapshot, which is the key a player's archived profile is
 read back by.
+
+`--shortlist` keeps the players starred in the snapshot's career, and `--saved-filter NAME`
+applies a filter saved in the window: its fields fill the ones the flags leave empty, its My
+club and Shortlist toggles add to the flags', and its Men only / Women only toggle keeps the
+managed club's gender unless `--gender` names one. The shortlist, the notes and the saved filters
+are the window's own files, read and written through the same `fm-store` code by
+`fm shortlist`, `fm notes` and `fm saved-filters`.
 
 The other `catalog-*` readers are the window's profile drawers and browsable views on the
 command line. `catalog-player`, `catalog-club` and `catalog-staff-member` print one record as a

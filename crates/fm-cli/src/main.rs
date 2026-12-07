@@ -11,6 +11,7 @@ mod catalog;
 mod catalog_players;
 mod catalog_views;
 mod patch;
+mod reader_lists;
 mod saves;
 
 use args::{expand_option_values, options, positionals};
@@ -24,6 +25,16 @@ Usage:
                                   window's own walk: in-game date, game, name, size and
                                   path, or why a file would not open; --root searches
                                   the named folders instead
+  fm shortlist [<career> [add|remove <uid> ...]]
+                                  the window's shortlist: the careers that have one, a
+                                  career's starred player uids, or star and unstar them
+  fm notes [<career> [player|club <uid> [--set TEXT | --clear]]]
+                                  the window's notes: the careers that have them, a
+                                  career's notes as JSON lines, or one note to read,
+                                  set or clear
+  fm saved-filters [remove <name>]
+                                  the window's saved Players filters as JSON lines, or
+                                  delete one; catalog-players --saved-filter applies one
   fm info <save.fm> [--json]      game, build, database version, in-game date
   fm sections <save.fm> [--json] [--all]
                                   every section in the save, with sizes; --all adds the
@@ -51,7 +62,7 @@ Usage:
           [--min-pa N] [--max-pa N] [--min-age N] [--max-age N] [--max-wage N]
           [--max-value N] [--contract-before YYYY-MM-DD] [--gender men|women]
           [--my-club] [--sort name|age|ca|pa|value|wage|contract [--reverse]]
-          [--limit N] [--csv]
+          [--shortlist] [--saved-filter NAME] [--limit N] [--csv]
                                   one snapshot's players filtered as the Players tab
                                   filters them, one JSON object per line or the tab's
                                   CSV; --name searches names, --club matches part of the
@@ -59,8 +70,11 @@ Usage:
                                   position, both ignoring case and accents; bounds are
                                   inclusive and a player with no value for one fails it;
                                   --gender keeps free agents; --my-club is the human
-                                  manager's club; --sort puts the largest numbers and
-                                  the earliest name or contract first
+                                  manager's club; --shortlist keeps the career's
+                                  starred players; --saved-filter fills the flags left
+                                  empty from a filter saved in the window; --sort puts
+                                  the largest numbers and the earliest name or contract
+                                  first
   fm catalog-player <catalog.sqlite> <save-id> <uid>
                                   one player's whole archived record as JSON
   fm catalog-player-history <catalog.sqlite> <save-id> <uid>
@@ -161,6 +175,9 @@ fn main() -> ExitCode {
         None => None,
     };
     let names = names.as_ref();
+    if let Some(result) = reader_lists::run(command, rest) {
+        return result;
+    }
     if command == "saves" {
         return saves::run(rest);
     }

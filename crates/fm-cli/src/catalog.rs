@@ -60,7 +60,7 @@ pub(super) fn run(
             else {
                 return Some(super::usage_error());
             };
-            return Some(super::catalog_players::run(database, id, &request));
+            return Some(super::catalog_players::run(database, id, request));
         }
         ("search", [database, id, name, options @ ..]) => {
             let (Ok(id), Some((0, limit))) = (id.parse(), page(options, 20)) else {
