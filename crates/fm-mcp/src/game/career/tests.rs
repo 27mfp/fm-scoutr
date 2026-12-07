@@ -1085,6 +1085,151 @@ fn meeting_server(exit_only: bool) -> ScriptedServer {
 }
 
 #[test]
+fn a_player_and_agent_meeting_is_driven_through_sub_actions_and_exit() {
+    let mut round = 0usize;
+    let mut open = true;
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let mut elements = Vec::new();
+        match round {
+            0 => {
+                elements.push(el("0/5/0/sub", "VisualElement", "SubActions", "", &[]));
+                elements.push(el(
+                    "0/5/0/sub/0/0",
+                    "SIText",
+                    "text",
+                    "Será que podes dar uma palavrinha ao William Kokolo?",
+                    &["StandardButton", "SubActions"],
+                ));
+            }
+            _ => {
+                elements.push(el(
+                    "0/5/0/exit",
+                    "VisualElement",
+                    "NewsResponseOptionalButtons",
+                    "",
+                    &[],
+                ));
+                elements.push(el(
+                    "0/5/0/exit/0/0",
+                    "SIText",
+                    "text",
+                    "Terminar conversa",
+                    &["StandardButton", "NewsResponseOptionalButtons"],
+                ));
+            }
+        }
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => game_state(if open {
+                &["PlayerAndAgentMeetingDynamicCard"]
+            } else {
+                &[]
+            }),
+            "ui_find" => find_in(&elements, &request),
+            "ui_press" => {
+                let path = request["path"].as_str().unwrap();
+                if round >= 1 && path == "0/5/0/exit/0/0" {
+                    open = false;
+                } else {
+                    round += 1;
+                }
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        reply(line, result)
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let listed = meeting(&json!({"list_only": true})).unwrap();
+    assert_eq!(listed["panel"], json!("PlayerAndAgentMeetingDynamicCard"));
+    assert_eq!(listed["groups"][0]["options"].as_array().unwrap().len(), 1);
+
+    let reply = meeting(&json!({})).unwrap();
+    assert_eq!(reply["closed"], json!(true));
+    assert_eq!(reply["concluded"], json!(true));
+    assert_eq!(
+        presses(&server.requests()),
+        ["0/5/0/sub/0/0", "0/5/0/exit/0/0"]
+    );
+}
+
+#[test]
+fn uefa_registration_titles_route_to_game_squad_register() {
+    assert_eq!(
+        tool_for(
+            &[],
+            &["As escolhas no plantel do Académico de Viseu", "Responder"]
+        ),
+        Some("game_squad_register")
+    );
+    assert_eq!(
+        tool_for(
+            &[],
+            &[
+                "Académico de Viseu inscreve jogadores para as próximas fases",
+                "Responder"
+            ]
+        ),
+        Some("game_squad_register")
+    );
+    assert_eq!(
+        open_screen_tool(&["PlayerAndAgentMeetingDynamicCard".to_string()]),
+        Some("game_meeting")
+    );
+    assert_eq!(
+        open_screen_tool(&["BoardMeetingDynamicCard".to_string()]),
+        Some("game_meeting")
+    );
+    assert_eq!(
+        tool_for(&[], &["Gil Vicente propõe entrevista", "Ir a Entrevista"]),
+        Some("game_job_interview")
+    );
+    assert_eq!(
+        tool_for(&[], &["Club offers job interview", "Attend Interview"]),
+        Some("game_job_interview")
+    );
+}
+
+#[test]
+fn job_interview_reject_dispatches_decline_option() {
+    let server = ScriptedServer::start(|line| {
+        let req: Value = serde_json::from_str(line).unwrap();
+        let id = id_of(line);
+        match req["op"].as_str() {
+            Some("inbox_options") => json!({
+                "id": id,
+                "ok": true,
+                "result": {
+                    "options": [
+                        {"index": 0, "label": "Rejeitar Entrevista", "dispatchable": true},
+                        {"index": 1, "label": "Ir a Entrevista", "dispatchable": false}
+                    ]
+                }
+            })
+            .to_string(),
+            Some("inbox_respond") => {
+                assert_eq!(req["index"], json!(2));
+                assert_eq!(req["option_index"], json!(0));
+                json!({"id": id, "ok": true, "result": {"verified": true}}).to_string()
+            }
+            other => panic!("unexpected op: {other:?}"),
+        }
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let out = job_interview(&json!({"index": 2, "action": "reject"})).unwrap();
+    assert_eq!(out["action"], json!("reject"));
+    assert_eq!(out["label"], json!("Rejeitar Entrevista"));
+}
+
+#[test]
+fn job_interview_validates_action() {
+    let err = job_interview(&json!({"action": "bogus"})).unwrap_err();
+    assert_eq!(err.code, Code::InvalidArgument);
+    let err2 = job_interview(&json!({"action": "reject"})).unwrap_err();
+    assert_eq!(err2.code, Code::InvalidArgument);
+}
+
+#[test]
 fn a_meeting_follows_the_choices_and_ends_with_the_end_option() {
     let server = meeting_server(false);
     let _env = BridgeEnv::set(server.addr());
@@ -2263,4 +2408,188 @@ fn advance_leaves_results_state_by_pressing_continue_button() {
     assert_eq!(out["continues"], json!(1));
     assert_eq!(out["flow_state"], json!("CanContinue"));
     assert_eq!(out["log"][0]["action"], json!("continue_results"));
+}
+
+#[test]
+fn advance_moves_on_when_opening_inbox_clears_messages_state() {
+    let inbox_opened = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen_open = std::sync::Arc::clone(&inbox_opened);
+    let continued = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen_cont = std::sync::Arc::clone(&continued);
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => {
+                let opened = seen_open.load(std::sync::atomic::Ordering::SeqCst);
+                let cont = seen_cont.load(std::sync::atomic::Ordering::SeqCst);
+                json!({
+                    "phase": "in_game",
+                    "flow_state": if cont {
+                        "Fixtures"
+                    } else if opened {
+                        "CanContinue"
+                    } else {
+                        "Messages"
+                    },
+                    "is_processing": false,
+                    "open_panels": if opened { vec![PORTAL, INBOX] } else { vec![PORTAL] },
+                })
+            }
+            "inbox_list" => json!({
+                "messages": [{
+                    "index": 0,
+                    "id": "m1",
+                    "title": "Match report",
+                    "read": true,
+                    "can_respond": true,
+                    "responded": false,
+                    "important": false,
+                    "priority": false
+                }]
+            }),
+            "inbox_options" => json!({"options": []}),
+            "ui_press" => {
+                assert_eq!(request["path"], json!("0/2"));
+                seen_open.store(true, std::sync::atomic::Ordering::SeqCst);
+                json!({"pressed": true})
+            }
+            "open_secondary_tab" => {
+                seen_open.store(true, std::sync::atomic::Ordering::SeqCst);
+                json!({"dispatched": true})
+            }
+            "ui_find" => {
+                let mut elements = vec![
+                    el("0/2", "SIButton", CONTINUE_BUTTON, "", &[]),
+                    el("0/5", "Panel", INBOX, "", &[]),
+                ];
+                let mut mark_read = el("0/5/read", "SIButton", MARK_ALL_READ, "", &[]);
+                mark_read["enabled"] = json!(false);
+                elements.push(mark_read);
+                find_in(&elements, &request)
+            }
+            "continue_game" => {
+                seen_cont.store(true, std::sync::atomic::Ordering::SeqCst);
+                json!({"dispatched": true, "flow_state": "Fixtures", "stopped_reason": "flow_state"})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        reply(line, result)
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let out = advance(&json!({"days_or_times": 2})).unwrap();
+    assert_eq!(out["stopped"], json!("match_day"));
+    assert_eq!(out["continues"], json!(1));
+    assert!(
+        out["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["action"] == json!("all_read_already"))
+    );
+}
+
+#[test]
+fn club_vision_negotiation_routes_to_vision_negotiate_tool() {
+    let panels = vec!["ClubVisionNegotiationCard".to_string()];
+    assert_eq!(
+        tool_for(
+            &panels,
+            &["Reunião de visão e expectativas do clube", "Negociar"]
+        ),
+        Some("game_club_vision_negotiate")
+    );
+    assert_eq!(
+        tool_for(&[], &["Reunião de visão e expectativas do clube"]),
+        Some("game_club_vision_negotiate")
+    );
+}
+
+#[test]
+fn action_titles_includes_generic_dropdown_in_action_bar() {
+    let elements = vec![
+        Element::parse(&json!({
+            "path": "0/inbox/bar/btn",
+            "name": "Title",
+            "type": "SIText",
+            "text": "Manter dimensão actual do campo",
+            "shown": true,
+            "enabled": true,
+            "ancestors": ["ActionBar", "PortalMessagesToolActionBar"]
+        })),
+        Element::parse(&json!({
+            "path": "0/inbox/bar/dd/label",
+            "name": null,
+            "type": "SIText",
+            "text": "Escolher dimensões do campo",
+            "shown": true,
+            "enabled": true,
+            "ancestors": ["SelectionField", "GenericDropdown", "ActionBar", "PortalMessagesToolActionBar"]
+        })),
+    ];
+    let titles = action_titles(&elements);
+    assert_eq!(
+        action_labels(&titles),
+        vec![
+            "Manter dimensão actual do campo".to_string(),
+            "Escolher dimensões do campo".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn meeting_options_collapse_promise_badge_inside_same_button() {
+    let badge = Element::parse(&json!({
+        "path": "0/m/0/2/0/0",
+        "name": "text",
+        "type": "SIText",
+        "text": "Promessa",
+        "shown": true,
+        "ancestors": ["badge", "StandardButton", "NewsResponseOptionalButtons"]
+    }));
+    let label = Element::parse(&json!({
+        "path": "0/m/0/2/1/0",
+        "name": "text",
+        "type": "SIText",
+        "text": "Prometo melhorar o plantel na baliza.",
+        "shown": true,
+        "ancestors": ["label", "StandardButton", "NewsResponseOptionalButtons"]
+    }));
+    let other = Element::parse(&json!({
+        "path": "0/m/0/3/1/0",
+        "name": "text",
+        "type": "SIText",
+        "text": "Não quero fazer promessas.",
+        "shown": true,
+        "ancestors": ["label", "StandardButton", "NewsResponseOptionalButtons"]
+    }));
+    let deduped = dedup_meeting_options(vec![
+        (
+            option_button_key(&badge),
+            badge.path.clone(),
+            badge.text.clone().unwrap(),
+        ),
+        (
+            option_button_key(&label),
+            label.path.clone(),
+            label.text.clone().unwrap(),
+        ),
+        (
+            option_button_key(&other),
+            other.path.clone(),
+            other.text.clone().unwrap(),
+        ),
+    ]);
+    assert_eq!(
+        deduped,
+        vec![
+            (
+                "0/m/0/2/1/0".to_string(),
+                "Prometo melhorar o plantel na baliza.".to_string()
+            ),
+            (
+                "0/m/0/3/1/0".to_string(),
+                "Não quero fazer promessas.".to_string()
+            ),
+        ]
+    );
 }

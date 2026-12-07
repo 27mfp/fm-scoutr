@@ -123,6 +123,10 @@ fn fm_menu_rows_and_browser_primary_buttons_are_structural() {
         .map(|(i, t)| element(&format!("0/menu/{i}"), Some(t), &[]))
         .collect();
     assert_eq!(
+        pick_fm_menu_row(&rows, SAVE_ROW_INDEX).unwrap().path,
+        "0/menu/0"
+    );
+    assert_eq!(
         pick_fm_menu_row(&rows, SAVE_AS_ROW_INDEX).unwrap().path,
         "0/menu/1"
     );
@@ -141,5 +145,73 @@ fn fm_menu_rows_and_browser_primary_buttons_are_structural() {
             .unwrap()
             .path,
         "0/bar/2"
+    );
+}
+
+#[test]
+fn save_game_presses_fm_menu_slot_zero_and_waits_for_progress_to_clear() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use std::sync::{Arc, Mutex};
+
+    let pressed = Arc::new(Mutex::new(Vec::<String>::new()));
+    let pressed_srv = Arc::clone(&pressed);
+    let state_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let state_srv = Arc::clone(&state_calls);
+    let server = ScriptedServer::start(move |line| {
+        let req: Value = serde_json::from_str(line).unwrap();
+        let result = match req["op"].as_str().unwrap() {
+            "game_state" => {
+                let n = state_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let panels = if n == 2 {
+                    json!(["PortalScreen", PROGRESS])
+                } else {
+                    json!(["PortalScreen"])
+                };
+                json!({"phase": "in_game", "is_processing": false, "open_panels": panels})
+            }
+            "ui_find" => match (
+                req.get("type").and_then(Value::as_str),
+                req.get("name").and_then(Value::as_str),
+            ) {
+                (Some("SIDropdown"), None) => json!({"matches": [{
+                    "path": "0/bar/fm_menu",
+                    "type": "SIDropdown",
+                    "shown": true,
+                    "enabled": true,
+                    "ancestors": [MENU]
+                }]}),
+                (None, Some(MENU_ROW)) => json!({"matches": [
+                    {"path": "0/m/0", "name": MENU_ROW, "shown": true, "enabled": true, "ancestors": []},
+                    {"path": "0/m/1", "name": MENU_ROW, "shown": true, "enabled": true, "ancestors": []},
+                    {"path": "0/m/2", "name": MENU_ROW, "shown": true, "enabled": true, "ancestors": []}
+                ]}),
+                (Some("SIText"), None) => json!({"matches": [{
+                    "path": "0/m/0/label",
+                    "type": "SIText",
+                    "text": "Gravar Jogo",
+                    "shown": true,
+                    "enabled": true,
+                    "ancestors": [MENU_ROW]
+                }]}),
+                _ => json!({"matches": []}),
+            },
+            "ui_press" => {
+                pressed_srv
+                    .lock()
+                    .unwrap()
+                    .push(req["path"].as_str().unwrap_or_default().to_string());
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let out = save_game(&json!({})).unwrap();
+    assert_eq!(out["saved"], json!(true));
+    assert_eq!(out["method"], json!("fm_menu"));
+    assert_eq!(
+        *pressed.lock().unwrap(),
+        vec!["0/bar/fm_menu".to_string(), "0/m/0/label".to_string()]
     );
 }

@@ -453,6 +453,59 @@ pub(crate) fn speak_to_action_label_from(reply: &Value, response_value: i64) -> 
     })
 }
 
+/// Maximum number of paths accepted per `ui_bindings` request (`UiBindings.MaxPaths`).
+const UI_BINDINGS_MAX_PATHS: usize = 64;
+
+/// Pure helper filtering `buttons` to those whose corresponding `items` entry in `bindings_reply`
+/// (matching `item["path"] == button.path`) has an `events` object with
+/// `ev["event_name"].as_str() == Some(event_name)`.
+pub(crate) fn filter_buttons_by_event(
+    buttons: &[Element],
+    bindings_reply: &Value,
+    event_name: &str,
+) -> Vec<Element> {
+    let Some(items) = bindings_reply.get("items").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    buttons
+        .iter()
+        .filter(|button| {
+            items.iter().any(|item| {
+                item.get("path").and_then(Value::as_str) == Some(button.path.as_str())
+                    && item
+                        .get("events")
+                        .and_then(Value::as_array)
+                        .is_some_and(|events| {
+                            events.iter().any(|ev| {
+                                ev.get("event_name").and_then(Value::as_str) == Some(event_name)
+                            })
+                        })
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+/// Find shown `SIButton`s under `under` (limit 120) whose bound `SIButton.Events` carry
+/// `event_name` (such as an `EventToPluginContext` enum name). Chunks paths into batches of at
+/// most 64 (`UiBindings.MaxPaths`). Returns `Ok(None)` if the bridge predates `ui_bindings`.
+#[allow(dead_code)]
+pub(crate) fn buttons_by_event(
+    under: &str,
+    event_name: &str,
+) -> Result<Option<Vec<Element>>, ToolError> {
+    let buttons = shown(json!({ "type": "SIButton", "under": under, "limit": 120 }))?;
+    let mut matched = Vec::new();
+    for chunk in buttons.chunks(UI_BINDINGS_MAX_PATHS) {
+        let paths: Vec<String> = chunk.iter().map(|button| button.path.clone()).collect();
+        let Some(reply) = bridge::ui_bindings(&paths, false)? else {
+            return Ok(None);
+        };
+        matched.extend(filter_buttons_by_event(chunk, &reply, event_name));
+    }
+    Ok(Some(matched))
+}
+
 /// Pause, then check, up to `tries` times until `check` yields a value. `None` when it never
 /// did: for something optional, or a caller that retries or reports the miss itself.
 pub(crate) fn poll_for<T>(
@@ -883,12 +936,25 @@ mod tests {
     #[test]
     fn ui_bindings_falls_back_cleanly_on_older_bridge() {
         let server = ScriptedServer::start(|line| {
-            json!({
-                "id": id_of(line),
-                "ok": false,
-                "error": "NotSupportedException: unknown op 'ui_bindings'"
-            })
-            .to_string()
+            let request: Value = serde_json::from_str(line).unwrap();
+            match request["op"].as_str().unwrap() {
+                "ui_find" => json!({
+                    "id": id_of(line),
+                    "ok": true,
+                    "result": {
+                        "matches": [
+                            {"path": "0/1/btn", "shown": true, "enabled": true}
+                        ]
+                    }
+                })
+                .to_string(),
+                _ => json!({
+                    "id": id_of(line),
+                    "ok": false,
+                    "error": "NotSupportedException: unknown op 'ui_bindings'"
+                })
+                .to_string(),
+            }
         });
         let _env = BridgeEnv::set(server.addr());
         assert_eq!(
@@ -896,5 +962,95 @@ mod tests {
             None
         );
         assert_eq!(speak_to_action_label(1_852_272_752).unwrap(), None);
+        assert_eq!(buttons_by_event("0/1", "SomePluginEvent").unwrap(), None);
+    }
+
+    #[test]
+    fn filter_buttons_by_event_matches_and_ignores_non_matching_or_missing() {
+        let buttons = vec![
+            Element::parse(&json!({"path": "0/btn-match", "shown": true})),
+            Element::parse(&json!({"path": "0/btn-other", "shown": true})),
+            Element::parse(&json!({"path": "0/btn-no-events", "shown": true})),
+            Element::parse(&json!({"path": "0/btn-unlisted", "shown": true})),
+        ];
+        let reply = json!({
+            "items": [
+                {
+                    "path": "0/btn-match",
+                    "events": [
+                        {"type": "GenericActionEventContext", "event_name": "OtherEvent"},
+                        {"type": "EventToPluginContext", "event_id": 42, "event_name": "TargetEvent"}
+                    ]
+                },
+                {
+                    "path": "0/btn-other",
+                    "events": [
+                        {"type": "EventToPluginContext", "event_id": 7, "event_name": "WrongEvent"}
+                    ]
+                },
+                {
+                    "path": "0/btn-no-events",
+                    "bindings": []
+                }
+            ]
+        });
+        let matched = filter_buttons_by_event(&buttons, &reply, "TargetEvent");
+        assert_eq!(
+            matched.iter().map(|b| b.path.as_str()).collect::<Vec<_>>(),
+            vec!["0/btn-match"]
+        );
+        assert!(filter_buttons_by_event(&buttons, &reply, "MissingEvent").is_empty());
+        assert!(filter_buttons_by_event(&buttons, &json!({}), "TargetEvent").is_empty());
+    }
+
+    #[test]
+    fn buttons_by_event_chunks_batches_at_64_and_collects_matches() {
+        let batch_sizes = Arc::new(Mutex::new(Vec::new()));
+        let recorded = batch_sizes.clone();
+        let all_buttons: Vec<Value> = (0..70)
+            .map(|i| json!({"path": format!("0/root/{i}"), "shown": true}))
+            .collect();
+        let server = ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            match request["op"].as_str().unwrap() {
+                "ui_find" => {
+                    assert_eq!(request["type"], "SIButton");
+                    assert_eq!(request["under"], "0/root");
+                    assert_eq!(request["limit"], 120);
+                    json!({"id": id_of(line), "ok": true, "result": {"matches": all_buttons}})
+                        .to_string()
+                }
+                "ui_bindings" => {
+                    let paths = request["paths"].as_array().unwrap();
+                    recorded.lock().unwrap().push(paths.len());
+                    let items: Vec<Value> = paths
+                        .iter()
+                        .map(|p| {
+                            let path = p.as_str().unwrap();
+                            let event_name = if path == "0/root/2" || path == "0/root/68" {
+                                "ConfirmAction"
+                            } else {
+                                "OtherAction"
+                            };
+                            json!({
+                                "path": path,
+                                "events": [{"type": "EventToPluginContext", "event_name": event_name}]
+                            })
+                        })
+                        .collect();
+                    json!({"id": id_of(line), "ok": true, "result": {"items": items}}).to_string()
+                }
+                op => panic!("unexpected op {op}"),
+            }
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let matched = buttons_by_event("0/root", "ConfirmAction")
+            .unwrap()
+            .expect("bridge supports ui_bindings");
+        assert_eq!(*batch_sizes.lock().unwrap(), vec![64, 6]);
+        assert_eq!(
+            matched.iter().map(|b| b.path.as_str()).collect::<Vec<_>>(),
+            vec!["0/root/2", "0/root/68"]
+        );
     }
 }

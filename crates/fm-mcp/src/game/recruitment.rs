@@ -1279,12 +1279,31 @@ pub(crate) fn parse_card(texts: &[Element]) -> Value {
         .filter(|text| text.under(BUBBLE))
         .filter_map(plain)
         .collect();
-    let actions: Vec<String> = action_texts(texts).into_iter().filter_map(plain).collect();
+    let action_els = action_texts(texts);
+    let actions: Vec<String> = action_els.iter().copied().filter_map(plain).collect();
+    let action_states: Vec<Value> = action_els
+        .iter()
+        .copied()
+        .filter_map(|el| {
+            plain(el).map(|label| {
+                json!({
+                    "label": label,
+                    "enabled": el.enabled,
+                })
+            })
+        })
+        .collect();
+    let can_propose = action_states
+        .first()
+        .and_then(|s| s["enabled"].as_bool())
+        .unwrap_or(false);
     json!({
         "speaker": first_named(texts, SENDER_NAME),
         "role": first_named(texts, SENDER_JOB),
         "says": says,
         "actions": actions,
+        "action_states": action_states,
+        "can_propose": can_propose,
         "terms": parse_terms(texts),
     })
 }
@@ -1577,11 +1596,17 @@ fn open_offer(name: &str, entry: Option<&str>) -> Result<String, ToolError> {
             .find_map(|wanted| entry_position(&labels, wanted)),
     };
     let Some(chosen) = chosen else {
+        // Read before close_menu: the back button leaves the player report as well.
+        let live_withdraw = subtab_action_label("PersonWithdrawPlayerTransferOffer");
         close_menu("offer")?;
+        let live_withdraw = live_withdraw?;
         // While an offer is out the menu lists withdrawing it in place of making one.
-        let offer_out = labels
-            .iter()
-            .any(|label| crate::game::labels::is_label(label, &player_actions::WITHDRAW_ENTRY));
+        let offer_out = labels.iter().any(|label| {
+            live_withdraw
+                .as_deref()
+                .is_some_and(|want| crate::game::labels::is_label(label, &[want]))
+                || crate::game::labels::is_label(label, &player_actions::WITHDRAW_ENTRY)
+        });
         return Err(ToolError::new(
             Code::NotFound,
             Backend::GameBridge,
@@ -1931,6 +1956,17 @@ fn open_contract_renewal(
     entry: Option<&str>,
 ) -> Result<(String, Option<Value>), ToolError> {
     open_player(name)?;
+    let mut live_renewal = Vec::new();
+    if entry.is_none() {
+        if let Some(label) = subtab_action_label("PersonOfferContract")? {
+            live_renewal.push(label);
+        }
+        if live_renewal.is_empty()
+            && let Some(label) = subtab_action_label("PersonApproachToSign")?
+        {
+            live_renewal.push(label);
+        }
+    }
     let tab = shown_labelled(json!({ "type": "SIText" }), &[CONTRACT_TAB])?
         .into_iter()
         .find(|text| text.under(SECONDARY_TABS))
@@ -1952,9 +1988,14 @@ fn open_contract_renewal(
     let labels: Vec<String> = entries.iter().filter_map(plain).collect();
     let chosen = match entry {
         Some(want) => position(&labels, want),
-        None => RENEWAL_ENTRIES
+        None => live_renewal
             .iter()
-            .find_map(|wanted| entry_position(&labels, wanted)),
+            .find_map(|wanted| entry_position(&labels, wanted))
+            .or_else(|| {
+                RENEWAL_ENTRIES
+                    .iter()
+                    .find_map(|wanted| entry_position(&labels, wanted))
+            }),
     };
     let Some(chosen) = chosen else {
         close_menu(CONTRACT_TOOL)?;
@@ -1993,10 +2034,44 @@ fn open_contract_renewal(
     Ok((labels[chosen].clone(), dialog))
 }
 
+/// Rows whose notes warn that a term exceeds the board's maximum allowed cap (#132).
+pub(crate) fn capped_term_rows(rows: Option<&Value>) -> Vec<Value> {
+    let Some(items) = rows.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter(|row| {
+            row.get("notes")
+                .and_then(Value::as_array)
+                .is_some_and(|notes| {
+                    notes.iter().filter_map(Value::as_str).any(|note| {
+                        let lower = note.to_lowercase();
+                        lower.contains("exced")
+                            || lower.contains("exceed")
+                            || lower.contains("máximo")
+                            || lower.contains("maximum")
+                            || lower.contains("limite")
+                            || lower.contains("limit")
+                    })
+                })
+        })
+        .map(|row| {
+            json!({
+                "index": row.get("index"),
+                "occurrence": row.get("occurrence"),
+                "term": row.get("term"),
+                "value": row.get("value"),
+                "removable": row.get("removable"),
+                "notes": row.get("notes"),
+            })
+        })
+        .collect()
+}
+
 /// A sign whose action the game greys out: seen live with only the wage changed, far below the ask
-/// (3 000 € against 8 000 €, 10 000 € against 48 000 €), though 10 000 € with other terms changed
-/// was taken and answered. Nothing was sent, and the edits made before it stay on the card, which
-/// has no Undo.
+/// (3 000 € against 8 000 €, 10 000 € against 48 000 €), or when a term exceeds the board wage cap
+/// (#132). Nothing was sent, and the edits made before it stay on the card, which has no Undo.
 fn disabled_sign(error: ToolError, action: Option<&str>, reply: &Value) -> ToolError {
     if !error.message.contains("is disabled") {
         return error;
@@ -2008,9 +2083,14 @@ fn disabled_sign(error: ToolError, action: Option<&str>, reply: &Value) -> ToolE
             "the card's {:?} action is disabled, so nothing was sent",
             action.unwrap_or_default()
         ),
-        "The game takes no proposal on these terms (seen with a wage far below the ask). The wage and edits in details stay on the card (it has no Undo): read it, raise the wage or change the terms back, then sign again, or cancel.",
+        "The game takes no proposal on these terms (e.g. a wage far below the ask or a term exceeding the board cap in details.capped_terms). The card has no Undo: read it, adjust or remove capped rows (by index/occurrence) or raise the wage, then sign again, or cancel.",
     )
-    .with_details(json!({ "wage": reply["wage"], "terms_set": reply["terms_set"] }))
+    .with_details(json!({
+        "wage": reply["wage"],
+        "terms_set": reply["terms_set"],
+        "action_states": reply["action_states"],
+        "capped_terms": reply["capped_terms"],
+    }))
 }
 
 /// The `game_contract_negotiate` tool: read, shape, sign or cancel the open contract negotiation,
@@ -2094,11 +2174,15 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
     let full = action == "read" && edits.is_empty() && wage.is_none();
     let rows = contract_terms::read(&root, full)
         .unwrap_or_else(|error| json!({ "rows": null, "error": error.message }));
+    let capped_terms = capped_term_rows(rows.get("rows"));
     let mut reply = json!({
         "person": before["speaker"],
         "job": before["role"],
         "says": before["says"],
         "actions": before["actions"],
+        "action_states": before["action_states"],
+        "can_propose": before["can_propose"],
+        "capped_terms": capped_terms,
         "terms": before["terms"],
         "staff": before["staff"],
         "wage": wage_set,

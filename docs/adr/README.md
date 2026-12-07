@@ -22,3 +22,4 @@ ADR is the decision and `design.md` is the evidence.
 | [0011](0011-thin-bridge-logic-in-rust.md) | The plugin is a thin bridge of primitives; the logic lives in Rust | accepted |
 | [0012](0012-locate-game-controls-by-identity.md) | Find game controls by identity, never by display text | accepted |
 | [0013](0013-labels-through-the-games-string-table.md) | Game flows match labels through the game's string table, not one language | accepted |
+| [0014](0014-simulate-matches-defer-live-match-ui.md) | Simulate matches by default and defer live match-engine UI controls | accepted |

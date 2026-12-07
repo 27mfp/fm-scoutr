@@ -31,7 +31,7 @@ findings it invalidates.
 
 | Mode | Use | Out of bounds |
 |---|---|---|
-| **On** | the `game_*` reads (`game_player_read`, `game_recruitment_read`, `game_scouting_read`, `game_shortlist_read`, `game_squad_planner_read`, `game_roles_read`, `game_lineup_read`, `game_people`, `game_match_report_read`, `game_match_stats_read`, `game_standings_read`, `game_team_instructions_read`, `game_transfer_activity_read`, `game_medical_read`, `game_squad_dynamics_read`), plus the save reads that carry no player ratings: `save_list`, `save_next_match`, `save_training_read`, and `save_tactics_read`, `save_finances_read`, `save_facilities_read` for the managed club only | `save_squad_list`, `save_squad_analyze`, `save_transfers_search`, `save_squad_planner_read`, `save_staff_list`, `save_staff_search`, `save_youth_and_loans_list`: they return or rank by current and potential ability; those three save reads for any other club, whose stored tactic and books the game does not show |
+| **On** | the `game_*` reads (`game_player_read`, `game_player_search`, `game_recruitment_read`, `game_scouting_read`, `game_shortlist_read`, `game_agent_offers_read`, `game_squad_planner_read`, `game_roles_read`, `game_lineup_read`, `game_people`, `game_finances_read`, `game_match_report_read`, `game_match_stats_read`, `game_standings_read`, `game_team_instructions_read`, `game_tactic_effectiveness_read`, `game_transfer_activity_read`, `game_medical_read`, `game_squad_dynamics_read`), plus the save reads that carry no player ratings: `save_list`, `save_next_match`, `save_training_read`, `save_competition_rankings`, `save_match_depth_read`, and `save_tactics_read`, `save_finances_read`, `save_facilities_read` for the managed club only | `save_squad_list`, `save_squad_analyze`, `save_transfers_search`, `save_squad_planner_read`, `save_staff_list`, `save_staff_search`, `save_youth_and_loans_list`: they return or rank by current and potential ability; those three save reads for any other club, whose stored tactic and books the game does not show |
 | **Off** | everything in both columns | nothing |
 
 With the fog on, a request that only a full-truth tool can answer (rank by potential, say) is
@@ -64,6 +64,7 @@ catalog reads can expose raw saved fields. Use the listed fog-on tools for that 
 3. Check `tools/list` for the arguments. Preview with `apply: false`, then use `apply: true`
    to commit the agreed change. A preview can stage pending changes in a live match panel.
    When a batch preview returns `planned_count`, pass it back as `expect` when applying.
+   `dialog_accept` on `game_inbox_open_action` selects which dialog button to press.
    Writes subject to the live-match guard need a known match state of false.
 4. After the change, read it back with the matching read tool and report what the game now
    shows. A change the read-back does not show is reported as not done.

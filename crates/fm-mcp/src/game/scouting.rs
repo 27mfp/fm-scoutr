@@ -16,9 +16,9 @@ use crate::game::secondary_tabs::open_by_event;
 use crate::game::ui::{
     Element, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, matches_any, more_tab, nav_entry,
     not_confirmed, panel_closes, panel_open, panel_opens, pause, plain, poll_for, press,
-    read_until, shown, shown_labelled, wait_for, wait_for_panel,
+    read_until, shared_segments, shown, shown_labelled, wait_for, wait_for_panel,
 };
-use crate::reply::{ToolError, ToolResult};
+use crate::reply::{Backend, Code, ToolError, ToolResult};
 
 const RECRUITMENT_SCREEN: &str = "RecruitmentScreen";
 const SECONDARY_TABS: &str = "SecondaryTabsList";
@@ -1619,9 +1619,422 @@ fn toggle_scout(
     Ok(expected)
 }
 
+const FOCUS_REMOVE_EVENTS: [&str; 2] = [
+    "EventFmxRecruitmentFocusRemove",
+    "EventFmxRecruitmentFocusDelete",
+];
+
+/// Local `ui_bindings` event lookup helper (independent of `ui::buttons_by_event`): returns
+/// buttons whose bound `events` carry an `event_name` matching any entry in `want_events`, plus a
+/// second list of buttons tagged `EventToPluginContext` without an `event_name` (older plugin
+/// builds) so callers can prefer them during structural fallback.
+fn buttons_by_event_from(
+    reply: &Value,
+    buttons: &[Element],
+    want_events: &[&str],
+) -> (Vec<Element>, Vec<Element>) {
+    let mut exact = Vec::new();
+    let mut plugin_ctx = Vec::new();
+    let mut dialog_ctx = Vec::new();
+    let Some(items) = reply.get("items").and_then(Value::as_array) else {
+        return (exact, plugin_ctx);
+    };
+    for item in items {
+        let Some(path) = item.get("path").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(events) = item.get("events").and_then(Value::as_array) else {
+            continue;
+        };
+        let Some(btn) = buttons.iter().find(|b| b.path == path) else {
+            continue;
+        };
+        let has_exact = events.iter().any(|ev| {
+            ev.get("event_name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| want_events.iter().any(|w| name.eq_ignore_ascii_case(w)))
+        });
+        if has_exact {
+            if !exact.iter().any(|b: &Element| b.path == btn.path) {
+                exact.push(btn.clone());
+            }
+            continue;
+        }
+        // On FM 27's RecruitmentScoutAssignmentsCard, each focus row's delete button emits
+        // `TriggerDialogEventContext` (which opens the native delete confirmation modal).
+        let has_dialog_ctx = events
+            .iter()
+            .any(|ev| ev.get("type").and_then(Value::as_str) == Some("TriggerDialogEventContext"));
+        if has_dialog_ctx {
+            if !dialog_ctx.iter().any(|b: &Element| b.path == btn.path) {
+                dialog_ctx.push(btn.clone());
+            }
+            continue;
+        }
+        let has_untyped_plugin_ctx = events.iter().any(|ev| {
+            ev.get("type").and_then(Value::as_str) == Some("EventToPluginContext")
+                && ev.get("event_name").and_then(Value::as_str).is_none()
+        });
+        if has_untyped_plugin_ctx && !plugin_ctx.iter().any(|b: &Element| b.path == btn.path) {
+            plugin_ctx.push(btn.clone());
+        }
+    }
+    if exact.is_empty() && !dialog_ctx.is_empty() {
+        exact = dialog_ctx;
+    }
+    (exact, plugin_ctx)
+}
+
+fn buttons_by_event(
+    buttons: &[Element],
+    want_events: &[&str],
+) -> Result<(Vec<Element>, Vec<Element>), ToolError> {
+    if buttons.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let mut exact = Vec::new();
+    let mut plugin_ctx = Vec::new();
+    for chunk in buttons.chunks(64) {
+        let paths: Vec<String> = chunk.iter().map(|b| b.path.clone()).collect();
+        let Some(reply) = bridge::ui_bindings(&paths, false)? else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let (chunk_exact, chunk_ctx) = buttons_by_event_from(&reply, chunk, want_events);
+        exact.extend(chunk_exact);
+        plugin_ctx.extend(chunk_ctx);
+    }
+    Ok((exact, plugin_ctx))
+}
+
+fn is_delete_button_structural(button: &Element) -> bool {
+    const HINTS: [&str; 4] = ["remove", "delete", "trash", "bin"];
+    let matches_hint = |s: &str| {
+        let lower = s.to_lowercase();
+        HINTS.iter().any(|h| lower.contains(h))
+    };
+    button.name.as_deref().is_some_and(matches_hint)
+        || button.classes.iter().any(|c| matches_hint(c))
+        || button.ancestors.iter().take(3).any(|a| matches_hint(a))
+}
+
+#[derive(Clone, Debug)]
+struct FocusDeleteRow {
+    name: String,
+    row_texts: Vec<String>,
+    button: Element,
+}
+
+fn build_focus_delete_rows(
+    root: &str,
+    delete_buttons: Vec<Element>,
+    texts: &[Element],
+) -> Vec<FocusDeleteRow> {
+    let root_depth = root.split('/').count();
+    let mut rows = Vec::new();
+    for btn in delete_buttons {
+        let btn_in_left = btn.under("LeftPanel");
+        let candidates: Vec<(&Element, String, usize)> = texts
+            .iter()
+            .filter(|t| !btn.contains(t) && (btn_in_left || !t.under("LeftPanel")))
+            .filter_map(|t| {
+                let text = plain(t)?;
+                let shared = shared_segments(&btn.path, &t.path);
+                (shared > root_depth).then_some((t, text, shared))
+            })
+            .collect();
+        let Some(max_shared) = candidates.iter().map(|(_, _, s)| *s).max() else {
+            continue;
+        };
+        let row_els: Vec<(&Element, String)> = candidates
+            .into_iter()
+            .filter(|(_, _, s)| *s == max_shared)
+            .map(|(el, text, _)| (el, text))
+            .collect();
+        let row_texts: Vec<String> = row_els.iter().map(|(_, t)| t.clone()).collect();
+        let preferred_name = row_els
+            .iter()
+            .find(|(el, text)| {
+                matches!(
+                    el.name.as_deref(),
+                    Some("focus-name" | "title" | "primary-text" | "text")
+                ) && !labels::contains_label(text, &["resultado"])
+                    && text.parse::<u32>().is_err()
+            })
+            .or_else(|| {
+                row_els.iter().find(|(_, text)| {
+                    !labels::contains_label(text, &["resultado"]) && text.parse::<u32>().is_err()
+                })
+            })
+            .or_else(|| row_els.first())
+            .map(|(_, text)| text.clone())
+            .unwrap_or_default();
+        if !preferred_name.is_empty() {
+            rows.push(FocusDeleteRow {
+                name: preferred_name,
+                row_texts,
+                button: btn,
+            });
+        }
+    }
+    rows
+}
+
+fn read_assignment_focus_rows(root: &str) -> Result<Vec<FocusDeleteRow>, ToolError> {
+    let buttons = shown(json!({ "type": "SIButton", "under": root, "limit": 120 }))?;
+    let texts = shown(json!({ "type": "SIText", "under": root, "limit": 200 }))?;
+    let (exact_btns, plugin_ctx_btns) = buttons_by_event(&buttons, &FOCUS_REMOVE_EVENTS)?;
+    let delete_buttons = if !exact_btns.is_empty() {
+        exact_btns
+    } else {
+        let structural: Vec<Element> = buttons
+            .into_iter()
+            .filter(|b| b.enabled && is_delete_button_structural(b))
+            .collect();
+        let preferred: Vec<Element> = structural
+            .iter()
+            .filter(|b| plugin_ctx_btns.iter().any(|ctx| ctx.path == b.path))
+            .cloned()
+            .collect();
+        if !preferred.is_empty() {
+            preferred
+        } else {
+            structural
+        }
+    };
+    Ok(build_focus_delete_rows(root, delete_buttons, &texts))
+}
+
+fn read_assignment_scouts(root: &str) -> Result<Vec<(String, Element)>, ToolError> {
+    let texts = shown(json!({ "type": "SIText", "under": root, "limit": 200 }))?;
+    let parsed = parse_assignments(&texts);
+    let scout_names: Vec<String> = parsed["scouts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["name"].as_str().map(str::to_string))
+        .collect();
+    let cells = shown(json!({ "name": "SelectionCell", "under": root, "limit": 80 }))?;
+    let mut out = Vec::new();
+    for name in scout_names {
+        let Some(text_el) = texts.iter().find(|el| {
+            el.name.as_deref() == Some("primary-text")
+                && plain(el).as_deref() == Some(name.as_str())
+        }) else {
+            continue;
+        };
+        let target = cells
+            .iter()
+            .max_by_key(|cell| shared_segments(&cell.path, &text_el.path))
+            .filter(|cell| shared_segments(&cell.path, &text_el.path) > root.split('/').count())
+            .cloned()
+            .unwrap_or_else(|| text_el.clone());
+        out.push((name, target));
+    }
+    Ok(out)
+}
+
+fn match_focus_delete_row(
+    rows: &[FocusDeleteRow],
+    want_name: Option<&str>,
+    want_index: Option<usize>,
+) -> Option<usize> {
+    if let Some(q) = want_name {
+        let ql = q.to_lowercase();
+        if let Some(exact) = rows.iter().position(|r| {
+            r.name.to_lowercase() == ql || r.row_texts.iter().any(|t| t.to_lowercase() == ql)
+        }) {
+            return Some(exact);
+        }
+        return rows.iter().position(|r| {
+            r.name.to_lowercase().contains(&ql)
+                || r.row_texts.iter().any(|t| t.to_lowercase().contains(&ql))
+        });
+    }
+    want_index.filter(|&idx| idx < rows.len())
+}
+
+fn delete_focus(arguments: &Value) -> ToolResult {
+    let want_name = arguments
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_index = arguments
+        .get("index")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    if want_name.is_none() && want_index.is_none() {
+        return Err(ToolError::invalid(
+            "name or index is required for action=delete",
+            "Pass the focus name or 0-based active focus index from game_scouting_read.",
+        ));
+    }
+    let want_scout = arguments
+        .get("scout")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let root = open_scouting_panel(ASSIGNMENTS_CARD, &ASSIGNMENTS_ENTRY)?;
+    let scouts = read_assignment_scouts(&root)?;
+
+    let mut matched_scout: Option<String> = None;
+    let mut matched_row: Option<FocusDeleteRow> = None;
+
+    if let Some(sq) = want_scout {
+        let sql = sq.to_lowercase();
+        let Some((scout_name, scout_el)) = scouts
+            .iter()
+            .find(|(n, _)| n.to_lowercase() == sql)
+            .or_else(|| scouts.iter().find(|(n, _)| n.to_lowercase().contains(&sql)))
+        else {
+            let names: Vec<&str> = scouts.iter().map(|(n, _)| n.as_str()).collect();
+            return Err(ToolError::new(
+                Code::NotFound,
+                Backend::GameBridge,
+                format!("no scout matching {sq:?} found on {ASSIGNMENTS_CARD}"),
+                "Call game_scouting_read with section: assignments to see available scouts.",
+            )
+            .with_details(json!({ "scouts": names })));
+        };
+        let initial_rows = read_assignment_focus_rows(&root)?;
+        if scouts.len() == 1
+            && let Some(idx) = match_focus_delete_row(&initial_rows, want_name, want_index)
+        {
+            matched_scout = Some(scout_name.clone());
+            matched_row = Some(initial_rows[idx].clone());
+        } else {
+            press(scout_el)?;
+            pause();
+            let rows = read_assignment_focus_rows(&root)?;
+            if let Some(idx) = match_focus_delete_row(&rows, want_name, want_index) {
+                matched_scout = Some(scout_name.clone());
+                matched_row = Some(rows[idx].clone());
+            }
+        }
+    } else {
+        let initial_rows = read_assignment_focus_rows(&root)?;
+        if let Some(idx) = match_focus_delete_row(&initial_rows, want_name, want_index) {
+            matched_scout = scouts.first().map(|(n, _)| n.clone());
+            matched_row = Some(initial_rows[idx].clone());
+        } else {
+            for (scout_name, scout_el) in &scouts {
+                press(scout_el)?;
+                pause();
+                let rows = read_assignment_focus_rows(&root)?;
+                if let Some(idx) = match_focus_delete_row(&rows, want_name, want_index) {
+                    matched_scout = Some(scout_name.clone());
+                    matched_row = Some(rows[idx].clone());
+                    break;
+                }
+            }
+        }
+    }
+
+    let Some(row) = matched_row else {
+        let target_desc = want_name
+            .map(|n| format!("{n:?}"))
+            .unwrap_or_else(|| format!("index {}", want_index.unwrap()));
+        return Err(ToolError::new(
+            Code::NotFound,
+            Backend::GameBridge,
+            format!(
+                "no active recruitment focus matching {target_desc} found on {ASSIGNMENTS_CARD}"
+            ),
+            "Call game_scouting_read (section: focuses or assignments) to see active focuses and assigned scouts.",
+        ));
+    };
+
+    if !confirm {
+        return Ok(json!({
+            "deleted": false,
+            "confirmed": false,
+            "action": "delete",
+            "scout": matched_scout,
+            "focus": row.name,
+            "button_enabled": row.button.enabled,
+            "note": "Dry run: pass apply: true to delete this recruitment focus permanently for every scout.",
+        }));
+    }
+
+    if !row.button.enabled {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!(
+                "the delete button for recruitment focus {:?} is disabled",
+                row.name
+            ),
+            "Only active focuses with an enabled remove button can be deleted.",
+        ));
+    }
+
+    press(&row.button)?;
+    let (dialog_title, dialog_message, dialog_confirmed) =
+        crate::game::club::wait_for_modal_and_handle(true)?;
+    let target_name = row.name.clone();
+    let (mut gone, _) = read_until(
+        MENU_TRIES,
+        || {
+            if !panel_open(ASSIGNMENTS_CARD)? {
+                return Ok(false);
+            }
+            let rows = read_assignment_focus_rows(&root)?;
+            Ok(rows
+                .iter()
+                .any(|r| r.name.eq_ignore_ascii_case(&target_name)))
+        },
+        |still_present| !*still_present,
+    )?;
+    if !gone && dialog_confirmed {
+        // FM 27's RecruitmentScoutAssignmentsCard can keep a stale row until the next tick when
+        // deleting a focus created on the same day while 2+ focuses exist, even after the focus
+        // has already left the authoritative active focuses list on RecruitmentFocusTool.
+        if let Ok(focus_root) = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRY) {
+            pause();
+            if let Ok(texts) = read_texts(&focus_root) {
+                let parsed = parse_focuses(&texts);
+                let still_active = parsed["focuses"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|f| f["name"].as_str())
+                    .any(|n| n.eq_ignore_ascii_case(&target_name));
+                if !still_active {
+                    gone = true;
+                }
+            }
+        }
+    }
+    if !gone {
+        return Err(not_confirmed(
+            ASSIGNMENTS_CARD,
+            format!(
+                "pressed delete for recruitment focus {target_name:?} but it still appears on {ASSIGNMENTS_CARD}"
+            ),
+        ));
+    }
+
+    Ok(json!({
+        "deleted": true,
+        "confirmed": true,
+        "action": "delete",
+        "scout": matched_scout,
+        "focus": target_name,
+        "dialog_title": dialog_title,
+        "dialog_message": dialog_message,
+        "dialog_confirmed": dialog_confirmed,
+    }))
+}
+
 /// The `game_scouting_focus_manage` tool: create a new recruitment focus via
 /// `RecruitmentFocusTool` -> `RecruitmentFocusDialogStepOne` (position, name, priority, confirm),
-/// or complete/archive an existing focus by `name` or `index`.
+/// complete/archive an existing focus, edit/rename it, assign/unassign scouts, or permanently
+/// delete a focus via `RecruitmentScoutAssignmentsCard`.
 pub fn scouting_focus_manage(arguments: &Value) -> ToolResult {
     let action = arguments
         .get("action")
@@ -1631,11 +2044,14 @@ pub fn scouting_focus_manage(arguments: &Value) -> ToolResult {
         .ok_or_else(|| {
             ToolError::invalid(
                 "action is required",
-                "Pass action as \"create\", \"complete\", \"edit\", \"assign_scout\" or \"unassign_scout\".",
+                "Pass action as \"create\", \"complete\", \"edit\", \"delete\", \"assign_scout\" or \"unassign_scout\".",
             )
         })?;
     if action == "edit" {
         return edit_focus(arguments);
+    }
+    if action == "delete" {
+        return delete_focus(arguments);
     }
     if action == "assign_scout" || action == "unassign_scout" {
         return assign_scout(arguments, action == "assign_scout");
@@ -1643,7 +2059,7 @@ pub fn scouting_focus_manage(arguments: &Value) -> ToolResult {
     if action != "create" && action != "complete" {
         return Err(ToolError::invalid(
             format!("unknown action {action:?}"),
-            "Pass action as \"create\", \"complete\", \"edit\", \"assign_scout\" or \"unassign_scout\".",
+            "Pass action as \"create\", \"complete\", \"edit\", \"delete\", \"assign_scout\" or \"unassign_scout\".",
         ));
     }
 
@@ -1679,12 +2095,18 @@ pub fn scouting_focus_manage(arguments: &Value) -> ToolResult {
             .unwrap_or_default();
 
         let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRY)?;
+        // FM 27 swaps `create-focus-button` for `create-focus-small-res-button` ("Criar") on
+        // narrow / tiled windows.
         let create_wrap = wait_for(FOCUS_TOOL, "Create Focus button showing", || {
-            Ok(
-                find(json!({ "name": CREATE_FOCUS_BTN, "under": root, "limit": 5 }))?
+            for btn_name in [CREATE_FOCUS_BTN, "create-focus-small-res-button"] {
+                if let Some(el) = find(json!({ "name": btn_name, "under": root, "limit": 5 }))?
                     .into_iter()
-                    .find(|el| el.shown),
-            )
+                    .find(|el| el.shown)
+                {
+                    return Ok(Some(el));
+                }
+            }
+            Ok(None)
         })?;
         let create_btn =
             shown(json!({ "type": "SIButton", "under": create_wrap.path, "limit": 5 }))?
@@ -2306,6 +2728,854 @@ pub fn squad_planner_edit(arguments: &Value) -> ToolResult {
     }))
 }
 
+const AGENT_OFFERS_CARD: &str = "RecruitmentAgentOffersCard";
+const AGENT_OFFERS_ENTRY: [&str; 2] = ["Ofertas de agentes", "Agent Offers"];
+
+fn dismiss_tutorial_dialog() -> Result<(), ToolError> {
+    if !panel_open("TutorialDialog")? {
+        return Ok(());
+    }
+    if let Some(btn) = shown(json!({ "name": "EndTutorialButton", "limit": 5 }))?
+        .into_iter()
+        .find(|b| b.enabled)
+    {
+        press(&btn)?;
+        let _ = poll_for(MENU_TRIES, || {
+            Ok((!panel_open("TutorialDialog")?).then_some(()))
+        });
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug)]
+struct AgentOfferRow {
+    index: usize,
+    player: String,
+    position: Option<String>,
+    club: Option<String>,
+    rating: Option<String>,
+    rating_label: Option<String>,
+    estimated_value: Option<String>,
+    estimated_wage: Option<String>,
+    status: Option<String>,
+    scouting_knowledge: Option<String>,
+    dismiss_button: Option<Element>,
+}
+
+impl AgentOfferRow {
+    fn to_json(&self) -> Value {
+        json!({
+            "index": self.index,
+            "player": self.player,
+            "position": self.position,
+            "club": self.club,
+            "rating": self.rating,
+            "rating_label": self.rating_label,
+            "estimated_value": self.estimated_value,
+            "estimated_wage": self.estimated_wage,
+            "status": self.status,
+            "scouting_knowledge": self.scouting_knowledge,
+            "can_dismiss": self.dismiss_button.as_ref().is_some_and(|b| b.enabled),
+        })
+    }
+}
+
+fn open_agent_offers_card() -> Result<String, ToolError> {
+    if !crate::game::secondary_tabs::open_by_event(RECRUITMENT_SCREEN, AGENT_OFFERS_CARD)? {
+        let root = open_scouting_panel(AGENT_OFFERS_CARD, &AGENT_OFFERS_ENTRY)?;
+        dismiss_tutorial_dialog()?;
+        return Ok(root);
+    }
+    dismiss_tutorial_dialog()?;
+    let card = wait_for(
+        AGENT_OFFERS_CARD,
+        "RecruitmentAgentOffersCard showing",
+        || {
+            Ok(find(json!({ "name": AGENT_OFFERS_CARD, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown))
+        },
+    )?;
+    Ok(card.path)
+}
+
+fn read_agent_offer_rows(card_root: &str) -> Result<Vec<AgentOfferRow>, ToolError> {
+    let items = shown(json!({ "name": "FullScreenItem", "under": card_root, "limit": 40 }))?;
+    let mut offers = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let txts = shown(json!({ "type": "SIText", "under": item.path, "limit": 30 }))?;
+        let player = txts
+            .iter()
+            .find(|t| {
+                t.under("player-name-button-template") && t.name.as_deref() == Some("primary-text")
+            })
+            .and_then(plain);
+        let Some(player) = player else { continue };
+        let club = txts
+            .iter()
+            .find(|t| t.under("CellButton") && t.name.as_deref() == Some("primary-text"))
+            .and_then(plain);
+        let position = txts
+            .iter()
+            .find(|t| {
+                t.name.is_none()
+                    && !t.under("status-frame")
+                    && !t.under("transfer-value-frame")
+                    && !t.under("estimated-wage-frame")
+                    && !t.under("knowledge-frame")
+                    && t.under("FullScreen")
+                    && plain(t).is_some_and(|p| p != player && Some(&p) != club.as_ref())
+            })
+            .and_then(plain);
+        let rating = txts
+            .iter()
+            .find(|t| {
+                t.name.as_deref() == Some("text")
+                    && t.under("FullScreen")
+                    && !t.under("estimated-wage-frame")
+                    && plain(t).is_some_and(|p| p.parse::<u32>().is_ok())
+            })
+            .and_then(plain);
+        let rating_label = txts
+            .iter()
+            .find(|t| {
+                t.name.is_none()
+                    && t.under("FullScreen")
+                    && !t.under("status-frame")
+                    && !t.under("transfer-value-frame")
+                    && !t.under("estimated-wage-frame")
+                    && !t.under("knowledge-frame")
+                    && plain(t).is_some_and(|p| {
+                        p != player
+                            && Some(&p) != position.as_ref()
+                            && Some(&p) != club.as_ref()
+                            && Some(&p) != rating.as_ref()
+                    })
+            })
+            .and_then(plain);
+        let estimated_value = txts
+            .iter()
+            .find(|t| {
+                t.under("transfer-value-frame")
+                    && t.name.as_deref() != Some("transfer-value-title-text")
+            })
+            .and_then(plain);
+        let estimated_wage = txts
+            .iter()
+            .find(|t| {
+                t.under("estimated-wage-frame")
+                    && t.name.as_deref() != Some("estimated-wage-title-text")
+            })
+            .and_then(plain);
+        let status = txts
+            .iter()
+            .find(|t| t.under("status-frame") && t.name.as_deref() != Some("status-title-text"))
+            .and_then(plain);
+        let scouting_knowledge = txts
+            .iter()
+            .find(|t| t.name.as_deref() == Some("scoutknowledge"))
+            .and_then(plain);
+        let dismiss_button = shown(json!({
+            "name": "button-secondary-leading-icon",
+            "under": item.path,
+            "limit": 4
+        }))?
+        .into_iter()
+        .next();
+        offers.push(AgentOfferRow {
+            index,
+            player,
+            position,
+            club,
+            rating,
+            rating_label,
+            estimated_value,
+            estimated_wage,
+            status,
+            scouting_knowledge,
+            dismiss_button,
+        });
+    }
+    Ok(offers)
+}
+
+/// The `game_agent_offers_read` tool: open `RecruitmentAgentOffersCard` and list all live
+/// agent/intermediary player offers (player, position, club, rating, estimated value, wage,
+/// status, scouting knowledge).
+pub fn agent_offers_read(_arguments: &Value) -> ToolResult {
+    let card_root = open_agent_offers_card()?;
+    pause();
+    let offers = read_agent_offer_rows(&card_root)?;
+    let discard_all_enabled =
+        shown(json!({ "type": "SIButton", "under": card_root, "limit": 40 }))?
+            .into_iter()
+            .find(|b| b.under("discard-all-button"))
+            .is_some_and(|b| b.enabled);
+    Ok(json!({
+        "count": offers.len(),
+        "discard_all_enabled": discard_all_enabled,
+        "offers": offers.iter().map(AgentOfferRow::to_json).collect::<Vec<_>>(),
+    }))
+}
+
+/// The `game_agent_offers_manage` tool: dismiss one agent offer (by `player` name or 0-based
+/// `index`) or `dismiss_all` on `RecruitmentAgentOffersCard`, with dry-run preview when `apply`
+/// is false.
+pub fn agent_offers_manage(arguments: &Value) -> ToolResult {
+    let action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("dismiss");
+    if !matches!(action, "dismiss" | "dismiss_all") {
+        return Err(ToolError::invalid(
+            format!("unknown agent_offers_manage action {action:?}"),
+            "Pass action as \"dismiss\" or \"dismiss_all\".",
+        ));
+    }
+    let want_player = arguments
+        .get("player")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_index = arguments
+        .get("index")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    if action == "dismiss" && want_player.is_none() && want_index.is_none() {
+        return Err(ToolError::invalid(
+            "player or index is required for action=\"dismiss\"",
+            "Pass player name or 0-based index from game_agent_offers_read.",
+        ));
+    }
+
+    let card_root = open_agent_offers_card()?;
+    pause();
+    let offers = read_agent_offer_rows(&card_root)?;
+
+    if action == "dismiss_all" {
+        let discard_btn = shown(json!({ "type": "SIButton", "under": card_root, "limit": 40 }))?
+            .into_iter()
+            .find(|b| b.under("discard-all-button"));
+        let enabled = discard_btn.as_ref().is_some_and(|b| b.enabled);
+        if !confirm {
+            return Ok(json!({
+                "action": "dismiss_all",
+                "confirmed": false,
+                "dismissed": false,
+                "count_before": offers.len(),
+                "button_enabled": enabled,
+                "note": "Dry run: pass apply: true to discard all agent offers.",
+            }));
+        }
+        let Some(btn) = discard_btn.filter(|b| b.enabled) else {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                "the Discard All button is unavailable or disabled on RecruitmentAgentOffersCard",
+                "Dismiss individual offers with action=\"dismiss\" instead.",
+            ));
+        };
+        press(&btn)?;
+        let (dialog_title, dialog_message, dialog_confirmed) =
+            crate::game::club::wait_for_modal_and_handle(true)?;
+        let (_, remaining) = read_until(
+            MENU_TRIES,
+            || Ok(read_agent_offer_rows(&card_root)?.len()),
+            |n| *n < offers.len(),
+        )?;
+        return Ok(json!({
+            "action": "dismiss_all",
+            "confirmed": true,
+            "dismissed": remaining < offers.len(),
+            "count_before": offers.len(),
+            "count_after": remaining,
+            "dialog_title": dialog_title,
+            "dialog_message": dialog_message,
+            "dialog_confirmed": dialog_confirmed,
+        }));
+    }
+
+    let matched = if let Some(q) = want_player {
+        let ql = q.to_lowercase();
+        offers
+            .iter()
+            .find(|o| o.player.to_lowercase() == ql)
+            .or_else(|| {
+                offers
+                    .iter()
+                    .find(|o| o.player.to_lowercase().contains(&ql))
+            })
+    } else {
+        want_index.and_then(|idx| offers.get(idx))
+    };
+    let Some(offer) = matched.cloned() else {
+        let names: Vec<&str> = offers.iter().map(|o| o.player.as_str()).collect();
+        return Err(ToolError::new(
+            Code::NotFound,
+            Backend::GameBridge,
+            "no matching agent offer found on RecruitmentAgentOffersCard",
+            "Call game_agent_offers_read to see current agent offers.",
+        )
+        .with_details(json!({ "players": names })));
+    };
+
+    if !confirm {
+        return Ok(json!({
+            "action": "dismiss",
+            "confirmed": false,
+            "dismissed": false,
+            "offer": offer.to_json(),
+            "note": "Dry run: pass apply: true to dismiss this agent offer.",
+        }));
+    }
+
+    let Some(btn) = offer.dismiss_button.as_ref().filter(|b| b.enabled) else {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!(
+                "the dismiss button for {:?} is unavailable or disabled",
+                offer.player
+            ),
+            "Inspect game_agent_offers_read to verify can_dismiss is true.",
+        ));
+    };
+    press(btn)?;
+    let (dialog_title, dialog_message, dialog_confirmed) =
+        crate::game::club::wait_for_modal_and_handle(true)?;
+    let target_name = offer.player.clone();
+    let (gone, remaining) = read_until(
+        MENU_TRIES,
+        || {
+            let rows = read_agent_offer_rows(&card_root)?;
+            Ok((
+                rows.iter()
+                    .any(|r| r.player.eq_ignore_ascii_case(&target_name)),
+                rows.len(),
+            ))
+        },
+        |(present, _)| !*present,
+    )?;
+    // FM 27 rebinds the remaining FullScreenItem rows asynchronously after a row is removed;
+    // wait one tick before reporting count_after so we don't capture a mid-rebind transient count.
+    let count_after = if gone {
+        pause();
+        read_agent_offer_rows(&card_root)
+            .map(|rows| rows.len())
+            .unwrap_or(remaining.1)
+    } else {
+        remaining.1
+    };
+
+    Ok(json!({
+        "action": "dismiss",
+        "confirmed": true,
+        "dismissed": gone,
+        "player": target_name,
+        "count_before": offers.len(),
+        "count_after": count_after,
+        "dialog_title": dialog_title,
+        "dialog_message": dialog_message,
+        "dialog_confirmed": dialog_confirmed,
+    }))
+}
+
+const PLAYER_SEARCH_REPORT: &str = "PlayerSearchReport";
+
+/// Map canonical quick-filter names to their fixed 0-based slot in `quick-filters-dropdown`
+/// on `PlayerSearchReport` (recorded live on FM 27, 2026-12-06; language-independent).
+fn quick_filter_slot(name: &str) -> Option<(usize, &'static str)> {
+    match name.trim().to_lowercase().as_str() {
+        "transfer_listed" | "transfer" => Some((0, "transfer_listed")),
+        "loan_listed" | "loan" => Some((1, "loan_listed")),
+        "no_work_permit" => Some((2, "no_work_permit")),
+        "free_agents" | "expired_contract" | "expired" => Some((3, "expired_contract")),
+        "expiring_contract" | "expiring" => Some((4, "expiring_contract")),
+        "homegrown" => Some((5, "homegrown")),
+        "eu" => Some((6, "eu")),
+        "non_eu" => Some((7, "non_eu")),
+        "unhappy" => Some((8, "unhappy")),
+        "two_footed" => Some((9, "two_footed")),
+        "goalkeepers" | "gk" => Some((10, "goalkeepers")),
+        "defenders" | "def" => Some((11, "defenders")),
+        "midfielders" | "mid" => Some((12, "midfielders")),
+        "forwards" | "att" | "strikers" => Some((13, "forwards")),
+        "all" | "full" => Some((14, "all")),
+        _ => None,
+    }
+}
+
+fn is_unknown_cell(s: &str) -> bool {
+    let l = s.to_lowercase();
+    matches!(l.as_str(), "desconhecido" | "unknown" | "n/d" | "n/a" | "-")
+}
+
+fn parse_player_search_rows(texts: &[Element], limit: usize) -> Vec<Value> {
+    let player_indices: Vec<usize> = texts
+        .iter()
+        .enumerate()
+        .filter(|(_, el)| {
+            el.name.as_deref() == Some("primary-text") && el.under("player-name-button-template")
+        })
+        .map(|(i, _)| i)
+        .collect();
+
+    let mut out = Vec::new();
+    for (pos, &start) in player_indices.iter().enumerate() {
+        if out.len() >= limit {
+            break;
+        }
+        let Some(name) = plain(&texts[start]) else {
+            continue;
+        };
+        let status = start
+            .checked_sub(1)
+            .and_then(|prev| texts.get(prev))
+            .filter(|el| el.under("pc-button"))
+            .and_then(plain);
+        let end = player_indices.get(pos + 1).copied().unwrap_or(texts.len());
+        let slice = &texts[start + 1..end];
+
+        // Find the player's age cell (pure integer 14..=55) to anchor columns cleanly even when
+        // club or position cells are omitted/unknown.
+        let age_idx = slice.iter().position(|el| {
+            !el.under("pc-button")
+                && plain(el)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .is_some_and(|n| (14..=55).contains(&n))
+        });
+        let age = age_idx.and_then(|i| plain(&slice[i]).and_then(|s| s.parse::<u32>().ok()));
+
+        let before_age = match age_idx {
+            Some(i) => &slice[..i],
+            None => &[],
+        };
+        let club = before_age
+            .iter()
+            .find(|el| el.under("CellButton") && el.name.as_deref() == Some("primary-text"))
+            .and_then(plain)
+            .filter(|s| !is_unknown_cell(s));
+        let position = before_age
+            .iter()
+            .rev()
+            .find(|el| {
+                !el.under("pc-button")
+                    && !(el.under("CellButton") && el.name.as_deref() == Some("primary-text"))
+            })
+            .and_then(plain)
+            .filter(|s| !is_unknown_cell(s));
+
+        let after_age = match age_idx {
+            Some(i) => &slice[i + 1..],
+            None => slice,
+        };
+        let mut estimated_value: Option<String> = None;
+        let mut wage: Option<String> = None;
+        let mut recommendation: Option<u32> = None;
+        for el in after_age {
+            if el.under("pc-button") {
+                continue;
+            }
+            let Some(val) = plain(el) else { continue };
+            if is_unknown_cell(&val) {
+                continue;
+            }
+            let lower = val.to_lowercase();
+            if lower.contains("p/s") || lower.contains("p/w") || lower.contains("p/m") {
+                if wage.is_none() {
+                    wage = Some(val);
+                }
+            } else if val.contains('€') || val.contains('£') || val.contains('$') {
+                if estimated_value.is_none() {
+                    estimated_value = Some(val);
+                }
+            } else if let Ok(n) = val.parse::<u32>()
+                && (1..=20).contains(&n)
+            {
+                recommendation = Some(n);
+            }
+        }
+
+        out.push(json!({
+            "name": name,
+            "status": status,
+            "club": club,
+            "position": position,
+            "age": age,
+            "estimated_value": estimated_value,
+            "wage": wage,
+            "recommendation": recommendation,
+        }));
+    }
+    out
+}
+
+/// Parse the lower bound of an FM wage cell (e.g. `"1,4m € - 1,7m € p/s"`, `"600 € - 700 € p/s"`,
+/// `"£2.5K p/w"`, `"120m € p/m"`) into approximate weekly currency units.
+pub(crate) fn parse_wage_lower_bound(wage: &str) -> Option<u64> {
+    let lower = wage.to_lowercase();
+    let is_monthly = lower.contains("p/m");
+    let first = wage.split('-').next().unwrap_or(wage);
+    let cleaned: String = first
+        .chars()
+        .filter(|c| c.is_ascii_digit() || matches!(c, ',' | '.' | 'm' | 'M' | 'k' | 'K'))
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let last = cleaned.chars().last().unwrap_or_default();
+    let (num_part, mult) = match last {
+        'k' | 'K' => (&cleaned[..cleaned.len() - 1], 1_000.0_f64),
+        // In Portuguese FM, `m` = mil (1,000) and `M` = milhão (1,000,000); in English `M` = million.
+        'm' => (&cleaned[..cleaned.len() - 1], 1_000.0_f64),
+        'M' => (&cleaned[..cleaned.len() - 1], 1_000_000.0_f64),
+        _ => (cleaned.as_str(), 1.0_f64),
+    };
+    let normalized = num_part.replace(',', ".");
+    let val: f64 = normalized.parse().ok()?;
+    let weekly = if is_monthly {
+        (val * mult) / 4.333
+    } else {
+        val * mult
+    };
+    Some(weekly.round() as u64)
+}
+
+/// Whether a player's `position` string (role or positional label) matches a filter query such as
+/// `"GK"`, `"DC"`, `"DL"`, `"DR"`, `"DM"`, `"MC"`, `"AM"`, `"ST"`, or a localized substring.
+pub(crate) fn position_matches_filter(position: Option<&str>, filter: &str) -> bool {
+    let Some(pos) = position else {
+        return false;
+    };
+    let p = pos.to_lowercase();
+    let q = filter.trim().to_lowercase();
+    if p.contains(&q) {
+        return true;
+    }
+    let tokens: &[&str] = match q.as_str() {
+        "gk" | "gr" | "goalkeeper" => &["guarda-redes", "goalkeeper", "gk", "gr"],
+        "cb" | "dc" | "defender" => &[
+            "central",
+            "stopper",
+            "centre-back",
+            "d (c)",
+            "d (dc)",
+            "d (ec)",
+        ],
+        "fb" | "wb" | "dl" | "dr" | "lb" | "rb" => &[
+            "lateral",
+            "ala",
+            "full-back",
+            "wing-back",
+            "d (d",
+            "d (e",
+            "da (",
+        ],
+        "dm" | "md" | "cdm" => &[
+            "pivô",
+            "médio defensivo",
+            "construtor de jogo recuado",
+            "defensive midfielder",
+            "anchor",
+            "half-back",
+            "md",
+        ],
+        "cm" | "mc" => &[
+            "médio",
+            "construtor de jogo",
+            "mezzala",
+            "box-to-box",
+            "midfielder",
+            "m (c)",
+        ],
+        "am" | "cam" | "w" | "lw" | "rw" | "winger" => &[
+            "médio ofensivo",
+            "extremo",
+            "avançado aberto",
+            "criador livre",
+            "winger",
+            "inside forward",
+            "attacking midfielder",
+            "mo (",
+        ],
+        "st" | "cf" | "fw" | "plc" | "striker" => &[
+            "avançado",
+            "ponta",
+            "striker",
+            "poacher",
+            "target forward",
+            "pl (c)",
+        ],
+        _ => &[],
+    };
+    tokens.iter().any(|tok| p.contains(tok))
+}
+
+#[derive(Default)]
+struct PlayerSearchFilter<'a> {
+    position: Option<&'a str>,
+    min_age: Option<u64>,
+    max_age: Option<u64>,
+    max_wage: Option<u64>,
+    min_recommendation: Option<u64>,
+    name: Option<&'a str>,
+}
+
+impl PlayerSearchFilter<'_> {
+    fn is_active(&self) -> bool {
+        self.position.is_some()
+            || self.min_age.is_some()
+            || self.max_age.is_some()
+            || self.max_wage.is_some()
+            || self.min_recommendation.is_some()
+            || self.name.is_some()
+    }
+
+    fn matches(&self, row: &Value) -> bool {
+        if let Some(q) = self.name {
+            let n = row["name"].as_str().unwrap_or_default().to_lowercase();
+            if !n.contains(&q.to_lowercase()) {
+                return false;
+            }
+        }
+        if let Some(pos_q) = self.position
+            && !position_matches_filter(row["position"].as_str(), pos_q)
+        {
+            return false;
+        }
+        if let Some(min_a) = self.min_age {
+            match row["age"].as_u64() {
+                Some(a) if a >= min_a => {}
+                _ => return false,
+            }
+        }
+        if let Some(max_a) = self.max_age {
+            match row["age"].as_u64() {
+                Some(a) if a <= max_a => {}
+                _ => return false,
+            }
+        }
+        if let Some(min_r) = self.min_recommendation {
+            match row["recommendation"].as_u64() {
+                Some(r) if r >= min_r => {}
+                _ => return false,
+            }
+        }
+        if let Some(max_w) = self.max_wage {
+            match row["wage"].as_str().and_then(parse_wage_lower_bound) {
+                Some(w) if w <= max_w => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+}
+
+/// The `game_player_search` tool: open `PlayerSearchReport` (`RecruitmentScreen -> Base de dados
+/// de Jogadores`) via `SelectSubtabEvent`, optionally clear active filters and apply a built-in
+/// quick filter (`free_agents`/`expired_contract`, `loan_listed`, `transfer_listed`,
+/// `expiring_contract`, `unhappy`, `goalkeepers`, `defenders`, `midfielders`, `forwards`, etc.),
+/// scroll the virtualised `playertable`, and optionally combine position/age/wage/recommendation
+/// filters over the fog-of-war-safe rows.
+pub fn player_search(arguments: &Value) -> ToolResult {
+    let quick_filter = arguments
+        .get("quick_filter")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let slot = match quick_filter {
+        Some(q) => match quick_filter_slot(q) {
+            Some(pair) => Some(pair),
+            None => {
+                return Err(ToolError::invalid(
+                    format!("unknown quick_filter {q:?}"),
+                    "Pass one of: transfer_listed, loan_listed, free_agents (expired_contract), expiring_contract, no_work_permit, homegrown, eu, non_eu, unhappy, two_footed, goalkeepers, defenders, midfielders, forwards, all.",
+                ));
+            }
+        },
+        None => None,
+    };
+    let clear = arguments
+        .get("clear")
+        .and_then(Value::as_bool)
+        .unwrap_or(slot.is_some());
+    let limit = arguments
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).clamp(1, 100))
+        .unwrap_or(25);
+    let filter = PlayerSearchFilter {
+        position: arguments
+            .get("position")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        min_age: arguments.get("min_age").and_then(Value::as_u64),
+        max_age: arguments.get("max_age").and_then(Value::as_u64),
+        max_wage: arguments.get("max_wage").and_then(Value::as_u64),
+        min_recommendation: arguments.get("min_recommendation").and_then(Value::as_u64),
+        name: arguments
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    };
+
+    if !crate::game::secondary_tabs::open_by_event(RECRUITMENT_SCREEN, PLAYER_SEARCH_REPORT)? {
+        bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
+        wait_for_panel(PLAYER_SEARCH_REPORT, RECRUITMENT_SCREEN)?;
+        pause();
+    }
+    let root = wait_for(PLAYER_SEARCH_REPORT, "PlayerSearchReport showing", || {
+        Ok(find(json!({ "name": PLAYER_SEARCH_REPORT, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown)
+            .map(|el| el.path))
+    })?;
+    pause();
+
+    if clear
+        && let Some(clear_btn) = shown(json!({ "name": "label", "under": root, "limit": 40 }))?
+            .into_iter()
+            .find(|el| el.under("clear-filter-enabled"))
+    {
+        press(&clear_btn)?;
+        pause();
+        pause();
+    }
+
+    let mut applied_filter: Option<&'static str> = None;
+    let mut applied_label: Option<String> = None;
+    if let Some((idx, canonical)) = slot {
+        let dropdown = shown(json!({ "type": "SIText", "under": root, "limit": 120 }))?
+            .into_iter()
+            .find(|el| el.under("quick-filters-dropdown"))
+            .ok_or_else(|| {
+                not_confirmed(
+                    PLAYER_SEARCH_REPORT,
+                    "quick-filters-dropdown not found on PlayerSearchReport",
+                )
+            })?;
+        press(&dropdown)?;
+        let menu = wait_for(PLAYER_SEARCH_REPORT, "Quick Filters menu opening", || {
+            Ok(find(json!({ "name": MENU, "limit": 5 }))?
+                .into_iter()
+                .find(|el| el.shown)
+                .map(|el| el.path))
+        })?;
+        let items = shown(json!({ "type": "SIText", "under": menu, "limit": 40 }))?;
+        let Some(choice) = items.get(idx) else {
+            return Err(not_confirmed(
+                PLAYER_SEARCH_REPORT,
+                format!(
+                    "Quick Filters menu had only {} entries (wanted slot {idx})",
+                    items.len()
+                ),
+            ));
+        };
+        applied_label = plain(choice);
+        press(choice)?;
+        applied_filter = Some(canonical);
+        pause();
+        pause();
+        pause();
+    }
+
+    // Locate the virtualised `playertable` body scroll view (ignoring outer layout scroll views,
+    // `ScrollView_Headers`, and `footer-scrollview`) so we only query table cells and can scroll
+    // through pages when `limit` exceeds one viewport.
+    let table_scroll = find(json!({ "type": "SIScrollView", "under": root, "limit": 16 }))?
+        .into_iter()
+        .find(|el| el.shown && el.under("playertable") && el.name.is_none());
+    let text_scope = table_scroll
+        .as_ref()
+        .map(|el| el.path.as_str())
+        .unwrap_or(root.as_str());
+
+    let mut players: Vec<Value> = Vec::new();
+    let mut seen: std::collections::HashSet<(String, Option<u64>, Option<String>)> =
+        std::collections::HashSet::new();
+    // Returns `(new_unique_rows_seen, matched_rows_added)` so scrolling stops only when the
+    // viewport stops yielding *any* new rows, not just when one page happens to have 0 matches.
+    let collect_page =
+        |texts: &[Element],
+         out: &mut Vec<Value>,
+         seen: &mut std::collections::HashSet<(String, Option<u64>, Option<String>)>|
+         -> (usize, usize) {
+            let mut newly_seen = 0usize;
+            let mut matched = 0usize;
+            for row in parse_player_search_rows(texts, usize::MAX) {
+                if out.len() >= limit {
+                    break;
+                }
+                let key = (
+                    row["name"].as_str().unwrap_or_default().to_lowercase(),
+                    row["age"].as_u64(),
+                    row["club"].as_str().map(str::to_lowercase),
+                );
+                if seen.insert(key) {
+                    newly_seen += 1;
+                    if filter.matches(&row) {
+                        out.push(row);
+                        matched += 1;
+                    }
+                }
+            }
+            (newly_seen, matched)
+        };
+
+    let max_scroll_pages = if filter.is_active() { 40 } else { 20 };
+    if let Some(scroll) = &table_scroll {
+        let max = bridge::ui_set_value(&scroll.path, json!(0))
+            .ok()
+            .and_then(|v| v["max"].as_f64())
+            .unwrap_or(0.0);
+        pause();
+        let texts = shown(json!({ "type": "SIText", "under": text_scope, "limit": 800 }))?;
+        collect_page(&texts, &mut players, &mut seen);
+
+        let mut offset = 0.0_f64;
+        let mut stale_pages = 0usize;
+        for _ in 0..max_scroll_pages {
+            if players.len() >= limit || stale_pages >= 2 || offset >= max {
+                break;
+            }
+            offset = (offset + 520.0).min(max);
+            if bridge::ui_set_value(&scroll.path, json!(offset)).is_err() {
+                break;
+            }
+            pause();
+            let page_texts = shown(json!({ "type": "SIText", "under": text_scope, "limit": 800 }))?;
+            let (newly_seen, _) = collect_page(&page_texts, &mut players, &mut seen);
+            if newly_seen == 0 {
+                stale_pages += 1;
+            } else {
+                stale_pages = 0;
+            }
+        }
+        let _ = bridge::ui_set_value(&scroll.path, json!(0.0));
+    } else {
+        let texts = shown(json!({ "type": "SIText", "under": text_scope, "limit": 800 }))?;
+        collect_page(&texts, &mut players, &mut seen);
+    }
+
+    Ok(json!({
+        "fog_of_war_safe": true,
+        "quick_filter": applied_filter,
+        "quick_filter_label": applied_label,
+        "scanned": seen.len(),
+        "count": players.len(),
+        "players": players,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2456,5 +3726,472 @@ mod tests {
         assert_eq!(parsed["scouts_count"], json!(1));
         assert_eq!(parsed["scouts"][0]["name"], json!("Patrick Dippel"));
         assert_eq!(parsed["scouts"][0]["role"], json!("Recruteur"));
+    }
+
+    #[test]
+    fn delete_focus_rejects_missing_name_and_index_before_bridge() {
+        let err = scouting_focus_manage(&json!({ "action": "delete" })).unwrap_err();
+        assert_eq!(err.code, Code::InvalidArgument);
+    }
+
+    #[test]
+    fn buttons_by_event_matches_focus_remove_event_and_untyped_plugin_context() {
+        let btns = vec![
+            Element::parse(&json!({
+                "path": "0/card/right/0/edit",
+                "name": "edit-btn",
+                "shown": true,
+                "enabled": true,
+            })),
+            Element::parse(&json!({
+                "path": "0/card/right/0/remove",
+                "name": "icon-btn",
+                "shown": true,
+                "enabled": true,
+            })),
+            Element::parse(&json!({
+                "path": "0/card/right/1/remove",
+                "name": "trash-icon",
+                "shown": true,
+                "enabled": true,
+            })),
+        ];
+        let reply = json!({
+            "items": [
+                {
+                    "path": "0/card/right/0/remove",
+                    "events": [{ "type": "EventToPluginContext", "event_name": "EventFmxRecruitmentFocusRemove" }]
+                },
+                {
+                    "path": "0/card/right/1/remove",
+                    "events": [{ "type": "EventToPluginContext" }]
+                }
+            ]
+        });
+        let (exact, ctx) = buttons_by_event_from(&reply, &btns, &FOCUS_REMOVE_EVENTS);
+        assert_eq!(exact.len(), 1);
+        assert_eq!(exact[0].path, "0/card/right/0/remove");
+        assert_eq!(ctx.len(), 1);
+        assert_eq!(ctx[0].path, "0/card/right/1/remove");
+    }
+
+    #[test]
+    fn delete_focus_dry_run_and_confirmed_via_mock_bridge() {
+        use std::sync::{Arc, Mutex};
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+        #[derive(Default)]
+        struct State {
+            pressed: Vec<String>,
+            modal_open: bool,
+            focus_deleted: bool,
+        }
+
+        let state = Arc::new(Mutex::new(State::default()));
+        let state_srv = state.clone();
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let op = req["op"].as_str().unwrap();
+            let mut st = state_srv.lock().unwrap();
+            let result = match op {
+                "game_state" => {
+                    let mut panels = vec![ASSIGNMENTS_CARD];
+                    if st.modal_open {
+                        panels.push("GenericModalDialog");
+                    }
+                    json!({ "open_panels": panels })
+                }
+                "ui_find" => {
+                    let name = req.get("name").and_then(Value::as_str);
+                    let kind = req.get("type").and_then(Value::as_str);
+                    let under = req.get("under").and_then(Value::as_str).unwrap_or("");
+                    let mut matches = Vec::new();
+                    if name == Some(ASSIGNMENTS_CARD) {
+                        matches.push(json!({
+                            "path": "0/card",
+                            "name": ASSIGNMENTS_CARD,
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if name == Some("GenericModalDialog") && st.modal_open {
+                        matches.push(json!({
+                            "path": "0/modal",
+                            "name": "GenericModalDialog",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if under == "0/modal" && kind == Some("SIText") && st.modal_open {
+                        matches.push(json!({
+                            "path": "0/modal/title",
+                            "name": "dialog-title",
+                            "text": "Remover Foco de Recrutamento",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                        matches.push(json!({
+                            "path": "0/modal/desc",
+                            "name": "dialog-description",
+                            "text": "Tem a certeza que quer eliminar o foco Portugal?",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                        matches.push(json!({
+                            "path": "0/modal/confirm",
+                            "name": "label",
+                            "text": "Confirmar",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if under == "0/card" && kind == Some("SIText") {
+                        matches.push(json!({
+                            "path": "0/card/left/0/name",
+                            "name": "primary-text",
+                            "text": "Patrick Dippel",
+                            "shown": true,
+                            "enabled": true,
+                            "ancestors": ["LeftPanel", "Row"],
+                        }));
+                        matches.push(json!({
+                            "path": "0/card/left/0/job",
+                            "name": "scout-job-text",
+                            "text": "Olheiro",
+                            "shown": true,
+                            "enabled": true,
+                            "ancestors": ["LeftPanel", "Row"],
+                        }));
+                        if !st.focus_deleted {
+                            matches.push(json!({
+                                "path": "0/card/right/focus/0/title",
+                                "name": "text",
+                                "text": "Portugal",
+                                "shown": true,
+                                "enabled": true,
+                                "ancestors": ["RightPanel", "FocusRow"],
+                            }));
+                        }
+                    } else if under == "0/card" && kind == Some("SIButton") && !st.focus_deleted {
+                        matches.push(json!({
+                            "path": "0/card/right/focus/0/remove-btn",
+                            "name": "icon-button",
+                            "shown": true,
+                            "enabled": true,
+                            "ancestors": ["RightPanel", "FocusRow"],
+                        }));
+                    }
+                    json!({ "matches": matches })
+                }
+                "ui_bindings" => {
+                    let items: Vec<Value> = req["paths"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(|path| {
+                            let events = if path == "0/card/right/focus/0/remove-btn" {
+                                json!([{
+                                    "type": "EventToPluginContext",
+                                    "event_name": "EventFmxRecruitmentFocusRemove"
+                                }])
+                            } else {
+                                json!([])
+                            };
+                            json!({ "path": path, "events": events })
+                        })
+                        .collect();
+                    json!({ "items": items })
+                }
+                "ui_press" => {
+                    let path = req["path"].as_str().unwrap_or("").to_string();
+                    st.pressed.push(path.clone());
+                    if path == "0/card/right/focus/0/remove-btn" {
+                        st.modal_open = true;
+                    } else if path == "0/modal/confirm" {
+                        st.modal_open = false;
+                        st.focus_deleted = true;
+                    }
+                    json!({ "via": "SIButton.Invoke" })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        // 1. Dry-run: presses nothing and reports preview.
+        let preview = scouting_focus_manage(&json!({
+            "action": "delete",
+            "name": "Portugal",
+            "confirm": false,
+        }))
+        .unwrap();
+        assert_eq!(preview["deleted"], json!(false));
+        assert_eq!(preview["confirmed"], json!(false));
+        assert_eq!(preview["action"], json!("delete"));
+        assert_eq!(preview["scout"], json!("Patrick Dippel"));
+        assert_eq!(preview["focus"], json!("Portugal"));
+        assert_eq!(preview["button_enabled"], json!(true));
+        assert!(state.lock().unwrap().pressed.is_empty());
+
+        // 2. Confirmed delete: presses EventFmxRecruitmentFocusRemove button, confirms modal,
+        //    verifies focus disappears.
+        let deleted = scouting_focus_manage(&json!({
+            "action": "delete",
+            "name": "Portugal",
+            "confirm": true,
+        }))
+        .unwrap();
+        assert_eq!(deleted["deleted"], json!(true));
+        assert_eq!(deleted["confirmed"], json!(true));
+        assert_eq!(deleted["action"], json!("delete"));
+        assert_eq!(deleted["scout"], json!("Patrick Dippel"));
+        assert_eq!(deleted["focus"], json!("Portugal"));
+        assert_eq!(deleted["dialog_confirmed"], json!(true));
+        assert_eq!(
+            state.lock().unwrap().pressed,
+            vec![
+                "0/card/right/focus/0/remove-btn".to_string(),
+                "0/modal/confirm".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn agent_offers_read_and_manage_dismiss_flow() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        #[derive(Default)]
+        struct State {
+            dismissed: bool,
+            pressed: Vec<String>,
+        }
+        let state = std::sync::Arc::new(std::sync::Mutex::new(State::default()));
+        let state_cb = std::sync::Arc::clone(&state);
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let op = req["op"].as_str().unwrap_or("");
+            let mut st = state_cb.lock().unwrap();
+            let result = match op {
+                "game_state" => json!({
+                    "phase": "in_game",
+                    "open_panels": ["RecruitmentScreen", AGENT_OFFERS_CARD],
+                }),
+                "open_tab" | "open_secondary_tab" => json!({ "dispatched": true }),
+                "ui_find" => {
+                    let name = req["name"].as_str();
+                    let kind = req["type"].as_str();
+                    let under = req["under"].as_str().unwrap_or("");
+                    let mut matches = Vec::new();
+                    if name == Some(AGENT_OFFERS_CARD) {
+                        matches.push(json!({
+                            "path": "0/offers",
+                            "name": AGENT_OFFERS_CARD,
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if name == Some("FullScreenItem") && under == "0/offers" {
+                        matches.push(json!({
+                            "path": "0/offers/item0",
+                            "name": "FullScreenItem",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                        if !st.dismissed {
+                            matches.push(json!({
+                                "path": "0/offers/item1",
+                                "name": "FullScreenItem",
+                                "shown": true,
+                                "enabled": true,
+                            }));
+                        }
+                    } else if kind == Some("SIText") && under == "0/offers/item0" {
+                        matches.extend([
+                            json!({"path": "0/offers/item0/p", "name": "primary-text", "type": "SIText", "text": "<link=\"0\">Rodrigo Andrade</link>", "shown": true, "enabled": true, "ancestors": ["player-name-button-template", "FullScreen"]}),
+                            json!({"path": "0/offers/item0/pos", "name": "text", "type": "SIText", "text": "MD, M (C)", "shown": true, "enabled": true, "ancestors": ["FullScreen"]}),
+                            json!({"path": "0/offers/item0/c", "name": "primary-text", "type": "SIText", "text": "<link=\"0\">Marítimo</link>", "shown": true, "enabled": true, "ancestors": ["CellButton", "FullScreen"]}),
+                            json!({"path": "0/offers/item0/r", "name": "text", "type": "SIText", "text": "18", "shown": true, "enabled": true, "ancestors": ["FullScreen"]}),
+                            json!({"path": "0/offers/item0/rl", "name": null, "type": "SIText", "text": "Formidável", "shown": true, "enabled": true, "ancestors": ["FullScreen"]}),
+                            json!({"path": "0/offers/item0/v", "name": "val", "type": "SIText", "text": "950m €", "shown": true, "enabled": true, "ancestors": ["transfer-value-frame", "FullScreen"]}),
+                            json!({"path": "0/offers/item0/w", "name": "wage", "type": "SIText", "text": "2,3m € p/s", "shown": true, "enabled": true, "ancestors": ["estimated-wage-frame", "FullScreen"]}),
+                            json!({"path": "0/offers/item0/s", "name": "st", "type": "SIText", "text": "Listado", "shown": true, "enabled": true, "ancestors": ["status-frame", "FullScreen"]}),
+                            json!({"path": "0/offers/item0/k", "name": "scoutknowledge", "type": "SIText", "text": "Conhecimento mínimo", "shown": true, "enabled": true, "ancestors": ["knowledge-frame", "FullScreen"]}),
+                        ]);
+                    } else if kind == Some("SIText") && under == "0/offers/item1" {
+                        matches.extend([
+                            json!({"path": "0/offers/item1/p", "name": "primary-text", "type": "SIText", "text": "<link=\"0\">Fábio Martins</link>", "shown": true, "enabled": true, "ancestors": ["player-name-button-template", "FullScreen"]}),
+                            json!({"path": "0/offers/item1/pos", "name": "text", "type": "SIText", "text": "M/MO (E)", "shown": true, "enabled": true, "ancestors": ["FullScreen"]}),
+                            json!({"path": "0/offers/item1/r", "name": "text", "type": "SIText", "text": "11", "shown": true, "enabled": true, "ancestors": ["FullScreen"]}),
+                            json!({"path": "0/offers/item1/rl", "name": null, "type": "SIText", "text": "Último recurso", "shown": true, "enabled": true, "ancestors": ["FullScreen"]}),
+                        ]);
+                    } else if name == Some("button-secondary-leading-icon")
+                        && (under == "0/offers/item0" || under == "0/offers/item1")
+                    {
+                        matches.push(json!({
+                            "path": format!("{under}/dismiss"),
+                            "name": "button-secondary-leading-icon",
+                            "type": "SIButton",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if kind == Some("SIButton") && under == "0/offers" {
+                        matches.push(json!({
+                            "path": "0/offers/discard-all",
+                            "name": "SIButton",
+                            "type": "SIButton",
+                            "shown": true,
+                            "enabled": false,
+                            "ancestors": ["discard-all-button"],
+                        }));
+                    }
+                    json!({ "matches": matches })
+                }
+                "ui_press" => {
+                    let path = req["path"].as_str().unwrap_or("").to_string();
+                    st.pressed.push(path.clone());
+                    if path == "0/offers/item1/dismiss" {
+                        st.dismissed = true;
+                    }
+                    json!({ "via": "SIButton.Invoke" })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        // 1. Read all offers.
+        let read = agent_offers_read(&json!({})).unwrap();
+        assert_eq!(read["count"], json!(2));
+        assert_eq!(read["discard_all_enabled"], json!(false));
+        assert_eq!(read["offers"][0]["player"], json!("Rodrigo Andrade"));
+        assert_eq!(read["offers"][0]["club"], json!("Marítimo"));
+        assert_eq!(read["offers"][0]["rating"], json!("18"));
+        assert_eq!(read["offers"][0]["estimated_value"], json!("950m €"));
+        assert_eq!(read["offers"][1]["player"], json!("Fábio Martins"));
+        assert_eq!(read["offers"][1]["club"], json!(null));
+
+        // 2. Dry-run dismiss presses nothing.
+        let preview = agent_offers_manage(&json!({
+            "action": "dismiss",
+            "player": "Fábio Martins",
+            "confirm": false,
+        }))
+        .unwrap();
+        assert_eq!(preview["dismissed"], json!(false));
+        assert_eq!(preview["confirmed"], json!(false));
+        assert!(state.lock().unwrap().pressed.is_empty());
+
+        // 3. Confirmed dismiss presses item1's trash button and reads back remaining count.
+        let done = agent_offers_manage(&json!({
+            "action": "dismiss",
+            "player": "Fábio Martins",
+            "confirm": true,
+        }))
+        .unwrap();
+        assert_eq!(done["dismissed"], json!(true));
+        assert_eq!(done["confirmed"], json!(true));
+        assert_eq!(done["count_before"], json!(2));
+        assert_eq!(done["count_after"], json!(1));
+        assert_eq!(
+            state.lock().unwrap().pressed,
+            vec!["0/offers/item1/dismiss".to_string()]
+        );
+    }
+
+    #[test]
+    fn player_search_parses_free_agents_and_loan_rows() {
+        let mk = |name: Option<&str>, text: &str, ancestors: &[&str]| -> Element {
+            Element::parse(&json!({
+                "path": "0/ps/x",
+                "name": name,
+                "type": "SIText",
+                "text": text,
+                "shown": true,
+                "enabled": true,
+                "ancestors": ancestors,
+            }))
+        };
+        let texts = vec![
+            mk(None, "JL", &["pc-button"]),
+            mk(
+                Some("primary-text"),
+                "<link=\"0\">Renzo Saravia</link>",
+                &["player-name-button-template"],
+            ),
+            mk(Some("text"), "D (D)", &["View"]),
+            mk(Some("text"), "33", &["View"]),
+            mk(Some("text"), "0 €", &["View"]),
+            mk(None, "N/D", &["View"]),
+            mk(Some("text"), "15", &["View"]),
+            mk(None, "Emp", &["pc-button"]),
+            mk(
+                Some("primary-text"),
+                "<link=\"0\">Mateo Tanlongo</link>",
+                &["player-name-button-template"],
+            ),
+            mk(Some("primary-text"), "Sporting CP", &["CellButton"]),
+            mk(Some("text"), "M (C)", &["View"]),
+            mk(Some("text"), "22", &["View"]),
+            mk(Some("text"), "85m € - 850m €", &["View"]),
+            mk(Some("text"), "6,25m € p/s", &["View"]),
+        ];
+        let rows = parse_player_search_rows(&texts, 10);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["name"], json!("Renzo Saravia"));
+        assert_eq!(rows[0]["status"], json!("JL"));
+        assert_eq!(rows[0]["club"], json!(null));
+        assert_eq!(rows[0]["position"], json!("D (D)"));
+        assert_eq!(rows[0]["age"], json!(33));
+        assert_eq!(rows[0]["estimated_value"], json!("0 €"));
+        assert_eq!(rows[0]["recommendation"], json!(15));
+        assert_eq!(rows[1]["name"], json!("Mateo Tanlongo"));
+        assert_eq!(rows[1]["club"], json!("Sporting CP"));
+        assert_eq!(rows[1]["position"], json!("M (C)"));
+        assert_eq!(rows[1]["age"], json!(22));
+        assert_eq!(rows[1]["estimated_value"], json!("85m € - 850m €"));
+        assert_eq!(rows[1]["wage"], json!("6,25m € p/s"));
+    }
+
+    #[test]
+    fn player_search_filter_parses_wages_and_combines_position_age_and_grade() {
+        assert_eq!(parse_wage_lower_bound("1,4m € - 1,7m € p/s"), Some(1400));
+        assert_eq!(parse_wage_lower_bound("600 € - 700 € p/s"), Some(600));
+        assert_eq!(parse_wage_lower_bound("£2.5K p/w"), Some(2500));
+        assert!(position_matches_filter(Some("Central Pragmático"), "CB"));
+        assert!(position_matches_filter(Some("Guarda-Redes"), "GK"));
+        assert!(position_matches_filter(
+            Some("Extremo De Apoio Interior"),
+            "W"
+        ));
+        assert!(!position_matches_filter(Some("Guarda-Redes"), "ST"));
+
+        let filter = PlayerSearchFilter {
+            position: Some("CB"),
+            min_age: Some(20),
+            max_age: Some(28),
+            max_wage: Some(3000),
+            min_recommendation: Some(15),
+            name: None,
+        };
+        assert!(filter.matches(&json!({
+            "name": "Atanas Chernev",
+            "position": "Central Pragmático",
+            "age": 26,
+            "wage": "1,7m € - 2,1m € p/s",
+            "recommendation": 18,
+        })));
+        assert!(!filter.matches(&json!({
+            "name": "Too Expensive",
+            "position": "Central Pragmático",
+            "age": 26,
+            "wage": "6m € - 8m € p/s",
+            "recommendation": 18,
+        })));
+        assert!(!filter.matches(&json!({
+            "name": "Wrong Position",
+            "position": "Guarda-Redes",
+            "age": 26,
+            "wage": "1,7m € - 2,1m € p/s",
+            "recommendation": 18,
+        })));
     }
 }

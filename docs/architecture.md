@@ -42,16 +42,16 @@ flowchart LR
    yet, not an alternative path to the same action. A click depends on window position, layout and
    focus, and it produces no structured answer; a bridge call does.
 
-Tool names carry the backend as prefix: `save_*` reads the save, `game_*` goes through the game bridge,
-`desktop_*` is the desktop fallback, and `server_status` spans them.
+Tool prefixes identify the backend. `game_*` goes through the game bridge, `save_*` uses the
+save reader, and `desktop_*` uses the desktop fallback. `server_status` checks all three.
 
-Every tool answers in one shape (`crates/fm-mcp/src/reply.rs`): the payload in `structuredContent`,
-the same JSON as a text block, and an `outputSchema` in `tools/list`. A failure sets `isError` and
-carries `{"error": {code, message, next_step, backend, retryable}}`; `code` is a closed set and
-`next_step` names the tool or argument to try next. Arguments are checked against the tool's
-`inputSchema` before any backend runs, and an unknown tool is JSON-RPC `-32602`.
-The shared engine returns typed Rust results directly to the desktop app. The wire revisions,
-fog-of-war inputs and request examples are in the [MCP guide](mcp.md).
+The shared dispatch validates the input schema, enforces fog of war, and applies the write guard
+before running the handler. Legacy MCP clients set fog of war for the session. Modern MCP clients
+pass it with each relevant call. The app supplies its saved preference to the shared engine.
+
+MCP tool results carry `structuredContent`, the same JSON as a text block, and `isError`.
+`tools/list` includes the input and output schemas. The app consumes the Rust result directly.
+See the [MCP guide](mcp.md) for request examples and error fields.
 
 The bridge protocol is deliberately generic: a request is `{"id", "op", ...}`, a reply is
 `{"id", "ok", "result"}` or `{"id", "ok", "error"}`. Adding an op must not require a change to the
@@ -67,9 +67,11 @@ already inside that runtime; the old window-message hook was an attempt to borro
 outside and did not survive nontrivial calls.
 
 **The game defaults to cloud saves.** A save the player thinks is current may be under
-`cloud/games`, inside the Proton prefix (`compatdata/<appid>/pfx/.../AppData/Local/...`), not under
-the local `games/` folder. Reading only `games/` finds stale files or nothing. `FM_SCOUTR_SAVES`
-exists to point the search somewhere explicit when the heuristics are wrong.
+`cloud/games`, inside a Proton prefix (standard or Flatpak Steam under
+`compatdata/<appid>/pfx/.../AppData/Local/...`), or on native Windows under
+`$USERPROFILE/Documents` / `OneDrive/Documents` and `AppData/Local`, not under the local `games/`
+folder. Reading only `games/` finds stale files or nothing. `FM_SCOUTR_SAVES` exists to point the
+search somewhere explicit when the heuristics are wrong.
 
 **Clicks race the physical cursor.** Hyprland's dispatchers move the shared cursor and then press
 the button, so a hand on the mouse can land the press elsewhere. This looked like "small widgets do

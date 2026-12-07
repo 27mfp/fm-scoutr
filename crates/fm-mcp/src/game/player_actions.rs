@@ -17,7 +17,8 @@ use crate::game::club::{
 use crate::game::labels;
 use crate::game::recruitment::{open_player, same_player};
 use crate::game::ui::{
-    Element, MENU_TRIES, find, not_confirmed, open_panels, plain, poll_for, press, shown, wait_for,
+    self, Element, MENU_TRIES, find, not_confirmed, open_panels, plain, poll_for, press, shown,
+    wait_for,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -33,42 +34,73 @@ const RUN_VIA: &str = "MenuEntry.HandleInteraction";
 /// The menu folder holding a player's transfer actions (mapped in `label_ids.rs`).
 const TRANSFER_FOLDER: [&str; 1] = ["Transferência"];
 /// The transfer folder's entry that withdraws the club's offer for the player. It is listed only
-/// while an offer is out. No label id is generated for it yet (ADR 0013): it matches by its
-/// Portuguese and English text.
+/// while an offer is out. Resolved via `PersonWithdrawPlayerTransferOffer` (`ui_bindings`) first,
+/// falling back to its Portuguese and English text on an older bridge.
 pub(crate) const WITHDRAW_ENTRY: [&str; 2] = [
     "Cancelar Proposta de Transferência",
     "Withdraw Transfer Offer",
 ];
+const WITHDRAW_ACTION_ID: &str = "PersonWithdrawPlayerTransferOffer";
 const WITHDRAW_STEP: &str = "withdraw transfer offer";
 /// The transfer folder's entry that ends a loan out early. It is listed for a player out on loan,
 /// enabled only when his loan lets the club recall him, disabled from the moment he is recalled
-/// and gone once he is back (live 2026-12-04). No label id is generated for it yet (ADR 0013).
+/// and gone once he is back (live 2026-12-04). Resolved via `PersonRecallPlayerFromLoan` first.
 pub(crate) const RECALL_ENTRY: [&str; 2] = ["Retornar do Empréstimo", "Recall From Loan"];
+const RECALL_ACTION_ID: &str = "PersonRecallPlayerFromLoan";
 const RECALL_STEP: &str = "recall from loan";
 /// The transfer folder's entry that opens the transfer offer card as an offer of the player to
 /// other clubs. It is gone from the folder while an earlier offer of him awaits the clubs' answers,
-/// and back once they answered (live 2026-12-04). No label id is generated for it yet (ADR 0013).
+/// and back once they answered (live 2026-12-04). Resolved via `PersonOfferToClubs` first.
 pub(crate) const OFFER_TO_CLUBS_ENTRY: [&str; 2] =
     ["Oferecer via TransferRoom", "Offer via TransferRoom"];
+const OFFER_TO_CLUBS_ACTION_ID: &str = "PersonOfferToClubs";
 const OFFER_TO_CLUBS_STEP: &str = "offer to clubs";
 /// The menu folder holding a player's contract actions (mapped in `label_ids.rs`).
 const CONTRACT_FOLDER: [&str; 1] = ["Contrato"];
 /// The contract folder's entry that triggers the extension clause of an own player's contract,
 /// one the club may run at its option. It asks first ("Activar cláusula de prolongamento do
-/// contrato por 1 ano(s) para …?") and is gone once run (live 2026-12-04). No label id is
-/// generated for it yet (ADR 0013).
+/// contrato por 1 ano(s) para …?") and is gone once run (live 2026-12-04). Resolved via
+/// `PersonTriggerAutoExtendContractClause` first.
 pub(crate) const EXTENSION_ENTRY: [&str; 2] = [
     "Activar Cláusula de Prolongamento do Contrato",
     "Trigger Contract Extension Clause",
 ];
+const EXTENSION_ACTION_ID: &str = "PersonTriggerAutoExtendContractClause";
 /// The transfer folder's entry that offers another club the buy-back price of a player the club
 /// sold with a buy-back clause. It asks first ("Tem a certeza que quer recomprar … ao … por
 /// 2,5M €?"); once accepted the offer is out and the folder lists the withdraw entry instead. The
 /// folder listed it when the report was opened from the transfer clauses card, again after the
-/// offer was withdrawn, and often not when opened elsewhere (live 2026-12-04). No label id is
-/// generated for it yet (ADR 0013).
+/// offer was withdrawn, and often not when opened elsewhere (live 2026-12-04). Resolved via
+/// `MakeBuyBackOffer` first.
 pub(crate) const BUY_BACK_ENTRY: [&str; 2] = ["Fazer Proposta de Recompra", "Make Buy Back Offer"];
+const BUY_BACK_ACTION_ID: &str = "MakeBuyBackOffer";
 const CLAUSE_STEP: &str = "activate clause";
+
+/// Resolve the menu labels to match for `action_id`: calls `ui::subtab_action_label(action_id)`
+/// first and prepends any returned live label ahead of `fallback` (deduplicated
+/// case-insensitively). Falls back cleanly to `fallback` when `ui_bindings` is unsupported or the
+/// action is not exposed in the current screen's subtabs.
+pub(crate) fn resolve_action_labels(
+    action_id: &str,
+    fallback: &[&str],
+) -> Result<Vec<String>, ToolError> {
+    let mut out = Vec::with_capacity(fallback.len() + 1);
+    if let Some(live) = ui::subtab_action_label(action_id)? {
+        let trimmed = live.trim();
+        if !trimmed.is_empty() {
+            out.push(trimmed.to_string());
+        }
+    }
+    for &entry in fallback {
+        if !out
+            .iter()
+            .any(|seen| labels::norm(seen) == labels::norm(entry))
+        {
+            out.push(entry.to_string());
+        }
+    }
+    Ok(out)
+}
 
 /// One open level of the menu: its entries, each with its label.
 struct Level {
@@ -364,11 +396,9 @@ pub fn player_action(arguments: &Value) -> ToolResult {
 }
 
 /// The entry of the transfer folder that withdraws an offer, if the folder lists one.
+#[cfg(test)]
 fn withdraw_entry(folder: &Level) -> Option<&(String, Element)> {
-    folder
-        .entries
-        .iter()
-        .find(|(label, _)| labels::is_label(label, &WITHDRAW_ENTRY))
+    entry_named(folder, &WITHDRAW_ENTRY)
 }
 
 /// Open `player`'s menu and its transfer folder, and return the folder. The menu is left open on
@@ -406,7 +436,7 @@ const READ_BACK_TRIES: usize = 3;
 /// Whether `player`'s transfer menu still lists the withdraw entry, read up to
 /// [`READ_BACK_TRIES`] times until it is gone. Each read opens the report and its menu afresh and
 /// closes the menu after.
-fn still_out(player: &str) -> Result<bool, ToolError> {
+fn still_out(player: &str, wanted: &[String]) -> Result<bool, ToolError> {
     for _ in 0..READ_BACK_TRIES {
         if menu()?.is_some() {
             close_menu()?;
@@ -414,7 +444,7 @@ fn still_out(player: &str) -> Result<bool, ToolError> {
         let shown_name = open_player(player)?;
         let folder = open_transfer_folder(&shown_name)?;
         close_menu()?;
-        if withdraw_entry(&folder).is_none() {
+        if entry_named(&folder, wanted).is_none() {
             return Ok(false);
         }
     }
@@ -443,8 +473,9 @@ pub fn transfer_offer_withdraw(arguments: &Value) -> ToolResult {
         .unwrap_or(false);
 
     let shown_name = open_player(name)?;
+    let wanted = resolve_action_labels(WITHDRAW_ACTION_ID, &WITHDRAW_ENTRY)?;
     let folder = open_transfer_folder(&shown_name)?;
-    let Some((label, entry)) = withdraw_entry(&folder).cloned() else {
+    let Some((label, entry)) = entry_named(&folder, &wanted).cloned() else {
         let offered = folder.labels();
         close_menu()?;
         return Err(ToolError::new(
@@ -515,7 +546,7 @@ pub fn transfer_offer_withdraw(arguments: &Value) -> ToolResult {
             &dialog,
         ));
     }
-    match still_out(&shown_name) {
+    match still_out(&shown_name, &wanted) {
         Ok(false) => {}
         Ok(true) => {
             return Err(pressed(
@@ -544,17 +575,22 @@ pub fn transfer_offer_withdraw(arguments: &Value) -> ToolResult {
     }))
 }
 
-/// The transfer folder's entry named one of `wanted`, if the folder lists one.
-fn entry_named<'a>(folder: &'a Level, wanted: &[&str]) -> Option<&'a (String, Element)> {
-    folder
-        .entries
-        .iter()
-        .find(|(label, _)| labels::is_label(label, wanted))
+/// The folder's entry named one of `wanted` (in order of preference), if the folder lists one.
+fn entry_named<'a, S: AsRef<str>>(
+    folder: &'a Level,
+    wanted: &[S],
+) -> Option<&'a (String, Element)> {
+    wanted.iter().find_map(|want| {
+        folder
+            .entries
+            .iter()
+            .find(|(label, _)| labels::is_label(label, &[want.as_ref()]))
+    })
 }
 
 /// Whether `player`'s transfer menu lists the recall entry enabled, read afresh up to
 /// [`READ_BACK_TRIES`] times until it is not. The menu is closed after each read.
-fn still_recallable(player: &str) -> Result<bool, ToolError> {
+fn still_recallable(player: &str, wanted: &[String]) -> Result<bool, ToolError> {
     for _ in 0..READ_BACK_TRIES {
         if menu()?.is_some() {
             close_menu()?;
@@ -562,7 +598,7 @@ fn still_recallable(player: &str) -> Result<bool, ToolError> {
         let shown_name = open_player(player)?;
         let folder = open_transfer_folder(&shown_name)?;
         close_menu()?;
-        if !entry_named(&folder, &RECALL_ENTRY).is_some_and(|(_, entry)| entry.enabled) {
+        if !entry_named(&folder, wanted).is_some_and(|(_, entry)| entry.enabled) {
             return Ok(false);
         }
     }
@@ -592,8 +628,9 @@ pub fn loan_recall(arguments: &Value) -> ToolResult {
         .unwrap_or(false);
 
     let shown_name = open_player(name)?;
+    let wanted = resolve_action_labels(RECALL_ACTION_ID, &RECALL_ENTRY)?;
     let folder = open_transfer_folder(&shown_name)?;
-    let Some((label, entry)) = entry_named(&folder, &RECALL_ENTRY).cloned() else {
+    let Some((label, entry)) = entry_named(&folder, &wanted).cloned() else {
         let offered = folder.labels();
         close_menu()?;
         return Err(ToolError::new(
@@ -682,7 +719,7 @@ pub fn loan_recall(arguments: &Value) -> ToolResult {
             &notice,
         ));
     }
-    match still_recallable(&shown_name) {
+    match still_recallable(&shown_name, &wanted) {
         Ok(false) => {}
         Ok(true) => {
             return Err(pressed(
@@ -715,9 +752,11 @@ pub fn loan_recall(arguments: &Value) -> ToolResult {
 /// The contract folder's entry that releases a player at once on a free ("Release On A Free"),
 /// paying up his contract.
 pub(crate) const RELEASE_FREE_ENTRY: [&str; 2] = ["Dispensar", "Release On A Free"];
+const RELEASE_FREE_ACTION_ID: &str = "PersonReleaseClubFreeTransfer";
 /// The contract folder's entry that ends his contract by mutual agreement.
 pub(crate) const MUTUAL_TERMINATION_ENTRY: [&str; 2] =
     ["Dispensar por mútuo acordo", "Mutual Termination"];
+const MUTUAL_TERMINATION_ACTION_ID: &str = "PersonMutualTerminationContract";
 const RELEASE_STEP: &str = "release player";
 
 /// How `game_player_release` ends a contract: on a free (the club pays him up) or by mutual
@@ -744,6 +783,13 @@ impl Release {
         }
     }
 
+    fn action_id(self) -> &'static str {
+        match self {
+            Self::Free => RELEASE_FREE_ACTION_ID,
+            Self::Mutual => MUTUAL_TERMINATION_ACTION_ID,
+        }
+    }
+
     fn entry(self) -> &'static [&'static str; 2] {
         match self {
             Self::Free => &RELEASE_FREE_ENTRY,
@@ -752,10 +798,14 @@ impl Release {
     }
 }
 
-/// Whether `name`'s contract folder lists `how`'s entry, opened afresh up to [`READ_BACK_TRIES`]
+/// Whether `name`'s contract folder lists any of `wanted`, opened afresh up to [`READ_BACK_TRIES`]
 /// times while the answer is not `want`. `None` when his menu has no contract folder (a player
 /// who left the club). The menu is closed after each read.
-fn release_entry_listed(name: &str, how: Release, want: bool) -> Result<Option<bool>, ToolError> {
+fn release_entry_listed(
+    name: &str,
+    wanted: &[String],
+    want: bool,
+) -> Result<Option<bool>, ToolError> {
     let mut read = None;
     for _ in 0..READ_BACK_TRIES {
         if menu()?.is_some() {
@@ -774,7 +824,7 @@ fn release_entry_listed(name: &str, how: Release, want: bool) -> Result<Option<b
         };
         let level = open_folder(0, &folder, &shown_name)?;
         close_menu()?;
-        let listed = level.is_some_and(|level| entry_named(&level, how.entry()).is_some());
+        let listed = level.is_some_and(|level| entry_named(&level, wanted).is_some());
         read = Some(listed);
         if listed == want {
             break;
@@ -829,8 +879,9 @@ pub fn player_release(arguments: &Value) -> ToolResult {
         ));
     }
     let shown_name = open_player(name)?;
+    let wanted = resolve_action_labels(how.action_id(), how.entry())?;
     let folder = open_named_folder(&shown_name, &CONTRACT_FOLDER)?;
-    let Some((label, entry)) = entry_named(&folder, how.entry()).cloned() else {
+    let Some((label, entry)) = entry_named(&folder, &wanted).cloned() else {
         let offered = folder.labels();
         close_menu()?;
         return Err(ToolError::new(
@@ -950,7 +1001,7 @@ pub fn player_release(arguments: &Value) -> ToolResult {
     // A release on a free ends the contract at once, so the entry goes. Mutual termination only
     // offers it to the player, who answers later, so the entry may stay.
     let want_listed = !confirm;
-    let listed = release_entry_listed(&shown_name, how, want_listed).map_err(|error| {
+    let listed = release_entry_listed(&shown_name, &wanted, want_listed).map_err(|error| {
         pressed(
             format!("reading the menu back failed: {}", error.message),
             question.clone(),
@@ -1002,8 +1053,9 @@ fn dialog_value(dialog: &Dialog) -> Value {
 /// with the entries the folder offered.
 pub(crate) fn open_offer_to_clubs(name: &str) -> Result<(String, String), ToolError> {
     let shown_name = open_player(name)?;
+    let wanted = resolve_action_labels(OFFER_TO_CLUBS_ACTION_ID, &OFFER_TO_CLUBS_ENTRY)?;
     let folder = open_transfer_folder(&shown_name)?;
-    let Some((label, entry)) = entry_named(&folder, &OFFER_TO_CLUBS_ENTRY).cloned() else {
+    let Some((label, entry)) = entry_named(&folder, &wanted).cloned() else {
         let offered = folder.labels();
         close_menu()?;
         return Err(ToolError::new(
@@ -1047,9 +1099,10 @@ pub(crate) fn offer_to_clubs_listed(player: &str) -> Result<bool, ToolError> {
             close_menu()?;
         }
         let shown_name = open_player(player)?;
+        let wanted = resolve_action_labels(OFFER_TO_CLUBS_ACTION_ID, &OFFER_TO_CLUBS_ENTRY)?;
         let folder = open_transfer_folder(&shown_name)?;
         close_menu()?;
-        if entry_named(&folder, &OFFER_TO_CLUBS_ENTRY).is_none() {
+        if entry_named(&folder, &wanted).is_none() {
             return Ok(false);
         }
     }
@@ -1085,6 +1138,13 @@ impl Clause {
         match self {
             Self::ContractExtension => &CONTRACT_FOLDER,
             Self::BuyBack => &TRANSFER_FOLDER,
+        }
+    }
+
+    fn action_id(self) -> &'static str {
+        match self {
+            Self::ContractExtension => EXTENSION_ACTION_ID,
+            Self::BuyBack => BUY_BACK_ACTION_ID,
         }
     }
 
@@ -1125,9 +1185,13 @@ fn open_named_folder(player: &str, labels: &[&str]) -> Result<Level, ToolError> 
     Ok(level)
 }
 
-/// Open `name`'s report the way `clause` needs (from the transfer clauses card for a buy-back)
-/// and the folder holding its entry. Returns the name the report shows and the folder, menu open.
-fn open_clause_folder(name: &str, clause: Clause) -> Result<(String, Level), ToolError> {
+/// Open `name`'s report the way `clause` needs (from the transfer clauses card for a buy-back),
+/// resolve the clause's labels via `ui_bindings`, and open the folder holding its entry. Returns
+/// the name the report shows, the folder (menu open), and the resolved candidate labels.
+fn open_clause_folder(
+    name: &str,
+    clause: Clause,
+) -> Result<(String, Level, Vec<String>), ToolError> {
     if menu()?.is_some() {
         close_menu()?;
     }
@@ -1135,8 +1199,9 @@ fn open_clause_folder(name: &str, clause: Clause) -> Result<(String, Level), Too
         open_transfer_clauses_card()?;
     }
     let shown_name = open_player(name)?;
+    let wanted = resolve_action_labels(clause.action_id(), clause.entry())?;
     let folder = open_named_folder(&shown_name, clause.folder())?;
-    Ok((shown_name, folder))
+    Ok((shown_name, folder, wanted))
 }
 
 /// Whether `message` names the player the report shows as `shown_name`: it holds his last name.
@@ -1154,14 +1219,31 @@ fn names_player(message: &str, shown_name: &str) -> bool {
 /// Whether `name`'s folder lists `clause`'s entry, opened afresh up to [`READ_BACK_TRIES`] times
 /// while the answer is not `want`. For a buy-back also whether the withdraw entry is listed. The
 /// menu is closed after each read.
-fn clause_entry_listed(name: &str, clause: Clause, want: bool) -> Result<(bool, bool), ToolError> {
+fn clause_entry_listed(
+    name: &str,
+    clause: Clause,
+    wanted: &[String],
+    want: bool,
+) -> Result<(bool, bool), ToolError> {
     let mut read = (!want, false);
     for _ in 0..READ_BACK_TRIES {
-        let (_, folder) = open_clause_folder(name, clause)?;
+        if menu()?.is_some() {
+            close_menu()?;
+        }
+        if clause == Clause::BuyBack {
+            open_transfer_clauses_card()?;
+        }
+        let shown_name = open_player(name)?;
+        let withdraw_wanted = if clause == Clause::BuyBack {
+            resolve_action_labels(WITHDRAW_ACTION_ID, &WITHDRAW_ENTRY)?
+        } else {
+            Vec::new()
+        };
+        let folder = open_named_folder(&shown_name, clause.folder())?;
         close_menu()?;
         read = (
-            entry_named(&folder, clause.entry()).is_some(),
-            withdraw_entry(&folder).is_some(),
+            entry_named(&folder, wanted).is_some(),
+            clause == Clause::BuyBack && entry_named(&folder, &withdraw_wanted).is_some(),
         );
         if read.0 == want {
             break;
@@ -1202,8 +1284,8 @@ pub fn clause_activate(arguments: &Value) -> ToolResult {
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let (shown_name, folder) = open_clause_folder(name, clause)?;
-    let Some((label, entry)) = entry_named(&folder, clause.entry()).cloned() else {
+    let (shown_name, folder, wanted) = open_clause_folder(name, clause)?;
+    let Some((label, entry)) = entry_named(&folder, &wanted).cloned() else {
         let offered = folder.labels();
         close_menu()?;
         let why = match clause {
@@ -1299,8 +1381,8 @@ pub fn clause_activate(arguments: &Value) -> ToolResult {
         ));
     }
     let want_listed = !confirm;
-    let (listed, offer_out) =
-        clause_entry_listed(&shown_name, clause, want_listed).map_err(|error| {
+    let (listed, offer_out) = clause_entry_listed(&shown_name, clause, &wanted, want_listed)
+        .map_err(|error| {
             pressed(
                 format!("reading the menu back failed: {}", error.message),
                 question.clone(),
@@ -1533,5 +1615,92 @@ mod tests {
             ]
         );
         assert!(level.similar("Transferir").is_empty());
+    }
+
+    #[test]
+    fn resolve_action_labels_prefers_live_third_language_and_deduplicates() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+        let server = ScriptedServer::start(|line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(request["op"], "ui_bindings");
+            assert_eq!(request["subtabs"], true);
+            json!({
+                "id": id_of(line),
+                "ok": true,
+                "result": {
+                    "items": [],
+                    "subtabs": [
+                        {
+                            "action": "PersonWithdrawPlayerTransferOffer",
+                            "is_valid": true,
+                            "items": [{"Text": "Retirer l'offre de transfert"}]
+                        },
+                        {
+                            "action": "PersonMutualTerminationContract",
+                            "is_valid": true,
+                            "items": [{"Text": "  mutual termination  "}]
+                        }
+                    ]
+                }
+            })
+            .to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        // French label prepended ahead of PT/EN fallbacks and matches a French menu folder.
+        let withdraw = resolve_action_labels(WITHDRAW_ACTION_ID, &WITHDRAW_ENTRY).unwrap();
+        assert_eq!(
+            withdraw,
+            vec![
+                "Retirer l'offre de transfert",
+                "Cancelar Proposta de Transferência",
+                "Withdraw Transfer Offer",
+            ]
+        );
+        let french_folder = Level {
+            entries: vec![
+                entry("Faire une offre de transfert"),
+                entry("Retirer l'offre de transfert"),
+            ],
+        };
+        assert_eq!(
+            entry_named(&french_folder, &withdraw).map(|(label, _)| label.as_str()),
+            Some("Retirer l'offre de transfert")
+        );
+
+        // Case-insensitive deduplication when the live label already exists in fallbacks.
+        let mutual =
+            resolve_action_labels(MUTUAL_TERMINATION_ACTION_ID, &MUTUAL_TERMINATION_ENTRY).unwrap();
+        assert_eq!(
+            mutual,
+            vec!["mutual termination", "Dispensar por mútuo acordo"]
+        );
+
+        // Missing action in subtabs falls back cleanly to static entries.
+        let recall = resolve_action_labels(RECALL_ACTION_ID, &RECALL_ENTRY).unwrap();
+        assert_eq!(recall, vec!["Retornar do Empréstimo", "Recall From Loan"]);
+    }
+
+    #[test]
+    fn resolve_action_labels_falls_back_when_ui_bindings_unsupported() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+        let server = ScriptedServer::start(|line| {
+            json!({
+                "id": id_of(line),
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'ui_bindings'"
+            })
+            .to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        let labels =
+            resolve_action_labels(OFFER_TO_CLUBS_ACTION_ID, &OFFER_TO_CLUBS_ENTRY).unwrap();
+        assert_eq!(
+            labels,
+            vec!["Oferecer via TransferRoom", "Offer via TransferRoom"]
+        );
     }
 }

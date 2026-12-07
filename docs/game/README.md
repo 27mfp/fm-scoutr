@@ -27,8 +27,12 @@ Use `tools/list` for the current tool names and argument schemas. Game examples 
 ## Save files
 
 `fm-core` opens a save directly and decodes its container, metadata and tables. No game install,
-scripting runtime or injected code is involved. The MCP tools that use it are `save_list`,
-`save_squad_list`, `save_squad_analyze`, `save_tactics_read` and `save_next_match`.
+scripting runtime or injected code is involved. There are 29 `save_*` MCP tools: core career
+reads (`save_list`, `save_squad_list`, `save_squad_analyze`, `save_tactics_read`, `save_next_match`,
+`save_finances_read`, `save_facilities_read`, `save_training_read`, `save_squad_planner_read`,
+`save_transfers_search`, `save_staff_list`, `save_staff_search`, `save_youth_and_loans_list`, plus
+the fog-on-safe `save_competition_rankings` and `save_match_depth_read`), raw table access, catalog
+operations, backups and verified patches.
 
 Use `save_tables_list` to discover the 32 native tables and `save_table_read` for bounded
 pages. The `save_catalog_*` tools import, list, page and compare committed snapshots in a
@@ -111,10 +115,19 @@ the `SquadNumbersTool`, from "Atribuir Numeração" or the squad screen's "Equip
 read the same row back, then send the list through the screen's confirmation dialog
 (`crates/fm-mcp/src/game/registration.rs`). A new signing arrives ticked, so only sending the list
 answers his message. `game_manager_profile_create`, `game_new_career`,
-`game_new_career_club` and `game_new_career_begin` create a profile and a new career on the
+`game_new_career_club`, `game_new_career_advanced` and `game_new_career_begin` create a profile and a new career on the
 `ui_*` primitives (below). `game_launch` starts the game and waits for the bridge, and
-`game_state` (`main_menu`, `in_game`, `in_match`, `not_ready`, plus the open panels) is the poll between
-launch, load and screens. `lineup_read` reports the players in the tactics screen's pitch
+`game_state` (`main_menu`, `in_game`, `in_match`, `not_ready`, `is_live_match`, plus the open panels) is the poll between
+launch, load and screens. `ui_bindings` (`plugin/Primitives/UiBindings.cs`) inspects live UI
+bindings (up to depth 3, `limit` 1..500, `subtabs: true` for `FMSubtabActionEntry` `ActionID`s,
+`ActionResponseValue` FourCCs, and `EventToPluginContext` `event_id`/`event_name` for event-driven
+buttons via `ui::buttons_by_event`). `game_tactic_effectiveness_read` uses `ui_bindings` to read
+team `TacticalEffectiveness`, tactic picker slots and per-slot role fit stars directly from
+`TacticalPlannerTool` without clicking dropdowns (fog-on safe). Every `read_only: false` tool goes
+through `write_guard.rs`: `apply` defaults to `false` (dry-run preview), batch writes
+(`game_squad_register`, `game_squad_numbers_set`, `game_career_manage` `apply_all`,
+`game_advice_apply`) enforce `expect` against `planned_count`, and non-match-day `game_*` writes
+fail closed whenever `game_state.is_live_match` is true. `lineup_read` reports the players in the tactics screen's pitch
 records under `pitch` and keeps the bound tactic's property-channel results at the top level.
 Each source reports a null filled count when occupancy is unknown. The plugin publishes no pitch records on the first open of the screen after a tactic change (any tactic), so then `pitch` is built from `squad_read` (`source: "squad_read"`, the plugin's note in `bridge_note`). `save_game` (`game_save`)
 is the game's own save; `event_log_start`,
@@ -187,6 +200,11 @@ From the team choice screen the career is finished in two calls and saved with `
 2. Creating the world took between 50 s and five minutes. The screen then shows a `continue-button`
    ("Iniciar Carreira"), and `game_new_career_begin` presses it (waiting up to `wait_seconds`),
    then waits for `phase` `in_game`.
+3. For custom leagues and database options instead of Quick Start, `game_new_career_advanced` drives
+   Advanced Career Setup from `GameCreationStartJourneyScreen`: selecting or deselecting playable
+   nations, choosing database size and start date, and toggling advanced options; `apply: false`
+   inspects the setup without creating the world (implemented and unit-tested over scripted mock
+   bridges; pending live FM 27 proof).
 
 Live (2026-11-30), fresh boot in the isolated session, MCP calls only: a random profile
 ("Bernardo Quaresma", Montserratian, born in Jacó) came back with nine coaching and five mental
@@ -305,8 +323,8 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   opens `GenericModalDialog` ("Tem a certeza que pretende utilizar a equipa sugerida por Juan
   Guerra?", `dialog-title` and `dialog-description`), whose buttons' `text` sit under
   `si-visible-primary` ("Sim") and `si-visible-secondary` ("Não"). With `apply: true`, the tool
-  answers yes by default or no with `dialog_accept: false`, waits for the dialog to close and
-  returns the question (live
+  answers yes by default, or no with `dialog_accept: false` (default `apply: false` previews
+  without pressing the action), waits for the dialog to close and returns the question (live
   2026-12-01, the Orlando City recommendation). Outside the message states (`CanContinue`, on the training screen) the inbox tab
   event opens nothing and the title-bar button would continue the game, so the inbox tools open
   it as a manager does: the menu bar's `PortalButton`, then the secondary tab (under
@@ -379,7 +397,8 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   `game_set_piece_takers_manage` and `game_set_piece_priorities` refuse and name the staff
   member; with the wizard left open they refuse and point at `game_set_pieces_setup`. Before,
   `game_set_pieces_manage` read every field as null there and `game_set_piece_routine` failed
-  with "shows no instructions" (live, 2026-12-04).
+  with "shows no instructions" (live, 2026-12-04). Disabled scenario or delivery buttons (such as
+  `defending` on throw-ins) return a clean `precondition_failed` refusal (live 2026-12-05, #85).
   `game_set_pieces_manage` chooses the type through the same menu, opened by pressing the
   `SIDropdown` that holds the type's label under `SelectBar`. Pressing it toggles the menu, so a
   menu left open is used as it is; a tooltip is a `FloatingElement` too, so the menu is the one
@@ -391,13 +410,18 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   takers under the label Cantos. The label is no evidence of the takers. So every
   `game_set_piece_takers_manage` call closes an open popup, sets or reads the type on the screen,
   reopens the popup and checks the type it shows (live, 2026-12-04; the first failure reproduced
-  on master 7656b4f). The screen shows no `taker-button` on throw-in types nor on defending corners
-  and free kicks (Cantos, Longo), and names no taker there; the tool refuses those, naming the
-  type and scenario shown. The popup's own menu still lists the throw-in types, so whether the
+  on master 7656b4f). When `taker-button` is absent, the tool checks the live routine binding
+  (`SetPieceScenario`, `SetPieceTaker` via `ui_bindings`) and category headers independently so a
+  late-drawn button on an attacking corner or free kick fails as `not_confirmed` instead of a false
+  "no takers" refusal, while throw-in types and defending corners/free kicks refuse cleanly naming
+  the type and scenario shown (live 2026-12-05, #85). The popup's own menu still lists the throw-in types, so whether the
   game keeps throw-in takers is not known.
-- `game_set_piece_routine` sets a slot's instruction from the slot's `FloatingElement` menu. An
-  instruction only one slot may hold ("Esperar ao 1º Poste", "Marcar GR") is greyed out in the
-  other slots' menus: its `SIText` is not `enabled`, and the tool refuses it and closes the menu.
+- `game_set_piece_routine` reads and optionally switches the active side (`side: "left" | "right"`,
+  verified via `SetPieceSide` in `ui_bindings`), and sets a slot's primary or fallback instruction
+  from the slot's `FloatingElement` menu. An instruction only one slot may hold ("Esperar ao 1º
+  Poste", "Marcar GR") is greyed out in the other slots' menus: its `SIText` is not `enabled`, and
+  the tool refuses it with `held_by` (checking both primary and secondary/fallback holders) and
+  closes the menu (live 2026-12-05, #85).
   Which player fills each slot comes from the slot's category and the squad's ranking for it
   (below); the screen moves an instruction between categories by dragging, and the bridge has no
   drag. The starting-eleven preview shows the result: the switch is the `SICheckBox` `inputs-switch-toggle-default` under
@@ -416,14 +440,16 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   no confirmation. A player row holds the name (`primary-text`), `fm-tactics-shirt-number`,
   `PositionDetails` ("Titular como MOD", "Suplentes", "Fora da ficha de jogo") and one
   `badge-text` per rating heading after "Escolha" and "Jogador". "Marcador de Cantos" heads the
-  category order greyed out (the set piece's taker; "Marcador de Livres" on free kicks). The
+  category order greyed out (the set piece's taker; "Marcador de Livres" on free kicks). Passing
+  `category` without `player` with `action: "move_up" | "move_down"` reorders `category_order`
+  (refusing the fixed taker entry cleanly). The
   ranking is a virtualised list: its `SIScrollView` (the deepest one holding a player name)
   binds only the rows near its offset (13 at the top, 24 halfway down), so the tool scrolls it
   and joins the views by name to read the whole squad (30 players), and scrolls until a player's
   row is bound before pressing its button. A move in the attacking ranking under Cantos showed under Largo too. The footer's
-  `SIDropdown_AskSetPieceCoachToAssign` offers "Pedir para atribuir" all categories or one; the
-  tool does not use it. The tool closes the popup by the button under `close-button` (live,
-  2026-12-04).
+  `SIDropdown_AskSetPieceCoachToAssign` offers "Pedir para atribuir" all categories or one, driven
+  via `action: "coach_assign"` (mapped structurally by tab index in any language; live 2026-12-05,
+  #85). The tool closes the popup by the button under `close-button` (live, 2026-12-04).
 - `game_meeting` reads the `TeamSpeakToDynamicCard` options (`StandardButton` texts grouped by
   `GroupTitle` under `NewsResponseOptionalButtons`), picks one per round, and leaves through
   "Terminar conversa" or `continue-text`. Leaving by `continue-text` ("Sair da reunião") does not
@@ -521,13 +547,15 @@ the director of football's suggestion, or a loan; on a transfer, additional fees
 clauses, on a loan its loan terms, clauses and options, in `recruitment/offer_terms.rs`;
 `apply: false` reads the card and leaves by `BackButton`, after undoing every edit with the card's
 Undo, the switch between transfer and loan included, because the card keeps its edit session and
-its offer type between visits), `game_contract_negotiate` (read, set the wage, sign or cancel the open negotiation)
+its offer type between visits), `game_contract_negotiate` (read, set the wage, sign or cancel the open negotiation),
 `game_transfer_status` (an own player's transfer list, loan list and asking price, in
 `recruitment/selling.rs`), `game_trade_offer` (read, accept, reject or counter an incoming offer for an
 own player, in `recruitment/trade.rs`), `game_loan_recall` (recall an own player from his loan, in
 `player_actions.rs`), `game_player_offer_to_clubs` (offer an own player to other clubs, for a
-transfer or a loan, in `recruitment/offer_to_clubs.rs`) and `game_clause_activate` (trigger a
-contract extension clause or make a buy-back offer, in `player_actions.rs`).
+transfer or a loan, with optional `list_player` and `explore_offers` checkboxes, in
+`recruitment/offer_to_clubs.rs`), `game_clause_activate` (trigger a
+contract extension clause or make a buy-back offer, in `player_actions.rs`) and
+`game_transfer_offer_withdraw` (in `player_actions.rs`).
 `game_transfer_offer_withdraw` (in `player_actions.rs`) withdraws an offer that is out through the
 player's actions menu: Transferência -> "Cancelar Proposta de Transferência", an entry the folder
 lists only while an offer is out, in place of the top-level "Fazer Proposta". The game asks before
@@ -558,7 +586,10 @@ criação de interesse no mercado", a transfer and a loan button, and `propose-c
 Opportunities", "Affiliates", "Human Clubs"; an empty one is disabled). Each category's
 `ChildDropdown` opens its clubs, and a chosen club leaves that list. The block also shows the
 chosen clubs, "N alvos seleccionados" / "N Targets selected", some checkboxes, Cancel and Confirm.
-Switching between transfer and loan drops the targets, so the tool sets the kind first. The card
+Switching between transfer and loan drops the targets, so the tool sets the kind first. Optional
+`list_player` and `explore_offers` boolean flags toggle the card's transfer/loan-list and
+explore-offers checkboxes (undone on `apply: false` dry-run; implemented and mock-bridge tested,
+pending live FM 27 proof). The card
 keeps its edits and its Undo between visits, so the tool undoes any leftover edit on opening and
 reports it as `earlier_edits_undone`. Undo also takes back the targets, the kind and the
 checkboxes. "Oferecer jogador" sends at once and closes the card, even with no target. With one
@@ -827,6 +858,30 @@ Without `take_control` the tool presses Cancel and refuses; `once` and `all` ans
 After `all` the question no longer comes. Verified live in English (2026-12-04): refusal,
 `once`, `all` and a set with no question. Handing training back to the staff was not tried.
 
+### Additional management tools (mock-bridge tested, pending live FM 27 proof)
+
+The following tools and extensions are implemented and unit-tested over scripted mock bridges, and
+await live FM 27 verification in the isolated session:
+
+- `game_scouting_focus_manage` `action: "delete"` — permanently deletes a recruitment focus across
+  all scouts on `RecruitmentScoutAssignmentsCard` via `EventFmxRecruitmentFocusRemove` + modal
+  confirmation + read-back (`apply: false` previews).
+- `game_friendly_cancel` — cancels a scheduled friendly on `CalendarToolFixturesTab` via
+  `EventFmxCancelFriendly` + modal confirmation + read-back, refusing competitive fixtures (to
+  change a friendly, cancel it and call `game_friendly_arrange`).
+- `game_internationals_manage` — reads and sets international participation restrictions on
+  `PlayerReport` (`PlayerSetInternationalInstructions` via `ui::subtab_action_label` with PT/EN
+  fallback; dry-run preview by default).
+- `game_discipline_manage` — `mode: "code_of_conduct"` adjusts fines on `DisciplineTool ->
+  CodeOfConductTab` (`EventFmxCodeOfConductIncrementFine`, `DecrementFine`, `ChangeFine`);
+  `mode: "sanction"` runs player discipline and warning actions (`PersonDisciplinePlayer`,
+  `WarnPlayerConduct`, `WarnPlayerPerformance`, `WarnPlayerTrainingDevelopment`).
+- `game_training_schedule_manage` — manages full weekly training schedules (`read`,
+  `select_schedule`, `copy_week`, `paste_week`, `reset_week`, `clear_week`, `create_custom`,
+  `delete_custom`) via `EventFmx*` bindings and schedule dropdowns on `TrainingOverviewCalendar`.
+- `game_mentoring_group_set` — now scrolls the virtualised player table (`scan_list` +
+  `bind_mentoring_row`) instead of stopping at the ~16 visible rows.
+
 ### Labels in any language
 
 The game flows press what the game shows, so they must find a label in whatever language the
@@ -848,23 +903,33 @@ presses the button under `si-visible-primary` to confirm and `si-visible-seconda
 Money is parsed in both formats the game uses: "23,5m € p/s" in Portuguese (`m` is thousands)
 and "€23.5K p/w" in English (`recruitment::parse_money`).
 
-Text the game builds from data can lack a label ID. Some flows still use words or report the
-client's localized text:
+Text the game builds from data has no id, and is still matched by its Portuguese or English
+words (with `ui_bindings` resolving subtab `ActionID`s, `ActionResponseValue` FourCCs and
+`EventToPluginContext` `event_id`/`event_name` first — closing #93 and #96):
 
 - role and mentality names (`roles.rs`, `tactics.rs`), which are read and reported as shown;
 - the action tiles' names on the recruitment screen. The club screen's tiles are found by the USS
   class on their icon instead (`game-concepts-transfer_large` for "Orçamento para
   Transferências/Salários", "Transfer/Wage Budget" in English);
+- staff Contract menu entries (`PersonApproachToSign`, `PersonOfferContract`,
+  `PersonMutualTerminationContract`, `PersonReleaseClubFreeTransfer`) and player action entries
+  (`game_player_release`, `game_transfer_offer_withdraw`, `game_loan_recall`,
+  `game_clause_activate`, `game_player_offer_to_clubs`, `game_contract_negotiate`,
+  `game_internationals_manage`, `game_discipline_manage`) now resolve via `ui::subtab_action_label`
+  (`FMSubtabActionEntry` `ActionID` through `ui_bindings(subtabs: true)`), keeping PT/EN text only
+  as fallback for older bridges;
+- incoming offer actions (`recruitment/trade.rs`) and `game_player_offer_to_clubs` send
+  (`recruitment/offer_to_clubs.rs`) now resolve via their bound `ActionResponseValue` FourCC
+  through `ui_bindings` (closing #96), with PT/EN text kept only as fallback;
+- event-driven action buttons (such as focus removal, friendly cancellation, fine adjustments and
+  training schedule controls) resolve via `EventToPluginContext` (`event_id`/`event_name` in
+  `UiBindings.cs`, `ui::buttons_by_event`);
 - some report fields read by their section heading (medical, squad dynamics, club vision,
   transfer history), whose values are reported as shown;
-- the `radars[].stats` keys of the opposition report, which are the labels as shown.
+- the `radars[].stats` keys of the opposition report, which are the labels as shown;
 - the meeting closing option on `TeamSpeakToDynamicCard` (`career.rs`): "End Meeting" resolves
   through `label_ids.rs`, while "Terminar conversa" / "End Conversation" has no label id
   and falls back to its literal text (with `continue-text` as the structural exit).
-
-The incoming-offer actions and TransferRoom send action use the bound `ActionResponseValue`.
-Staff hiring and dismissal use bound subtab actions. These flows fall back to labels with
-older bridge builds. See the proof and fallback details in the [coverage checklist](../progress.md).
 
 A tool that reports a label as a key uses a fixed English key instead (`opposition_report`'s
 `manager` and `next_match`).
@@ -894,8 +959,8 @@ Use it only for what neither the save nor the bridge can do.
 ### Isolated desktop for live tests
 
 Run live tests in a dedicated nested Hyprland session. On this host, `~/.config/hypr/fm-agent.lua`
-places the nested compositor's `aquamarine` window on `fm-agent`. Its three settings keep the
-session usable in the background.
+places the nested compositor's `aquamarine` window on `fm-agent`. Its four settings keep the
+session usable in the background at full 1920×1080 resolution.
 
 Exercise lineup operations through MCP and verify the result with structured game data from the
 bridge. An action's dispatch only confirms it was sent. Use a second MCP read to confirm the
@@ -906,6 +971,15 @@ affected slots.
 - `render_unfocused = true`, because a compositor whose window is not visible stops producing
   frames. Without it `grim` against the nested socket blocks forever waiting for a frame.
 - `no_initial_focus = true` keeps focus on the user's current window when the compositor starts.
+- `fullscreen = true` keeps the nested `aquamarine` compositor at true 1920×1080 fullscreen with no
+  gaps or borders, preventing XWayland from exposing a smaller tiled viewport.
+
+**Display rule (1920×1080 fullscreen):** Always run the isolated session and Football Manager 27 at
+**1920×1080 fullscreen** (`monitor = , 1920x1080@60, 0x0, 1`, zero gaps/borders,
+`xwayland.force_zero_scaling = true`, Steam and BepInEx routed silently to workspace 2, and
+`Football Manager*` forced fullscreen on workspace 1). Never tile the game window beside Steam or
+the BepInEx console — half-tiling drops the Unity viewport to ~941×1030 and triggers narrow-window
+overflow menus.
 
 1. Use `hyprctl instances` to identify the nested Wayland socket and instance signature. Use the
    nested compositor's Xwayland display for Steam. Confirm that the parent `aquamarine` window is
@@ -922,7 +996,9 @@ affected slots.
 `tools/live/isolated-session.sh` does all of this: it refuses while the host's Steam is running,
 starts `Hyprland` with a generated config (Xwayland on, an `exec-once` that writes the session's
 variables to `$FM_LIVE_DIR/session/mcp-env.sh`, default `~/.local/state/fm-scoutr/live`), then
-starts Steam inside it with `FM_BRIDGE_PORT=27128` and `WINEDLLOVERRIDES="winhttp=n,b"`. The
+starts Steam inside it with `FM_BRIDGE_PORT=27128`, `WINEDLLOVERRIDES="winhttp=n,b"`, and
+`FM_AGENT_SKIP_INTRO=1` (opt-in `SkipIntro` to fast-forward splash videos and skip startup pauses;
+override with `FM_AGENT_SKIP_INTRO=0` when testing startup itself). The
 override lives only in that Steam's environment, so the host's Steam launches the game without
 BepInEx and no launch option is needed. `tools/live/mcp-call.sh` finds the session through
 `/tmp/fm-scoutr-isolated-current`.
@@ -955,10 +1031,12 @@ Keyboard input uses `wtype` on the nested session's Wayland socket.
 
 ## Reference
 
-- `API-MAP.md` — the managed API of the build, resolved by name from the IL2CPP metadata.
-- `INBOX-PLAN.md` — how the inbox is reachable in-process, and what is native-only.
-- `injection-spike.md` — the retired DLL injection, UnityFS reader and OCR probe
+- [`API-MAP.md`](API-MAP.md) — the managed API of the build, resolved by name from the IL2CPP metadata.
+- [`BEPINEX-NOTES.md`](BEPINEX-NOTES.md) — upstream `MadDogFG/fm27-assistant-mcp` architecture notes on BepInEx 6 / IL2CPP.
+- [`INBOX-PLAN.md`](INBOX-PLAN.md) — how the inbox is reachable in-process, and what is native-only.
+- [`injection-spike.md`](injection-spike.md) — the retired DLL injection, VM image tooling, UnityFS reader and OCR probe
   (the code is in git history before this move).
+- [`../../plugin/README.md`](../../plugin/README.md) — the FmAgent C# plugin: bridge ops, layout and live observations.
 
 ## Licence
 

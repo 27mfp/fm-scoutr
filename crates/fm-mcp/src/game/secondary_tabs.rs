@@ -36,13 +36,15 @@ const fn bound(panel: &'static str, asset_guid: &'static str) -> SecondaryTab {
 /// carries the manager's id, Transfer Status carries the viewed player's id on `PlayerReport`,
 /// Messages (`PortalMessagesTool`) carries no object id (like `GoOnHolidayCard`, `ObjectUniqueID`
 /// is `-1` and the panel binds `human.Team` from the portal), and the others carry the club's.
-const ROWS: [SecondaryTab; 33] = [
+const ROWS: [SecondaryTab; 42] = [
     // ClubScreen
     bound("ClubVisionCard", "eeeab88fa446f5147a744eefc51bf031"),
+    bound("ClubFinancesCard", "bfe8536ad46ef054cb5682ca44d91b0c"),
     bound("ClubFacilitiesCard", "6ac245609970052488a498460d16d4f7"),
     bound("ClubAffiliatesCard", "08c2d1212edd2e4479a4e725a4d6bc85"),
     bound("ClubSupportersCard", "0bc05f9601b07db468b6ec7078a417db"),
     bound("ClubAllStaffTool", "9ba550b513bf5144da547e7d87df80da"),
+    bound("FeedbackCard", "06657ad388e5cc142aeb8a19707845ad"),
     // SquadScreen
     bound("SquadAtmosphereCard", "7d9c93953e66d3d468a7acd301e08618"),
     bound("SquadPromisesCard", "259b7b1ce5adce94187449760f6964d4"),
@@ -56,12 +58,19 @@ const ROWS: [SecondaryTab; 33] = [
     ),
     bound("DisciplineTool", "1d20cdf2399f034488de49b4c6762090"),
     bound("SquadCaptainsCard", "f60867965de3a7f4fbe75b641bee20af"),
+    bound("SquadRegistrationCard", "2711315fec49f2e4cbcbcadd361774b2"),
+    bound("SquadNumbersTool", "4b39af3b111fcfd4f84f4d1fa74ceaf9"),
+    bound("SquadLoansCard", "6329caa4335143c44a1ede0337d12df7"),
     bound(
         "YouthReportSiteYouthCandidatesTool",
         "e88d1df476224bc4aa5751e7ff122497",
     ),
     // RecruitmentScreen
     bound("RecruitmentClausesCard", "13766ffa5c7373840b9107ebea20da52"),
+    bound(
+        "RecruitmentAgentOffersCard",
+        "ab4a032f168f1404bba7507b09e1cc64",
+    ),
     bound(
         "RecruitmentScoutAssignmentsCard",
         "5ccd19d87218c4a40b10dd2f612884da",
@@ -88,6 +97,12 @@ const ROWS: [SecondaryTab; 33] = [
         "RecruitmentSquadPlannerReport",
         "32b8aab26a73bd84c90f1a32d9dff682",
     ),
+    bound(
+        "RecruitmentPlayerRecommendationsCard",
+        "c6308dba088ce2b4faba8a570681ccf6",
+    ),
+    bound("TransferRoomOutTool", "840146e7fd2e49a4598c46942aeb1204"),
+    bound("TransferRoomInTool", "7733510c642db204da1f9cafc3793c29"),
     bound("JobCentreCard", "fd9dc01d3924aa744aefe07fdd8472c2"),
     bound("StaffSearchReport", "a6331fde9dbe9fa47a9da59a7fc09715"),
     bound("PlayerSearchReport", "bfe5117deac3c454f8970018733ac664"),

@@ -1144,7 +1144,7 @@ fn contract_terms_edits_run_adds_then_sets_then_removals() {
         "bonuses": [{"type": "Bónus por Golo marcado"}],
     }))
     .unwrap();
-    use contract_terms::{AddMenu, Edit, TermValue};
+    use contract_terms::{AddMenu, Edit, RowRef, TermValue};
     assert_eq!(
         edits,
         vec![
@@ -1159,15 +1159,27 @@ fn contract_terms_edits_run_adds_then_sets_then_removals() {
                 value: Some(TermValue::Amount(50_000_000))
             },
             Edit::Set {
-                term: "Duração do contrato".into(),
+                target: RowRef {
+                    term: Some("Duração do contrato".into()),
+                    index: None,
+                    occurrence: None,
+                },
                 value: TermValue::Option(2)
             },
             Edit::Set {
-                term: "Ordenado".into(),
+                target: RowRef {
+                    term: Some("Ordenado".into()),
+                    index: None,
+                    occurrence: None,
+                },
                 value: TermValue::Amount(80_000)
             },
             Edit::Remove {
-                term: "Bónus por Presença".into()
+                target: RowRef {
+                    term: Some("Bónus por Presença".into()),
+                    index: None,
+                    occurrence: None,
+                }
             },
         ]
     );
@@ -1202,6 +1214,108 @@ fn contract_terms_edits_refuse_a_bad_shape() {
     assert!(refused(json!({"bonuses": [{"amount": 5}]})));
     assert!(refused(json!({"remove_terms": "Ordenado"})));
     assert!(refused(json!({"remove_terms": [""]})));
+    assert!(refused(json!({"remove_terms": [{"occurrence": 0}]})));
+    assert!(refused(
+        json!({"set_terms": [{"occurrence": 1, "amount": 500}]})
+    ));
+}
+
+#[test]
+fn contract_terms_parse_edits_supports_duplicate_row_indices_and_occurrences() {
+    use contract_terms::{Edit, RowRef, TermValue};
+    let edits = contract_terms::parse_edits(&json!({
+        "set_terms": [
+            {"term": "Salário após alcançar os jogos da liga de clube", "occurrence": 0, "option": 1},
+            {"index": 7, "amount": 5000}
+        ],
+        "remove_terms": [
+            {"term": "Salário após alcançar os jogos da liga de clube", "occurrence": 1},
+            9
+        ]
+    }))
+    .unwrap();
+    assert_eq!(
+        edits,
+        vec![
+            Edit::Set {
+                target: RowRef {
+                    term: Some("Salário após alcançar os jogos da liga de clube".into()),
+                    index: None,
+                    occurrence: Some(0),
+                },
+                value: TermValue::Option(1),
+            },
+            Edit::Set {
+                target: RowRef {
+                    term: None,
+                    index: Some(7),
+                    occurrence: None,
+                },
+                value: TermValue::Amount(5000),
+            },
+            Edit::Remove {
+                target: RowRef {
+                    term: Some("Salário após alcançar os jogos da liga de clube".into()),
+                    index: None,
+                    occurrence: Some(1),
+                },
+            },
+            Edit::Remove {
+                target: RowRef {
+                    term: None,
+                    index: Some(9),
+                    occurrence: None,
+                },
+            },
+        ]
+    );
+    // Same duplicate label with same occurrence is still refused.
+    assert!(
+        contract_terms::parse_edits(&json!({
+            "remove_terms": [
+                {"term": "Salário após alcançar os jogos da liga de clube", "occurrence": 1},
+                {"term": "Salário após alcançar os jogos da liga de clube", "occurrence": 1}
+            ]
+        }))
+        .is_err()
+    );
+}
+
+#[test]
+fn parse_card_reports_action_states_can_propose_and_capped_terms() {
+    let mut disabled_propose = text(
+        "0/1/0",
+        Some("text"),
+        "Sugerir Termos",
+        &["StandardButton", "TitleFrame"],
+    );
+    disabled_propose.enabled = false;
+    let enabled_cancel = text(
+        "0/1/1",
+        Some("text"),
+        "Cancelar negociações",
+        &["StandardButton", "TitleFrame"],
+    );
+    let card = parse_card(&[disabled_propose, enabled_cancel]);
+    assert_eq!(card["can_propose"], json!(false));
+    assert_eq!(
+        card["action_states"],
+        json!([
+            {"label": "Sugerir Termos", "enabled": false},
+            {"label": "Cancelar negociações", "enabled": true}
+        ])
+    );
+
+    let rows = json!([
+        {"index": 0, "occurrence": 0, "term": "Ordenado", "value": "15 250 € p/s", "removable": false, "notes": ["Excede o máximo autorizado pela direcção"]},
+        {"index": 6, "occurrence": 0, "term": "Salário após alcançar os jogos da liga de clube", "value": "20 jogos", "removable": true, "notes": []},
+        {"index": 7, "occurrence": 1, "term": "Salário após alcançar os jogos da liga de clube", "value": "25 jogos", "removable": true, "notes": ["Excederia vencimento máximo permitido"]}
+    ]);
+    let capped = capped_term_rows(Some(&rows));
+    assert_eq!(capped.len(), 2);
+    assert_eq!(capped[0]["index"], json!(0));
+    assert_eq!(capped[1]["index"], json!(7));
+    assert_eq!(capped[1]["occurrence"], json!(1));
 }
 
 #[test]

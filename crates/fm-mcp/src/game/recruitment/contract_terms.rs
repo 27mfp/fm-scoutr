@@ -98,6 +98,41 @@ pub(crate) enum TermValue {
     Option(usize),
 }
 
+/// How a caller identifies an existing row on the card: by label (when unique), by 0-based
+/// `occurrence` among duplicate rows sharing that label, or by 0-based `index` into `term_rows`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RowRef {
+    pub(crate) term: Option<String>,
+    pub(crate) index: Option<usize>,
+    pub(crate) occurrence: Option<usize>,
+}
+
+impl RowRef {
+    fn describe(&self) -> String {
+        match (&self.term, self.index, self.occurrence) {
+            (Some(term), Some(index), _) => format!("{term} [index {index}]"),
+            (Some(term), None, Some(occ)) => format!("{term} [occurrence {occ}]"),
+            (Some(term), None, None) => term.clone(),
+            (None, Some(index), _) => format!("index {index}"),
+            (None, None, Some(occ)) => format!("occurrence {occ}"),
+            (None, None, None) => String::new(),
+        }
+    }
+
+    fn conflicts_with(&self, other: &Self) -> bool {
+        if self.index.is_some() && other.index.is_some() {
+            return self.index == other.index;
+        }
+        match (&self.term, &other.term) {
+            (Some(a), Some(b)) if same_label(a, b) => match (self.occurrence, other.occurrence) {
+                (Some(oa), Some(ob)) => oa == ob,
+                _ => self.index.is_none() && other.index.is_none(),
+            },
+            _ => false,
+        }
+    }
+}
+
 /// One edit, in the order they run: every add, then every set, then every removal.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Edit {
@@ -107,17 +142,36 @@ pub(crate) enum Edit {
         kind: String,
         value: Option<TermValue>,
     },
-    /// Give the row labelled `term` a new value.
-    Set { term: String, value: TermValue },
-    /// Remove the row labelled `term`.
-    Remove { term: String },
+    /// Give the row identified by `target` a new value.
+    Set { target: RowRef, value: TermValue },
+    /// Remove the row identified by `target`.
+    Remove { target: RowRef },
 }
 
 impl Edit {
-    fn term(&self) -> &str {
+    fn describe(&self) -> String {
         match self {
-            Edit::Add { kind, .. } => kind,
-            Edit::Set { term, .. } | Edit::Remove { term } => term,
+            Edit::Add { kind, .. } => kind.clone(),
+            Edit::Set { target, .. } | Edit::Remove { target } => target.describe(),
+        }
+    }
+
+    fn conflicts_with(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Edit::Add { kind: a, .. }, Edit::Add { kind: b, .. }) => same_label(a, b),
+            (Edit::Add { kind, .. }, Edit::Set { target, .. } | Edit::Remove { target })
+            | (Edit::Set { target, .. } | Edit::Remove { target }, Edit::Add { kind, .. }) => {
+                target.index.is_none()
+                    && target.occurrence.is_none()
+                    && target
+                        .term
+                        .as_deref()
+                        .is_some_and(|label| same_label(label, kind))
+            }
+            (
+                Edit::Set { target: a, .. } | Edit::Remove { target: a },
+                Edit::Set { target: b, .. } | Edit::Remove { target: b },
+            ) => a.conflicts_with(b),
         }
     }
 
@@ -194,8 +248,59 @@ fn array_of<'a>(arguments: &'a Value, key: &str, shape: &str) -> Result<&'a [Val
     }
 }
 
-/// The `bonuses`, `clauses`, `set_terms` and `remove_terms` arguments as edits, adds first. A label
-/// may be named once in all of them, since a row is found again by its label.
+fn optional_usize(key: &str, field: &str, item: &Value) -> Result<Option<usize>, ToolError> {
+    match item.get(field).filter(|value| !value.is_null()) {
+        None => Ok(None),
+        Some(value) => value.as_u64().map(|n| Some(n as usize)).ok_or_else(|| {
+            ToolError::invalid(
+                format!("{key}: {field} must be a non-negative integer"),
+                format!("Pass {field} as a 0-based integer from term_rows."),
+            )
+        }),
+    }
+}
+
+fn row_ref_of(key: &str, item: &Value) -> Result<RowRef, ToolError> {
+    let term = match item.get("term").filter(|value| !value.is_null()) {
+        None => None,
+        Some(value) => {
+            let Some(label) = value
+                .as_str()
+                .map(str::trim)
+                .filter(|label| !label.is_empty())
+            else {
+                return Err(ToolError::invalid(
+                    format!("{key}: term must be a non-empty string"),
+                    "Pass term exactly as the card shows it (read the card first).",
+                ));
+            };
+            Some(label.to_string())
+        }
+    };
+    let index = optional_usize(key, "index", item)?;
+    let occurrence = optional_usize(key, "occurrence", item)?;
+    if term.is_none() && index.is_none() {
+        return Err(ToolError::invalid(
+            format!("every {key} entry needs a term or an index"),
+            "Pass term (as term_rows shows it) and optionally occurrence, or pass index (0-based from term_rows).",
+        ));
+    }
+    if occurrence.is_some() && term.is_none() {
+        return Err(ToolError::invalid(
+            format!("{key}: occurrence requires term"),
+            "Pass term alongside occurrence, or pass index alone.",
+        ));
+    }
+    Ok(RowRef {
+        term,
+        index,
+        occurrence,
+    })
+}
+
+/// The `bonuses`, `clauses`, `set_terms` and `remove_terms` arguments as edits, adds first. Each
+/// target row may be named once (duplicate labels on the card may be disambiguated with `index`
+/// or `occurrence`).
 pub(crate) fn parse_edits(arguments: &Value) -> Result<Vec<Edit>, ToolError> {
     let mut edits = Vec::new();
     for menu in AddMenu::ALL {
@@ -209,40 +314,60 @@ pub(crate) fn parse_edits(arguments: &Value) -> Result<Vec<Edit>, ToolError> {
     for item in array_of(
         arguments,
         "set_terms",
-        "[{\"term\": …, \"amount\": … or \"option\": …}]",
+        "[{\"term\": … or \"index\": …, \"amount\": … or \"option\": …}]",
     )? {
-        let term = label_of("set_terms", "term", item)?;
-        let value = value_of("set_terms", &term, item)?.ok_or_else(|| {
+        let target = row_ref_of("set_terms", item)?;
+        let label = target.describe();
+        let value = value_of("set_terms", &label, item)?.ok_or_else(|| {
             ToolError::invalid(
-                format!("set_terms {term:?} needs an amount or an option"),
+                format!("set_terms {label:?} needs an amount or an option"),
                 "Pass amount for an amount, option for a choice.",
             )
         })?;
-        edits.push(Edit::Set { term, value });
+        edits.push(Edit::Set { target, value });
     }
-    for item in array_of(arguments, "remove_terms", "[\"term\", …]")? {
-        let term = item
-            .as_str()
-            .map(str::trim)
-            .filter(|term| !term.is_empty())
-            .ok_or_else(|| {
-                ToolError::invalid(
-                    "remove_terms lists labels",
-                    "Pass each row's label as the card shows it.",
-                )
-            })?;
-        edits.push(Edit::Remove {
-            term: term.to_string(),
-        });
+    for item in array_of(
+        arguments,
+        "remove_terms",
+        "[\"term\", {\"term\": …, \"occurrence\": 0}, {\"index\": 7}, or 7]",
+    )? {
+        let target = if let Some(term) = item.as_str() {
+            let trimmed = term.trim();
+            if trimmed.is_empty() {
+                return Err(ToolError::invalid(
+                    "remove_terms lists labels, row indices, or {term, occurrence/index} objects",
+                    "Pass each row's label or index as term_rows shows it.",
+                ));
+            }
+            RowRef {
+                term: Some(trimmed.to_string()),
+                index: None,
+                occurrence: None,
+            }
+        } else if let Some(index) = item.as_u64() {
+            RowRef {
+                term: None,
+                index: Some(index as usize),
+                occurrence: None,
+            }
+        } else if item.is_object() {
+            row_ref_of("remove_terms", item)?
+        } else {
+            return Err(ToolError::invalid(
+                "remove_terms lists labels, row indices, or {term, occurrence/index} objects",
+                "Pass each row's label, 0-based index, or {term, occurrence/index} from term_rows.",
+            ));
+        };
+        edits.push(Edit::Remove { target });
     }
     for (n, edit) in edits.iter().enumerate() {
         if edits[..n]
             .iter()
-            .any(|earlier| same_label(earlier.term(), edit.term()))
+            .any(|earlier| earlier.conflicts_with(edit))
         {
             return Err(ToolError::invalid(
-                format!("{:?} is named twice", edit.term()),
-                "Name each term once: an added row takes its amount or option in the same entry.",
+                format!("{:?} is named twice", edit.describe()),
+                "Name each target row once: pass distinct index or occurrence values to edit duplicate rows.",
             ));
         }
     }
@@ -405,12 +530,6 @@ fn reread(path: &str, label: &str) -> Result<Option<Row>, ToolError> {
         }))
 }
 
-fn rows_labelled<'a>(rows: &'a [Row], term: &str) -> Vec<&'a Row> {
-    rows.iter()
-        .filter(|row| same_label(&row.label, term))
-        .collect()
-}
-
 /// The text that opens an add menu, or `None` when the card shows no such menu or it is disabled
 /// (the promises stage, a staff contract).
 fn add_opener(menu: AddMenu) -> Result<Option<Element>, ToolError> {
@@ -454,7 +573,31 @@ pub(crate) fn on_promises_stage() -> Result<bool, ToolError> {
 /// the add-on list (a staff contract) lists no types and opens no dropdown.
 pub(crate) fn read(root: &str, full: bool) -> Result<Value, ToolError> {
     let rows = rows(root)?;
-    let mut read: Vec<Value> = rows.iter().map(Row::reading).collect();
+    let mut seen_counts: Vec<(String, usize)> = Vec::new();
+    let mut read: Vec<Value> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let occurrence = match seen_counts
+                .iter_mut()
+                .find(|(label, _)| same_label(label, &row.label))
+            {
+                Some((_, count)) => {
+                    let occ = *count;
+                    *count += 1;
+                    occ
+                }
+                None => {
+                    seen_counts.push((row.label.clone(), 1));
+                    0
+                }
+            };
+            let mut reading = row.reading();
+            reading["index"] = json!(index);
+            reading["occurrence"] = json!(occurrence);
+            reading
+        })
+        .collect();
     let mut reply = json!({});
     let player_card = element_named(ADD_ON_LIST)?.is_some();
     if full && player_card {
@@ -521,13 +664,14 @@ pub(crate) fn validate(root: &str, edits: &[Edit]) -> Result<(), ToolError> {
                     ));
                 }
             }
-            Edit::Set { term, value } => {
-                let row = one_row(&rows, term, &labels)?;
+            Edit::Set { target, value } => {
+                let (_, row) = resolve_row(&rows, target, &labels)?;
+                let desc = target.describe();
                 match value {
                     TermValue::Amount(_) => {
                         if row.amount().is_none() {
                             return Err(ToolError::invalid(
-                                format!("the row {term:?} holds no amount"),
+                                format!("the row {desc:?} holds no amount"),
                                 "Pass option for a row that shows a choice.",
                             ));
                         }
@@ -538,35 +682,109 @@ pub(crate) fn validate(root: &str, edits: &[Edit]) -> Result<(), ToolError> {
                             .filter(|dropdown| dropdown.enabled)
                             .ok_or_else(|| {
                                 ToolError::invalid(
-                                    format!("the row {term:?} shows no choice to change"),
+                                    format!("the row {desc:?} shows no choice to change"),
                                     "Pass amount for a row that shows an amount.",
                                 )
                             })?;
                         let options = dropdown_options(STEP, dropdown)?;
                         if *index >= options.len() {
-                            return Err(out_of_range(term, *index, &options));
+                            return Err(out_of_range(&desc, *index, &options));
                         }
                     }
                 }
             }
-            Edit::Remove { term } => {
-                let row = one_row(&rows, term, &labels)?;
+            Edit::Remove { target } => {
+                let (_, row) = resolve_row(&rows, target, &labels)?;
+                let desc = target.describe();
                 if row.removable().is_none() {
                     return Err(ToolError::new(
                         Code::PreconditionFailed,
                         Backend::GameBridge,
-                        format!("the row {term:?} cannot be removed"),
+                        format!("the row {desc:?} cannot be removed"),
                         "Its delete button is hidden or disabled: the main terms and the terms the person insists on stay.",
                     ));
                 }
             }
         }
     }
+    // Check that no two edits resolve to the same physical row index (e.g. an index and a label
+    // that point at the same row).
+    let mut resolved_indices: Vec<(usize, String)> = Vec::new();
+    for edit in edits {
+        let target = match edit {
+            Edit::Set { target, .. } | Edit::Remove { target } => target,
+            Edit::Add { .. } => continue,
+        };
+        let (idx, _) = resolve_row(&rows, target, &labels)?;
+        if let Some((_, prev)) = resolved_indices.iter().find(|(seen, _)| *seen == idx) {
+            return Err(ToolError::invalid(
+                format!(
+                    "{:?} and {:?} both refer to row index {idx}",
+                    prev,
+                    target.describe()
+                ),
+                "Target each row at most once per call.",
+            ));
+        }
+        resolved_indices.push((idx, target.describe()));
+    }
     Ok(())
 }
 
-fn one_row<'a>(rows: &'a [Row], term: &str, labels: &[String]) -> Result<&'a Row, ToolError> {
-    let found = rows_labelled(rows, term);
+/// Resolve a `RowRef` to `(row_index, &Row)`, supporting exact `index`, `term` + `occurrence`,
+/// or a unique `term` label.
+pub(crate) fn resolve_row<'a>(
+    rows: &'a [Row],
+    target: &RowRef,
+    labels: &[String],
+) -> Result<(usize, &'a Row), ToolError> {
+    if let Some(idx) = target.index {
+        let Some(row) = rows.get(idx) else {
+            return Err(ToolError::invalid(
+                format!(
+                    "the card shows {} rows, so index {idx} is out of range",
+                    rows.len()
+                ),
+                "Pass index from 0..term_rows.len() (read the card first).",
+            )
+            .with_details(json!({ "terms": labels })));
+        };
+        if let Some(ref want) = target.term
+            && !same_label(&row.label, want)
+        {
+            return Err(ToolError::invalid(
+                format!("row index {idx} is {:?}, not {:?}", row.label, want),
+                "Re-read the card to get current row indices.",
+            )
+            .with_details(json!({ "index": idx, "actual": row.label, "terms": labels })));
+        }
+        return Ok((idx, row));
+    }
+    let term = target.term.as_deref().unwrap_or_default();
+    let found: Vec<(usize, &Row)> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| same_label(&row.label, term))
+        .collect();
+    if let Some(occ) = target.occurrence {
+        return found.get(occ).copied().ok_or_else(|| {
+            ToolError::invalid(
+                format!(
+                    "the card shows {} row(s) labelled {term:?}, so occurrence {occ} is out of range",
+                    found.len()
+                ),
+                "Pass occurrence from 0 to matches.len()-1 (see term_rows).",
+            )
+            .with_details(json!({
+                "matches": found.iter().enumerate().map(|(o, (idx, row))| {
+                    let mut r = row.reading();
+                    r["index"] = json!(idx);
+                    r["occurrence"] = json!(o);
+                    r
+                }).collect::<Vec<_>>()
+            }))
+        });
+    }
     match found.len() {
         1 => Ok(found[0]),
         0 => Err(ToolError::invalid(
@@ -578,8 +796,16 @@ fn one_row<'a>(rows: &'a [Row], term: &str, labels: &[String]) -> Result<&'a Row
             Code::PreconditionFailed,
             Backend::GameBridge,
             format!("the card shows {n} rows labelled {term:?}; which one to change is ambiguous"),
-            "Leave this term out.",
-        )),
+            "Pass index or occurrence (listed in details.matches or term_rows) to target a specific duplicate row.",
+        )
+        .with_details(json!({
+            "matches": found.iter().enumerate().map(|(o, (idx, row))| {
+                let mut r = row.reading();
+                r["index"] = json!(idx);
+                r["occurrence"] = json!(o);
+                r
+            }).collect::<Vec<_>>()
+        }))),
     }
 }
 
@@ -784,21 +1010,24 @@ fn add(
     Ok(reading)
 }
 
-fn remove(root: &str, term: &str) -> Result<Value, ToolError> {
+fn remove_at(root: &str, index: usize, label: &str) -> Result<Value, ToolError> {
     let before = rows(root)?;
-    let held = rows_labelled(&before, term).len();
-    let row = rows_labelled(&before, term)
-        .into_iter()
-        .next()
-        .ok_or_else(|| not_confirmed("remove", format!("the card no longer shows {term:?}")))?;
+    let before_total = before.len();
+    let row = before.get(index).ok_or_else(|| {
+        not_confirmed(
+            "remove",
+            format!("the card no longer shows {label:?} at index {index}"),
+        )
+    })?;
+    let term = row.label.clone();
     let delete = row
         .removable()
         .ok_or_else(|| not_confirmed("remove", format!("the row {term:?} cannot be removed")))?;
     press(delete)?;
     wait_tries("remove", "the row going", READ_BACK_TRIES, || {
-        Ok((rows_labelled(&rows(root)?, term).len() < held).then_some(()))
+        Ok((rows(root)?.len() < before_total).then_some(()))
     })?;
-    Ok(json!({ "term": term, "removed": true }))
+    Ok(json!({ "term": term, "index": index, "removed": true }))
 }
 
 /// Run the edits, checked first with [`validate`], and return what each did. An edit that fails
@@ -806,43 +1035,85 @@ fn remove(root: &str, term: &str) -> Result<Value, ToolError> {
 /// stay.
 pub(crate) fn apply(root: &str, edits: &[Edit]) -> Result<Vec<Value>, ToolError> {
     let mut done = Vec::new();
+    // Phase 1 & 2: Adds and Sets in order.
+    let mut pending_removes: Vec<&RowRef> = Vec::new();
     for edit in edits {
-        let result = match edit {
-            Edit::Add { menu, kind, value } => add(root, *menu, kind, value.as_ref()),
-            Edit::Set { term, value } => {
-                let rows = rows(root)?;
-                let labels: Vec<String> = rows.iter().map(|row| row.label.clone()).collect();
-                one_row(&rows, term, &labels)
-                    .and_then(|row| set_value(row, value))
-                    .map(|row| {
-                        let mut reading = row.reading();
-                        reading["section"] = json!(rows_labelled(&rows, term)[0].section);
+        match edit {
+            Edit::Remove { target } => {
+                pending_removes.push(target);
+                continue;
+            }
+            Edit::Add { menu, kind, value } => match add(root, *menu, kind, value.as_ref()) {
+                Ok(reading) => done.push(reading),
+                Err(error) => return Err(annotate_failure(error, edit, &done)),
+            },
+            Edit::Set { target, value } => {
+                let current = rows(root)?;
+                let labels: Vec<String> = current.iter().map(|row| row.label.clone()).collect();
+                let result = resolve_row(&current, target, &labels).and_then(|(idx, row)| {
+                    let section = row.section;
+                    set_value(row, value).map(|updated| {
+                        let mut reading = updated.reading();
+                        reading["section"] = json!(section);
+                        reading["index"] = json!(idx);
                         reading
                     })
+                });
+                match result {
+                    Ok(reading) => done.push(reading),
+                    Err(error) => return Err(annotate_failure(error, edit, &done)),
+                }
             }
-            Edit::Remove { term } => remove(root, term),
-        };
-        match result {
-            Ok(reading) => done.push(reading),
-            Err(error) => {
-                let mut details = error
-                    .details
-                    .as_deref()
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
-                details["failed"] = json!({ "step": edit.step(), "term": edit.term() });
-                details["done"] = json!(done);
-                let next = if done.is_empty() {
-                    error.next_step.clone()
-                } else {
-                    format!(
-                        "{} The card keeps the edits listed in details.done (it has no Undo): read it, then sign, change them back, or cancel.",
-                        error.next_step
-                    )
-                };
-                return Err(error.next(next).with_details(details));
+        }
+    }
+    // Phase 3: Resolve all removals against the current card and execute from highest index to
+    // lowest so removing a row never shifts the indices/occurrences of rows above it (#132).
+    if !pending_removes.is_empty() {
+        let current = rows(root)?;
+        let labels: Vec<String> = current.iter().map(|row| row.label.clone()).collect();
+        let mut resolved: Vec<(usize, String, &RowRef)> = Vec::new();
+        for target in pending_removes {
+            match resolve_row(&current, target, &labels) {
+                Ok((idx, row)) => resolved.push((idx, row.label.clone(), target)),
+                Err(error) => {
+                    let fake = Edit::Remove {
+                        target: target.clone(),
+                    };
+                    return Err(annotate_failure(error, &fake, &done));
+                }
+            }
+        }
+        resolved.sort_by(|a, b| b.0.cmp(&a.0));
+        for (idx, label, target) in resolved {
+            match remove_at(root, idx, &label) {
+                Ok(reading) => done.push(reading),
+                Err(error) => {
+                    let fake = Edit::Remove {
+                        target: target.clone(),
+                    };
+                    return Err(annotate_failure(error, &fake, &done));
+                }
             }
         }
     }
     Ok(done)
+}
+
+fn annotate_failure(error: ToolError, edit: &Edit, done: &[Value]) -> ToolError {
+    let mut details = error
+        .details
+        .as_deref()
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    details["failed"] = json!({ "step": edit.step(), "term": edit.describe() });
+    details["done"] = json!(done);
+    let next = if done.is_empty() {
+        error.next_step.clone()
+    } else {
+        format!(
+            "{} The card keeps the edits listed in details.done (it has no Undo): read it, then sign, change them back, or cancel.",
+            error.next_step
+        )
+    };
+    error.next(next).with_details(details)
 }

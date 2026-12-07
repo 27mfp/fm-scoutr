@@ -52,15 +52,19 @@ const MENU_ROW: &str = "DropdownRow";
 const CHILD_DROPDOWN: &str = "ChildDropdown";
 const LOAN_FRAME: &str = "loan-offer-scroll";
 /// The card's two checkboxes beside its terms: list him (transfer or loan list) and keep
-/// exploring offers until a date. The tool never ticks them; it reports them.
+/// exploring offers until a date. Controlled by `list_player` and `explore_offers` (left at
+/// the card's default when omitted).
 const LIST_FRAMES: [&str; 2] = ["transfer-list-frame", "loan-list-frame"];
 const EXPLORE_FRAME: &str = "offer-to-clubs-frame";
 
 /// What the caller asked for.
+#[derive(Debug)]
 pub(crate) struct Request {
     pub(crate) name: String,
     pub(crate) loan: bool,
     pub(crate) targets: Vec<String>,
+    pub(crate) list_player: Option<bool>,
+    pub(crate) explore_offers: Option<bool>,
     pub(crate) submit: bool,
 }
 
@@ -111,6 +115,19 @@ pub(crate) fn request(arguments: &Value) -> Result<Request, ToolError> {
             }
         }
     }
+    let opt_bool = |key: &str| -> Result<Option<bool>, ToolError> {
+        match arguments.get(key).filter(|value| !value.is_null()) {
+            None => Ok(None),
+            Some(value) => value.as_bool().map(Some).ok_or_else(|| {
+                ToolError::invalid(
+                    format!("{key} must be true or false"),
+                    format!("Pass {key} as true or false, or omit it to keep the card's default."),
+                )
+            }),
+        }
+    };
+    let list_player = opt_bool("list_player")?;
+    let explore_offers = opt_bool("explore_offers")?;
     let submit = arguments
         .get("submit")
         .and_then(Value::as_bool)
@@ -119,6 +136,8 @@ pub(crate) fn request(arguments: &Value) -> Result<Request, ToolError> {
         name,
         loan,
         targets,
+        list_player,
+        explore_offers,
         submit,
     })
 }
@@ -169,27 +188,67 @@ fn target_count() -> Result<Option<u32>, ToolError> {
         .find_map(|text| count_in(&text)))
 }
 
-fn checkbox(frame: &str) -> Result<Option<bool>, ToolError> {
+fn checkbox_checked(el: &Element) -> bool {
+    el.value.as_deref() == Some("true")
+}
+
+fn list_checkbox(loan: bool) -> Result<Option<Element>, ToolError> {
+    let frame = if loan { LIST_FRAMES[1] } else { LIST_FRAMES[0] };
     Ok(shown(json!({ "type": "SICheckBox" }))?
         .into_iter()
-        .find(|el| el.under(frame))
-        .map(|el| el.value.as_deref() == Some("true")))
+        .find(|el| el.under(frame)))
+}
+
+fn explore_checkbox() -> Result<Option<Element>, ToolError> {
+    // The explore checkbox sits in the frame that also holds the list one.
+    Ok(shown(json!({ "type": "SICheckBox" }))?
+        .into_iter()
+        .find(|el| el.under(EXPLORE_FRAME) && !LIST_FRAMES.iter().any(|f| el.under(f))))
+}
+
+/// Set a shown `SICheckBox` located by `find_cb` to `want`, pressing it only if its current
+/// state differs, and verify the updated value via `read_until`.
+fn set_checkbox(
+    mut find_cb: impl FnMut() -> Result<Option<Element>, ToolError>,
+    want: bool,
+    label: &str,
+) -> Result<(), ToolError> {
+    let el = find_cb()?
+        .ok_or_else(|| not_confirmed(STEP, format!("the offer card shows no {label} checkbox")))?;
+    if checkbox_checked(&el) == want {
+        return Ok(());
+    }
+    if !el.enabled {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("the {label} checkbox is disabled on the offer card"),
+            "Leave this option out, or inspect the card with apply false first.",
+        ));
+    }
+    press(&el)?;
+    let (confirmed, now) = read_until(
+        READ_BACK_TRIES,
+        || Ok(find_cb()?.as_ref().map(checkbox_checked)),
+        |now: &Option<bool>| *now == Some(want),
+    )?;
+    if !confirmed {
+        return Err(not_confirmed(
+            STEP,
+            format!("pressed the {label} checkbox to set {want} but it still reads {now:?}"),
+        ));
+    }
+    Ok(())
 }
 
 /// The card's state that this tool reads back: the kind, the targets count and the checkboxes.
 fn card_state() -> Result<Value, ToolError> {
     let loan = element_named(LOAN_FRAME)?.is_some();
-    let list = if loan { LIST_FRAMES[1] } else { LIST_FRAMES[0] };
-    // The explore checkbox sits in the frame that also holds the list one.
-    let explore = shown(json!({ "type": "SICheckBox" }))?
-        .into_iter()
-        .find(|el| el.under(EXPLORE_FRAME) && !LIST_FRAMES.iter().any(|f| el.under(f)))
-        .map(|el| el.value.as_deref() == Some("true"));
     Ok(json!({
         "kind": if loan { "loan" } else { "transfer" },
         "targets": target_count()?,
-        "list_player": checkbox(list)?,
-        "explore_offers": explore,
+        "list_player": list_checkbox(loan)?.as_ref().map(checkbox_checked),
+        "explore_offers": explore_checkbox()?.as_ref().map(checkbox_checked),
     }))
 }
 
@@ -379,14 +438,20 @@ fn abandon_card(error: ToolError) -> ToolError {
     }
 }
 
-/// Shape the open card: the kind, then the targets. Returns the clubs chosen as the picker shows
-/// them.
+/// Shape the open card: the kind, the checkboxes, then the targets. Returns the clubs chosen as
+/// the picker shows them.
 fn shape(root: &str, request: &Request, offer: &Value) -> Result<Vec<String>, ToolError> {
     let is_loan = element_named(LOAN_FRAME)?.is_some();
     match (request.loan, is_loan) {
         (true, false) => switch_to_loan(root, offer)?,
         (false, true) => switch_to_transfer(root)?,
         _ => {}
+    }
+    if let Some(want) = request.list_player {
+        set_checkbox(|| list_checkbox(request.loan), want, "list_player")?;
+    }
+    if let Some(want) = request.explore_offers {
+        set_checkbox(explore_checkbox, want, "explore_offers")?;
     }
     if request.targets.is_empty() {
         return Ok(Vec::new());
@@ -483,9 +548,9 @@ pub fn offer_to_clubs(arguments: &Value) -> ToolResult {
         "player_info": shaped["player_info"],
     });
     if state["list_player"] == json!(true) {
-        // The game ticks it on a loan (live 2026-12-04): the offer then lists him too.
+        // The game ticks it by default on a loan (live 2026-12-04): sending then lists him too.
         reply["note"] = json!(format!(
-            "The card's list checkbox is ticked, as the game sets it on a {}: sending the offer also lists him, at once or after the next day, and he stays listed after the clubs answer (game_transfer_status reads his status).",
+            "The card's list checkbox is ticked: sending this {} offer also lists him, at once or after the next day, and he stays listed after the clubs answer (game_transfer_status reads his status).",
             state["kind"].as_str().unwrap_or("offer")
         ));
     }
@@ -577,9 +642,152 @@ mod tests {
         assert_eq!(request.name, "Sudakov");
         assert!(request.loan);
         assert_eq!(request.targets, ["Pyramids", "Leeds"]);
+        assert_eq!(request.list_player, None);
+        assert_eq!(request.explore_offers, None);
         assert!(!request.submit);
         assert!(super::request(&json!({ "name": "A", "kind": "swap" })).is_err());
         assert!(super::request(&json!({ "name": "A", "targets": "Pyramids" })).is_err());
         assert!(super::request(&json!({ "kind": "loan" })).is_err());
+    }
+
+    #[test]
+    fn request_parses_checkbox_options_and_rejects_invalid_types() {
+        let omitted = request(&json!({ "name": "Sudakov" })).unwrap();
+        assert_eq!(omitted.list_player, None);
+        assert_eq!(omitted.explore_offers, None);
+
+        let nulls = request(&json!({
+            "name": "Sudakov",
+            "list_player": null,
+            "explore_offers": null,
+        }))
+        .unwrap();
+        assert_eq!(nulls.list_player, None);
+        assert_eq!(nulls.explore_offers, None);
+
+        let true_false = request(&json!({
+            "name": "Sudakov",
+            "list_player": true,
+            "explore_offers": false,
+        }))
+        .unwrap();
+        assert_eq!(true_false.list_player, Some(true));
+        assert_eq!(true_false.explore_offers, Some(false));
+
+        let false_true = request(&json!({
+            "name": "Sudakov",
+            "list_player": false,
+            "explore_offers": true,
+        }))
+        .unwrap();
+        assert_eq!(false_true.list_player, Some(false));
+        assert_eq!(false_true.explore_offers, Some(true));
+
+        let bad_list = request(&json!({ "name": "Sudakov", "list_player": "true" })).unwrap_err();
+        assert_eq!(bad_list.code, Code::InvalidArgument);
+
+        let bad_list_num = request(&json!({ "name": "Sudakov", "list_player": 1 })).unwrap_err();
+        assert_eq!(bad_list_num.code, Code::InvalidArgument);
+
+        let bad_explore =
+            request(&json!({ "name": "Sudakov", "explore_offers": "false" })).unwrap_err();
+        assert_eq!(bad_explore.code, Code::InvalidArgument);
+
+        let bad_explore_num =
+            request(&json!({ "name": "Sudakov", "explore_offers": 0 })).unwrap_err();
+        assert_eq!(bad_explore_num.code, Code::InvalidArgument);
+    }
+
+    #[test]
+    fn set_checkbox_toggles_only_when_needed_and_verifies_readback() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use std::sync::{Arc, Mutex};
+
+        struct State {
+            list_checked: bool,
+            explore_checked: bool,
+            explore_enabled: bool,
+            presses: Vec<String>,
+        }
+
+        let state = Arc::new(Mutex::new(State {
+            list_checked: false,
+            explore_checked: true,
+            explore_enabled: true,
+            presses: Vec::new(),
+        }));
+        let state_srv = state.clone();
+
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let id = id_of(line);
+            let mut st = state_srv.lock().unwrap();
+            let result = match req["op"].as_str().unwrap() {
+                "ui_find" => {
+                    let matches = if req["type"].as_str() == Some("SICheckBox") {
+                        json!([
+                            {
+                                "path": "0/card/list_cb", "name": null, "type": "SICheckBox",
+                                "value": if st.list_checked { "true" } else { "false" },
+                                "shown": true, "enabled": true, "children": 0,
+                                "ancestors": [LIST_FRAMES[0], EXPLORE_FRAME], "classes": []
+                            },
+                            {
+                                "path": "0/card/explore_cb", "name": null, "type": "SICheckBox",
+                                "value": if st.explore_checked { "true" } else { "false" },
+                                "shown": true, "enabled": st.explore_enabled, "children": 0,
+                                "ancestors": [EXPLORE_FRAME], "classes": []
+                            }
+                        ])
+                    } else {
+                        json!([])
+                    };
+                    json!({ "matches": matches })
+                }
+                "ui_press" => {
+                    let path = req["path"].as_str().unwrap().to_string();
+                    st.presses.push(path.clone());
+                    match path.as_str() {
+                        "0/card/list_cb" => st.list_checked = !st.list_checked,
+                        "0/card/explore_cb" => st.explore_checked = !st.explore_checked,
+                        other => panic!("unexpected press {other}"),
+                    }
+                    json!({ "pressed": true })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id, "ok": true, "result": result }).to_string()
+        });
+
+        let _env = BridgeEnv::set(server.addr());
+
+        // Already false -> no press.
+        set_checkbox(|| list_checkbox(false), false, "list_player").unwrap();
+        assert!(state.lock().unwrap().presses.is_empty());
+
+        // Flip false -> true.
+        set_checkbox(|| list_checkbox(false), true, "list_player").unwrap();
+        assert_eq!(state.lock().unwrap().presses, vec!["0/card/list_cb"]);
+        assert!(state.lock().unwrap().list_checked);
+
+        // Flip explore true -> false.
+        set_checkbox(explore_checkbox, false, "explore_offers").unwrap();
+        assert_eq!(
+            state.lock().unwrap().presses,
+            vec!["0/card/list_cb", "0/card/explore_cb"]
+        );
+        assert!(!state.lock().unwrap().explore_checked);
+
+        // Disabled checkbox fails closed with PreconditionFailed when a change is needed.
+        state.lock().unwrap().explore_enabled = false;
+        let err = set_checkbox(explore_checkbox, true, "explore_offers").unwrap_err();
+        assert_eq!(err.code, Code::PreconditionFailed);
+
+        // Disabled checkbox that already matches `want` is a no-op.
+        set_checkbox(explore_checkbox, false, "explore_offers").unwrap();
+
+        // Missing checkbox (loan frame not present) reports NotConfirmed.
+        let missing = set_checkbox(|| list_checkbox(true), true, "list_player").unwrap_err();
+        assert_eq!(missing.code, Code::NotConfirmed);
     }
 }

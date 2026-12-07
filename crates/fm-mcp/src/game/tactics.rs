@@ -101,7 +101,7 @@ fn read_picker() -> Result<Picker, ToolError> {
 /// screen. The team selection screen (`FullScreenTeamSelection`) heads its pitch with the same
 /// picker, so a lineup edit switches tactic without leaving it; the tactics screen is opened only
 /// from screens that show no picker, and stays open.
-fn open_tactics() -> Result<(), ToolError> {
+pub(crate) fn open_tactics() -> Result<(), ToolError> {
     if read_picker()?.active.is_some() {
         return Ok(());
     }
@@ -2445,6 +2445,168 @@ fn choose_type_in(
         ));
     }
     Ok(label)
+}
+
+const MENTALITY_WRAP: &str = "mentality-tweaked-state";
+const MENTALITY_OPTION_LIST: &str = "MentalitiesEditCardOptionList";
+const MENTALITY_STEP: &str = "mentality_set";
+
+/// Read the active tactic's displayed mentality text from `mentality-tweaked-state` (`primary-text`).
+fn read_mentality_label(wrap_path: &str) -> Result<Option<String>, ToolError> {
+    let primary = shown(json!({
+        "type": "SIText",
+        "name": "primary-text",
+        "under": wrap_path,
+        "limit": 5
+    }))?;
+    if let Some(label) = primary
+        .into_iter()
+        .filter_map(|el| plain(&el))
+        .find(|s| !s.is_empty())
+    {
+        return Ok(Some(label));
+    }
+    Ok(
+        shown(json!({ "type": "SIText", "under": wrap_path, "limit": 8 }))?
+            .into_iter()
+            .filter_map(|el| plain(&el))
+            .find(|s| !s.is_empty()),
+    )
+}
+
+/// Set the active tactic's mentality through the live Tactics UI (`mentality-tweaked-state` ->
+/// `MentalitiesEditCardOptionList`) and verify the read-back label (#142).
+///
+/// Writing `TacticReference.Mentality` via the bridge reads back the integer without updating the
+/// active tactic slot's mentality in FM 27; pressing the mentality selector in `TacticalPlannerTool`
+/// (or `FullScreenTeamSelection`) applies the change to the active tactic and persists it.
+pub(crate) fn set_mentality_ui(want: &str) -> Result<Value, ToolError> {
+    open_tactics()?;
+    let wrap = wait_for(
+        MENTALITY_STEP,
+        "mentality-tweaked-state on tactics screen",
+        || {
+            Ok(shown(json!({ "name": MENTALITY_WRAP, "limit": 5 }))?
+                .into_iter()
+                .next())
+        },
+    )?;
+    let before = read_mentality_label(&wrap.path)?;
+    let button = shown(json!({ "type": "SIButton", "under": wrap.path, "limit": 5 }))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| {
+            not_confirmed(
+                MENTALITY_STEP,
+                "mentality button not found under mentality-tweaked-state",
+            )
+        })?;
+
+    let read_options = || -> Result<Vec<(String, Element)>, ToolError> {
+        if let Some(list) = shown(json!({ "name": MENTALITY_OPTION_LIST, "limit": 3 }))?
+            .into_iter()
+            .next()
+        {
+            let titles: Vec<(String, Element)> = shown(json!({
+                "type": "SIText",
+                "name": "title",
+                "under": list.path,
+                "limit": 20
+            }))?
+            .into_iter()
+            .filter_map(|el| {
+                let s = plain(&el)?;
+                (!s.is_empty()).then_some((s, el))
+            })
+            .collect();
+            if !titles.is_empty() {
+                return Ok(titles);
+            }
+        }
+        if let Some(menu) = find(json!({ "name": "FloatingElement", "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.children > 0)
+        {
+            let opts: Vec<(String, Element)> = shown(json!({
+                "type": "SIText",
+                "under": menu.path,
+                "limit": 20
+            }))?
+            .into_iter()
+            .filter_map(|el| {
+                let s = plain(&el)?;
+                (!s.is_empty()).then_some((s, el))
+            })
+            .collect();
+            if !opts.is_empty() {
+                return Ok(opts);
+            }
+        }
+        Ok(Vec::new())
+    };
+
+    let mut options = read_options()?;
+    if options.is_empty() {
+        press(&button)?;
+        options = wait_for(
+            MENTALITY_STEP,
+            "MentalitiesEditCardOptionList opening",
+            || {
+                let opts = read_options()?;
+                Ok((!opts.is_empty()).then_some(opts))
+            },
+        )?;
+    }
+
+    let labels: Vec<String> = options.iter().map(|(label, _)| label.clone()).collect();
+    let Some(picked_idx) = crate::game::match_day::pick_mentality_index(&labels, want) else {
+        let _ = press(&button);
+        return Err(ToolError::invalid(
+            format!("unknown mentality {want:?}"),
+            format!("Pass one of very_defensive, defensive, cautious, balanced, positive, attacking, very_attacking, or one of: {}", labels.join(", ")),
+        )
+        .with_details(json!({ "options": labels })));
+    };
+    let (chosen_label, chosen_el) = options[picked_idx].clone();
+    press(&chosen_el)?;
+
+    let (done, after) = read_until(
+        READ_BACK_TRIES,
+        || read_mentality_label(&wrap.path),
+        |shown_now| {
+            shown_now
+                .as_deref()
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case(chosen_label.trim()))
+        },
+    )?;
+    if !done {
+        return Err(not_confirmed(
+            MENTALITY_STEP,
+            format!("mentality-tweaked-state shows {after:?} after selecting {chosen_label:?}"),
+        )
+        .with_details(json!({
+            "before": before,
+            "after": after,
+            "requested": want,
+            "chosen": chosen_label,
+            "options": labels,
+        })));
+    }
+    let changed = before
+        .as_deref()
+        .is_none_or(|b| !b.trim().eq_ignore_ascii_case(chosen_label.trim()));
+    Ok(json!({
+        "field": "mentality",
+        "property": "Mentality",
+        "value": want,
+        "before": before,
+        "after": after,
+        "readback": chosen_label,
+        "changed": changed,
+        "verified": true,
+        "options": labels,
+        "note": null,
+    }))
 }
 
 #[cfg(test)]
