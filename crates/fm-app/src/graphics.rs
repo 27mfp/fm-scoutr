@@ -9,6 +9,7 @@ use std::sync::{
 };
 use std::{env, fs, time::UNIX_EPOCH};
 
+use fm_store::PlayerRow;
 use gpui::{AnyElement, Hsla, IntoElement, ObjectFit, StyledImage, div, img, prelude::*, px};
 
 const EXTS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "svg"];
@@ -29,6 +30,9 @@ pub struct Graphics {
 impl Graphics {
     pub fn face(&self, uid: i64) -> Option<&Path> {
         self.faces.get(&uid).map(PathBuf::as_path)
+    }
+    pub fn player_portrait(&self, player: &PlayerRow) -> Option<&Path> {
+        self.face(player.unique_id?)
     }
     pub fn club(&self, uid: i64) -> Option<&Path> {
         self.clubs.get(&uid).map(|(_, p)| p.as_path())
@@ -52,9 +56,6 @@ impl Graphics {
         format!("{f} faces · {c} club logos")
     }
     pub fn scan(configured: Option<&Path>) -> Self {
-        if let Ok(mut c) = THUMB_FAST_CACHE.get_or_init(Default::default).lock() {
-            c.clear();
-        }
         Self::from_roots(&roots(configured))
     }
     pub(crate) fn from_roots(roots: &[PathBuf]) -> Self {
@@ -80,7 +81,10 @@ impl Graphics {
             return;
         };
         let files: Option<HashSet<OsString>> = fs::read_dir(dir).ok().map(|es| {
-            let ok = |e: &fs::DirEntry| e.file_type().is_ok_and(|t| t.is_file());
+            let ok = |e: &fs::DirEntry| {
+                e.file_type()
+                    .is_ok_and(|t| t.is_file() || (t.is_symlink() && e.path().is_file()))
+            };
             es.flatten().filter(ok).map(|e| e.file_name()).collect()
         });
         let area = |p: &Path| image_dimensions(p).map_or(0, |(w, h)| u64::from(w) * u64::from(h));
@@ -152,18 +156,13 @@ fn image_dimensions(path: &Path) -> Option<(u32, u32)> {
     open_img(path)?.into_dimensions().ok()
 }
 
-type ThumbKey = (PathBuf, u64, u64, u32);
-type ThumbFastKey = (PathBuf, u32);
+type ThumbKey = (PathBuf, u64, u128, u32);
 static THUMB_CACHE: OnceLock<Mutex<HashMap<ThumbKey, PathBuf>>> = OnceLock::new();
-static THUMB_FAST_CACHE: OnceLock<Mutex<HashMap<ThumbFastKey, PathBuf>>> = OnceLock::new();
 static THUMB_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn cache_thumb(key: ThumbKey, fk: ThumbFastKey, val: PathBuf) -> PathBuf {
+fn cache_thumb(key: ThumbKey, val: PathBuf) -> PathBuf {
     if let Ok(mut c) = THUMB_CACHE.get_or_init(Default::default).lock() {
         c.insert(key, val.clone());
-    }
-    if let Ok(mut f) = THUMB_FAST_CACHE.get_or_init(Default::default).lock() {
-        f.insert(fk, val.clone());
     }
     val
 }
@@ -171,7 +170,7 @@ fn xdg_dir(var: &str, sub: &str) -> Option<PathBuf> {
     let get = |k| env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     get(var).or_else(|| get("HOME").map(|h| h.join(sub)))
 }
-fn thumb_hash_hex(path: &Path, size: u64, mtime: u64, px: u32) -> String {
+fn thumb_hash_hex(path: &Path, size: u64, mtime: u128, px: u32) -> String {
     let mut h: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
     let parts: [&[u8]; 5] = [
         path.as_os_str().as_encoded_bytes(),
@@ -203,12 +202,6 @@ pub fn thumb_for(path: &Path, target_px: u32) -> PathBuf {
     if target_px == 0 || svg {
         return path.to_path_buf();
     }
-    let fk: ThumbFastKey = (path.to_path_buf(), target_px);
-    if let Ok(f) = THUMB_FAST_CACHE.get_or_init(Default::default).lock()
-        && let Some(c) = f.get(&fk)
-    {
-        return c.clone();
-    }
     let Ok(meta) = fs::metadata(path) else {
         return path.to_path_buf();
     };
@@ -217,14 +210,11 @@ pub fn thumb_for(path: &Path, target_px: u32) -> PathBuf {
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs());
+        .map_or(0, |d| d.as_nanos());
     let key: ThumbKey = (path.to_path_buf(), size, mtime, target_px);
     if let Ok(c) = THUMB_CACHE.get_or_init(Default::default).lock()
         && let Some(p) = c.get(&key)
     {
-        if let Ok(mut f) = THUMB_FAST_CACHE.get_or_init(Default::default).lock() {
-            f.insert(fk, p.clone());
-        }
         return p.clone();
     }
     let hash = thumb_hash_hex(path, size, mtime, target_px);
@@ -232,7 +222,7 @@ pub fn thumb_for(path: &Path, target_px: u32) -> PathBuf {
     let dir = thumb_cache_dir();
     let dst = dir.join(format!("{hash}.png"));
     if dst.is_file() {
-        return cache_thumb(key, fk, dst);
+        return cache_thumb(key, dst);
     }
     let min_src = if target_px == 160 {
         240
@@ -240,10 +230,10 @@ pub fn thumb_for(path: &Path, target_px: u32) -> PathBuf {
         target_px.saturating_add(16)
     };
     if image_dimensions(path).is_none_or(|(w, h)| w.max(h) <= min_src) {
-        return cache_thumb(key, fk, path.to_path_buf());
+        return cache_thumb(key, path.to_path_buf());
     }
     let Some(dec) = open_img(path).and_then(|r| r.decode().ok()) else {
-        return cache_thumb(key, fk, path.to_path_buf());
+        return cache_thumb(key, path.to_path_buf());
     };
     if fs::create_dir_all(&dir).is_err() {
         return path.to_path_buf();
@@ -257,7 +247,7 @@ pub fn thumb_for(path: &Path, target_px: u32) -> PathBuf {
         let _ = fs::remove_file(&tmp);
         return path.to_path_buf();
     }
-    cache_thumb(key, fk, dst)
+    cache_thumb(key, dst)
 }
 fn image_path_cached(dir: &Path, src: &str, files: Option<&HashSet<OsString>>) -> Option<PathBuf> {
     let rel = Path::new(src);
@@ -307,15 +297,17 @@ fn roots(configured: Option<&Path>) -> Vec<PathBuf> {
             ".local/share/Sports Interactive",
             "Library/Application Support/Sports Interactive",
         ];
-        let mut bases: Vec<_> = dirs.into_iter().map(|b| home.join(b)).collect();
+        for game in FM_GAMES {
+            out.extend(dirs.map(|base| home.join(base).join(game).join("graphics")));
+        }
         let tail = "pfx/drive_c/users/steamuser/Documents/Sports Interactive";
         for steam in [".local/share/Steam", ".steam/steam"] {
             if let Ok(es) = fs::read_dir(home.join(steam).join("steamapps/compatdata")) {
-                bases.extend(es.flatten().map(|e| e.path().join(tail)));
+                for entry in es.flatten() {
+                    let base = entry.path().join(tail);
+                    out.extend(FM_GAMES.map(|game| base.join(game).join("graphics")));
+                }
             }
-        }
-        for b in bases {
-            out.extend(FM_GAMES.iter().map(|g| b.join(g).join("graphics")));
         }
     }
     let mut seen = HashSet::new();
@@ -430,6 +422,33 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn maps_linked_portraits_by_person_uid_with_or_without_an_extension() {
+        let dir = env::temp_dir().join(format!("fm-scout-linked-art-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("real.png"), b"fixture").unwrap();
+        std::os::unix::fs::symlink("real.png", dir.join("portrait.png")).unwrap();
+        std::os::unix::fs::symlink("missing.png", dir.join("broken.png")).unwrap();
+        fs::write(
+            dir.join("config.xml"),
+            r#"<list>
+                <record from="portrait" to="graphics/pictures/person/17/portrait"/>
+                <record from="portrait.png" to="graphics/pictures/person/18/portrait"/>
+                <record from="broken" to="graphics/pictures/person/19/portrait"/>
+            </list>"#,
+        )
+        .unwrap();
+        let index = Graphics::from_roots(std::slice::from_ref(&dir));
+        let portrait = dir.join("portrait.png");
+        for uid in [17, 18] {
+            assert_eq!(index.face(uid), Some(portrait.as_path()));
+        }
+        assert!(index.face(19).is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_larger_crest_wins_whatever_order_the_folders_are_scanned_in() {
         let dir = std::env::temp_dir().join(format!("fm-scout-art-big-{}", std::process::id()));
@@ -473,6 +492,13 @@ mod tests {
         assert_ne!(thumb, large, "large PNG should be downscaled into cache");
         assert_eq!(image_dimensions(&thumb), Some((72, 36)));
         assert_eq!(thumb_for(&large, 72), thumb, "second call hits cache");
+        image::RgbaImage::from_pixel(128, 256, image::Rgba([200, 40, 40, 255]))
+            .save(&large)
+            .unwrap();
+        let replaced_thumb = thumb_for(&large, 72);
+        assert_eq!(image_dimensions(&replaced_thumb), Some((36, 72)));
+        fs::remove_file(&large).unwrap();
+        assert_eq!(thumb_for(&large, 72), large);
 
         let small = dir.join("icon_small.png");
         image::RgbaImage::from_pixel(48, 48, image::Rgba([200, 40, 40, 255]))

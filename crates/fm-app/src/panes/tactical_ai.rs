@@ -4,6 +4,8 @@
 
 use serde::Deserialize;
 use serde_json::Value;
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 macro_rules! def_structs {
@@ -200,14 +202,17 @@ json_visitor! { OptNum,
     }
 }
 
+#[derive(Deserialize)]
+struct JsonKey<'a>(#[serde(borrow)] Cow<'a, str>);
+
 json_visitor! { RawPositions,
     ignore_other_json!(RawPositions { non_empty: false, raw: [None; TOTAL_POS] });
     fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let (mut non_empty, mut raw) = (false, [None; TOTAL_POS]);
-        while let Some(key) = map.next_key::<&str>()? {
+        while let Some(JsonKey(key)) = map.next_key()? {
             non_empty = true;
-            if let OptNum(Some(n)) = map.next_value()? && n >= 0.0 && n.fract() == 0.0 && let Some(idx) = pos_index(key) {
-                let c = n.min(20.0) as u8;
+            if let Some(n) = map.next_value::<Value>()?.as_u64() && let Some(idx) = pos_index(&key) {
+                let c = n.min(20) as u8;
                 raw[idx] = Some(raw[idx].map_or(c, |p: u8| p.max(c)));
             }
         }
@@ -220,8 +225,8 @@ json_visitor! { RawAttrs,
     ignore_other_json!(RawAttrs([f32::NAN; ALL_ATTRS]));
     fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let mut out = [f32::NAN; ALL_ATTRS];
-        while let Some(key) = map.next_key::<&str>()? {
-            if let Some(slot) = attr_slot(key) {
+        while let Some(JsonKey(key)) = map.next_key()? {
+            if let Some(slot) = attr_slot(&key) {
                 if let OptNum(Some(n)) = map.next_value()? { out[slot] = (n.clamp(1.0, 20.0) / 20.0 * 100.0) as f32; }
             } else { let _: serde::de::IgnoredAny = map.next_value()?; }
         }
@@ -520,11 +525,12 @@ pub fn solve_best_xi(
     first_team_only: bool,
 ) -> BestXiResult {
     let spec = formation_by_name(formation).unwrap_or(&FORMATIONS[0]);
+    let mut seen = HashSet::new();
     let cands: Vec<FlatPlayer> = player_jsons
         .iter()
-        .filter_map(|raw| {
-            FlatPlayer::from_json_str(raw).filter(|p| !first_team_only || p.team_slot == Some(0))
-        })
+        .filter_map(|raw| FlatPlayer::from_json_str(raw))
+        .filter(|player| !first_team_only || player.team_slot == Some(0))
+        .filter(|player| seen.insert(player.uid))
         .collect();
     let (ns, np) = (spec.slots.len(), cands.len());
     if np == 0 {
@@ -644,6 +650,25 @@ pub fn solve_best_xi(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn role_scores_agree_for_json_text_and_decoded_values() {
+        for attribute in ["passing", r"\u0070assing"] {
+            for position in ["ST", r"\u0053T"] {
+                for rating in ["20", "20.0", "null", r#""20""#, "-1"] {
+                    let json = format!(
+                        r#"{{"attributes":{{"{attribute}":20}}, "positions":{{"{position}":{rating}}}}}"#
+                    );
+                    let decoded = serde_json::from_str::<Value>(&json).unwrap();
+                    assert_eq!(
+                        evaluate_player_roles(&json),
+                        evaluate_player_value(&decoded),
+                        "{json}"
+                    );
+                }
+            }
+        }
+    }
     use serde_json::json;
     use std::collections::HashSet;
 

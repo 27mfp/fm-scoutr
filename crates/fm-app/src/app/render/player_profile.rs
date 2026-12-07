@@ -41,10 +41,10 @@ impl FmScoutr {
         let sy = self.selected_entry().and_then(e_yr).or_else(s_yr);
         let editing = matches!(&self.player_edit, Some(e) if e.uid == pl.uid as u32);
         let ready_json = match &p.detail {
-            PlayerProfileLoad::Ready(j) => Some(j.clone()),
+            PlayerProfileLoad::Ready(j) => Some(j),
             _ => None,
         };
-        let (parsed, roles) = self.cached_profile_json(p.save_id, pl.uid, ready_json.as_deref());
+        let (parsed, roles) = self.cached_profile_json(ready_json);
         let (uid, starred) = (pl.uid, self.is_shortlisted(pl.uid));
         let f_st = on!(cx, move |t, cx| t.toggle_shortlist(uid, cx));
         let st_l = ["Shortlist", "Saved"][usize::from(starred)];
@@ -58,13 +58,13 @@ impl FmScoutr {
             [t0, t1][usize::from(starred)],
         );
         let cand = self.compare_candidate.clone();
-        let cmp_act = ready_json.clone().map(|json| {
+        let cmp_act = ready_json.cloned().map(|json| {
             let row = pl.clone();
             let is_c = matches!(&cand, Some(c) if c.uid == row.uid);
             let cur = cand.as_ref().map(|c| (c.uid, c.name.as_str()));
             let (_, tip) = crate::player_compare::compare_button_text(cur, row.uid);
             let fc = on!(cx, move |t, cx| {
-                t.select_for_comparison(row.clone(), json.clone(), cx);
+                t.select_for_comparison(row.clone(), &json, cx);
             });
             let lbl = ["Compare", "Comparing"][usize::from(is_c)];
             let (id, st) = ("select-player-for-compare", Btn::ctoggle(is_c));
@@ -164,12 +164,15 @@ impl FmScoutr {
         (self.player_profile, self.player_edit, self.edit_error) = (None, None, None);
         cx.notify();
     }
-    fn cached_profile_json(&mut self, sid: i64, uid: i64, json: Option<&str>) -> CachedJson {
+    fn cached_profile_json(&mut self, json: Option<&Rc<str>>) -> CachedJson {
         let Some(j) = json else {
             return (None, None);
         };
-        let ok = |c: &&(i64, i64, usize, _, _)| c.0 == sid && c.1 == uid && c.2 == j.len();
-        if let Some((_, _, _, v, r)) = self.profile_json_cache.as_ref().filter(ok) {
+        if let Some((_, v, r)) = self
+            .profile_json_cache
+            .as_ref()
+            .filter(|c| Rc::ptr_eq(&c.0, j))
+        {
             return (Some(v.clone()), Some(r.clone()));
         }
         let Ok(val) = serde_json::from_str::<Value>(j) else {
@@ -177,7 +180,7 @@ impl FmScoutr {
         };
         let roles = Rc::new(tactical_ai::evaluate_player_value(&val));
         let val = Rc::new(val);
-        self.profile_json_cache = Some((sid, uid, j.len(), val.clone(), roles.clone()));
+        self.profile_json_cache = Some((j.clone(), val.clone(), roles.clone()));
         (Some(val), Some(roles))
     }
     fn hero(&self, p: &OpenPlayerProfile, h: HeroCtx<'_>, cx: &mut Context<Self>) -> AnyElement {
@@ -187,7 +190,7 @@ impl FmScoutr {
         let (gb, bdr, sec) = (t.group_box, t.border, t.secondary);
         let (warn_r, ok_r) = (readable(t.warning, cx), readable(t.success, cx));
         let pri_r = readable(pri, cx);
-        let face = pl.unique_id.and_then(|u| self.graphics.face(u));
+        let face = self.graphics.player_portrait(pl);
         let pic = crate::graphics::picture(face, &pl.name, 76., m, mf);
         let j_nat = parsed.and_then(|v| match v.get("nation_id")? {
             Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),

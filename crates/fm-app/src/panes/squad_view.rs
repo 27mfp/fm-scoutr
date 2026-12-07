@@ -24,6 +24,7 @@ pub struct SquadView {
     reading: bool,
     club: Option<String>,
     rows: Vec<SquadRow>,
+    overview: Option<(Option<String>, SquadOverview)>,
     summary: String,
     error: Option<String>,
     profile: Option<usize>,
@@ -251,6 +252,16 @@ impl SquadView {
     pub fn rows(&self) -> &[SquadRow] {
         &self.rows
     }
+    pub fn overview(&mut self, save_date: Option<&str>) -> &SquadOverview {
+        if self
+            .overview
+            .as_ref()
+            .is_none_or(|(date, _)| date.as_deref() != save_date)
+        {
+            self.overview = Some((save_date.map(str::to_owned), analyze(&self.rows, save_date)));
+        }
+        &self.overview.as_ref().unwrap().1
+    }
     pub fn summary(&self) -> &str {
         &self.summary
     }
@@ -273,6 +284,7 @@ impl SquadView {
     fn clear_data(&mut self) {
         (self.club, self.error, self.profile) = (None, None, None);
         self.rows.clear();
+        self.overview = None;
         self.summary.clear();
     }
 
@@ -299,6 +311,7 @@ impl SquadView {
         if self.save.as_deref() == Some(save) {
             (self.reading, self.error, self.club) = (false, None, club);
             (self.rows, self.summary, self.profile) = (rows, summary, None);
+            self.overview = None;
         }
     }
 

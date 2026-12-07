@@ -64,6 +64,27 @@ opens a window inside the session, and a second bare-metal instance wants the DR
 session already holds. None of the three can assert that an element laid out, and each touches a
 desktop somebody is using.
 
+To reproduce the fixture speed comparison, run the two paths over the same fixture rows. The
+benchmark asserts identical results before timing nine samples per path. It includes a club UID
+that also appears in every fixture date.
+
+```sh
+cargo test --release --locked -p fm-app perf_bench -- --ignored --nocapture --test-threads=1
+```
+
+The property tests in `fm-app` exercise selected regressions such as stale pane replies, CSV
+escaping and keeping selections by UID. The Hungarian assignment test checks each generated
+matrix against brute force. Large integer sort keys have a concrete counterexample to equivalence
+with the floating-point sorter. `2^53` and `2^53 + 1` compare equal as `f64`.
+
+The solver checks model picker bounds and termination, the ordering of packed string prefixes,
+and the ranks used by stable counting sort. The regular Rust suite also runs the picker and sort
+implementations against independent reference behavior.
+
+```sh
+uv run tools/harness/prove_app_invariants.py
+```
+
 ### Table registry
 
 `crates/fm-core/src/tables/mod.rs` owns the list of ported tables. `fm table <save> <name> --json`

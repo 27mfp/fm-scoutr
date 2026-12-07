@@ -501,36 +501,50 @@ fn a_round_trip_leaves_the_save_byte_identical() {
 
 #[test]
 fn a_restore_keeps_the_save_it_replaces() {
-    let scratch = Scratch::new("kept-copy");
-    let earlier = scratch.save("earlier/Benfica.fm", SAVE_NAME, Some(date(2026, 11, 1)));
-    let root = scratch.root();
-    let (made, _) = backup(&earlier, &root, DEFAULT_KEEP).expect("the earlier save backs up");
-    let target = scratch.save("live/Benfica.fm", SAVE_NAME, Some(date(2026, 12, 1)));
-    let before = fs::read(&target).expect("the target reads before the restore");
+    for (year, month, day) in [(2026, 11, 1), (2028, 2, 29), (2030, 12, 30)] {
+        for (incoming, displaced) in [
+            (Some(date(year, month, day)), Some(date(year + 1, 1, 1))),
+            (Some(date(year + 1, 1, 1)), Some(date(year, month, day))),
+            (None, Some(date(year, month, day))),
+            (Some(date(year, month, day)), None),
+        ] {
+            let scratch = Scratch::new("kept-copy");
+            let saved = scratch.save("earlier/Benfica.fm", SAVE_NAME, incoming);
+            let root = scratch.root();
+            let (made, _) =
+                backup(&saved, &root, DEFAULT_KEEP).expect("the incoming save backs up");
+            let target = scratch.save("live/Benfica.fm", SAVE_NAME, displaced);
+            let before = fs::read(&target).expect("the target reads before the restore");
 
-    let report =
-        restore(&made.path, &target, &root, true).expect("a forced restore replaces the save");
+            let report =
+                restore(&made.path, &target, &root, true).expect("the forced restore runs");
 
-    let copy = report.copy.expect("the save it replaced is kept");
-    assert!(
-        copy.path.starts_with(&root),
-        "{} is outside the backup root {root:?}",
-        copy.path.display()
-    );
-    assert_eq!(
-        fs::read(&copy.path).expect("the kept copy reads"),
-        before,
-        "the kept copy holds the save as it was before the restore"
-    );
-    let container = Container::open(&copy.path).expect("the kept copy opens as a save");
-    assert_eq!(container.save_name, SAVE_NAME);
-    assert_eq!(
-        crate::info::SaveInfo::read(&container)
-            .expect("the kept copy reads its clock")
-            .game_date,
-        Some(date(2026, 12, 1)),
-        "the copy carries the date the replaced save had, not the restored one"
-    );
+            let copy = report.copy.expect("the save it replaced is kept");
+            assert!(
+                copy.path.starts_with(&root),
+                "{incoming:?} over {displaced:?}"
+            );
+            assert_eq!(
+                fs::read(&copy.path).unwrap(),
+                before,
+                "displaced save bytes"
+            );
+            assert_eq!(
+                fs::read(&target).unwrap(),
+                fs::read(&saved).unwrap(),
+                "incoming save bytes"
+            );
+            let container = Container::open(&copy.path).expect("the kept copy opens as a save");
+            assert_eq!(container.save_name, SAVE_NAME);
+            assert_eq!(
+                crate::info::SaveInfo::read(&container)
+                    .ok()
+                    .and_then(|info| info.game_date),
+                displaced,
+                "the copy carries the date of the replaced save"
+            );
+        }
+    }
 }
 
 #[test]

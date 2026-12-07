@@ -153,9 +153,9 @@ impl FmScoutr {
             }
         });
     }
-    pub(super) fn select_for_comparison(&mut self, row: PlayerRow, json: String, cx: &mut Cx<'_>) {
+    pub(super) fn select_for_comparison(&mut self, row: PlayerRow, json: &str, cx: &mut Cx<'_>) {
         use crate::player_compare::{SelectionOutcome as O, choose};
-        match ComparePlayer::from_profile(&row, &json) {
+        match ComparePlayer::from_profile(&row, json) {
             Ok(player) => {
                 match choose(self.compare_candidate.take(), player) {
                     O::Candidate(p) => self.compare_candidate = Some(p),
