@@ -26,6 +26,7 @@ use crate::game::set_piece_priorities;
 use crate::game::set_piece_routines;
 use crate::game::tactic_effectiveness;
 use crate::game::tactics;
+use crate::game::tactics_advice;
 use crate::game::team_sheet;
 use crate::game::training;
 use crate::game::transferroom;
@@ -387,6 +388,38 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: career::meeting,
+    },
+    Tool {
+        name: "game_job_interview",
+        title: "Attend or reject club job interview",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: career::job_interview,
+    },
+    Tool {
+        name: "game_tactics_advice_read",
+        title: "Read tactics Conselho advice cards",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: tactics_advice::tactics_advice_read,
+    },
+    Tool {
+        name: "game_tactics_advice_apply",
+        title: "Apply tactics Conselho suggested XI or staff advice",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: tactics_advice::tactics_advice_apply,
+    },
+    Tool {
+        name: "game_match_rules_read",
+        title: "Read matchday competition squad rules",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: tactics_advice::match_rules_read,
     },
     Tool {
         name: "game_tactic_create",

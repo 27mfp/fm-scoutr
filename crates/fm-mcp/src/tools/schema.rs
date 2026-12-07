@@ -898,18 +898,82 @@ pub fn list() -> Vec<Value> {
         ),
         tool(
             "game_meeting",
-            "Hold the team meeting that is open (TeamSpeakToDynamicCard), round by round: each \
+            "Hold the team, player/agent, or board meeting that is open (TeamSpeakToDynamicCard, \
+             PlayerAndAgentMeetingDynamicCard, BoardMeetingDynamicCard), round by round: each \
              round picks one option of the groups shown, then the meeting is ended with its end \
              option or its exit and the card's closing is confirmed. Returns the transcript: the \
-             options seen and the one chosen in every round. First options may make promises: \
-             list_only shows the options without choosing.",
+             prompts, options seen and the one chosen in every round. First options may make \
+             promises: list_only shows the prompts and options without choosing.",
             json!({
                 "choices": {
                     "type": "array", "items": {"type": ["integer", "string"]},
                     "description": "One choice per round: an option's number (0 is the first, counted across groups) or its label as the game shows it. After the last the meeting ends; left out, every round takes the first option until the game offers the end."
                 },
-                "list_only": {"type": "boolean", "default": false, "description": "Only list the groups and options now on screen; press nothing."}
+                "list_only": {"type": "boolean", "default": false, "description": "Only list the prompts, groups and options now on screen; press nothing."}
             }),
+        ),
+        tool(
+            "game_job_interview",
+            "Reject or attend a club job interview invitation from the inbox (index) and drive \
+             the interview screen (BoardMeetingDynamicCard / TeamSpeakToDynamicCard / \
+             *Interview*DynamicCard) round by round. Use action \"reject\" with index to decline \
+             an interview offer, or action \"attend\" (default) with list_only: true to inspect \
+             interview questions, board promises, budgets and options before passing choices.",
+            json!({
+                "index": {"type": "integer", "minimum": 0, "description": "Optional inbox message index of the job interview offer (from game_inbox_list or game_advance's blocker)."},
+                "action": {
+                    "type": "string",
+                    "enum": ["attend", "reject", "decline"],
+                    "default": "attend",
+                    "description": "Whether to attend the interview (default) or reject/decline the invitation."
+                },
+                "choices": {
+                    "type": "array", "items": {"type": ["integer", "string"]},
+                    "description": "One choice per interview round: 0-based option index across groups or option label."
+                },
+                "list_only": {"type": "boolean", "default": false, "description": "Only read interview prompts and response options without pressing any choice."}
+            }),
+        ),
+        tool(
+            "game_tactics_advice_read",
+            "Read the Tactics screen's Conselho (Advice) dropdown cards: TacticsEvaluationCard \
+             (\"evaluation\"), SuggestedLine-upCard (\"starting_xi\"), StaffMeetingCard \
+             (\"staff_meeting\"), or all three (\"all\", default). Fog-of-war-safe read-only tool.",
+            json!({
+                "section": {
+                    "type": "string",
+                    "enum": ["evaluation", "starting_xi", "staff_meeting", "all"],
+                    "default": "all",
+                    "description": "Which Conselho card to read: evaluation (TacticsEvaluationCard), starting_xi (SuggestedLine-upCard), staff_meeting (StaffMeetingCard), or all."
+                }
+            }),
+        ),
+        tool(
+            "game_tactics_advice_apply",
+            "Apply staff tactical recommendations from the Tactics Conselho dropdown: apply the \
+             assistant's suggested starting XI on SuggestedLine-upCard (section: \"starting_xi\") \
+             or apply/acknowledge advice on StaffMeetingCard (section: \"staff_meeting\", action: \
+             \"apply_available\" or \"confirm_all\").",
+            json!({
+                "section": {
+                    "type": "string",
+                    "enum": ["starting_xi", "staff_meeting"],
+                    "default": "starting_xi",
+                    "description": "Which Conselho card to act on: starting_xi (SuggestedLine-upCard) or staff_meeting (StaffMeetingCard)."
+                },
+                "action": {
+                    "type": "string",
+                    "enum": ["apply_recommended", "apply_available", "confirm_all"],
+                    "description": "Action to press on the card (apply_recommended for starting_xi; apply_available or confirm_all for staff_meeting)."
+                }
+            }),
+        ),
+        tool(
+            "game_match_rules_read",
+            "Read the next match's competition squad rules (Regras - <Competition> / Sem Regras \
+             de Jogo) from FullScreenTeamSelection's RulesVisibilityToggle, expanding and \
+             collapsing the panel cleanly. Fog-of-war-safe read-only tool.",
+            json!({}),
         ),
         tool(
             "game_tactic_create",
@@ -1688,7 +1752,9 @@ pub fn list() -> Vec<Value> {
             "game_tactics_set",
             "Change the managed club's active tactic. Supply at least one of formation, mentality, \
              pressing_intensity, passing_directness, or tempo; fields that are omitted keep their \
-             current value. To change another slot, make it active first.",
+             current value. Mentality is applied through the active tactic's live mentality \
+             selector (mentality-tweaked-state -> MentalitiesEditCardOptionList) and verified \
+             against its read-back text. To change another slot, make it active first.",
             json!({
                 "formation": {
                     "type": "string",
@@ -1737,9 +1803,20 @@ pub fn list() -> Vec<Value> {
             "Let the game choose the eleven and the bench with its own quick pick (the screen's \
              \"Escolha Rápida\") and confirm it by reading the selection back: the reply is the \
              pitch (selection indexes 0-10) and the bench, each with the identity \
-             game_lineup_set takes, and fails as not_confirmed when the eleven do not all show. \
-             Requires the team selection screen (game_open_panel FullScreenTeamSelection).",
-            json!({}),
+             game_lineup_set takes. Pass mode (0..6, alias such as quick_pick, unrestricted, \
+             rotate, youth, manage_starting_xi, pick_roles, clear, or menu label) to use the \
+             Quick Pick dropdown modes, or list_only: true to list the available dropdown modes.",
+            json!({
+                "mode": {
+                    "type": ["integer", "string"],
+                    "description": "Optional Quick Pick dropdown mode: 0-based index (0..6), canonical alias (quick_pick, unrestricted, rotate, youth, manage_starting_xi, pick_roles, clear), or PT/EN menu label. Omit for default Quick Pick."
+                },
+                "list_only": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Only list the available Quick Pick dropdown options without changing the lineup."
+                }
+            }),
         ),
         tool(
             "game_roles_read",
@@ -3501,7 +3578,12 @@ pub fn output(name: &str) -> Value {
             "next_step": {"type": "string"}
         }),
         "game_quick_pick" => json!({
-            "confirmed": {"type": "boolean", "description": "Always true: an unconfirmed pick is an error."},
+            "confirmed": {"type": "boolean", "description": "True when the pick or mode completed."},
+            "listed": {"type": "boolean"},
+            "mode": {"type": "string"},
+            "label": {"type": "string"},
+            "options": {"type": "array", "items": {"type": "string"}},
+            "aliases": {"type": "array", "items": {"type": "string"}},
             "changed": {"type": "boolean"},
             "pitch": {"type": "array", "items": {"type": "object"}, "description": "Selection indexes 0-10, in order."},
             "bench": {"type": "array", "items": {"type": "object"}}
@@ -4146,6 +4228,43 @@ pub fn output(name: &str) -> Value {
             "signings": {"type": "array", "items": {"type": "object"}},
             "categories": {"type": "array", "items": {"type": "object"}},
             "items": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_job_interview" => json!({
+            "interview": {"type": "boolean"},
+            "action": {"type": "string"},
+            "inbox_index": {"type": "integer"},
+            "listed": {"type": "boolean"},
+            "open": {"type": "boolean"},
+            "panel": {"type": "string"},
+            "prompts": {"type": "array", "items": {"type": "string"}},
+            "groups": {"type": "array", "items": {"type": "object"}},
+            "closed": {"type": "boolean"},
+            "concluded": {"type": "boolean"},
+            "rounds": {"type": "integer"},
+            "ended_with": {"type": ["string", "null"]},
+            "transcript": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_tactics_advice_read" => json!({
+            "fog_of_war_safe": {"type": "boolean"},
+            "section": {"type": "string"},
+            "data": {"type": "object"},
+            "evaluation": {"type": "object"},
+            "starting_xi": {"type": "object"},
+            "staff_meeting": {"type": "object"}
+        }),
+        "game_tactics_advice_apply" => json!({
+            "applied": {"type": "boolean"},
+            "section": {"type": "string"},
+            "action": {"type": "string"},
+            "pressed": {"type": "string"},
+            "panel": {"type": "string"}
+        }),
+        "game_match_rules_read" => json!({
+            "fog_of_war_safe": {"type": "boolean"},
+            "has_rules": {"type": "boolean"},
+            "header": {"type": ["string", "null"]},
+            "rules_count": {"type": "integer"},
+            "rules": {"type": "array", "items": {"type": "string"}}
         }),
         _ => json!({}),
     }
