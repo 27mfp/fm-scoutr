@@ -94,6 +94,13 @@ fm catalog-tables <catalog.sqlite> <save-id>
 fm catalog-table <catalog.sqlite> <save-id> players --limit 50 --offset 0
 fm search <catalog.sqlite> <save-id> "Benfica"
 fm catalog-players <catalog.sqlite> <save-id> --club Benfica --position DC --min-pa 150
+fm catalog-player <catalog.sqlite> <save-id> <uid>
+fm catalog-player-history <catalog.sqlite> <save-id> <uid>
+fm catalog-progression <catalog.sqlite> <save-id> <uid>
+fm catalog-clubs <catalog.sqlite> <save-id> [--name TEXT] [--limit N]
+fm catalog-club <catalog.sqlite> <save-id> <uid>
+fm catalog-staff <catalog.sqlite> <save-id> [--name TEXT] [--limit N]
+fm catalog-staff-member <catalog.sqlite> <save-id> <uid>
 fm compare <catalog.sqlite> <old-id> <new-id> [--table NAME] [--limit N]
 fm catalog-prune <catalog.sqlite> [--keep N] [--source SAVE] [--dry-run]
 fm backup <save.fm> [--keep N]
@@ -123,6 +130,17 @@ catalog stores), one JSON object per line. `--name` goes through the catalog's n
 bounds are inclusive, and a player whose PA was not recorded fails a PA bound. Each line carries
 its `ordinal`, the row's place in the snapshot, which is the key a player's archived profile is
 read back by.
+
+The other `catalog-*` readers are the window's profile drawers and browsable views on the
+command line. `catalog-player`, `catalog-club` and `catalog-staff-member` print one record as a
+single JSON object: a player or staff member's whole archived row, and a club with its
+finances, facilities, sponsorships, staff, stadiums and affiliates, where a table the snapshot
+was imported without is `null`. `catalog-player-history` prints that player's
+`player-season-history` rows. `catalog-progression` follows one uid through every snapshot of the
+same career, oldest in-game date first; a uid is the save's own, so a different career knows
+the same player by another one. `catalog-clubs` and `catalog-staff` list the views in name
+order, keyed by the view's headers in snake case. A uid the snapshot does not hold exits 1 and
+names it.
 
 `saves.rs` finds saves in the platform's Documents folders, every Wine/Proton prefix, and
 `FM_SCOUTR_SAVES` for anything else.

@@ -1,0 +1,291 @@
+//! The catalog commands that read what the window's profile drawers and browsable views read:
+//! one player, club or staff member's archived record, a player's season history and
+//! progression, and the club and staff lists.
+
+use std::collections::HashSet;
+use std::process::ExitCode;
+
+use fm_store::{Catalog, CatalogRow, CatalogTable, PlayerProgressionPoint, View};
+use serde_json::{Map, Value, json};
+
+/// The commands this module answers.
+const COMMANDS: &[&str] = &[
+    "catalog-player",
+    "catalog-player-history",
+    "catalog-progression",
+    "catalog-clubs",
+    "catalog-club",
+    "catalog-staff",
+    "catalog-staff-member",
+];
+
+/// Why a command printed nothing: the catalog failed, or it holds no such record.
+enum Failure {
+    Store(fm_store::Error),
+    Missing(String),
+}
+
+impl From<fm_store::Error> for Failure {
+    fn from(error: fm_store::Error) -> Self {
+        Self::Store(error)
+    }
+}
+
+pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
+    if !COMMANDS.contains(&command) {
+        return None;
+    }
+    let result = match (command, args) {
+        ("catalog-clubs" | "catalog-staff", [database, id, options @ ..]) => {
+            let (Ok(id), Some((name, limit))) = (id.parse(), list_options(options)) else {
+                return Some(super::usage_error());
+            };
+            let view = if command == "catalog-clubs" {
+                View::Clubs
+            } else {
+                View::Staff
+            };
+            list(database, id, view, name, limit)
+        }
+        (_, [database, id, uid]) => {
+            let (Ok(id), Ok(uid)) = (id.parse(), uid.parse()) else {
+                return Some(super::usage_error());
+            };
+            match command {
+                "catalog-player" => player(database, id, uid),
+                "catalog-player-history" => history(database, id, uid),
+                "catalog-progression" => progression(database, id, uid),
+                "catalog-club" => club(database, id, uid),
+                _ => staff_member(database, id, uid),
+            }
+        }
+        _ => return Some(super::usage_error()),
+    };
+    Some(match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failure::Store(error)) => {
+            eprintln!("fm: {error}");
+            ExitCode::FAILURE
+        }
+        Err(Failure::Missing(what)) => {
+            eprintln!("fm: {what}");
+            ExitCode::FAILURE
+        }
+    })
+}
+
+fn found(record: Option<String>, what: &str, uid: i64, id: i64) -> Result<(), Failure> {
+    let record = record
+        .ok_or_else(|| Failure::Missing(format!("snapshot {id} holds no {what} with uid {uid}")))?;
+    println!("{record}");
+    Ok(())
+}
+
+fn player(database: &str, id: i64, uid: i64) -> Result<(), Failure> {
+    let catalog = Catalog::open_read_only(database)?;
+    found(catalog.player_profile_by_uid(id, uid)?, "player", uid, id)
+}
+
+fn club(database: &str, id: i64, uid: i64) -> Result<(), Failure> {
+    let catalog = Catalog::open_read_only(database)?;
+    found(catalog.club_profile(id, uid)?, "club", uid, id)
+}
+
+fn staff_member(database: &str, id: i64, uid: i64) -> Result<(), Failure> {
+    let catalog = Catalog::open_read_only(database)?;
+    found(catalog.staff_profile(id, uid)?, "staff member", uid, id)
+}
+
+fn history(database: &str, id: i64, uid: i64) -> Result<(), Failure> {
+    let catalog = Catalog::open_read_only(database)?;
+    let rows = catalog.player_season_history(id, uid)?.ok_or_else(|| {
+        Failure::Missing(format!(
+            "snapshot {id} was imported without player-season-history"
+        ))
+    })?;
+    for row in rows {
+        println!("{row}");
+    }
+    Ok(())
+}
+
+/// The player across every snapshot of the career the named snapshot belongs to, oldest
+/// in-game date first.
+fn progression(database: &str, id: i64, uid: i64) -> Result<(), Failure> {
+    let catalog = Catalog::open_read_only(database)?;
+    let career = catalog.snapshot(id)?.save_name;
+    for point in catalog.player_progression(&career, uid)? {
+        println!("{}", progression_line(&point));
+    }
+    Ok(())
+}
+
+pub(super) fn progression_line(point: &PlayerProgressionPoint) -> String {
+    json!({
+        "save_id": point.save_id,
+        "game_date": point.game_date,
+        "imported_at": point.imported_at,
+        "age": point.age,
+        "club": point.club,
+        "current_ability": point.current_ability,
+        "potential_ability": point.potential_ability,
+        "transfer_value": point.transfer_value,
+        "wage": point.wage,
+        "attributes": point.attributes,
+    })
+    .to_string()
+}
+
+fn list(
+    database: &str,
+    id: i64,
+    view: View,
+    name: Option<&str>,
+    limit: Option<usize>,
+) -> Result<(), Failure> {
+    let catalog = Catalog::open_read_only(database)?;
+    let table = view.read(&catalog, id)?;
+    let named: Option<HashSet<i64>> = match name {
+        Some(name) => Some(
+            catalog
+                .search_kind(
+                    id,
+                    view.table(),
+                    name,
+                    u32::try_from(table.rows.len()).unwrap_or(u32::MAX),
+                )?
+                .into_iter()
+                .collect(),
+        ),
+        None => None,
+    };
+    let shown = table
+        .rows
+        .iter()
+        .filter(|row| named.as_ref().is_none_or(|uids| uids.contains(&row.uid)))
+        .take(limit.unwrap_or(usize::MAX));
+    for row in shown {
+        println!("{}", view_line(&table, row));
+    }
+    Ok(())
+}
+
+/// One row of a browsable view as a JSON object: the header names in snake case as keys, and
+/// the columns that hold numbers as numbers.
+pub(super) fn view_line(table: &CatalogTable, row: &CatalogRow) -> String {
+    const NUMERIC: &[&str] = &["Nation id", "Reputation", "Age", "CA", "PA"];
+    let mut object = Map::new();
+    object.insert("uid".into(), json!(row.uid));
+    object.insert("unique_id".into(), json!(row.unique_id));
+    object.insert("club_uid".into(), json!(row.club_uid));
+    for (header, cell) in table.headers.iter().zip(&row.cells) {
+        let value = match cell {
+            None => Value::Null,
+            Some(text) if NUMERIC.contains(header) => text
+                .parse::<i64>()
+                .map_or_else(|_| json!(text), |number| json!(number)),
+            Some(text) => json!(text),
+        };
+        object.insert(header.to_lowercase().replace(' ', "_"), value);
+    }
+    Value::Object(object).to_string()
+}
+
+fn list_options(options: &[String]) -> Option<(Option<&str>, Option<usize>)> {
+    let mut name = None;
+    let mut limit = None;
+    for option in options.chunks(2) {
+        let [flag, value] = option else {
+            return None;
+        };
+        let free = match flag.as_str() {
+            "--name" => name.replace(value.as_str()).is_none(),
+            "--limit" => limit.replace(value.parse().ok()?).is_none(),
+            _ => return None,
+        };
+        if !free {
+            return None;
+        }
+    }
+    Some((name, limit))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn list_options_take_a_name_and_a_limit_once_each() {
+        assert_eq!(list_options(&[]), Some((None, None)));
+        assert_eq!(
+            list_options(&options(&["--name", "Ben", "--limit", "5"])),
+            Some((Some("Ben"), Some(5)))
+        );
+        assert_eq!(list_options(&options(&["--limit", "x"])), None);
+        assert_eq!(
+            list_options(&options(&["--name", "a", "--name", "b"])),
+            None
+        );
+        assert_eq!(list_options(&options(&["--offset", "1"])), None);
+        assert_eq!(list_options(&options(&["--name"])), None);
+    }
+
+    #[test]
+    fn a_view_row_is_keyed_by_its_snake_case_headers() {
+        let table = CatalogTable {
+            headers: fm_store::STAFF_HEADERS,
+            rows: Vec::new(),
+        };
+        let row = CatalogRow {
+            uid: 5,
+            unique_id: None,
+            club_uid: Some(1487),
+            cells: vec![
+                Some("Ana \"A\" Lima".into()),
+                Some("SL Benfica".into()),
+                Some("Coach".into()),
+                Some("41".into()),
+                None,
+                Some("150".into()),
+            ],
+        };
+        let line: Value = serde_json::from_str(&view_line(&table, &row)).unwrap();
+        assert_eq!(line["uid"], 5);
+        assert_eq!(line["unique_id"], Value::Null);
+        assert_eq!(line["name"], "Ana \"A\" Lima");
+        assert_eq!(line["job"], "Coach");
+        assert_eq!(line["age"], 41);
+        assert_eq!(line["ca"], Value::Null);
+        assert_eq!(line["pa"], 150);
+    }
+
+    #[test]
+    fn a_progression_point_keeps_its_attributes_as_an_object() {
+        let point = PlayerProgressionPoint {
+            save_id: 2,
+            game_date: Some("2028-09-15".into()),
+            imported_at: "2026-12-01 10:00:00".into(),
+            age: Some(20),
+            club: None,
+            current_ability: Some(120),
+            potential_ability: Some(160),
+            transfer_value: None,
+            wage: Some(900),
+            attributes: [("pace".to_owned(), 15u8)].into_iter().collect(),
+        };
+        let line: Value = serde_json::from_str(&progression_line(&point)).unwrap();
+        assert_eq!(line["save_id"], 2);
+        assert_eq!(line["club"], Value::Null);
+        assert_eq!(line["attributes"]["pace"], 15);
+    }
+
+    #[test]
+    fn only_this_modules_commands_are_claimed() {
+        assert!(run("catalog-table", &[]).is_none());
+        assert!(run("catalog-players", &[]).is_none());
+    }
+}

@@ -9,6 +9,7 @@ mod args;
 mod backups;
 mod catalog;
 mod catalog_players;
+mod catalog_views;
 mod patch;
 
 use args::{expand_option_values, options, positionals};
@@ -47,6 +48,23 @@ Usage:
                                   names, --club matches part of the club name, --position
                                   any natural position, and the ability bounds are
                                   inclusive
+  fm catalog-player <catalog.sqlite> <save-id> <uid>
+                                  one player's whole archived record as JSON
+  fm catalog-player-history <catalog.sqlite> <save-id> <uid>
+                                  that player's season-by-season history, one JSON
+                                  object per season and competition
+  fm catalog-progression <catalog.sqlite> <save-id> <uid>
+                                  that player's CA, PA, value, wage and attributes in
+                                  every snapshot of the same career, oldest first
+  fm catalog-clubs <catalog.sqlite> <save-id> [--name TEXT] [--limit N]
+  fm catalog-staff <catalog.sqlite> <save-id> [--name TEXT] [--limit N]
+                                  the club or staff list in name order, one JSON object
+                                  per line; --name searches names
+  fm catalog-club <catalog.sqlite> <save-id> <uid>
+                                  one club with its finances, facilities, sponsorships,
+                                  staff, stadiums and affiliates as one JSON object
+  fm catalog-staff-member <catalog.sqlite> <save-id> <uid>
+                                  one staff member's whole archived record as JSON
   fm catalog-prune <catalog.sqlite> [--keep N] [--source SAVE] [--dry-run]
                                   keep the newest N snapshots (3 by default) of each
                                   imported save and delete the rest, then reclaim the
@@ -130,6 +148,9 @@ fn main() -> ExitCode {
         None => None,
     };
     let names = names.as_ref();
+    if let Some(result) = catalog_views::run(command, rest) {
+        return result;
+    }
     if let Some(result) = catalog::run(command, rest, names) {
         return result;
     }
