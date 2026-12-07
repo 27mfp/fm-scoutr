@@ -347,6 +347,44 @@ fn proton_games(library: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// How many folders below a root a scan descends. The game writes saves two or three levels
+/// below the folders [`roots`] returns; four leaves room for a user's own subfolders.
+pub const MAX_DEPTH: usize = 4;
+
+/// Every `.fm` file below `roots`, each listed once: per root in path order, dot-folders skipped,
+/// at most [`MAX_DEPTH`] folders deep. A file reached through two roots (a symlink, or a root
+/// nested in another) is kept at its first path. The window and `fm saves` share this walk.
+pub fn find(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let (mut seen, mut paths) = (HashSet::new(), Vec::new());
+    for root in roots {
+        let mut here = Vec::new();
+        collect(root, 0, &mut here);
+        here.sort();
+        for path in here {
+            if seen.insert(path.canonicalize().unwrap_or_else(|_| path.clone())) {
+                paths.push(path);
+            }
+        }
+    }
+    paths
+}
+
+fn collect(folder: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if depth < MAX_DEPTH && !entry.file_name().to_string_lossy().starts_with('.') {
+                collect(&path, depth + 1, out);
+            }
+        } else if path.extension() == Some(OsStr::new("fm")) {
+            out.push(path);
+        }
+    }
+}
+
 #[cfg(test)]
 mod root_tests {
     use std::ffi::OsString;
@@ -619,5 +657,19 @@ mod root_tests {
             roots_from(Some(&home), Some(&xdg), None, None, None, None),
             vec![games]
         );
+    }
+
+    #[test]
+    fn find_lists_each_save_once_and_skips_dot_folders_and_other_files() {
+        let temp = TempDir::new();
+        let save = temp.write_text("games/one.fm", "");
+        let nested = temp.write_text("games/career/two.fm", "");
+        temp.write_text("games/.hidden/three.fm", "");
+        temp.write_text("games/notes.txt", "");
+        temp.write_text("a/b/c/d/e/f/too-deep.fm", "");
+        let games = temp.dir("games");
+        // The same folder twice is still one listing of each save.
+        assert_eq!(find(&[games.clone(), games]), vec![nested, save]);
+        assert!(find(&[temp.0.join("a")]).is_empty());
     }
 }

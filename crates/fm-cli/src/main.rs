@@ -11,6 +11,7 @@ mod catalog;
 mod catalog_players;
 mod catalog_views;
 mod patch;
+mod saves;
 
 use args::{expand_option_values, options, positionals};
 
@@ -18,6 +19,11 @@ const USAGE: &str = "\
 fm inspects Football Manager saves.
 
 Usage:
+  fm saves [--json] [--root DIR ...]
+                                  every save on this machine, newest first, found by the
+                                  window's own walk: in-game date, game, name, size and
+                                  path, or why a file would not open; --root searches
+                                  the named folders instead
   fm info <save.fm> [--json]      game, build, database version, in-game date
   fm sections <save.fm> [--json] [--all]
                                   every section in the save, with sizes; --all adds the
@@ -155,6 +161,9 @@ fn main() -> ExitCode {
         None => None,
     };
     let names = names.as_ref();
+    if command == "saves" {
+        return saves::run(rest);
+    }
     if let Some(result) = catalog_views::run(command, rest) {
         return result;
     }
