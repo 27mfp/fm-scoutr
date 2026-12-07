@@ -2144,7 +2144,7 @@ fn a_blocker_follows_its_message_when_a_new_one_shifts_the_inbox() {
     };
     let found = reindexed(found, &[cancelled, shifted], &[]);
     assert_eq!(found["index"], json!(1));
-    assert!(found.get("id").is_none());
+    assert_eq!(found["id"], json!("injury"));
     assert!(found["next_step"].as_str().unwrap().contains("index 1"));
 }
 
@@ -2183,7 +2183,7 @@ fn every_decision_follows_its_message_and_the_next_step_names_the_others() {
     assert_eq!(found["index"], json!(1));
     assert_eq!(found["decisions"][0]["index"], json!(1));
     assert_eq!(found["decisions"][1]["index"], json!(2));
-    assert!(found["decisions"][0].get("id").is_none());
+    assert_eq!(found["decisions"][0]["id"], json!("injury"));
     let next_step = found["next_step"].as_str().unwrap();
     assert!(next_step.contains("message 1 "), "{next_step}");
     assert!(next_step.contains("messages 2,"), "{next_step}");
