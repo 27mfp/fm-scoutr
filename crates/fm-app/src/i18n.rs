@@ -59,7 +59,7 @@ translations! {
     "Match Day" => "Dia de Jogo", "Recruitment" => "Recrutamento", "Club & Board" => "Clube e Direção",
     "Training" => "Treino", "Save Tools" => "Ferramentas de Gravação", "Diagnostics" => "Diagnóstico",
     "All Actions" => "Todas as Ações",
-    "Check State" => "Verificar Estado", "Checking…" => "A verificar…", "Launch" => "Iniciar",
+    "Review offer" => "Rever proposta", "Check State" => "Verificar Estado", "Checking…" => "A verificar…", "Launch" => "Iniciar",
     "Load Career" => "Carregar Carreira", "Load Selected" => "Carregar Selecionado",
     "Save" => "Guardar", "Continue" => "Continuar", "Advance" => "Avançar",
     "Auto-poll" => "Atualização automática", "Auto-poll · On" => "Atualização automática · Ativa",

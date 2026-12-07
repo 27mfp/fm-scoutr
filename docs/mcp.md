@@ -83,6 +83,14 @@ tactics, finances and facilities can read the managed club with fog on by omitti
 For a fog-on analysis, avoid generic save table and catalog reads that expose hidden data.
 Those tools return saved fields directly. See the [analysis skill](../skills/fm-scoutr-analysis/SKILL.md).
 
+## Review an incoming offer
+
+A blocked `game_advance` result can identify an incoming offer through `blocker.tool:
+"game_trade_offer"`. Call `game_trade_offer` with `action: "read"` and `message_id` set to
+`blocker.id`. The ID resolves to the current inbox row even after newer messages shift its
+index. The app supplies it through **Review offer**. Keep the same ID when previewing and
+applying a response.
+
 ## Preview and apply
 
 1. Read the current value with the matching tool, then preview the proposed action with

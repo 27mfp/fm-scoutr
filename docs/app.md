@@ -464,10 +464,12 @@ The app runs actions directly through `fm_mcp::engine`. Live actions require the
   (`127.0.0.1:27127` by default), in-game `phase`, **continue flow state** (`flow_state`) and
   `Live match active` badge, with one-click shortcuts to **Check State**, **Launch**, **Load
   Career**, **Load Selected**, **Save**, **Continue**, **Advance**, an opt-in **Auto-poll (5s)**
-  toggle, a **Fog of War** toggle, and a **Cancel** button to stop waiting for the result.
-  A request already sent to the game can still finish.
+  toggle and a **Fog of War** toggle. An in-flight action stays visible until it returns, and
+  other Manage actions wait for it to finish.
   Whenever the live game reports an active match or a non-`CanContinue` flow state, a **Blocker
-  Alert Banner** surfaces the blocker with one-click recovery actions. When the bridge is offline,
+  Alert Banner** surfaces the blocker with recovery actions. When **Advance** stops on an incoming
+  offer, **Review offer** opens that offer by its inbox message ID. Accepting, rejecting or sending
+  a counteroffer uses the regular preview and apply flow. When the bridge is offline,
   **Check Bridge Setup** runs the built-in **Bridge Doctor**.
 - **Action groups.** **Career**, **Inbox**,
   **Tactics**, **Match Day**, **Squad**, **Recruitment**, **Club & Board**, **Staff**,
@@ -490,7 +492,8 @@ The app runs actions directly through `fm_mcp::engine`. Live actions require the
   editors for array and object JSON parameters with a **Raw JSON** toggle). Mutating actions run
   behind the unified write guard: **Preview (Dry Run)** runs with `apply: false`, shows a
   structured preview banner with **Apply Now**, and automatically carries `planned_count` into
-  `expect` on batch writes that return a count. Live writes use the shared
+  `expect` on batch writes that return a count. Changing the form requires a matching preview
+  before applying. History entries remain available for inspection. Live writes use the shared
   [match-state checks](mcp.md#preview-and-apply).
 - **Structured result viewer & session log:** responses render as KPI cards, striped tables for
   object arrays, lists, nested key-value blocks, and **Copy JSON**; recent runs stay clickable in

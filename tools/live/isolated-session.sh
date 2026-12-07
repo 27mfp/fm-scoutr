@@ -68,23 +68,37 @@ for _ in $(seq 1 300); do [ -f "$dir/session/mcp-env.sh" ] && break; sleep 0.1; 
     kill "$(cat "$dir/session/hyprland.pid")" 2>/dev/null || true
     exit 1
 }
-# Require the host's window rule before starting Steam or issuing game input.
-if ! hyprctl clients -j | jq -e --argjson pid "$(cat "$dir/session/hyprland.pid")" '
+# Some Omarchy installs place nested windows on the hidden ghost workspace. Move
+# only the compositor we just started, and verify isolation before starting Steam.
+nested_pid=$(cat "$dir/session/hyprland.pid")
+placement=$(hyprctl clients -j | jq -r --argjson pid "$nested_pid" '
+    .[] | select(.pid == $pid and .class == "aquamarine") | .workspace.name
+')
+if [ "$placement" = "special:ghost" ]; then
+    hyprctl eval "
+for _, w in ipairs(hl.get_workspace_windows('special:ghost')) do
+  if w.pid == $nested_pid and w.class == 'aquamarine' then
+    hl.dispatch(hl.dsp.window.move({ workspace = 'name:fm-agent', follow = false, window = w }))
+  end
+end
+" >/dev/null 2>&1 || true
+fi
+if ! hyprctl clients -j | jq -e --argjson pid "$nested_pid" '
     any(.[]; .pid == $pid and .class == "aquamarine" and .workspace.name == "fm-agent")
 ' >/dev/null; then
     echo "The nested compositor must open on the host's fm-agent workspace." >&2
-    kill "$(cat "$dir/session/hyprland.pid")"
+    kill "$nested_pid"
     exit 1
 fi
 # Ensure the host aquamarine window is fullscreen (1920x1080, zero gaps/borders)
 # and force the nested WAYLAND-1 output to exact 1920x1080@60 before Steam starts.
-hyprctl eval '
-for _, w in ipairs(hl.get_workspace_windows("name:fm-agent")) do
-  if w.class == "aquamarine" then
-    hl.dispatch(hl.dsp.window.fullscreen({ mode = "fullscreen", action = "set", window = w }))
+hyprctl eval "
+for _, w in ipairs(hl.get_workspace_windows('name:fm-agent')) do
+  if w.pid == $nested_pid and w.class == 'aquamarine' then
+    hl.dispatch(hl.dsp.window.fullscreen({ mode = 'fullscreen', action = 'set', window = w }))
   end
 end
-' >/dev/null 2>&1 || true
+" >/dev/null 2>&1 || true
 . "$dir/session/mcp-env.sh"
 hyprctl keyword monitor "WAYLAND-1,1920x1080@60,0x0,1" >/dev/null 2>&1 || true
 

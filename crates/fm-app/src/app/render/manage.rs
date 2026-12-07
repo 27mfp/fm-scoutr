@@ -105,6 +105,9 @@ impl FmScoutr {
         let top = hrow(true).justify_between();
         let mut bar = lg_card("manage-live-bar", cx);
         bar = bar.child(top.children([left.children(lp), ctrls]));
+        if let Some(offer) = self.render_incoming_offer(cx) {
+            bar = bar.child(offer);
+        }
         let Some(st) = &self.manage.live else {
             return bar.into_any_element();
         };
@@ -130,6 +133,21 @@ impl FmScoutr {
         }
         bar.into_any_element()
     }
+    pub(super) fn render_incoming_offer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let offer = self.manage.incoming_offer.as_ref()?;
+        let busy = self.manage.running_action.is_some();
+        let cb = on_w!(cx, |t, w, cx| t.review_incoming_offer(w, cx));
+        let button = b("review-incoming-offer", self.tr("Review offer"), P, cb).disabled(busy);
+        let title = ui::bold_xs(offer.title.clone()).flex_1().min_w(px(180.));
+        Some(
+            warn_banner("incoming-offer-blocker", cx)
+                .flex_wrap()
+                .child(title)
+                .child(tg("review-incoming-offer", button))
+                .into_any_element(),
+        )
+    }
+
     fn render_blocker_banner(&self, blk: Option<&str>, busy: bool, cx: &mut Context<Self>) -> Div {
         let st = self.manage.live.as_ref();
         let is_live = st.and_then(|s| s.is_live_match) == Some(true);

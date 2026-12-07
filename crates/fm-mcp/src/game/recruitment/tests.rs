@@ -2065,7 +2065,16 @@ fn trade_offer_with_index_reuses_matching_open_card_for_read_and_reject() {
         json!({"id": id_of(line), "ok": true, "result": result}).to_string()
     });
     let _env = BridgeEnv::set(server.addr());
-    let read = trade::trade_offer(&json!({"index": 0, "action": "read"})).unwrap();
+    let stale =
+        trade::trade_offer(&json!({"index": 0, "message_id": "different", "action": "reject"}))
+            .unwrap_err();
+    assert_eq!(stale.code, Code::PreconditionFailed);
+    assert!(open.load(Ordering::SeqCst));
+
+    let read = trade::trade_offer(&json!({
+        "index": 9, "message_id": "1970170212:639835", "action": "read"
+    }))
+    .unwrap();
     assert_eq!(read["club"], json!("Stoke"));
     assert_eq!(read["player"], json!("Lawrence Ennali"));
     assert!(open.load(Ordering::SeqCst));

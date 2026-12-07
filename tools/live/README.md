@@ -26,3 +26,18 @@ Run these only against the isolated test game (see
   `experiment-session.py` with the candidate plugin in both Portuguese and English.
 - `bridge.py '{"op":…}'` sends one request straight to the test bridge (port `FM_BRIDGE_PORT`, default 27128), for ops the
   MCP server does not expose.
+
+
+## Career smoke test
+
+Use a fixture with a pending incoming offer or one that reaches an offer before any other decision.
+The runner creates a fresh experiment save per language. The probe advances to the offer, reads it
+by inbox message ID, closes the card and verifies that the game wrote the experiment save.
+
+```sh
+tools/live/experiment-session.py --languages portuguese,english \
+  --games "$FM_LOCAL_GAMES" --preferences "$FM_PREFERENCES" "$FM_OFFER_FIXTURE" \
+  -- tools/live/career-smoke.py --days 10
+```
+
+Set `FM_MCP` to an absolute path when using a binary built outside the checkout.
