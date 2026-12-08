@@ -86,7 +86,7 @@ Those tools return saved fields directly. See the [analysis skill](../skills/fm-
 ### Host policy
 
 A host that spawns the server for someone else's model can limit it with `fm_mcp::Policy`
-(`serve_with`). The window's Chat starts `fm-scoutr mcp [--read-only] [--fog on|off]`
+(`serve_with`). The window's Chat starts `fm-scoutr mcp [--read-only] [--proposals] [--fog on|off]`
 ([ADR 0015](adr/0015-chat-through-the-users-own-agent-over-acp.md)):
 
 - `--fog` pins the fog of war. `fog_of_war` disappears from the tool schemas, a value passed
@@ -95,6 +95,9 @@ A host that spawns the server for someone else's model can limit it with `fm_mcp
   hidden too.
 - `--read-only` lists and runs only read-only tools. A write tool returns a
   `precondition_failed` error rather than a preview.
+- `--proposals` lists `chat_propose`, a read-only tool that records a write tool's name, arguments
+  and a summary for the user to review in the window. It validates the arguments against that
+  tool's schema and changes nothing.
 
 The server instructions gain a note for each limit, and `server_status` reports the pinned fog
 of war. The plain `fm-mcp` binary runs with no policy.
