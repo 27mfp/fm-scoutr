@@ -603,6 +603,7 @@ impl ChatSession {
     #[cfg(test)]
     pub fn feed(&mut self, event: Event, cx: &mut Context<Self>) {
         self.handle(event, cx);
+        cx.notify();
     }
 
     fn handle(&mut self, event: Event, cx: &mut Context<Self>) {

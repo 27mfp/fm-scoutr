@@ -156,3 +156,176 @@ fn the_thread_draws_a_recorded_turn_inside_the_panel(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("chat-entry-0").is_some());
     let _ = std::fs::remove_file(&catalog);
 }
+
+/// The window with a Chat whose agent cannot start, so what is sent stays in the thread and
+/// nothing runs.
+fn open_with_dead_agent<'a>(
+    app: &'a mut TestAppContext,
+    catalog: PathBuf,
+) -> (Entity<FmScoutr>, &'a mut VisualTestContext) {
+    let (view, cx) = open(app, catalog);
+    select_a_save(&view, cx);
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.set_chat_preferences(cx, |c| {
+                c.agent = String::from("custom");
+                c.custom_command = String::from("/nonexistent/scoutr-test-agent");
+                c.proposals = true;
+            })
+        })
+    });
+    (view, cx)
+}
+
+#[gpui::test]
+fn enter_sends_and_shift_enter_keeps_the_line_break(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("chat-enter");
+    let (view, cx) = open_with_dead_agent(cx, catalog.clone());
+    cx.update(|w, app| view.update(app, |this, cx| this.draft_chat("", w, cx)));
+    cx.run_until_parked();
+
+    cx.simulate_input("linha um");
+    cx.simulate_keystrokes("shift-enter");
+    cx.simulate_input("  indentada");
+    cx.run_until_parked();
+    let typed = cx.update(|_, app| view.read(app).chat_input.read(app).value().to_string());
+    assert_eq!(typed, "linha um\n  indentada");
+    assert!(entries(&view, cx).is_empty(), "Shift+Enter sent");
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    match entries(&view, cx).first() {
+        Some(Entry::Question { text }) => {
+            assert!(text.starts_with("linha um\n  indentada"), "{text:?}")
+        }
+        other => panic!("expected the question, got {other:?}"),
+    }
+    let left = cx.update(|_, app| view.read(app).chat_input.read(app).value().to_string());
+    assert_eq!(left, "");
+    let _ = std::fs::remove_file(&catalog);
+}
+
+/// `debug_bounds` takes a `'static` selector; a test leaks the few it builds.
+fn bounds(cx: &mut VisualTestContext, selector: String) -> Option<gpui::Bounds<gpui::Pixels>> {
+    cx.debug_bounds(Box::leak(selector.into_boxed_str()))
+}
+
+fn update(value: serde_json::Value) -> SessionUpdate {
+    serde_json::from_value(value).expect("a session update")
+}
+
+#[gpui::test]
+fn the_thread_expands_tools_answers_a_permission_and_opens_a_proposal(cx: &mut TestAppContext) {
+    use crate::chat::acp::{RequestId, RequestPermissionRequest, ToolCallUpdate};
+    use serde_json::json;
+    let catalog = scratch_catalog("chat-cards");
+    let (view, cx) = open_with_dead_agent(cx, catalog.clone());
+    cx.update(|w, app| view.update(app, |this, cx| this.ask_chat("Propõe algo", w, cx)));
+    cx.run_until_parked();
+
+    let claude =
+        |name: &str| json!({"claudeCode": {"toolName": format!("mcp__scoutr-chat__{name}")}});
+    let arguments = json!({
+        "tool": "game_advice_apply", "arguments": {"index": 0}, "summary": "Aplicar o conselho.",
+    });
+    let proposal = fm_mcp::chat_propose::run(&arguments).unwrap().to_string();
+    let read = fm_mcp::tools::TOOLS.iter().find(|t| t.read_only).unwrap();
+    let permission: RequestPermissionRequest = serde_json::from_value(json!({
+        "sessionId": "s",
+        "toolCall": {"toolCallId": "ask", "title": format!("scoutr-chat: {}", read.name)},
+        "options": [
+            {"optionId": "allow", "name": "Permitir", "kind": "allow_once"},
+            {"optionId": "reject", "name": "Recusar", "kind": "reject_once"},
+        ],
+    }))
+    .unwrap();
+    let blocked: ToolCallUpdate = serde_json::from_value(json!({
+        "toolCallId": "sh", "title": "ls /", "kind": "execute",
+    }))
+    .unwrap();
+    let chat = cx.update(|_, app| view.read(app).chat.clone());
+    cx.update(|_, app| {
+        chat.update(app, |c, cx| {
+            for u in [
+                json!({"sessionUpdate": "tool_call", "toolCallId": "a", "title": "scoutr-chat: server_status",
+                       "kind": "other", "status": "completed", "_meta": claude("server_status")}),
+                json!({"sessionUpdate": "tool_call", "toolCallId": "p", "title": "scoutr-chat: chat_propose",
+                       "kind": "other", "status": "in_progress", "_meta": claude("chat_propose")}),
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "p", "status": "completed",
+                       "content": [{"type": "content", "content": {"type": "text", "text": proposal}}]}),
+            ] {
+                c.feed(Event::Update(Box::new(update(u))), cx);
+            }
+            c.feed(Event::Blocked { tool_call: Box::new(blocked) }, cx);
+            c.feed(
+                Event::Permission {
+                    request: RequestId::Number(7),
+                    params: Box::new(permission),
+                    tool: read.name.to_owned(),
+                },
+                cx,
+            );
+        })
+    });
+    cx.run_until_parked();
+
+    let kinds: Vec<String> = entries(&view, cx)
+        .iter()
+        .filter_map(|e| {
+            serde_json::to_value(e).ok()?["kind"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .collect();
+    let at = |k: &str| {
+        kinds
+            .iter()
+            .position(|x| x == k)
+            .unwrap_or_else(|| panic!("{k} in {kinds:?}"))
+    };
+    let (tools, card, foreign, ask) =
+        (at("tools"), at("proposal"), at("foreign"), at("permission"));
+
+    // The group opens on a click and lists its calls.
+    let closed = bounds(cx, format!("chat-entry-{tools}")).expect("the group");
+    let head = bounds(cx, format!("chat-tools-{tools}")).expect("the group's head");
+    cx.simulate_click(head.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).chat_ui.expanded.contains(&tools)));
+    let opened = bounds(cx, format!("chat-entry-{tools}")).expect("the group");
+    assert!(
+        opened.size.height > closed.size.height,
+        "{closed:?} → {opened:?}"
+    );
+    assert!(bounds(cx, format!("chat-entry-{foreign}")).is_some());
+
+    // The first option answers the request, and the card says so.
+    let row = bounds(cx, format!("chat-permission-options-{ask}")).expect("the options");
+    let first = row.origin + gpui::point(gpui::px(12.), row.size.height / 2.);
+    cx.simulate_click(first, Modifiers::none());
+    cx.run_until_parked();
+    match &entries(&view, cx)[ask] {
+        Entry::Permission(p) => assert!(
+            matches!(
+                &p.answer,
+                Some(crate::chat::thread::Answer::Picked { allowed: true, .. })
+            ),
+            "{:?}",
+            p.answer
+        ),
+        other => panic!("{other:?}"),
+    }
+
+    // The proposal opens its action in Manage, filled in.
+    let row = bounds(cx, format!("chat-proposal-actions-{card}")).expect("the proposal's button");
+    let open = row.origin + gpui::point(gpui::px(12.), row.size.height / 2.);
+    cx.simulate_click(open, Modifiers::none());
+    cx.run_until_parked();
+    let (view_now, action) = cx.update(|_, app| {
+        let t = view.read(app);
+        (t.view, t.manage.form.as_ref().map(|f| f.spec.name))
+    });
+    assert_eq!(view_now, View::Manage);
+    assert_eq!(action, Some("game_advice_apply"));
+    let _ = std::fs::remove_file(&catalog);
+}
