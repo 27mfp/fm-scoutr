@@ -538,7 +538,7 @@ pub struct Rules {
     pub read_only: bool,
     /// The agent has `chat_propose` (see [`propose`]).
     pub proposals: bool,
-    /// The language the window is shown in, so answers come back in it.
+    /// The window's language: the answer's fallback when the user's own language is unclear.
     pub language: Option<String>,
 }
 
@@ -559,7 +559,7 @@ impl Rules {
             lines.push("This session is read-only. Suggest changes and tell the user to apply them in Scoutr's Manage view.".to_owned());
         }
         if let Some(language) = &self.language {
-            lines.push(format!("Answer in {language}."));
+            lines.push(format!("Answer in the language the user writes in; when it is unclear, answer in {language}."));
         }
         lines.join("\n")
     }
@@ -714,7 +714,8 @@ mod tests {
         let instructions = rules.instructions();
         assert!(instructions.contains("Fog of war is on"));
         assert!(instructions.contains("read-only"));
-        assert!(instructions.contains("Answer in Portuguese (Portugal)."));
+        assert!(instructions.contains("Answer in the language the user writes in"));
+        assert!(instructions.contains("answer in Portuguese (Portugal)."));
         let blocks = prompt_blocks(Some(&instructions), &Context::default(), "Olá");
         let texts = texts(&blocks);
         assert!(texts[0].starts_with("<scoutr-instructions>"));
