@@ -11,7 +11,7 @@ use std::path::Path;
 use fm_store::{Catalog, Snapshot};
 
 /// Commands whose arguments start `<catalog> <snapshot-id>`.
-const SNAPSHOT_COMMANDS: &[&str] = &[
+pub(super) const SNAPSHOT_COMMANDS: &[&str] = &[
     "catalog-tables",
     "catalog-table",
     "catalog-players",
