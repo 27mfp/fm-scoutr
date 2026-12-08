@@ -148,7 +148,7 @@ the command names it lists, so a command documented there is also one the shell 
 war is enforced and a write tool previews unless `--apply` is passed, which is the only way
 `apply` is set. Arguments come from `--args JSON` and `--arg KEY=VALUE`, where a value that
 parses as JSON is JSON and anything else is text (`--arg 'name="12"'` keeps a number-like
-string). A process starts with the fog of war unset, so a save tool that reveals ability or
+string), and a parameter the schema types as text keeps the text as written. A process starts with the fog of war unset, so a save tool that reveals ability or
 another club's data needs `--fog on` or `--fog off`. A result is printed as JSON on stdout; a
 failure is the tool error's JSON on stderr, with exit 1. `fm live` is one `game_state` probe and
 exits 1 when the bridge does not answer; `fm doctor` runs `fm-mcp doctor`'s checks.
@@ -197,7 +197,9 @@ applies a filter saved in the window: its fields fill the ones the flags leave e
 club and Shortlist toggles add to the flags', and its Men only / Women only toggle keeps the
 managed club's gender unless `--gender` names one. The shortlist, the notes and the saved filters
 are the window's own files, read and written through the same `fm-store` code by
-`fm shortlist`, `fm notes` and `fm saved-filters`.
+`fm shortlist`, `fm notes` and `fm saved-filters`. A list file that does not parse is refused
+rather than overwritten, and after a write `fm` warns that a window left open keeps its own copy
+and writes it back on its next edit to that list.
 
 The other `catalog-*` readers are the window's profile drawers and browsable views on the
 command line. `catalog-player`, `catalog-club` and `catalog-staff-member` print one record as a

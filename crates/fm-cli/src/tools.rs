@@ -174,6 +174,8 @@ pub(super) struct CallRequest {
     fog: Option<FogOfWar>,
     apply: bool,
     pretty: bool,
+    /// Each `--arg` as typed, so a parameter the schema types as text can keep its text.
+    texts: Vec<(String, String)>,
 }
 
 impl CallRequest {
@@ -216,6 +218,7 @@ impl CallRequest {
                         .filter(|(key, _)| !key.is_empty())
                         .ok_or_else(|| format!("--arg takes KEY=VALUE, not {pair:?}"))?;
                     request.insert(key.to_owned(), argument_value(value))?;
+                    request.texts.push((key.to_owned(), value.to_owned()));
                 }
                 _ => return Err(USAGE.into()),
             }
@@ -240,6 +243,20 @@ impl CallRequest {
         }
         self.arguments.insert(key, value);
         Ok(())
+    }
+
+    /// Read each `--arg` again as the tool's schema types it: a parameter that takes text keeps
+    /// the text as given, so `--arg query=2024` is the string `"2024"`, not the number.
+    pub(super) fn type_by(&mut self, params: &[ParamSpec]) {
+        for (key, text) in &self.texts {
+            let takes_text = params.iter().any(|param| {
+                param.name == *key && matches!(param.kind, ParamKind::String | ParamKind::Enum(_))
+            });
+            if takes_text {
+                self.arguments
+                    .insert(key.clone(), Value::String(text.clone()));
+            }
+        }
     }
 
     /// The arguments the engine is called with: `apply` is set only by `--apply`.
@@ -283,6 +300,8 @@ fn call(args: &[String]) -> ExitCode {
         println!("{}", printed(&tool.input_schema, true));
         return ExitCode::SUCCESS;
     }
+    let mut request = request;
+    request.type_by(&tool.params);
     if let Some(mode) = request.fog {
         fog::set(mode);
     }
@@ -447,6 +466,33 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn an_arg_the_schema_types_as_text_keeps_its_text() {
+        let param = |name: &str, kind| ParamSpec {
+            name: name.into(),
+            kind,
+            required: false,
+            description: String::new(),
+            default: None,
+        };
+        let params = [
+            param("query", ParamKind::String),
+            param(
+                "limit",
+                ParamKind::Integer {
+                    minimum: None,
+                    maximum: None,
+                },
+            ),
+        ];
+        let mut request =
+            CallRequest::parse(&args(&["t", "--arg", "query=2024", "--arg", "limit=5"])).unwrap();
+        request.type_by(&params);
+        let arguments = request.engine_arguments();
+        assert_eq!(arguments["query"], json!("2024"));
+        assert_eq!(arguments["limit"], json!(5));
     }
 
     #[test]

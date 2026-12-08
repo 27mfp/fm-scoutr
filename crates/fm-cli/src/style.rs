@@ -1,5 +1,5 @@
 //! Colour for a terminal. Stdout and stderr are judged apart, so `fm catalog | less` still gets a
-//! red `fm:` on an error. `NO_COLOR` (any value) turns colour off and `FORCE_COLOR` (any value
+//! red `fm:` on an error. `NO_COLOR` (any value but empty) turns colour off and `FORCE_COLOR` (any value
 //! but `0`) turns it on, as <https://no-color.org> and <https://force-color.org> ask; otherwise a
 //! stream is coloured when it is a terminal whose `TERM` is not `dumb`.
 //!

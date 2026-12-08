@@ -231,7 +231,14 @@ impl Request {
 pub(super) fn run(database: &str, id: i64, mut request: Request) -> ExitCode {
     if let Some(name) = request.saved_filter.clone() {
         let path = saved_filters::config_path();
-        let Some(saved) = saved_filters::load_from(&path).get(&name).cloned() else {
+        let filters = match saved_filters::try_load_from(&path) {
+            Ok(filters) => filters,
+            Err(message) => {
+                fail!("{message}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let Some(saved) = filters.get(&name).cloned() else {
             fail!("no saved filter is named {name:?} in {}", path.display());
             return ExitCode::FAILURE;
         };
@@ -307,7 +314,7 @@ fn list(
             .snapshot(id)
             .map_err(|error| error.to_string())?
             .save_name;
-        let starred = shortlist::load_from(&shortlist::data_path()).players(&career);
+        let starred = shortlist::try_load_from(&shortlist::data_path())?.players(&career);
         shown.retain(|&index| starred.contains(&players[index as usize].row.uid));
     }
     if let Some(key) = request.sort {

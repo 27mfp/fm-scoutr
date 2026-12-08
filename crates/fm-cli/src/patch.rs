@@ -287,7 +287,7 @@ fn presets(args: &[String]) -> Result<(), String> {
 }
 
 pub(super) fn presets_command(path: &Path, args: &[String]) -> Result<Vec<String>, String> {
-    let mut custom = custom_presets::load_from(path);
+    let mut custom = custom_presets::try_load_from(path)?;
     match args {
         [] => {
             let mut lines: Vec<String> = builtin_presets()
@@ -343,6 +343,7 @@ pub(super) fn presets_command(path: &Path, args: &[String]) -> Result<Vec<String
             custom.upsert(saved);
             custom_presets::save_to(path, &custom)
                 .map_err(|error| format!("could not write {}: {error}", path.display()))?;
+            warn!("{}", super::reader_lists::WINDOW_COPY);
             Ok(vec![format!(
                 "{}\t{name}",
                 if replaced { "replaced" } else { "saved" }
@@ -354,6 +355,7 @@ pub(super) fn presets_command(path: &Path, args: &[String]) -> Result<Vec<String
             }
             custom_presets::save_to(path, &custom)
                 .map_err(|error| format!("could not write {}: {error}", path.display()))?;
+            warn!("{}", super::reader_lists::WINDOW_COPY);
             Ok(vec![format!("removed\t{name}")])
         }
         [flag, ..] if flag.starts_with("--") => Err(format!("{flag} is not an option here")),
@@ -366,7 +368,7 @@ fn find_preset(name: &str, path: &Path) -> Result<Preset, String> {
     if let Some(preset) = builtin_preset(name) {
         return Ok(preset);
     }
-    custom_presets::load_from(path)
+    custom_presets::try_load_from(path)?
         .find(name)
         .ok_or_else(|| format!("{name:?} is not a preset; fm presets lists the names"))?
         .to_core_preset()
