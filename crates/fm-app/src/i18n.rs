@@ -133,19 +133,78 @@ translations! {
     "The answer reached the agent's token limit." => "A resposta chegou ao limite de tokens do agente.",
     "The agent stopped after too many steps." => "O agente parou após demasiados passos.",
     "Saved" => "Guardado", "Live bridge connected" => "Ligação ao jogo ativa", "date unreadable" => "data ilegível",
+    "no date" => "sem data",
     "In-game date" => "Data no jogo", "Not imported yet" => "Ainda não importada", "Moving…" => "A mover…",
     "Remove" => "Remover", "More actions" => "Mais ações",
+    "Refresh saves" => "Atualizar gravações",
+    "Show careers and saves" => "Mostrar carreiras e gravações",
+    "Expand sidebar (Ctrl+B)" => "Expandir barra lateral (Ctrl+B)",
+    "Collapse sidebar (Ctrl+B)" => "Recolher barra lateral (Ctrl+B)",
+    "Manage Game (Alt+8)" => "Gerir Jogo (Alt+8)",
+    "Finding saves…" => "A procurar gravações…", "No saves yet" => "Ainda sem gravações",
+    "Checking your Football Manager save folders." => "A verificar as pastas de gravações do Football Manager.",
+    "New saves appear here automatically." => "As novas gravações aparecem aqui automaticamente.",
+    "Finding your saves" => "A procurar as tuas gravações",
+    "No saves found yet" => "Ainda não foram encontradas gravações",
+    "Choose a save" => "Escolhe uma gravação",
+    "Scoutr is checking the folders where Football Manager stores your saves." =>
+        "O Scoutr está a verificar as pastas onde o Football Manager guarda as tuas gravações.",
+    "Save a career in Football Manager to start exploring players, clubs and squads." =>
+        "Guarda uma carreira no Football Manager para começar a explorar jogadores, clubes e plantéis.",
+    "Choose a save in the sidebar to explore its players, clubs and squad." =>
+        "Escolhe uma gravação na barra lateral para explorar os seus jogadores, clubes e plantel.",
+    "Import" => "Importar",
+    "Keep browsing while data imports" => "Podes continuar a navegar enquanto os dados são importados",
+    "Move to Trash" => "Mover para o lixo",
     "Import this save to browse its players." => "Importa esta gravação para ver os jogadores.",
     "Scoutr reads the save once and keeps the players on this computer, so browsing stays fast." =>
         "O Scoutr lê a gravação uma vez e guarda os jogadores neste computador, para a consulta ser rápida.",
+    "Search by name" => "Procurar por nome", "Search clubs" => "Procurar clubes",
+    "Search staff" => "Procurar equipa técnica", "Club" => "Clube",
+    "Position: ST, DC" => "Posição: ST, DC",
+    "min" => "mín", "max" => "máx", "raw max" => "máx bruto", "YYYY-MM-DD" => "AAAA-MM-DD",
+    "Name this filter" => "Dar nome a este filtro",
+    "Jump to tab, player, club, or any of the 158 actions…" =>
+        "Ir para separador, jogador, clube ou qualquer uma das 158 ações…",
+    "Add a career note…" => "Adicionar uma nota da carreira…",
     "Filters" => "Filtros", "Ability, age, wage, contract and value filters" =>
         "Filtros de capacidade, idade, salário, contrato e valor",
     "Clear filters" => "Limpar filtros", "My club only" => "Só o meu clube",
+    "Keep only players at the club your manager runs" => "Mostrar apenas jogadores do clube que o teu treinador gere",
     "Shortlist only" => "Só lista preferencial",
+    "Keep only the players starred in this career" => "Mostrar apenas os jogadores marcados nesta carreira",
+    "Men only" => "Só masculino", "Women only" => "Só feminino",
+    "Saved filters" => "Filtros guardados", "Save filter" => "Guardar filtro",
+    "Keep the filters and toggles as they stand under this name" =>
+        "Guardar os filtros e opções atuais com este nome",
+    "No saved filters yet." => "Ainda não há filtros guardados.",
+    "Apply this saved filter" => "Aplicar este filtro guardado",
+    "Delete this saved filter" => "Apagar este filtro guardado",
+    "Columns:" => "Colunas:",
+    "Age min" => "Idade mín", "Age max" => "Idade máx",
+    "Max wage (raw)" => "Salário máx (bruto)", "Contract ends before" => "Contrato termina antes de",
+    "Max value (raw)" => "Valor máx (bruto)", "Min familiarity" => "Familiaridade mín",
+    "Familiarity applies with a position filter (1–20). Wage and value are raw save units." =>
+        "A familiaridade aplica-se com um filtro de posição (1–20). Salário e valor estão em unidades brutas da gravação.",
+    "Searching names…" => "A procurar nomes…",
+    "Reading the imported players…" => "A ler os jogadores importados…",
+    "Loading players…" => "A carregar jogadores…",
+    "This snapshot contains no players." => "Este snapshot não contém jogadores.",
+    "Check the search or filter error above." => "Verifica o erro de pesquisa ou filtro acima.",
+    "No players match these filters. Try changing or clearing the filters." =>
+        "Nenhum jogador corresponde a estes filtros. Tenta alterar ou limpar os filtros.",
+    " · Scroll for columns · Click a row for profile" => " · Desliza para mais colunas · Clica numa linha para ver o perfil",
+    " · Click a row for profile" => " · Clica numa linha para ver o perfil",
     "Sync shortlist from Live Game" => "Sincronizar a lista de observação do jogo",
     "Syncing…" => "A sincronizar…", "Highlight players of" => "Realçar jogadores do",
     "Choose optional columns for the Players table" => "Escolher colunas opcionais da tabela de jogadores",
     "Export CSV" => "Exportar CSV",
+    "Ask your own agent about this save. It reaches Scoutr's tools only, and reads them as Manage does." =>
+        "Pergunta ao teu próprio agente sobre esta gravação. Só acede às ferramentas do Scoutr e lê os dados tal como em Gerir.",
+    "Run `claude` once in a terminal and log in." => "Corre `claude` uma vez num terminal e inicia sessão.",
+    "Run `codex login` once in a terminal and sign in with ChatGPT." =>
+        "Corre `codex login` uma vez num terminal e inicia sessão com o ChatGPT.",
+    "Run `agy` once in a terminal and log in with Google." => "Corre `agy` uma vez num terminal e inicia sessão com o Google.",
 }
 
 #[cfg(test)]

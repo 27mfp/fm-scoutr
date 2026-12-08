@@ -39,8 +39,8 @@ impl FmScoutr {
         let cnt = players_table::count_label(self.visible.len(), self.players.len());
         let mut sum = if ready { cnt } else { String::new() };
         sum += match (hint, ready) {
-            (true, _) => " · Scroll for columns · Click a row for profile",
-            (_, true) => " · Click a row for profile",
+            (true, _) => self.tr(" · Scroll for columns · Click a row for profile"),
+            (_, true) => self.tr(" · Click a row for profile"),
             _ => "",
         };
         let err = self.filter_error.as_ref().or(self.shortlist_error.as_ref());
@@ -48,16 +48,16 @@ impl FmScoutr {
         let err = err.or(self.search_error.as_ref());
         let status = match (err, self.name_query_pending(), &self.export) {
             (Some(e), _, _) => danger_xs(e.clone(), cx),
-            (_, true, _) => muted_xs("Searching names…", cx),
+            (_, true, _) => muted_xs(self.tr("Searching names…"), cx),
             (_, _, Some(Ok(m))) => muted_xs(m.clone(), cx),
             (_, _, Some(Err(e))) => danger_xs(e.clone(), cx),
             _ => div(),
         };
         let snap = self.selected_snapshot_id().is_some();
         let body = match &self.players_state {
-            LoadState::Empty if snap => pad_m("Reading the imported players…", cx),
+            LoadState::Empty if snap => pad_m(self.tr("Reading the imported players…"), cx),
             LoadState::Empty => self.render_players_empty(cx),
-            LoadState::Loading => pad_m("Loading players…", cx),
+            LoadState::Loading => pad_m(self.tr("Loading players…"), cx),
             LoadState::Failed(e) => {
                 let d = danger_xs(format!("Could not read the players: {e}"), cx);
                 d.text_sm().p_3().into_any_element()
@@ -114,11 +114,11 @@ impl FmScoutr {
             let (id, st) = ("toggle-my-club-filter", Btn::toggle(f_club));
             let f = ftgl!(cx; my_club_filter; rf);
             let b = ibtn(id, G::Shield, self.tr("My club only"), st, f);
-            let tip = "Keep only players at the club your manager runs";
+            let tip = self.tr("Keep only players at the club your manager runs");
             tip_b("my-club-filter", b, tip)
         });
         let gen_tgl = self.managed_club_gender().map(|g| {
-            let lbl = ["Men only", "Women only"][usize::from(g == 1)];
+            let lbl = self.tr(["Men only", "Women only"][usize::from(g == 1)]);
             let who = ["women's", "men's"][usize::from(g == 1)];
             let f = ftgl!(cx; same_gender_filter; rf);
             let b = btn("toggle-gender-filter", lbl, Btn::toggle(f_gen), f);
@@ -128,7 +128,7 @@ impl FmScoutr {
         let (id, st) = ("toggle-shortlist-filter", Btn::toggle(f_sl));
         let f_st = ftgl!(cx; shortlist_filter; rf);
         let sl_b = ibtn(id, G::Star, self.tr("Shortlist only"), st, f_st);
-        let sl_tip = "Keep only the players starred in this career";
+        let sl_tip = self.tr("Keep only the players starred in this career");
         let sl_tgl = tip_b("shortlist-filter", sl_b, sl_tip);
         // One Filters button opens the ability and the other filters together.
         let f_fl = on!(cx, |t, cx| {
@@ -175,7 +175,7 @@ impl FmScoutr {
             tagged("my-club-highlight", b)
         });
         let n_saved = self.saved_filters.filters.len();
-        let sv_tip = filter_toggle_label("Saved filters", ToggleCount::Saved(n_saved));
+        let sv_tip = filter_toggle_label(self.tr("Saved filters"), ToggleCount::Saved(n_saved));
         let f_sv = ftgl!(cx; show_saved_filters);
         let sv_b = icon_btn("saved-filter-toggle", G::Bookmark, sv_tip, s_sav, f_sv);
         let sv_tgl = tagged("saved-filter-toggle", sv_b);
@@ -217,10 +217,10 @@ impl FmScoutr {
         if s_col {
             let cols = &self.display_preferences.player_columns;
             let mut row = hw().debug_selector(|| String::from("players-columns-bar"));
-            row = row.child(muted_xs("Columns:", cx));
+            row = row.child(muted_xs(self.tr("Columns:"), cx));
             for (i, &key) in preferences::OPTIONAL_PLAYER_COLUMNS.iter().enumerate() {
                 let on = cols.iter().any(|c| c == key);
-                let l = players_table::optional_column_label(key);
+                let l = self.tr(players_table::optional_column_label(key));
                 let lbl = if on { format!("✓ {l}") } else { l.to_owned() };
                 let f = on!(cx, move |t, cx| t.toggle_player_column(key, cx));
                 let b = btn(("player-column-chip", i), lbl, Btn::toggle(on), f);
@@ -235,14 +235,25 @@ impl FmScoutr {
             bar = bar.child(h_flex().gap_3().items_end().flex_wrap().children([ca, pa]));
         }
         if s_more {
-            let age = pair_in(("Age min", &inp.age_min), ("Age max", &inp.age_max), cx);
-            let w_in = labeled_input("Max wage (raw)", &inp.wage_max, 110., cx);
-            let c_in = labeled_input("Contract ends before", &inp.contract_before, 190., cx);
-            let v_in = labeled_input("Max value (raw)", &inp.value_max, 110., cx);
-            let f_in = labeled_input("Min familiarity", &inp.familiarity_min, 90., cx);
+            let age = pair_in(
+                (self.tr("Age min"), &inp.age_min),
+                (self.tr("Age max"), &inp.age_max),
+                cx,
+            );
+            let w_in = labeled_input(self.tr("Max wage (raw)"), &inp.wage_max, 110., cx);
+            let c_in = labeled_input(
+                self.tr("Contract ends before"),
+                &inp.contract_before,
+                190.,
+                cx,
+            );
+            let v_in = labeled_input(self.tr("Max value (raw)"), &inp.value_max, 110., cx);
+            let f_in = labeled_input(self.tr("Min familiarity"), &inp.familiarity_min, 90., cx);
             let row = h_flex().gap_3().items_end().flex_wrap();
             let row = row.child(age).children([w_in, c_in, v_in, f_in]);
-            let note = "Familiarity applies with a position filter (1–20). Wage and value are raw save units.";
+            let note = self.tr(
+                "Familiarity applies with a position filter (1–20). Wage and value are raw save units.",
+            );
             bar = bar.child(v_flex().gap_2().child(row).child(muted_xs(note, cx)));
         }
         if let Some(sync) = &self.shortlist_sync_status {
@@ -259,12 +270,12 @@ impl FmScoutr {
         let empty = self.saved_filter_name.read(cx).value().trim().is_empty();
         let fs = on_w!(cx, |t, w, cx| t.save_current_filter(w, cx));
         let id = "save-player-filter";
-        let sb = btn(id, "Save filter", Outline, fs).disabled(empty);
-        let tip = "Keep the filters and toggles as they stand under this name";
+        let sb = btn(id, self.tr("Save filter"), Outline, fs).disabled(empty);
+        let tip = self.tr("Keep the filters and toggles as they stand under this name");
         let ni = gpui_component::input::Input::new(&self.saved_filter_name).w(px(180.));
         let mut row = hw().children([tagged("saved-filter-name", ni), tip_b(id, sb, tip)]);
         if self.saved_filters.filters.is_empty() {
-            row = row.child(muted_xs("No saved filters yet.", cx));
+            row = row.child(muted_xs(self.tr("No saved filters yet."), cx));
         }
         let bdr = cx.theme().border;
         for (i, saved) in self.saved_filters.filters.iter().enumerate() {
@@ -272,9 +283,11 @@ impl FmScoutr {
             let fa = on_w!(cx, move |t, w, cx| t.apply_saved_filter(&ap, w, cx));
             let fd = on!(cx, move |t, cx| t.delete_saved_filter(&dl, cx));
             let ab = btn(("apply-saved-filter", i), saved.name.clone(), Ghost, fa);
-            let ab = ab.tooltip("Apply this saved filter");
+            let ab = ab.tooltip(self.tr("Apply this saved filter"));
             let db = Button::new(("delete-saved-filter", i)).small().ghost();
-            let db = db.icon(G::Trash).tooltip("Delete this saved filter");
+            let db = db
+                .icon(G::Trash)
+                .tooltip(self.tr("Delete this saved filter"));
             let a_t = dsel(format!("apply-saved-filter-{i}"), ab);
             let d_t = dsel(format!("delete-saved-filter-{i}"), db.on_click(fd));
             let chip = h_flex().debug_selector(move || format!("saved-filter-{i}"));
@@ -317,11 +330,11 @@ impl FmScoutr {
     pub(crate) fn render_table(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.visible.is_empty() {
             let has_err = self.search_error.is_some() || self.filter_error.is_some();
-            let msg = match (self.players.is_empty(), has_err) {
+            let msg = self.tr(match (self.players.is_empty(), has_err) {
                 (true, _) => "This snapshot contains no players.",
                 (_, true) => "Check the search or filter error above.",
                 _ => "No players match these filters. Try changing or clearing the filters.",
-            };
+            });
             let d = div().flex_1().min_h(px(0.)).child(pad_m(msg, cx));
             return d.into_any_element();
         }

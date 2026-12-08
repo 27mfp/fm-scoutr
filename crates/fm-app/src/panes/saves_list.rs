@@ -1,5 +1,6 @@
 //! Career grouping, row titles, and save-watch staleness formatting for the sidebar.
 
+use crate::i18n::{self, Language};
 use crate::preferences::{ImportTime, Preferences};
 use crate::saves::{self, SaveEntry};
 use crate::saves_view::count_of;
@@ -34,8 +35,36 @@ pub fn group_heading(g: &Group, entries: &[SaveEntry], d: &Preferences) -> Strin
 pub fn save_line(entry: &SaveEntry, d: &Preferences) -> String {
     save_parts(entry, d).join("  ·  ")
 }
+pub fn save_count_in(saves: usize, lang: Language) -> String {
+    match lang {
+        Language::English => count_of(saves, "save"),
+        Language::Portuguese => {
+            if saves == 1 {
+                String::from("1 gravação")
+            } else {
+                format!("{saves} gravações")
+            }
+        }
+    }
+}
+pub fn older_saves_label(n: usize, lang: Language) -> String {
+    match lang {
+        Language::English => format!("Show {}…", count_of(n, "older save")),
+        Language::Portuguese => {
+            if n == 1 {
+                String::from("Mostrar mais 1 gravação anterior…")
+            } else {
+                format!("Mostrar mais {n} gravações anteriores…")
+            }
+        }
+    }
+}
+#[cfg(test)]
 pub fn careers_count(careers: usize, saves: usize) -> Option<String> {
-    (saves > 0).then(|| format!("{careers} · {}", count_of(saves, "save")))
+    careers_count_in(careers, saves, Language::English)
+}
+pub fn careers_count_in(careers: usize, saves: usize, lang: Language) -> Option<String> {
+    (saves > 0).then(|| format!("{careers} · {}", save_count_in(saves, lang)))
 }
 fn split_ext(name: &str) -> (&str, &str) {
     name.rfind('.')
@@ -83,10 +112,18 @@ pub fn group_saves(entries: &[SaveEntry]) -> Vec<Group> {
     groups
 }
 
+#[cfg(test)]
 pub fn group_heading_parts(g: &Group, entries: &[SaveEntry], d: &Preferences) -> Vec<String> {
     let mut parts = vec![count_of(g.saves.len(), "save")];
     if let Some(n) = g.saves.first().and_then(|&i| entries.get(i)) {
         parts.extend(save_parts(n, d));
+    }
+    parts
+}
+pub fn group_heading_parts_in(g: &Group, entries: &[SaveEntry], d: &Preferences) -> Vec<String> {
+    let mut parts = vec![save_count_in(g.saves.len(), d.language)];
+    if let Some(n) = g.saves.first().and_then(|&i| entries.get(i)) {
+        parts.extend(save_parts_in(n, d));
     }
     parts
 }
@@ -106,6 +143,7 @@ pub fn career_initials(name: &str) -> String {
     letters.iter().flat_map(|c| c.to_uppercase()).collect()
 }
 
+#[cfg(test)]
 pub fn save_parts(entry: &SaveEntry, d: &Preferences) -> Vec<String> {
     let date = entry.info.as_ref().map_or_else(
         || "date unreadable".into(),
@@ -117,6 +155,25 @@ pub fn save_parts(entry: &SaveEntry, d: &Preferences) -> Vec<String> {
     vec![
         date,
         format!("saved {}", d.optional_timestamp(entry.modified)),
+    ]
+}
+pub fn save_parts_in(entry: &SaveEntry, d: &Preferences) -> Vec<String> {
+    let date = entry.info.as_ref().map_or_else(
+        || i18n::tr(d.language, "date unreadable").into(),
+        |i| {
+            i.game_date.map_or_else(
+                || i18n::tr(d.language, "no date").into(),
+                |g| d.game_date(g),
+            )
+        },
+    );
+    let saved_word = match d.language {
+        Language::English => "saved",
+        Language::Portuguese => "guardado",
+    };
+    vec![
+        date,
+        format!("{saved_word} {}", d.optional_timestamp(entry.modified)),
     ]
 }
 
@@ -548,5 +605,32 @@ mod tests {
             save("Chelsea", "chelsea-new.fm", date(2026, 8, 1), 1_780_000_000),
         ];
         assert_eq!(latest_save_index(&scrambled), Some(2));
+    }
+
+    #[test]
+    fn portuguese_save_counts_and_parts_use_portuguese_wording() {
+        assert_eq!(
+            careers_count_in(1, 1, Language::Portuguese).as_deref(),
+            Some("1 · 1 gravação")
+        );
+        assert_eq!(
+            careers_count_in(2, 5, Language::Portuguese).as_deref(),
+            Some("2 · 5 gravações")
+        );
+        assert_eq!(
+            older_saves_label(1, Language::Portuguese),
+            "Mostrar mais 1 gravação anterior…"
+        );
+        assert_eq!(
+            older_saves_label(3, Language::Portuguese),
+            "Mostrar mais 3 gravações anteriores…"
+        );
+        let pt = Preferences {
+            language: Language::Portuguese,
+            ..iso_utc()
+        };
+        let parts = save_parts_in(&machine()[0], &pt);
+        assert_eq!(parts[0], "2028-07-25");
+        assert!(parts[1].starts_with("guardado "), "got {}", parts[1]);
     }
 }

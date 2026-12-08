@@ -62,14 +62,22 @@ impl FmScoutr {
         }
         let body = if wid < 200. {
             let o_cb = upd(cx, |t| t.sidebar_collapsed = false);
-            let tip = "Show careers and saves";
+            let tip = self.tr("Show careers and saves");
             let open = gic("show-save-list", Glyph::FolderOpen, tip).on_click(o_cb);
             let m_on = !self.show_settings && self.view == View::Manage;
             let m_cb = on!(cx, |t, cx| t.open_manage_view(cx));
-            let m = gic("sidebar-rail-manage", Glyph::Shield, "Manage Game (Alt+8)");
+            let m = gic(
+                "sidebar-rail-manage",
+                Glyph::Shield,
+                self.tr("Manage Game (Alt+8)"),
+            );
             let m = tg("manage-navigation", m.selected(m_on).on_click(m_cb));
             let s_cb = upd(cx, |t| t.show_settings = !t.show_settings);
-            let s = gic("sidebar-rail-settings", Glyph::Settings, "Settings");
+            let s = gic(
+                "sidebar-rail-settings",
+                Glyph::Settings,
+                self.tr("Settings"),
+            );
             let s = s.selected(self.show_settings).on_click(s_cb);
             let s = tg("settings-navigation", s);
             let rail = v_flex().w(px(60.)).h_full().flex_shrink_0().gap_2();
@@ -89,7 +97,11 @@ impl FmScoutr {
     fn sidebar_toggle_btn(&self, id: &'static str, cx: &mut Context<Self>) -> Div {
         let c = self.sidebar_collapsed;
         let ic = yn(c, Glyph::PanelLeftOpen, Glyph::PanelLeftClose);
-        let tip = yn(c, "Expand sidebar (Ctrl+B)", "Collapse sidebar (Ctrl+B)");
+        let tip = self.tr(yn(
+            c,
+            "Expand sidebar (Ctrl+B)",
+            "Collapse sidebar (Ctrl+B)",
+        ));
         let cb = upd(cx, |t| t.sidebar_collapsed = !t.sidebar_collapsed);
         let b = Button::new(id).outline().icon(ic).tooltip(tip);
         tg("sidebar-toggle", b.on_click(cb))
@@ -112,7 +124,7 @@ impl FmScoutr {
                 }
                 if g.saves.len() > VIS {
                     let (name, n) = (g.name.clone(), g.saves.len() - VIS);
-                    let more = format!("Show {}…", saves_view::count_of(n, "older save"));
+                    let more = saves_list::older_saves_label(n, self.display_preferences.language);
                     let (hv, fg, mf) = (
                         cx.theme().list_hover,
                         cx.theme().foreground,
@@ -124,15 +136,19 @@ impl FmScoutr {
                     let el = el.debug_selector(move || format!("career-more-saves-{pos}"));
                     let el = el.text_color(mf).on_click(cb);
                     let el = el.hover(move |s| s.bg(hv).text_color(fg));
-                    let lbl = yn(exp, "Show fewer".into(), more);
+                    let lbl = yn(exp, self.tr("Show fewer").into(), more);
                     push_item(&mut list, el.child(lbl).into_any_element());
                 }
             }
         }
         if list.is_empty() {
-            let t = yn(self.scanning, "Finding saves…", "No saves yet");
+            let t = self.tr(yn(self.scanning, "Finding saves…", "No saves yet"));
             let s1 = "Checking your Football Manager save folders.";
-            let sub = yn(self.scanning, s1, "New saves appear here automatically.");
+            let sub = self.tr(yn(
+                self.scanning,
+                s1,
+                "New saves appear here automatically.",
+            ));
             let b = gbox(cx).children([ui::title_sm(t), ui::muted_xs(sub, cx)]);
             list.push(b.into_any_element());
         }
@@ -163,7 +179,7 @@ impl FmScoutr {
         let bt = v_flex().gap_0p5().min_w(px(0.)).child(sc);
         let brand = h2().min_w(px(0.)).children([logo, bt]);
         let r_cb = on!(cx, |t, cx| t.refresh_saves(cx));
-        let rb = gic("refresh-saves", Glyph::Refresh, "Refresh saves").on_click(r_cb);
+        let rb = gic("refresh-saves", Glyph::Refresh, self.tr("Refresh saves")).on_click(r_cb);
         let rfr = tg("refresh-saves", rb);
         let acts = h_flex().gap_1().items_center();
         let acts = acts.children([rfr, self.sidebar_toggle_btn("collapse-sidebar", cx)]);
@@ -173,7 +189,11 @@ impl FmScoutr {
             .gap_3()
             .child(hdr)
             .child(self.render_sidebar_search(cx));
-        let cnt = saves_list::careers_count(groups.len(), self.saves.len());
+        let cnt = saves_list::careers_count_in(
+            groups.len(),
+            self.saves.len(),
+            self.display_preferences.language,
+        );
         let cnt = cnt.map(|c| ui::muted_xs(c, cx).debug_selector(|| "careers-count".into()));
         let ch = ui::bold_xs(self.tr("Careers")).text_color(mf);
         let c_hdr = h_flex().justify_between().items_center().child(ch);
@@ -237,8 +257,11 @@ impl FmScoutr {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (name, mut pri, mut saved) = (g.name.clone(), Vec::new(), None);
-        for p in saves_list::group_heading_parts(g, &self.saves, &self.display_preferences) {
-            match p.strip_prefix("saved ") {
+        for p in saves_list::group_heading_parts_in(g, &self.saves, &self.display_preferences) {
+            match p
+                .strip_prefix("saved ")
+                .or_else(|| p.strip_prefix("guardado "))
+            {
                 Some(r) => saved = Some(format!("{} {r}", self.tr("Saved"))),
                 None => pri.push(p),
             }
@@ -263,7 +286,14 @@ impl FmScoutr {
             .font_weight(FW::SEMIBOLD)
             .child(ini);
         let top = h2().child(ic).child(disc);
-        let top = top.child(ui::title_sm(shown).flex_1().min_w(px(0.)).truncate());
+        let top = top.child(
+            ui::title_sm(shown)
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .line_clamp(1)
+                .text_ellipsis(),
+        );
         let dot = div().size(px(8.)).rounded_full().bg(ok);
         let dot = dot.debug_selector(|| "career-last-played-badge".into());
         let dot = last.then(|| {
@@ -314,9 +344,9 @@ impl FmScoutr {
         let ne = ne.children(units).tooltip(tip);
         let ic = ui::small_icon(Glyph::FileText, cx.theme().muted_foreground);
         let s_b = move || format!("save-latest-badge-{i}");
-        let lb = latest.then(|| accent_badge(s_b, Glyph::FileCheck, "Latest", cx));
+        let lb = latest.then(|| accent_badge(s_b, Glyph::FileCheck, self.tr("Latest"), cx));
         let top = h2().child(ic).child(ne).children(lb);
-        let parts = whole_units(saves_list::save_parts(entry, &self.display_preferences));
+        let parts = whole_units(saves_list::save_parts_in(entry, &self.display_preferences));
         let parts = parts.text_xs().text_color(cx.theme().muted_foreground);
         let cb = on!(cx, move |t, cx| t.select(i, cx));
         let err = entry.error.as_ref().map(|e| ui::danger_xs(e.clone(), cx));
@@ -355,10 +385,13 @@ impl FmScoutr {
             let idx = yn(self.scanning, 0, yn(self.saves.is_empty(), 1, 2));
             let rm = self.remove_message.as_ref();
             let fb = rm.map(|m| remove_feedback(m, false, cx));
-            let h = div().text_2xl().font_weight(FW::SEMIBOLD).child(T[idx]);
+            let h = div()
+                .text_2xl()
+                .font_weight(FW::SEMIBOLD)
+                .child(self.tr(T[idx]));
             let el = v_flex().size_full().items_center().justify_center();
             let el = el.gap_3().children(fb);
-            let el = el.children([h, ui::muted_sm(S[idx], cx)]);
+            let el = el.children([h, ui::muted_sm(self.tr(S[idx]), cx)]);
             el.into_any_element()
         };
         let root = v_flex().flex_1().h_full().min_w(px(0.));
@@ -415,8 +448,13 @@ impl FmScoutr {
         if let Some(p) = rp.filter(|p| p.path == entry.path) {
             let c_cb = upd(cx, |t| t.remove_pending = None);
             let ok_cb = on!(cx, |t, cx| t.start_remove_save(cx));
-            let c = ui::btn("cancel-remove-save", "Cancel", Btn::Outline, c_cb);
-            let ok = ui::btn("confirm-remove-save", "Move to Trash", Btn::Danger, ok_cb);
+            let c = ui::btn("cancel-remove-save", self.tr("Cancel"), Btn::Outline, c_cb);
+            let ok = ui::btn(
+                "confirm-remove-save",
+                self.tr("Move to Trash"),
+                Btn::Danger,
+                ok_cb,
+            );
             let c = tg("remove-save-cancel", c);
             let ok = tg("remove-save-confirm", ok.icon(Glyph::Trash));
             let btns = h_flex().gap_2().children([c, ok]);
@@ -467,7 +505,7 @@ impl FmScoutr {
             let outer = outer.children([rc.into_any_element(), inner]);
             body = outer.into_any_element();
         }
-        let sw = self.render_view_switcher(cx);
+        let sw = self.render_view_switcher(w, cx);
         let content = content.children(imp).children([sw, body]);
         content.into_any_element()
     }
@@ -548,12 +586,21 @@ impl FmScoutr {
         let lines = div().id("import-lines").max_h(px(110.)).overflow_y_scroll();
         let lines = lines.text_xs().text_color(cx.theme().muted_foreground);
         let lines = lines.child(imp.lines.join("\n"));
-        let hdr = h_flex().justify_between().child(ui::title_sm("Import"));
-        let hdr = hdr.child(ui::muted_xs("Keep browsing while data imports", cx));
+        let hdr = h_flex()
+            .justify_between()
+            .child(ui::title_sm(self.tr("Import")));
+        let hdr = hdr.child(ui::muted_xs(
+            self.tr("Keep browsing while data imports"),
+            cx,
+        ));
         let el = gbox(cx).children([hdr, bar, status]).child(lines);
         el.into_any_element()
     }
-    pub(crate) fn render_view_switcher(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_view_switcher(
+        &mut self,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         use CatalogView::{Clubs, Staff};
         const GROUPS: [&[View]; 3] = [
             &[View::Home, View::Squad, View::Fixtures],
@@ -565,12 +612,15 @@ impl FmScoutr {
             ],
             &[View::Manage, View::Tables, View::Saves],
         ];
+        // Only draw group dividers when all tabs fit on a single row; otherwise a divider can sit
+        // stranded at the right edge of a wrapped line.
+        let show_dividers = self.table_room(w, cx) >= 880.0;
         let t = cx.theme();
         let (fg, mf, bd) = (t.foreground, t.muted_foreground, t.border);
         let mut row = h_flex().gap_1().items_center().flex_wrap().pb_0();
         row = row.border_b_1().border_color(bd);
         for (gi, group) in GROUPS.iter().enumerate() {
-            if gi > 0 {
+            if gi > 0 && show_dividers {
                 row = row.child(div().w(px(1.)).h(px(16.)).mx_1().bg(bd));
             }
             for &v in *group {
