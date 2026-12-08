@@ -1242,7 +1242,15 @@ pub fn play(arguments: &Value) -> ToolResult {
             Stage::StartDialog => match start_dialog_button(stage.name())? {
                 DialogButton::Start(yes) => {
                     press(&yes)?;
-                    let screen = wait_past(stage.name(), stage, WAIT_TRIES)?;
+                    // A simulated match keeps the team selection open beneath the game's
+                    // processing overlay until the result is in (live 2026-12-07), which can
+                    // outlast WAIT_TRIES; the stage only moves on once it is over.
+                    let tries = if simulating {
+                        SIMULATE_TRIES
+                    } else {
+                        WAIT_TRIES
+                    };
+                    let screen = wait_past(stage.name(), stage, tries)?;
                     log.push(
                         stage,
                         if simulating {
