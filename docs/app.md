@@ -574,7 +574,9 @@ cancelled), *no login* and *failed*. In *no login*, which the agent reports as `
 for each sign-in method the agent offers that needs no terminal (the agent runs it, through
 `authenticate`), **I've signed in, try again** and **Choose another agent**. Scoutr never opens a
 terminal for it and never sees a credential. *Failed* shows
-the error and offers a restart. Every question carries a context block: the save, the managed
+the error and offers a restart; for Codex, if Scoutr cannot list the user's own MCP servers to
+disable them (which runs off the main thread while *starting*), the Chat fails closed with the
+reason and what to check rather than starting with an open fence. Every question carries a context block: the save, the managed
 club, the in-game date, the active view and the selection. The agent answers in the language the
 question is written in and falls back to the window's language (Settings → Language) when that is
 unclear, so a question in Portuguese gets a Portuguese answer in an English window.
@@ -592,8 +594,9 @@ icon in the header; each row starts with the logo of the agent that holds it.
 They are stored in the catalog with the agent's session id and removed with the save.
 Resuming one uses `session/load`, which resends the servers, options and mode, and the
 replayed history is not shown a second time. A conversation resumes only with the agent that
-held it. When the agent cannot load it, a notice says so and a new session starts with the
-questions waiting; the old conversation stays in the list.
+held it. When the agent cannot load it, the opened conversation stays on screen and readable with
+a notice, and a new conversation starts only when there are questions waiting or the user sends
+the next one; the old conversation stays untouched in the list.
 
 **Selectors.** The model, the reasoning effort and the speed come from the agent's own
 `configOptions`, so each agent shows its own choices. Only options with a list of values are shown;
@@ -619,7 +622,9 @@ input. A write tool the fog of war hides cannot be proposed.
 renew, finances), each of which sends a question, and a fixed short list of the agent's commands:
 `compact`, `context`, `usage` and `cost`, when the agent offers them. No other agent command is
 passed on. `@` searches players, clubs and staff in the catalog and sends the ID with the name.
-`Enter` sends and `Shift+Enter` starts a new line; the send button's tooltip says so. The `@` and `/`
+`Enter` sends and `Shift+Enter` starts a new line; pressing `Enter` while an answer is still
+streaming leaves the typed text and pending `@` mentions in the box instead of clearing them. The
+send button's tooltip says so. The `@` and `/`
 icons under the text insert the character and focus the box. The empty panel lists the four commands
 as rows, each with an icon, its label and the `/command` in muted text.
 
