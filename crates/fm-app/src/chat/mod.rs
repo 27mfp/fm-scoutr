@@ -12,12 +12,12 @@
 #![allow(dead_code)]
 
 pub mod acp;
+pub mod guard;
 
 use std::path::{Path, PathBuf};
 
 use fm_mcp::Policy;
 use fm_mcp::fog::FogOfWar;
-use serde_json::{Value, json};
 
 /// The first argument that makes `fm-scoutr` serve MCP on stdio instead of opening a window.
 pub const MCP_COMMAND: &str = "mcp";
@@ -33,7 +33,44 @@ pub struct Preset {
     pub args: &'static [&'static str],
     /// How the user logs in when the agent reports that a login is required.
     pub login_hint: &'static str,
+    /// How this agent is kept to Scoutr's tools when the session starts.
+    pub fence: Fence,
 }
+
+/// What a preset can do, beyond the client's own refusal, to keep an agent off its built-in
+/// tools. Each is what that adapter's published source reads; see `guard` for the refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fence {
+    /// `claude-agent-acp` passes `_meta.claudeCode.options` to the Claude Agent SDK: `tools: []`
+    /// removes every built-in tool, and `allowedTools` lets read-only Scoutr tools run without a
+    /// prompt.
+    ClaudeOptions,
+    /// Start the session in this mode. Codex's `read-only` sandbox has no writes and asks before
+    /// anything else.
+    Mode(&'static str),
+    /// Nothing at session start; the launch arguments and the refusal do the work.
+    None,
+}
+
+/// Claude Code's own tools, refused again by name in case an older adapter ignores `tools`.
+const CLAUDE_BUILT_IN_TOOLS: &[&str] = &[
+    "Agent",
+    "Bash",
+    "BashOutput",
+    "Edit",
+    "Glob",
+    "Grep",
+    "KillShell",
+    "MultiEdit",
+    "NotebookEdit",
+    "Read",
+    "Skill",
+    "Task",
+    "TodoWrite",
+    "WebFetch",
+    "WebSearch",
+    "Write",
+];
 
 /// The agents in the ACP registry that most users already have. The adapters come from the
 /// protocol project's own npm scope.
@@ -44,6 +81,7 @@ pub const PRESETS: &[Preset] = &[
         program: "npx",
         args: &["-y", "@agentclientprotocol/claude-agent-acp"],
         login_hint: "Run `claude` once in a terminal and log in.",
+        fence: Fence::ClaudeOptions,
     },
     Preset {
         id: "codex",
@@ -51,13 +89,17 @@ pub const PRESETS: &[Preset] = &[
         program: "npx",
         args: &["-y", "@agentclientprotocol/codex-acp"],
         login_hint: "Run `codex login` once in a terminal and sign in with ChatGPT.",
+        fence: Fence::Mode("read-only"),
     },
     Preset {
         id: "gemini",
         label: "Gemini",
         program: "gemini",
-        args: &["--acp"],
+        // `default` asks before every tool that is not read-only, so each of those reaches the
+        // refusal; `yolo` would skip it.
+        args: &["--acp", "--approval-mode", "default"],
         login_hint: "Run `gemini` once in a terminal and log in.",
+        fence: Fence::None,
     },
 ];
 
@@ -67,6 +109,55 @@ impl Preset {
             program: self.program.to_owned(),
             args: self.args.iter().map(|arg| (*arg).to_owned()).collect(),
         }
+    }
+
+    /// The `session/new` request for this agent: Scoutr's server (see [`scoutr_server`]), and
+    /// whatever this agent reads to stay on it.
+    pub fn session(
+        &self,
+        cwd: PathBuf,
+        server: acp::McpServerStdio,
+        instructions: Option<String>,
+    ) -> acp::SessionSetup {
+        let allowed_server = server.name.clone();
+        let (meta, mode) = match self.fence {
+            Fence::ClaudeOptions => (Some(claude_options(&allowed_server)), None),
+            Fence::Mode(mode) => (None, Some(mode.to_owned())),
+            Fence::None => (None, None),
+        };
+        acp::SessionSetup {
+            cwd,
+            servers: vec![server],
+            instructions,
+            meta,
+            mode,
+            allowed_server,
+        }
+    }
+}
+
+/// `_meta` for `claude-agent-acp`: no built-in tools, and Scoutr's read-only tools without a
+/// prompt. A write tool, offered only when the policy allows writes, still asks every time.
+fn claude_options(server: &str) -> acp::Meta {
+    let allowed: Vec<String> = fm_mcp::tools::TOOLS
+        .iter()
+        .filter(|tool| tool.read_only)
+        .map(|tool| format!("mcp__{server}__{}", tool.name))
+        .collect();
+    let options = serde_json::json!({
+        "claudeCode": {
+            "options": {
+                "tools": [],
+                "allowedTools": allowed,
+                "disallowedTools": CLAUDE_BUILT_IN_TOOLS,
+            },
+        },
+        // The adapter's older switch for the same thing.
+        "disableBuiltInTools": true,
+    });
+    match options {
+        serde_json::Value::Object(map) => map,
+        _ => unreachable!("a JSON object literal"),
     }
 }
 
@@ -141,34 +232,34 @@ pub struct HostEnv {
 }
 
 impl HostEnv {
-    fn pairs(&self) -> Vec<(String, String)> {
+    fn variables(&self) -> Vec<acp::EnvVariable> {
         let mut env = Vec::new();
         if let Some(saves) = &self.saves {
-            env.push(("FM_SCOUTR_SAVES".to_owned(), saves.clone()));
+            env.push(acp::EnvVariable::new("FM_SCOUTR_SAVES", saves.clone()));
         }
         if let Some(catalog) = &self.catalog {
-            env.push((
-                "FM_SCOUTR_CATALOG".to_owned(),
+            env.push(acp::EnvVariable::new(
+                "FM_SCOUTR_CATALOG",
                 catalog.display().to_string(),
             ));
         }
         if let Some(addr) = &self.bridge_addr {
-            env.push(("FM_BRIDGE_ADDR".to_owned(), addr.clone()));
+            env.push(acp::EnvVariable::new("FM_BRIDGE_ADDR", addr.clone()));
         }
         env
     }
 }
 
+/// The name of the Chat's MCP server. Not `fm-scoutr`, the name users register the unrestricted
+/// server under, so the agent shows two sets of tools rather than one silently replacing the
+/// other.
+pub const SERVER_NAME: &str = "scoutr-chat";
+
 /// The MCP server entry for `session/new`: this executable, as `fm-scoutr mcp`.
-pub fn scoutr_server(exe: &Path, policy: Policy, env: &HostEnv) -> acp::McpServer {
-    acp::McpServer {
-        // Not `fm-scoutr`, the name users register the unrestricted server under, so the
-        // agent shows two sets of tools rather than one silently replacing the other.
-        name: "scoutr-chat".to_owned(),
-        command: exe.to_path_buf(),
-        args: mcp_args(policy),
-        env: env.pairs(),
-    }
+pub fn scoutr_server(exe: &Path, policy: Policy, env: &HostEnv) -> acp::McpServerStdio {
+    acp::McpServerStdio::new(SERVER_NAME, exe)
+        .args(mcp_args(policy))
+        .env(env.variables())
 }
 
 /// An empty folder the Chat owns, used as the agent's working directory. Chat agents are coding
@@ -180,42 +271,22 @@ pub fn work_dir(data_dir: &Path) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// What the user is looking at when they ask, sent with every prompt so the agent does not have to
-/// guess which save or player "this" means.
+/// What holds for the whole session: the agent hears it once, as its system prompt when it takes
+/// one and with the first prompt otherwise.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Context {
-    pub save: Option<PathBuf>,
-    pub managed_club: Option<String>,
-    pub in_game_date: Option<String>,
-    /// The tab, and the person or club selected in it, as the window names them.
-    pub view: Option<String>,
-    pub selection: Option<String>,
+pub struct Rules {
     pub fog_of_war: Option<FogOfWar>,
     pub read_only: bool,
     /// The language the window is shown in, so answers come back in it.
     pub language: Option<String>,
 }
 
-impl Context {
-    fn describe(&self) -> String {
+impl Rules {
+    pub fn instructions(&self) -> String {
         let mut lines = vec![
-            "You are answering inside Scoutr, a Football Manager save browser. Use the scoutr-chat tools to read the save (save_*) or the running game (game_*); do not use file or shell tools.".to_owned(),
+            format!("You are answering inside Scoutr, a Football Manager save browser. Use the {SERVER_NAME} tools to read the save (save_*) or the running game (game_*); do not use file, shell or web tools."),
+            "Each user turn starts with a <scoutr-context> block: what the user is looking at in Scoutr when they ask. \"This player\" or \"here\" refers to it.".to_owned(),
         ];
-        if let Some(save) = &self.save {
-            lines.push(format!("Active save: {}", save.display()));
-        }
-        if let Some(club) = &self.managed_club {
-            lines.push(format!("Managed club: {club}"));
-        }
-        if let Some(date) = &self.in_game_date {
-            lines.push(format!("In-game date: {date}"));
-        }
-        if let Some(view) = &self.view {
-            lines.push(format!("The user is on: {view}"));
-        }
-        if let Some(selection) = &self.selection {
-            lines.push(format!("Selected: {selection}"));
-        }
         match self.fog_of_war {
             Some(FogOfWar::On) => lines.push("Fog of war is on: use only what the game shows the manager, never current or potential ability.".to_owned()),
             Some(FogOfWar::Off) => lines.push("Fog of war is off: full save data is allowed.".to_owned()),
@@ -231,12 +302,61 @@ impl Context {
     }
 }
 
-/// The content blocks of one user turn: the context first, then what the user typed.
-pub fn prompt_blocks(context: &Context, question: &str) -> Vec<Value> {
-    vec![
-        json!({"type": "text", "text": format!("<scoutr-context>\n{}\n</scoutr-context>", context.describe())}),
-        json!({"type": "text", "text": question}),
-    ]
+/// What the user is looking at when they ask, sent with every prompt so the agent does not have to
+/// guess which save or player "this" means.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Context {
+    pub save: Option<PathBuf>,
+    pub managed_club: Option<String>,
+    pub in_game_date: Option<String>,
+    /// The tab, and the person or club selected in it, as the window names them.
+    pub view: Option<String>,
+    pub selection: Option<String>,
+}
+
+impl Context {
+    fn describe(&self) -> String {
+        let mut lines = Vec::new();
+        if let Some(save) = &self.save {
+            lines.push(format!("Active save: {}", save.display()));
+        }
+        if let Some(club) = &self.managed_club {
+            lines.push(format!("Managed club: {club}"));
+        }
+        if let Some(date) = &self.in_game_date {
+            lines.push(format!("In-game date: {date}"));
+        }
+        if let Some(view) = &self.view {
+            lines.push(format!("The user is on: {view}"));
+        }
+        if let Some(selection) = &self.selection {
+            lines.push(format!("Selected: {selection}"));
+        }
+        lines.join("\n")
+    }
+}
+
+/// The content blocks of one user turn: the session's instructions when the agent has not had
+/// them yet, then the context, then what the user typed.
+pub fn prompt_blocks(
+    instructions: Option<&str>,
+    context: &Context,
+    question: &str,
+) -> Vec<acp::ContentBlock> {
+    let mut blocks = Vec::new();
+    if let Some(instructions) = instructions {
+        blocks
+            .push(format!("<scoutr-instructions>\n{instructions}\n</scoutr-instructions>").into());
+    }
+    blocks.push(
+        format!(
+            "<scoutr-context>\n{}\n</scoutr-context>",
+            context.describe()
+        )
+        .into(),
+    );
+    blocks.push(question.into());
+    blocks
 }
 
 #[cfg(test)]
@@ -281,27 +401,101 @@ mod tests {
                 ..HostEnv::default()
             },
         );
+        assert_eq!(server.name, SERVER_NAME);
         assert_eq!(server.args, ["mcp", "--read-only", "--fog", "on"]);
         assert_eq!(
             server.env,
-            [("FM_BRIDGE_ADDR".to_owned(), "127.0.0.1:27127".to_owned())]
+            [acp::EnvVariable::new("FM_BRIDGE_ADDR", "127.0.0.1:27127")]
         );
+    }
+
+    fn texts(blocks: &[acp::ContentBlock]) -> Vec<&str> {
+        blocks
+            .iter()
+            .map(|block| match block {
+                acp::ContentBlock::Text(text) => text.text.as_str(),
+                other => panic!("expected text, got {other:?}"),
+            })
+            .collect()
     }
 
     #[test]
     fn the_prompt_leads_with_the_context() {
         let context = Context {
             managed_club: Some("Sporting CP".into()),
-            fog_of_war: Some(FogOfWar::On),
-            read_only: true,
             ..Context::default()
         };
-        let blocks = prompt_blocks(&context, "Quem devo contratar?");
-        let head = blocks[0]["text"].as_str().unwrap();
-        assert!(head.contains("Managed club: Sporting CP"));
-        assert!(head.contains("Fog of war is on"));
-        assert!(head.contains("read-only"));
-        assert_eq!(blocks[1]["text"], "Quem devo contratar?");
+        let blocks = prompt_blocks(None, &context, "Quem devo contratar?");
+        let texts = texts(&blocks);
+        assert_eq!(texts.len(), 2);
+        assert!(texts[0].contains("Managed club: Sporting CP"));
+        assert_eq!(texts[1], "Quem devo contratar?");
+    }
+
+    #[test]
+    fn instructions_go_first_when_the_agent_has_not_had_them() {
+        let rules = Rules {
+            fog_of_war: Some(FogOfWar::On),
+            read_only: true,
+            language: Some("Portuguese (Portugal)".into()),
+        };
+        let instructions = rules.instructions();
+        assert!(instructions.contains("Fog of war is on"));
+        assert!(instructions.contains("read-only"));
+        assert!(instructions.contains("Answer in Portuguese (Portugal)."));
+        let blocks = prompt_blocks(Some(&instructions), &Context::default(), "Olá");
+        let texts = texts(&blocks);
+        assert!(texts[0].starts_with("<scoutr-instructions>"));
+        assert!(texts[1].starts_with("<scoutr-context>"));
+    }
+
+    fn setup(id: &str, policy: Policy) -> acp::SessionSetup {
+        preset(id).unwrap().session(
+            PathBuf::from("/data/chat"),
+            scoutr_server(Path::new("/opt/fm-scoutr"), policy, &HostEnv::default()),
+            None,
+        )
+    }
+
+    #[test]
+    fn claude_starts_without_its_own_tools() {
+        let setup = setup("claude", Policy::default());
+        assert_eq!(setup.allowed_server, SERVER_NAME);
+        let options = &setup.meta.unwrap()["claudeCode"]["options"];
+        assert_eq!(options["tools"], serde_json::json!([]));
+        let allowed: Vec<&str> = options["allowedTools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool.as_str().unwrap())
+            .collect();
+        assert!(allowed.contains(&"mcp__scoutr-chat__server_status"));
+        // Writes are never pre-approved: each asks, and the user answers in the panel.
+        let write = fm_mcp::tools::TOOLS
+            .iter()
+            .find(|tool| !tool.read_only)
+            .unwrap();
+        assert!(!allowed.contains(&format!("mcp__scoutr-chat__{}", write.name).as_str()));
+        assert!(
+            options["disallowedTools"]
+                .as_array()
+                .unwrap()
+                .contains(&"Bash".into())
+        );
+    }
+
+    #[test]
+    fn codex_starts_read_only_and_gemini_asks_by_default() {
+        let codex = setup("codex", Policy::default());
+        assert_eq!(codex.mode.as_deref(), Some("read-only"));
+        assert_eq!(codex.meta, None);
+        let gemini = preset("gemini").unwrap();
+        assert!(
+            gemini
+                .args
+                .windows(2)
+                .any(|pair| pair == ["--approval-mode", "default"])
+        );
     }
 
     #[test]

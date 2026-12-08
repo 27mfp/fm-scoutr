@@ -35,10 +35,23 @@ server: the same `fm-scoutr` executable run as `fm-scoutr mcp`, under an `fm_mcp
 - unless the user allows writes, only read-only tools are listed or run. Write tools are hidden
   rather than kept for previews, because a native preview can stage changes in an open game panel.
 
-The client is written by hand over `serde_json` and std threads, like `fm-mcp`'s own JSON-RPC,
-rather than with the tokio-based ACP SDK: the subset is small and the window's dependency pair is
-pinned (ADR 0002). Each prompt carries a context block (save, managed club, date, view, selection,
-fog of war, language).
+The agent is kept to that server's tools in two layers:
+
+- **The client refuses every other tool.** A permission request for a tool that is not
+  `scoutr-chat`'s is answered with a refusal without asking the user, and shown as blocked. This
+  holds for every agent; the instructions the agent gets are a hint, not a fence.
+- **Each preset switches off what its adapter lets a client switch off.** Claude
+  (`claude-agent-acp`) gets `_meta.claudeCode.options.tools: []`, which removes its built-in tools,
+  and `allowedTools` for Scoutr's read-only tools only, so a write still asks. Codex
+  (`codex-acp`) has no such option and starts in its `read-only` mode. Gemini starts with
+  `--approval-mode default`, so its non-read-only tools ask and meet the refusal.
+
+The message types come from `agent-client-protocol-schema` (serde only, pinned exactly). The
+transport, request bookkeeping and threads are written by hand over std threads, like `fm-mcp`'s
+own JSON-RPC, rather than with the tokio-based ACP SDK, whose runtime the window does not have and
+whose GPUI pairing is pinned (ADR 0002). The session's rules (fog of war, read-only, language) go
+as `session/new`'s `systemPrompt` when the agent offers it and with the first prompt otherwise;
+every prompt carries a context block (save, managed club, date, view, selection).
 
 ## Consequences
 
@@ -47,9 +60,10 @@ fog of war, language).
 - Users without Node or one of the CLIs get no Chat until a second provider exists. A built-in
   provider (Sign in with ChatGPT or an API key over the Responses API, calling the tool registry
   in-process) remains open and would reuse the same policy and context.
-- Chat agents are coding agents with their own file and shell tools. The empty working directory
-  and the absence of fs and terminal capabilities limit what reaches the user's files, but the
-  agent's own settings still govern its built-in tools.
+- Chat agents are coding agents with their own file and shell tools. Only Claude's can be removed
+  from the client. Codex and Gemini keep tools that need no permission in their modes (reads, for
+  example); the empty working directory and the absence of fs and terminal capabilities limit what
+  those reach, and the panel marks any call that is not Scoutr's.
 - The policy binds only the server the Chat hands over, registered as `scoutr-chat`. An agent that
   also has the unrestricted `fm-scoutr` server in its own settings can call that copy too, so the
   Chat must check what the agent loaded and warn, or ask the user to remove that registration.

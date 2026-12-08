@@ -32,6 +32,9 @@ walkdir = "2"
 serde_json = { version = "1", features = ["preserve_order"] }
 unicode-normalization = "0.1"
 trash = "5.4.0"
+# The Chat's ACP message types: serde only, no runtime. Pinned exactly because the ACP SDK moves
+# it between minor releases; `schemars` is the default feature and only generates JSON Schema.
+agent-client-protocol-schema = { version = "=1.23.1", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 # Ends a chat agent's whole process group, which `npx` would otherwise leave behind.
