@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use fm_store::{Catalog, Snapshot, shortlist};
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 
 use app::{App, Effect};
 use ui::Theme;
@@ -90,6 +90,8 @@ fn browse(catalog: &Catalog, mut app: App) -> ExitCode {
     let mut terminal = match ratatui::try_init() {
         Ok(terminal) => terminal,
         Err(error) => {
+            // `try_init` may have turned raw mode on before the step that failed.
+            ratatui::restore();
             fail!("could not start the terminal screen: {error}");
             return ExitCode::FAILURE;
         }
@@ -123,25 +125,56 @@ fn event_loop(
         let Event::Key(key) = event::read()? else {
             continue;
         };
-        let mut effects: Vec<Effect> = app.key(key).into_iter().collect();
-        // Text typed faster than the catalog can search is searched once, for the last key.
-        while effects.last() == Some(&Effect::Refilter) && event::poll(Duration::ZERO)? {
+        let mut effect = app.key(key);
+        // Text typed faster than the catalog can search is searched once, for the last key. Any
+        // other key waits for that search, so it moves or opens a row of the new list.
+        let mut waiting = None;
+        while effect == Some(Effect::Refilter) && event::poll(Duration::ZERO)? {
             let Event::Key(next) = event::read()? else {
                 continue;
             };
+            if !edits_text(next) {
+                waiting = Some(next);
+                break;
+            }
             match app.key(next) {
                 Some(Effect::Refilter) | None => {}
-                Some(other) => effects.push(other),
+                other => {
+                    carry_out(Effect::Refilter, catalog, app);
+                    effect = other;
+                }
             }
         }
-        for effect in effects {
-            if matches!(effect, Effect::OpenSnapshot(_)) {
-                app.inform("loading the snapshot's players…");
-                terminal.draw(|frame| ui::draw(frame, app, theme))?;
-            }
-            carry_out(effect, catalog, app);
+        if let Some(effect) = effect {
+            run_effect(terminal, catalog, app, theme, effect)?;
+        }
+        if let Some(next) = waiting
+            && let Some(effect) = app.key(next)
+        {
+            run_effect(terminal, catalog, app, theme, effect)?;
         }
     }
+}
+
+/// A key that types into a text field rather than moving or acting.
+fn edits_text(key: KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char(_) | KeyCode::Backspace)
+        && !key.modifiers.contains(KeyModifiers::CONTROL)
+}
+
+fn run_effect(
+    terminal: &mut DefaultTerminal,
+    catalog: &Catalog,
+    app: &mut App,
+    theme: Theme,
+    effect: Effect,
+) -> std::io::Result<()> {
+    if matches!(effect, Effect::OpenSnapshot(_)) {
+        app.inform("loading the snapshot's players…");
+        terminal.draw(|frame| ui::draw(frame, app, theme))?;
+    }
+    carry_out(effect, catalog, app);
+    Ok(())
 }
 
 /// Do what a key asked of the catalog or the shortlist, and tell the state how it went.
@@ -216,10 +249,12 @@ fn toggle_star(app: &mut App, uid: i64) -> Result<(), String> {
     shortlist::save_to(&path, &list)
         .map_err(|error| format!("could not write {}: {error}", path.display()))?;
     app.set_starred(list.players(&career));
+    // As `fm shortlist` warns: a window that is open writes its own copy back on its next edit.
+    const WINDOW: &str = "restart an open fm-scoutr window before it edits the shortlist again";
     app.inform(if starred {
-        format!("starred in {career}'s shortlist")
+        format!("starred in {career}'s shortlist; {WINDOW}")
     } else {
-        format!("removed from {career}'s shortlist")
+        format!("removed from {career}'s shortlist; {WINDOW}")
     });
     Ok(())
 }

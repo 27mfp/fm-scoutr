@@ -102,6 +102,13 @@ fn shape(command: &str) -> Option<(usize, usize, Option<Subject>)> {
     })
 }
 
+/// A flag, long or short (`--limit`, `-y`), as opposed to a positional; a negative number is
+/// not one.
+fn is_flag(argument: &str) -> bool {
+    argument.starts_with("--")
+        || (argument.starts_with('-') && argument.len() > 1 && argument.parse::<i64>().is_err())
+}
+
 /// What `rest` leaves out, or `None` for a command that never prompts or a line that is
 /// complete. Only the positionals before the first flag count: that is where a catalog, a
 /// snapshot and a uid sit.
@@ -109,7 +116,7 @@ pub(super) fn gaps(command: &str, rest: &[String]) -> Option<Gaps> {
     let (snapshots, uids, _) = shape(command)?;
     let given = rest
         .iter()
-        .take_while(|argument| !argument.starts_with("--"))
+        .take_while(|argument| !is_flag(argument))
         .count();
     let catalog = given == 0;
     let filled = given.saturating_sub(1);
@@ -364,6 +371,35 @@ pub(super) fn confirm_write(what: &Path, yes: bool) -> Result<(), String> {
     confirm(&format!("Write {}?{replaces}", what.display()), yes)
 }
 
+/// The refusals fm-core makes before writing a new save, made here first so a question is never
+/// asked for a write that would then be refused: `out` may not be `source` itself, and may not
+/// exist unless `force` says to replace it. fm-core still makes both checks when it writes.
+pub(super) fn refuse_before_asking(
+    out: &Path,
+    source: Option<&Path>,
+    force: bool,
+) -> Result<(), String> {
+    let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if source.is_some_and(|source| same(source, out)) {
+        return Err(format!(
+            "{} is the save being rewritten, and writing a save over its own source \
+             would destroy it",
+            out.display()
+        ));
+    }
+    if out.exists() && !force {
+        return Err(format!(
+            "{} already exists, and a patch writes a new save rather than replacing one; \
+             delete it, choose another --out, or pass --force to replace it",
+            out.display()
+        ));
+    }
+    Ok(())
+}
+
 /// [`confirm_write`] with the whole question spelled out.
 pub(super) fn confirm(question: &str, yes: bool) -> Result<(), String> {
     if !should_ask(interactive(), yes) {
@@ -386,6 +422,37 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_short_flag_ends_the_positionals_but_a_negative_number_does_not() {
+        assert!(is_flag("-y") && is_flag("--limit"));
+        assert!(!is_flag("-3") && !is_flag("-") && !is_flag("latest"));
+        let gaps = gaps("catalog-player", &args(&["c.sqlite3", "2", "-y"])).unwrap();
+        assert_eq!(gaps.at, 2);
+        assert_eq!(gaps.uids, 1);
+    }
+
+    #[test]
+    fn an_output_that_exists_is_refused_before_anything_is_asked() {
+        let folder = std::env::temp_dir().join(format!("fm-refuse-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let save = folder.join("a.fm");
+        std::fs::write(&save, b"x").unwrap();
+        let fresh = folder.join("b.fm");
+        assert!(refuse_before_asking(&fresh, Some(&save), false).is_ok());
+        assert!(
+            refuse_before_asking(&save, None, false)
+                .unwrap_err()
+                .contains("already exists")
+        );
+        assert!(refuse_before_asking(&save, None, true).is_ok());
+        assert!(
+            refuse_before_asking(&save, Some(&save), true)
+                .unwrap_err()
+                .contains("its own source")
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
