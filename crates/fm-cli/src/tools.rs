@@ -287,7 +287,7 @@ fn call(args: &[String]) -> ExitCode {
             if error
                 .details
                 .as_deref()
-                .is_some_and(|details| details.get("fog_of_war").is_some())
+                .is_some_and(|details| details["fog_of_war"] == "unset")
             {
                 eprintln!("fm: pass --fog on (what the game shows) or --fog off (full save data)");
             }

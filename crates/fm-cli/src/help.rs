@@ -120,7 +120,9 @@ fn completions(usage: &str, rest: &[String]) -> ExitCode {
         ),
         [shell] if shell == "zsh" => format!(
             "#compdef fm\n_fm() {{\n    if (( CURRENT == 2 )); then\n        \
-             compadd -- {words}\n    else\n        _files\n    fi\n}}\ncompdef _fm fm"
+             compadd -- {words}\n    else\n        _files\n    fi\n}}\n\
+             if [ \"$funcstack[1]\" = \"_fm\" ]; then\n    _fm \"$@\"\nelse\n    \
+             compdef _fm fm\nfi"
         ),
         [shell] if shell == "fish" => format!(
             "complete -c fm -f -n '__fish_is_first_arg' -a '{words}'\n\

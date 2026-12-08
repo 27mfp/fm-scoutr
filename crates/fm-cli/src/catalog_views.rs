@@ -159,7 +159,7 @@ fn list(database: &str, id: i64, view: View, listing: &Listing<'_>) -> Result<()
         .filter(|row| named.as_ref().is_none_or(|uids| uids.contains(&row.uid)))
         .take(listing.limit.unwrap_or(usize::MAX))
         .collect();
-    if listing.table {
+    if listing.text {
         for line in view_table(&table, &shown) {
             println!("{line}");
         }
@@ -218,12 +218,12 @@ fn view_table(table: &CatalogTable, rows: &[&CatalogRow]) -> Vec<String> {
     render(&columns, &cells)
 }
 
-/// `[--name TEXT] [--limit N] [--table]`, each once.
+/// `[--name TEXT] [--limit N] [--text]`, each once.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Listing<'a> {
     name: Option<&'a str>,
     limit: Option<usize>,
-    table: bool,
+    text: bool,
 }
 
 impl<'a> Listing<'a> {
@@ -232,7 +232,7 @@ impl<'a> Listing<'a> {
         let mut rest = options.iter();
         while let Some(flag) = rest.next() {
             match flag.as_str() {
-                "--table" if !listing.table => listing.table = true,
+                "--text" if !listing.text => listing.text = true,
                 "--name" if listing.name.is_none() => listing.name = Some(rest.next()?),
                 "--limit" if listing.limit.is_none() => {
                     listing.limit = Some(rest.next()?.parse().ok()?);
@@ -253,21 +253,21 @@ mod tests {
     }
 
     #[test]
-    fn list_options_take_a_name_a_limit_and_table_once_each() {
+    fn list_options_take_a_name_a_limit_and_text_once_each() {
         assert_eq!(Listing::parse(&[]), Some(Listing::default()));
-        let given = options(&["--name", "Ben", "--table", "--limit", "5"]);
+        let given = options(&["--name", "Ben", "--text", "--limit", "5"]);
         assert_eq!(
             Listing::parse(&given),
             Some(Listing {
                 name: Some("Ben"),
                 limit: Some(5),
-                table: true
+                text: true
             })
         );
         for refused in [
             &["--limit", "x"][..],
             &["--name", "a", "--name", "b"],
-            &["--table", "--table"],
+            &["--text", "--text"],
             &["--offset", "1"],
             &["--name"],
         ] {

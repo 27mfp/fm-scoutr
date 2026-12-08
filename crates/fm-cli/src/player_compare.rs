@@ -16,10 +16,15 @@ pub(super) struct Line {
     label: String,
     left: Option<Value>,
     right: Option<Value>,
+    /// Whether the values are amounts, which a difference means something for; an id is not.
+    quantity: bool,
 }
 
 impl Line {
     fn difference(&self) -> Option<i64> {
+        if !self.quantity {
+            return None;
+        }
         Some(self.right.as_ref()?.as_i64()? - self.left.as_ref()?.as_i64()?)
     }
 }
@@ -53,6 +58,7 @@ pub(super) fn lines(left: &Value, right: &Value) -> Vec<Line> {
             label: (*label).to_owned(),
             left: at(left, path).cloned(),
             right: at(right, path).cloned(),
+            quantity: *label != "Nation id",
         })
         .collect();
     let positions = |profile: &Value| {
@@ -75,6 +81,7 @@ pub(super) fn lines(left: &Value, right: &Value) -> Vec<Line> {
             label: "Positions".into(),
             left: positions(left),
             right: positions(right),
+            quantity: false,
         },
     );
     for spec in all_writable_fields() {
@@ -86,6 +93,7 @@ pub(super) fn lines(left: &Value, right: &Value) -> Vec<Line> {
             label: spec.label.to_owned(),
             left: at(left, &["attributes", key]).cloned(),
             right: at(right, &["attributes", key]).cloned(),
+            quantity: true,
         });
     }
     lines
@@ -203,6 +211,7 @@ mod tests {
     fn player(name: &str, current: i64, pace: i64) -> Value {
         json!({
             "name": name,
+            "nation_id": current + 22,
             "club_name": "SL Benfica",
             "age": 21,
             "ability": {"current": current, "potential": 170},
@@ -220,6 +229,8 @@ mod tests {
         assert_eq!(find("Pace").difference(), Some(-3));
         assert_eq!(find("Pace").group, "Physical");
         assert_eq!(find("Name").difference(), None);
+        assert_eq!(find("Nation id").right, Some(json!(172)));
+        assert_eq!(find("Nation id").difference(), None);
         assert_eq!(find("Positions").left, Some(json!("DC,DM")));
         assert_eq!(find("Height (cm)").left, None);
     }

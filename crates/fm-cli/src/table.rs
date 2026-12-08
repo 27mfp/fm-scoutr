@@ -1,4 +1,4 @@
-//! Aligned text tables for `--table`: for reading in a terminal, where JSON lines and CSV are
+//! Aligned text tables for `--text`: for reading in a terminal, where JSON lines and CSV are
 //! for other programs.
 
 use std::borrow::Cow;

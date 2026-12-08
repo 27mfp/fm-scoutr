@@ -100,9 +100,9 @@ fm catalog-player <catalog.sqlite> <save-id> <uid>
 fm catalog-player-compare <catalog.sqlite> <save-id> <uid> <uid> [--json]
 fm catalog-player-history <catalog.sqlite> <save-id> <uid>
 fm catalog-progression <catalog.sqlite> <save-id> <uid>
-fm catalog-clubs <catalog.sqlite> <save-id> [--name TEXT] [--limit N] [--table]
+fm catalog-clubs <catalog.sqlite> <save-id> [--name TEXT] [--limit N] [--text]
 fm catalog-club <catalog.sqlite> <save-id> <uid>
-fm catalog-staff <catalog.sqlite> <save-id> [--name TEXT] [--limit N] [--table]
+fm catalog-staff <catalog.sqlite> <save-id> [--name TEXT] [--limit N] [--text]
 fm catalog-staff-member <catalog.sqlite> <save-id> <uid>
 fm compare <catalog.sqlite> <old-id> <new-id> [--table NAME] [--limit N]
 fm catalog-prune <catalog.sqlite> [--keep N] [--source SAVE] [--dry-run]
@@ -134,11 +134,12 @@ fm completions bash|zsh|fish
 `fm presets` lists the built-in presets and the ones saved in the window's Bulk panel, each with
 the fields it writes, and `fm bulk --preset` takes either; a built-in name wins. `fm presets save`
 writes a custom preset into the window's `custom-presets.json`, through the same
-`fm_store::custom_presets` code, with each field as `FIELD=N`, `FIELD>=N`, `FIELD+N` or `FIELD-N`.
+`fm_store::custom_presets` code, with each field as `FIELD=N`, `FIELD>=N`, `FIELD+N` or `FIELD-N`. As with the shortlist, a window that is open keeps its own copy and writes
+it back on its next preset edit, so a preset saved here while it runs is lost then.
 
 `fm help <command>` and `fm <command> --help` print that command's part of the usage text, and
-`fm completions` writes a shell script that completes the command names it lists, so a command
-documented there is also one the shell offers.
+`fm completions` writes a shell script to source (`source <(fm completions bash)`) that completes
+the command names it lists, so a command documented there is also one the shell offers.
 
 `fm tools` lists the MCP server's tool registry and `fm tool` runs one tool through
 `fm_mcp::engine`, in process, as the window runs it: the input schema is checked, the fog of
@@ -169,7 +170,7 @@ the position to players rated at least that well there. Every bound is inclusive
 no value recorded for a bound (PA, age, wage, value, contract end) fails it. `--gender` keeps
 free agents, and `--my-club` reads the human manager's club from the snapshot's
 `managed-clubs` rows. `--sort` puts the largest numbers and the earliest name or contract end
-first, `--reverse` flips that, and rows without the key always sort last. `--table`, here and on
+first, `--reverse` flips that, and rows without the key always sort last. `--text`, here and on
 `catalog-clubs` and `catalog-staff`, prints an aligned table to read rather than to parse: long
 text is cut with an ellipsis, and a missing value is `-`. Each JSON line carries
 its `ordinal`, the row's place in the snapshot, which is the key a player's archived profile is
@@ -189,7 +190,7 @@ finances, facilities, sponsorships, staff, stadiums and affiliates, where a tabl
 was imported without is `null`. `catalog-player-history` prints that player's
 `player-season-history` rows. `catalog-player-compare` puts two players of one snapshot side by side, from the same archived
 profiles: identity, ability, contract, then every attribute in the groups the window's preset
-editor uses, with how far the second player is above the first; `--json` prints one line per
+editor uses, with how far the second player is above the first for every amount (not for an id); `--json` prints one line per
 field. `catalog-progression` follows one uid through every snapshot of the
 same career, oldest in-game date first; a uid is the save's own, so a different career knows
 the same player by another one. `catalog-clubs` and `catalog-staff` list the views in name
