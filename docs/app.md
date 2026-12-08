@@ -31,7 +31,8 @@ Fixtures; database — Players, Staff, Clubs, Compare; tools — Manage, Tables,
 `Alt+4` Compare, `Alt+5` Saves, `Alt+6` Tables, `Alt+7` Squad, `Alt+8` Manage, `Alt+9` Home,
 `Alt+0` Fixtures), plus `Ctrl+K` for the **Command Palette** and `Ctrl+B` to toggle the sidebar:
 
-- **Players** — virtualized, with an FTS5 name search, club and position filters, a CA/PA range,
+- **Players** — virtualized, with an FTS5 name search, club and position filters (each marked by an
+  icon and a placeholder, with a clear button), a CA/PA range,
   subtle highlighting for the human manager's club, bidirectional live **shortlist** sync, and a CSV
   export of the filtered rows to `~/.local/share/fm-scoutr/exports/`. The rows are decoded through
   `fm-store`'s player reader, which resolves each club name once per snapshot.
@@ -549,7 +550,11 @@ available even before a save is selected for checking the live game):
 
 **Command Palette (`Ctrl+K`).** Pressing `Ctrl+K` anywhere in the window opens a keyboard-driven
 launcher overlay (`Escape` closes it) that searches tabs, Settings, loaded players, clubs and
-staff from the active snapshot, and registered **Manage** actions.
+staff from the active snapshot, and registered **Manage** actions. The sidebar's **Search** row, under the career
+header, shows the shortcut and opens the same palette on click. On Home, **Reload** reads the
+dashboard from the save again; it does not re-import the save, which is what the header's
+**Refresh data** does. Staff and Clubs search with one field carrying a search icon and a clear
+button, like Players.
 
 ## Chat
 

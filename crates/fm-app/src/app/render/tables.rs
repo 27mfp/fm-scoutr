@@ -130,7 +130,13 @@ impl FmScoutr {
             let ok = row.note.is_none() && !fields.is_empty();
             if let Some(vs) = ok.then(|| data.cells.get(p)).flatten() {
                 for (c, v) in vs.iter().enumerate() {
-                    cs = cs.child(fx(text_xs(v.clone()), cw(c)).truncate());
+                    // A null stays readable as null (it differs from a missing field) but recedes.
+                    let t = if v == "null" {
+                        muted_xs("null", cx)
+                    } else {
+                        text_xs(v.clone())
+                    };
+                    cs = cs.child(fx(t, cw(c)).truncate());
                 }
             } else {
                 let d = text_xs(row.line.clone()).flex_1().min_w(px(0.));
