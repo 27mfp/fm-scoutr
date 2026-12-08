@@ -42,6 +42,8 @@ const RESPONSE_REJECT: i64 = 1_852_273_258; // "ngrj"
 const RESPONSE_ADVICE: i64 = 1_852_268_900; // "ngad"
 const RESPONSE_NEGOTIATE: i64 = 1_852_272_231; // "ngng"
 const RESPONSE_DOF_SUGGESTION: i64 = 1_849_970_502; // "nDOF"
+/// "Fomentar o negócio" / "Instigate Trade" on our own trade request (live 2026-12-08).
+const RESPONSE_SHOP: i64 = 1_852_272_752; // "ngpp"
 
 const ACCEPT: &[&str] = &["Aceitar", "Aceitar Proposta"];
 const REJECT: &[&str] = &["Rejeitar", "Rejeitar Proposta"];
@@ -528,9 +530,11 @@ fn shop() -> ToolResult {
         error.details = Some(Box::new(json!({ "offer": before })));
         return Err(error);
     };
+    // The action bound to "ngpp" when the bridge reads bindings; else the card's one action.
+    let label = crate::game::ui::speak_to_action_label(RESPONSE_SHOP)?.unwrap_or(label);
     let button = action_texts(&texts)
         .into_iter()
-        .find(|text| plain(text).is_some_and(|shown| shown == label))
+        .find(|text| plain(text).is_some_and(|shown| shown.eq_ignore_ascii_case(&label)))
         .ok_or_else(not_open)?;
     press(button)?;
     let mut dialog = None;
@@ -550,7 +554,7 @@ fn shop() -> ToolResult {
         "request": before,
         "closed": closed,
         "next_step": if closed {
-            "The player is shopped to the other MLS clubs; interested clubs answer within days with \"propose trade\" inbox messages (game_advance, then game_inbox_list). Those messages carry no action (live 2026-12-08), so game_trade_offer cannot open them."
+            "The player is shopped to the other MLS clubs; interested clubs answer within days with \"propose trade\" inbox messages (game_advance, then game_inbox_list). Those messages showed no action, even after the game finished processing (live 2026-12-08), so game_trade_offer cannot open them."
         } else {
             "The request was pressed but the card is still open: read it with game_trade_offer before pressing again."
         },
