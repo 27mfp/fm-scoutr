@@ -7,6 +7,8 @@ use std::time::SystemTime;
 use fm_core::{Container, SaveInfo, backup};
 use serde_json::json;
 
+use super::progress::{Spinner, stderr_is_terminal};
+
 /// What `fm saves` was asked for.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Request {
@@ -120,10 +122,18 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         fail!("no save folders found; set FM_SCOUTR_SAVES or pass --root");
         return ExitCode::FAILURE;
     }
-    let mut found: Vec<Found> = fm_core::saves::find(&roots)
-        .iter()
-        .map(|path| Found::read(path))
-        .collect();
+    let spinner = Spinner::start(
+        stderr_is_terminal(),
+        super::style::err(),
+        "looking for saves",
+    );
+    let paths = fm_core::saves::find(&roots);
+    let mut found = Vec::with_capacity(paths.len());
+    for (at, path) in paths.iter().enumerate() {
+        spinner.message(format!("reading saves {}/{}", at + 1, paths.len()));
+        found.push(Found::read(path));
+    }
+    spinner.clear();
     newest_first(&mut found);
     if request.json {
         for save in &found {
