@@ -373,3 +373,59 @@ fn opening_the_chat_in_a_narrow_window_keeps_the_save_header_readable(cx: &mut T
     );
     let _ = std::fs::remove_file(&catalog);
 }
+
+#[gpui::test]
+fn history_hides_conversation_notice_and_language_updates_placeholders_and_settings_rewarm(
+    cx: &mut TestAppContext,
+) {
+    let catalog = scratch_catalog("chat-notice-lang-rewarm");
+    let (view, cx) = open_with_dead_agent(cx, catalog.clone());
+    cx.simulate_keystrokes("ctrl-j");
+    cx.run_until_parked();
+
+    // Notice is hidden while the Conversations list is open, and appears once History closes.
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.chat_ui.history_open = true;
+            this.chat.update(cx, |c, cx| {
+                c.notice = Some(
+                    "This agent couldn't resume this conversation. It stays readable here; your \
+                     next question will start a new one."
+                        .to_owned(),
+                );
+                cx.notify();
+            });
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("chat-notice").is_none());
+
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.chat_ui.history_open = false;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("chat-notice").is_some());
+
+    // Changing language updates live placeholders AND keeps an open Chat warmed up (never stuck in Off).
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.set_language(crate::i18n::Language::Portuguese, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    let (lang_synced, chat_status) = cx.update(|_, app| {
+        let t = view.read(app);
+        (t.placeholders_language, t.chat.read(app).status().clone())
+    });
+    assert_eq!(lang_synced, crate::i18n::Language::Portuguese);
+    assert!(
+        !matches!(chat_status, crate::chat::session::Status::Off),
+        "changing settings while Chat is open must re-warm instead of staying Off, got {chat_status:?}"
+    );
+    let _ = std::fs::remove_file(&catalog);
+}

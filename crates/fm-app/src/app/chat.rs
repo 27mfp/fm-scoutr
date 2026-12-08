@@ -139,7 +139,13 @@ impl FmScoutr {
 
     pub(super) fn sync_chat_settings(&mut self, cx: &mut Cx<'_>) {
         let s = self.chat_settings();
-        self.chat.update(cx, |c, cx| c.set_settings(s, cx));
+        let open = self.display_preferences.chat.open;
+        self.chat.update(cx, |c, cx| {
+            c.set_settings(s, cx);
+            if open {
+                c.warm_up(cx);
+            }
+        });
     }
 
     /// What the user is looking at, sent with every question.
