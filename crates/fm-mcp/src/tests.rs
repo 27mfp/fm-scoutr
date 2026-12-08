@@ -252,6 +252,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_ui_find",
             "game_ui_press",
             "game_ui_hover",
+            "game_ui_pointer",
             "game_ui_set_value",
             "game_debug_reference_fields",
             "game_debug_inbox_fields",

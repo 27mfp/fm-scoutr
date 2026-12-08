@@ -8,6 +8,11 @@
 //!
 //! Each row is an `FMDraggableObject` named `DragObject`. Rows move by dragging, or by the up and
 //! down `SIButton`s inside them (under `upenabled` / `downenabled`), which answer a press.
+//!
+//! `action: "drag"` drags one row onto another by a synthetic pointer gesture spread over frames
+//! (`ui_pointer` steps, ADR 0011), for a player in the ranking or a category in the category
+//! order (proven live in Portuguese and English 2026-12-08). What a drop does is read back, and a
+//! list that did not change is `NotConfirmed`.
 
 use serde_json::{Value, json};
 
@@ -40,6 +45,8 @@ const LOOKUP_LIMIT: usize = 200;
 #[derive(Clone, Debug, Default)]
 struct Row {
     label: String,
+    /// The row's `DragObject`, the element a drag starts on and is dropped on.
+    row: Option<Element>,
     number: Option<String>,
     status: Option<String>,
     ratings: Vec<String>,
@@ -153,6 +160,7 @@ fn read_lists(root: &str) -> Result<Lists, ToolError> {
             let pick = |els: &[Element]| els.iter().find(|e| inside(&row.path, e)).and_then(plain);
             players.push(Row {
                 label: plain(name).unwrap_or_default(),
+                row: Some(row.clone()),
                 number: pick(&numbers),
                 status: pick(&statuses),
                 ratings: badges
@@ -175,6 +183,7 @@ fn read_lists(root: &str) -> Result<Lists, ToolError> {
             };
             order.push(Row {
                 label: plain(label).unwrap_or_default(),
+                row: Some(row.clone()),
                 fixed: !label.enabled,
                 up,
                 down,
@@ -556,6 +565,177 @@ fn move_category(
     }))
 }
 
+/// How a drag changed a list of labels.
+#[derive(Debug, PartialEq)]
+enum Drag {
+    /// The list reads as before.
+    Unchanged,
+    /// The list changed; `landed` is whether the dragged label now sits where the target did.
+    Moved { landed: bool },
+}
+
+/// Compare a list of labels before and after dragging `source` onto `target`.
+fn drag_outcome(before: &[String], after: &[String], source: &str, target: &str) -> Drag {
+    if before == after {
+        return Drag::Unchanged;
+    }
+    let landed = before
+        .iter()
+        .position(|l| l == target)
+        .is_some_and(|at| after.get(at).is_some_and(|l| l == source));
+    Drag::Moved { landed }
+}
+
+/// Drag the row of `source` onto the row of `target`: two players of the ranking, or (with
+/// `categories`) two categories of the category order. Both rows must be bound at once, so the
+/// ranking is scrolled to the source row and the target has to be in that view.
+fn drag_rows(
+    root: &str,
+    before: &Lists,
+    source: &str,
+    target: &str,
+    categories: bool,
+    steps: Option<u64>,
+    confirm: bool,
+) -> ToolResult {
+    let rows = if categories {
+        &before.order
+    } else {
+        &before.players
+    };
+    let matches = |row: &Row, want: &str| {
+        if categories {
+            same_category(&row.label, want)
+        } else {
+            same_player(&row.label, want)
+        }
+    };
+    let pick = |want: &str| -> Result<(usize, &Row), ToolError> {
+        let hits: Vec<(usize, &Row)> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| matches(r, want))
+            .collect();
+        match hits.as_slice() {
+            [one] => Ok(*one),
+            _ => Err(ToolError::invalid(
+                format!(
+                    "{STEP}: {} rows match {want:?} in the {}",
+                    hits.len(),
+                    if categories {
+                        "category order"
+                    } else {
+                        "ranking"
+                    }
+                ),
+                "Pass the name as the list shows it.",
+            )
+            .with_details(json!({ "rows": rows.iter().map(|r| &r.label).collect::<Vec<_>>() }))),
+        }
+    };
+    let ((from_at, from), (to_at, to)) = (pick(source)?, pick(target)?);
+    if from_at == to_at {
+        return Err(ToolError::invalid(
+            format!("{STEP}: {source:?} and {target:?} are the same row"),
+            "Pass two different rows.",
+        ));
+    }
+    if let Some(fixed) = [from, to].into_iter().find(|r| r.fixed) {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!(
+                "{} is fixed in category order and cannot be dragged",
+                fixed.label
+            ),
+            "Choose categories with fixed: false in lists.category_order.",
+        ));
+    }
+    let kind = if categories { "category" } else { "player" };
+    if !confirm {
+        return Ok(json!({
+            "changed": false,
+            "action": "drag",
+            (kind): from.label,
+            "onto": to.label,
+            "rank_before": from_at + 1,
+            "onto_rank": to_at + 1,
+            "note": "Nothing was dragged: pass apply: true to drag the row (synthetic pointer events).",
+        }));
+    }
+    // Bind both rows in one view: scroll the ranking to the source, then read the target there.
+    let (from_row, to_row) = if categories {
+        (from.row.clone(), to.row.clone())
+    } else {
+        let bound = bind_row(root, &from.label)?.ok_or_else(|| {
+            not_confirmed(
+                STEP,
+                format!("scrolled the ranking but found no row for {}", from.label),
+            )
+        })?;
+        let view = read_lists(root)?;
+        let neighbour = view.players.into_iter().find(|r| r.label == to.label);
+        (bound.row, neighbour.and_then(|r| r.row))
+    };
+    let (Some(from_row), Some(to_row)) = (from_row, to_row) else {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!(
+                "{} and {} are not both on screen: the ranking is virtualised",
+                from.label, to.label
+            ),
+            "Drag between players that are close in the ranking, so one view binds both rows.",
+        ));
+    };
+    let sent = bridge::pointer_gesture(&from_row.path, None, "drag", Some(&to_row.path), steps)?;
+    let labels = |lists: &Lists| -> Vec<String> {
+        let rows = if categories {
+            &lists.order
+        } else {
+            &lists.players
+        };
+        rows.iter().map(|r| r.label.clone()).collect()
+    };
+    let was = labels(before);
+    let (done, after) = read_until(
+        READ_BACK_TRIES,
+        || read_full(root),
+        |l: &Lists| labels(l) != was,
+    )?;
+    if !done {
+        return Err(not_confirmed(
+            STEP,
+            format!(
+                "dragged {} onto {} but the {} did not change",
+                from.label,
+                to.label,
+                if categories {
+                    "category order"
+                } else {
+                    "ranking"
+                }
+            ),
+        )
+        .with_details(json!({ "pointer": sent })));
+    }
+    let landed = matches!(
+        drag_outcome(&was, &labels(&after), &from.label, &to.label),
+        Drag::Moved { landed: true }
+    );
+    Ok(json!({
+        "changed": true,
+        "action": "drag",
+        (kind): from.label,
+        "onto": to.label,
+        "rank_before": from_at + 1,
+        "onto_rank": to_at + 1,
+        "landed_on_target": landed,
+        "after": lists_json(&after),
+        "pointer": sent,
+    }))
+}
+
 /// Map an optional category name to its structural index in `SIDropdown_AskSetPieceCoachToAssign`:
 /// row 0 assigns all categories; rows 1..=N correspond 1-to-1 with the popup's N category tabs
 /// in any language (verified live in FM 27 on 2026-12-05).
@@ -690,11 +870,13 @@ fn coach_assign(root: &str, before: &Lists, category: Option<&str>, confirm: boo
 enum PriorityAction {
     Move(bool),
     CoachAssign,
+    Drag,
 }
 
 /// The `game_set_piece_priorities` tool: read a category's ranking of the squad and the order of
 /// the categories, move a player (or, with `category` and no `player`, a category) one place
-/// up or down, or ask the set-piece coach to assign one or all categories (`coach_assign`).
+/// up or down, drag one row onto another by synthetic pointer events (`drag`), or
+/// ask the set-piece coach to assign one or all categories (`coach_assign`).
 /// The popup is closed again on every way out.
 pub fn set_piece_priorities(arguments: &Value) -> ToolResult {
     let text = |key: &str| {
@@ -712,10 +894,11 @@ pub fn set_piece_priorities(arguments: &Value) -> ToolResult {
         Some("move_up") => Some(PriorityAction::Move(true)),
         Some("move_down") => Some(PriorityAction::Move(false)),
         Some("coach_assign") => Some(PriorityAction::CoachAssign),
+        Some("drag") => Some(PriorityAction::Drag),
         Some(other) => {
             return Err(ToolError::invalid(
                 format!("unknown action {other:?}"),
-                "Pass action as move_up, move_down or coach_assign.",
+                "Pass action as move_up, move_down, drag or coach_assign.",
             ));
         }
     };
@@ -728,6 +911,22 @@ pub fn set_piece_priorities(arguments: &Value) -> ToolResult {
             "Pass player to move a player in the ranking, or category (without player) to reorder category_order.",
         ));
     }
+    let to_player = text("to_player");
+    let to_category = text("to_category");
+    if parsed_action == Some(PriorityAction::Drag) {
+        let ok = match (player, to_player, category, to_category) {
+            (Some(_), Some(_), _, None) => true,
+            (None, None, Some(_), Some(_)) => true,
+            _ => false,
+        };
+        if !ok {
+            return Err(ToolError::invalid(
+                "drag needs player with to_player, or category with to_category (and no player)",
+                "Pass player and to_player to drag one ranking row onto another, or category and to_category to drag in category_order.",
+            ));
+        }
+    }
+    let steps = arguments.get("steps").and_then(Value::as_u64);
     let confirm = arguments
         .get("confirm")
         .and_then(Value::as_bool)
@@ -747,7 +946,10 @@ pub fn set_piece_priorities(arguments: &Value) -> ToolResult {
     let root = open_popup()?;
     let result = (|| {
         if let Some(cat) = category
-            && (!matches!(parsed_action, Some(PriorityAction::Move(_))) || player.is_some())
+            && (!matches!(
+                parsed_action,
+                Some(PriorityAction::Move(_) | PriorityAction::Drag)
+            ) || player.is_some())
         {
             choose_category(&root, cat)?;
         }
@@ -759,6 +961,24 @@ pub fn set_piece_priorities(arguments: &Value) -> ToolResult {
             (Some(PriorityAction::Move(up)), None, Some(cat)) => {
                 move_category(&root, &before, cat, up, confirm)
             }
+            (Some(PriorityAction::Drag), Some(player), _) => drag_rows(
+                &root,
+                &before,
+                player,
+                to_player.unwrap_or_default(),
+                false,
+                steps,
+                confirm,
+            ),
+            (Some(PriorityAction::Drag), None, Some(cat)) => drag_rows(
+                &root,
+                &before,
+                cat,
+                to_category.unwrap_or_default(),
+                true,
+                steps,
+                confirm,
+            ),
             (Some(PriorityAction::CoachAssign), _, cat) => {
                 coach_assign(&root, &before, cat, confirm)
             }
@@ -775,7 +995,11 @@ pub fn set_piece_priorities(arguments: &Value) -> ToolResult {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use crate::game::ui::fake;
 
     #[test]
     fn coach_assign_option_index_maps_all_and_each_category_structurally() {
@@ -801,5 +1025,274 @@ mod tests {
         assert_eq!(unknown.code, Code::InvalidArgument);
         let mismatch = coach_assign_option_index(&cats, Some("Creators"), 3).unwrap_err();
         assert_eq!(mismatch.code, Code::NotConfirmed);
+    }
+
+    /// The popup with a three-player ranking and a three-category order; a drag moves the
+    /// dragged label to the target's place when `drags`.
+    struct Popup {
+        players: Vec<&'static str>,
+        order: Vec<&'static str>,
+        drags: bool,
+        pointer: Vec<Value>,
+    }
+
+    impl Popup {
+        fn new(drags: bool) -> Self {
+            Self {
+                players: vec!["Ana Silva", "Bruno Costa", "Carlos Dias"],
+                order: vec!["Marcador de Cantos", "Criadores", "Ameaças Aéreas"],
+                drags,
+                pointer: Vec::new(),
+            }
+        }
+
+        fn elements(&self) -> Vec<Value> {
+            let mut elements = Vec::new();
+            for (i, name) in self.players.iter().enumerate() {
+                let row = format!("0/1/p{i}");
+                elements.push(fake::element(
+                    &row,
+                    Some(ROW),
+                    "FMDraggableObject",
+                    None,
+                    &[],
+                ));
+                elements.push(fake::element(
+                    &format!("{row}/n"),
+                    Some("primary-text"),
+                    "SIText",
+                    Some(name),
+                    &[ROW],
+                ));
+            }
+            for (i, name) in self.order.iter().enumerate() {
+                let row = format!("0/1/c{i}");
+                elements.push(fake::element(
+                    &row,
+                    Some(ROW),
+                    "FMDraggableObject",
+                    None,
+                    &[],
+                ));
+                let mut text =
+                    fake::element(&format!("{row}/t"), None, "SIText", Some(name), &[ROW]);
+                text["enabled"] = json!(i != 0);
+                elements.push(text);
+            }
+            elements
+        }
+
+        fn drag(&mut self, from: &str, to: &str) {
+            let list = |path: &str| path.rsplit('/').next().unwrap().to_string();
+            let (from, to) = (list(from), list(to));
+            let index = |s: &str| s[1..].parse::<usize>().unwrap();
+            let rows = if from.starts_with('p') {
+                &mut self.players
+            } else {
+                &mut self.order
+            };
+            let moved = rows.remove(index(&from));
+            rows.insert(index(&to), moved);
+        }
+
+        fn answer(&mut self, line: &str) -> String {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let result = match request["op"].as_str().unwrap() {
+                "ui_find" => fake::find(&self.elements(), &request),
+                "ui_pointer" => {
+                    self.pointer.push(request.clone());
+                    if self.drags && request["action"] == json!("up") {
+                        self.drag(
+                            request["path"].as_str().unwrap(),
+                            request["to_path"].as_str().unwrap(),
+                        );
+                    }
+                    json!({ "sent": ["PointerDownEvent", "PointerUpEvent"], "failed": [] })
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        }
+    }
+
+    fn serve(popup: Popup) -> (ScriptedServer, Arc<Mutex<Popup>>) {
+        let popup = Arc::new(Mutex::new(popup));
+        let shared = Arc::clone(&popup);
+        let server = ScriptedServer::start(move |line| shared.lock().unwrap().answer(line));
+        (server, popup)
+    }
+
+    fn pointer_requests(server: &ScriptedServer) -> Vec<Value> {
+        server
+            .requests()
+            .into_iter()
+            .filter(|request| {
+                request["op"] == json!("ui_pointer") && request["action"] == json!("up")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn drag_outcome_tells_unchanged_from_moved_and_landed() {
+        let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let before = list(&["a", "b", "c"]);
+        assert_eq!(drag_outcome(&before, &before, "a", "c"), Drag::Unchanged);
+        assert_eq!(
+            drag_outcome(&before, &list(&["b", "c", "a"]), "a", "c"),
+            Drag::Moved { landed: true }
+        );
+        assert_eq!(
+            drag_outcome(&before, &list(&["c", "b", "a"]), "a", "b"),
+            Drag::Moved { landed: false }
+        );
+    }
+
+    #[test]
+    fn a_dry_run_drag_plans_and_sends_no_pointer_event() {
+        let (server, _popup) = serve(Popup::new(true));
+        let _env = BridgeEnv::set(server.addr());
+        let before = read_full("0/1").unwrap();
+        let reply = drag_rows(
+            "0/1",
+            &before,
+            "Ana Silva",
+            "Carlos Dias",
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(reply["changed"], json!(false));
+        assert_eq!(reply["player"], json!("Ana Silva"));
+        assert_eq!(reply["onto"], json!("Carlos Dias"));
+        assert!(pointer_requests(&server).is_empty());
+    }
+
+    #[test]
+    fn a_player_is_dragged_onto_another_and_the_ranking_read_back() {
+        let (server, _popup) = serve(Popup::new(true));
+        let _env = BridgeEnv::set(server.addr());
+        let before = read_full("0/1").unwrap();
+        let reply = drag_rows(
+            "0/1",
+            &before,
+            "Ana Silva",
+            "Carlos Dias",
+            false,
+            Some(4),
+            true,
+        )
+        .unwrap();
+        assert_eq!(reply["changed"], json!(true));
+        assert_eq!(reply["landed_on_target"], json!(true));
+        assert_eq!(reply["after"]["ranking"][2]["player"], json!("Ana Silva"));
+        let drags = pointer_requests(&server);
+        assert_eq!(drags.len(), 1);
+        assert_eq!(drags[0]["path"], json!("0/1/p0"));
+        assert_eq!(drags[0]["to_path"], json!("0/1/p2"));
+        assert_eq!(drags[0]["gesture"], json!("drag"));
+        assert_eq!(drags[0]["steps"], json!(4));
+    }
+
+    #[test]
+    fn a_category_is_dragged_in_the_category_order() {
+        let (server, _popup) = serve(Popup::new(true));
+        let _env = BridgeEnv::set(server.addr());
+        let before = read_full("0/1").unwrap();
+        let reply = drag_rows(
+            "0/1",
+            &before,
+            "Ameaças Aéreas",
+            "Criadores",
+            true,
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(reply["changed"], json!(true));
+        assert_eq!(reply["category"], json!("Ameaças Aéreas"));
+        assert_eq!(
+            reply["after"]["category_order"][1]["category"],
+            json!("Ameaças Aéreas")
+        );
+    }
+
+    #[test]
+    fn the_fixed_taker_category_is_not_dragged() {
+        let (server, _popup) = serve(Popup::new(true));
+        let _env = BridgeEnv::set(server.addr());
+        let before = read_full("0/1").unwrap();
+        let fixed = drag_rows(
+            "0/1",
+            &before,
+            "Criadores",
+            "Marcador de Cantos",
+            true,
+            None,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(fixed.code, Code::PreconditionFailed);
+        assert!(pointer_requests(&server).is_empty());
+    }
+
+    #[test]
+    fn a_drag_that_leaves_the_lists_as_they_were_is_not_confirmed() {
+        let (server, _popup) = serve(Popup::new(false));
+        let _env = BridgeEnv::set(server.addr());
+        let before = read_full("0/1").unwrap();
+        let error = drag_rows(
+            "0/1",
+            &before,
+            "Ana Silva",
+            "Bruno Costa",
+            false,
+            None,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, Code::NotConfirmed);
+        assert_eq!(pointer_requests(&server).len(), 1);
+    }
+
+    #[test]
+    fn a_drag_with_an_unknown_or_identical_row_sends_nothing() {
+        let (server, _popup) = serve(Popup::new(true));
+        let _env = BridgeEnv::set(server.addr());
+        let before = read_full("0/1").unwrap();
+        for target in ["Nobody Here", "Ana Silva"] {
+            let error =
+                drag_rows("0/1", &before, "Ana Silva", target, false, None, true).unwrap_err();
+            assert_eq!(error.code, Code::InvalidArgument, "{target}");
+        }
+        assert!(pointer_requests(&server).is_empty());
+    }
+
+    #[test]
+    fn an_older_plugin_without_ui_pointer_refuses_the_drag_precisely() {
+        let server = ScriptedServer::start(|line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            if request["op"] == json!("ui_pointer") {
+                return json!({"id": id_of(line), "ok": false,
+                    "error": "NotSupportedException: unknown op 'ui_pointer'"})
+                .to_string();
+            }
+            let result = fake::find(&Popup::new(true).elements(), &request);
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let before = read_full("0/1").unwrap();
+        let error = drag_rows(
+            "0/1",
+            &before,
+            "Ana Silva",
+            "Bruno Costa",
+            false,
+            None,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, Code::PreconditionFailed);
+        assert!(error.message.contains("ui_pointer"), "{}", error.message);
     }
 }
