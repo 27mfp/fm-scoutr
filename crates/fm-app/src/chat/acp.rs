@@ -428,7 +428,8 @@ impl Shared {
         {
             self.emit(Event::Log(format!(
                 "could not switch to mode {:?}: {}",
-                self.setup.mode, error.message
+                self.setup.mode,
+                describe(error)
             )));
             self.ready((**session).clone(), *system_prompt);
             return;
@@ -440,7 +441,7 @@ impl Shared {
                     methods: self.agent_auth_methods(),
                 });
             } else {
-                self.emit(Event::Error(error.message));
+                self.emit(Event::Error(describe(&error)));
             }
             if matches!(kind, Pending::Prompt) {
                 self.emit(Event::TurnEnded(None));
@@ -789,6 +790,26 @@ fn spawn_stderr(stderr: impl Read + Send + 'static, shared: Arc<Shared>) {
     });
 }
 
+/// An agent's error as the user should read it: the message, then what the agent put in
+/// `data` (codex-acp puts the real cause in `data.details` under a bare "Internal error").
+fn describe(error: &Error) -> String {
+    let detail = match &error.data {
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(Value::Object(data)) => data
+            .get("details")
+            .or_else(|| data.get("message"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        _ => None,
+    };
+    match detail {
+        Some(detail) if !detail.trim().is_empty() => {
+            format!("{}: {}", error.message, detail.trim())
+        }
+        _ => error.message.clone(),
+    }
+}
+
 /// The call an update shows running or finished, if any. A pending call has not run yet and
 /// reaches the client, if at all, as a permission request; a failed one ran and failed.
 fn running_call(update: &SessionUpdate) -> Option<(ToolCallId, ToolCallStatus)> {
@@ -802,6 +823,26 @@ fn running_call(update: &SessionUpdate) -> Option<(ToolCallId, ToolCallStatus)> 
             Some((id.clone(), status))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod describe_tests {
+    use super::*;
+
+    #[test]
+    fn an_error_shows_the_agents_details() {
+        let error: Error = serde_json::from_value(json!({
+            "code": -32603, "message": "Internal error",
+            "data": {"details": "failed to load configuration: invalid transport\n"},
+        }))
+        .unwrap();
+        assert_eq!(
+            describe(&error),
+            "Internal error: failed to load configuration: invalid transport"
+        );
+        let bare: Error = serde_json::from_value(json!({"code": 1, "message": "boom"})).unwrap();
+        assert_eq!(describe(&bare), "boom");
     }
 }
 
