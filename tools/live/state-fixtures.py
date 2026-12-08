@@ -3,7 +3,7 @@
 
 The states are the ones partial rows in docs/progress.md wait for:
 
-- callup: a squad player is called up (game_internationals_read lists him);
+- callup: a squad player is called up and game_internationals_manage lists restrictions for him;
 - cash: another club's cash offer for one of our players (a game_trade_offer blocker whose card
   reads as a transfer);
 - interview: a club invites the manager to a job interview;
@@ -68,9 +68,16 @@ class Hunter:
         if not self.want("callup"):
             return
         read = self.mcp.call("game_internationals_read", {})
-        players = read.get("players") or []
-        if players:
-            self.save("callup", players[:6])
+        # A call-up alone is not enough: on 2026-12-08 Lyle Foster (borrowed, called up by RSA for
+        # September's matches) had no international instructions entry. Save only once the
+        # restrictions can be set for one of them.
+        for player in (read.get("players") or [])[:6]:
+            name = player.get("player") or player.get("name")
+            dry = self.mcp.call("game_internationals_manage", {"player": name}) if name else {}
+            show("CALLUP", {"player": name, "options": dry.get("options"), "error": dry.get("error")})
+            if dry.get("options"):
+                self.save("callup", {"player": name, "options": dry["options"]})
+                return
 
     def check_youth(self):
         if not self.want("youth"):

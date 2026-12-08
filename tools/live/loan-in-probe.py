@@ -55,6 +55,8 @@ def answer_deal(mcp, blocker, surname):
     if surname.lower() not in json.dumps(blocker, ensure_ascii=False).lower():
         return False
     show("DEAL", blocker)
+    if blocker.get("index") is not None:
+        show("DEAL OPTIONS", mcp.call("game_inbox_options", {"index": blocker["index"], "chain": True}))
     options = [o for o in blocker.get("options", []) if o.get("dispatchable") and not o.get("needs_navigation")]
     chosen = [o for o in options if label_has(o, ACCEPT)]
     if blocker.get("index") is None or not chosen:
@@ -71,6 +73,7 @@ def reject_trade(mcp, blocker):
     """Reject another club's pending offer, so the days can pass."""
     if blocker.get("tool") != "game_trade_offer" or blocker.get("index") is None:
         return False
+    show("OFFER OPTIONS", mcp.call("game_inbox_options", {"index": blocker["index"], "chain": True}))
     reply = mcp.call("game_trade_offer", {"index": blocker["index"], "action": "reject", "apply": True})
     show("REJECTED", {k: reply.get(k) for k in ("pressed", "responded", "closed", "error")})
     return not reply.get("error")
