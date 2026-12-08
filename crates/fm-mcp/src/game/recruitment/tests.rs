@@ -668,6 +668,38 @@ fn a_trade_offer_reads_both_sides_the_advice_and_the_actions() {
 }
 
 #[test]
+fn only_our_own_trade_request_has_an_outgoing_action() {
+    // Another club's offer names the receiving club and answers with accept and reject.
+    assert_eq!(
+        trade::outgoing_action(&trade::parse_trade_offer(&trade_card())),
+        None
+    );
+    // "Pedir para trocar para outras equipas da MLS", live 2026-12-08: no receiving club, one action.
+    let request = json!({
+        "kind": "trade",
+        "actions": ["Fomentar o negócio"],
+        "receive": {"club": null, "items": []},
+        "give": {"club": "Houston", "items": [
+            {"kind": "Nome", "value": "Duncan McGuire"},
+            {"kind": "Valor mínimo das propostas de outros clubes", "value": "0 €"},
+        ]},
+    });
+    assert_eq!(
+        trade::outgoing_action(&request),
+        Some("Fomentar o negócio".into())
+    );
+    let mut answered = request.clone();
+    answered["actions"] = json!(["Aceitar Proposta"]);
+    assert_eq!(trade::outgoing_action(&answered), None);
+    let mut two = request.clone();
+    two["actions"] = json!(["Fomentar o negócio", "Outra"]);
+    assert_eq!(trade::outgoing_action(&two), None);
+    let mut cash = request;
+    cash["kind"] = json!("transfer");
+    assert_eq!(trade::outgoing_action(&cash), None);
+}
+
+#[test]
 fn a_trade_item_without_a_value_is_kept() {
     let mut texts = trade_card();
     texts.pop();

@@ -100,3 +100,15 @@ exists, switches routine 1 → 2 → 1 by the toggles, drags `SLOT` onto `TO_SLO
 C1) and back, then drags the first movable category onto the next in the priorities and back, and
 the first player onto the second and back, all with `apply: true`. Every gesture is a real write
 on the experiment copy only. Run it through `experiment-session.py` on a disposable copy, as above.
+
+## MLS transfer entries
+
+`mls-trade-probe.py [PLAYER] [pt|en] [--follow | --control]` needs an MLS career (the fixture
+"Tiago Ramos - Houston oferta pendente", default player Duncan McGuire). It runs the report's
+trade request ("Pedir para trocar para outras equipas da MLS" / "Offer for trade with other MLS
+clubs"), reads the card with `game_trade_offer` and sends it with `action: shop`; then sends the
+offer to clubs outside MLS with no club chosen (that entry removes the trade entry, so it goes
+second), and sets and reads back the Bolas Paradas fields. `--follow` stops after the trade
+request and advances day by day, rejecting the offer already pending, until a new message names
+the player; `--control` does the same without the request. Everything is a real write on the
+experiment copy only. Run it through `experiment-session.py`, as above.

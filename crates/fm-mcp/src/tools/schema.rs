@@ -863,11 +863,15 @@ pub fn list() -> Vec<Value> {
              \"Negociar Proposta\", then checks the card closed and the message reads responded. Edits \
              that leave the terms as the offer has them are undone and refused. \
              apply: false undoes every edit and keeps the card open with its original actions; \
-             an edit that fails is undone the same way. A counteroffer cannot be taken back.",
+             an edit that fails is undone the same way. A counteroffer cannot be taken back. \
+             shop, on your own MLS trade request (the card \"Pedir para trocar para outras \
+             equipas da MLS\" opens from a player's report, game_player_action), presses its one \
+             action (\"Fomentar o negócio\") with apply: true and checks the card closed; interested \
+             clubs answer within days by inbox message. It cannot be taken back.",
             json!({
                 "index": {"type": "integer", "minimum": 0, "description": "The inbox message holding the offer (game_inbox_list); omit when the offer is already open. Counter requires index or message_id."},
                 "message_id": {"type": "string", "minLength": 1, "description": "Stable ID from game_advance's blocker or the inbox. Resolves the current message even if its index moved. Takes precedence over index."},
-                "action": {"type": "string", "enum": ["read", "accept", "reject", "advice", "counter"], "description": "read (default), accept or reject the offer, advice to ask the Director of Football, or counter to send other terms back."},
+                "action": {"type": "string", "enum": ["read", "accept", "reject", "advice", "counter", "shop"], "description": "read (default), accept or reject the offer, advice to ask the Director of Football, counter to send other terms back, or shop to send your own open MLS trade request to the league."},
                 "use_suggestion": {"type": "boolean", "description": "counter only: take the Director of Football's suggested terms; excludes fee."},
                 "fee": {"type": "integer", "minimum": 0, "description": "counter on a transfer only: the fee in euros, confirmed by the amount shown."},
                 "fees": {"type": "array", "items": {"type": "object", "required": ["type"], "additionalProperties": false, "properties": {
@@ -3462,6 +3466,7 @@ pub fn output(name: &str) -> Value {
             "pressed": {"type": ["string", "null"]},
             "dialog": {"type": ["object", "null"]},
             "offer": {"type": "object", "description": "After an answer: the offer as it was read before it."},
+            "request": {"type": "object", "description": "shop: your trade request as it was read before it was sent."},
             "closed": {"type": "boolean", "description": "After an answer: whether the card closed."},
             "offered": {"type": "array", "description": "counter: the offer's terms as the card opened."},
             "used_suggestion": {"type": ["string", "null"], "description": "counter: the suggestion action pressed."},
