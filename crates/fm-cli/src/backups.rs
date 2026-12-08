@@ -68,6 +68,7 @@ fn line(backup: &Backup) -> String {
 fn restored(backup: &str, save: &str, force: bool, yes: bool) -> fm_core::Result<()> {
     // What is about to be replaced is read first, while it is still there to read.
     let replaced = replaced(save);
+    refuse_before_asking(Path::new(backup), Path::new(save), force)?;
     if crate::prompt::should_ask(crate::prompt::interactive(), yes) {
         eprintln!("restore {backup}\nover    {save}: {replaced}");
     }
@@ -80,6 +81,46 @@ fn restored(backup: &str, save: &str, force: bool, yes: bool) -> fm_core::Result
     }
     for path in &report.evicted {
         println!("evicted {}", path.display());
+    }
+    Ok(())
+}
+
+/// The refusals `backup::restore` makes, made first so the question is never asked for a
+/// restore that would then be refused: a backup of another career, a save already further on
+/// than the backup, or a file that is not a save, the last two unless `force`. The restore
+/// itself still makes every check.
+fn refuse_before_asking(backup: &Path, target: &Path, force: bool) -> fm_core::Result<()> {
+    let source = fm_core::Container::open(backup)?;
+    let date = |container: &fm_core::Container| {
+        fm_core::SaveInfo::read(container)
+            .ok()
+            .and_then(|info| info.game_date)
+    };
+    match fm_core::Container::open(target) {
+        Ok(existing) => {
+            if existing.save_name != source.save_name {
+                return Err(fm_core::Error::SaveNameMismatch {
+                    backup: source.save_name,
+                    target: existing.save_name,
+                });
+            }
+            if let (Some(target_date), Some(backup_date)) = (date(&existing), date(&source))
+                && target_date > backup_date
+                && !force
+            {
+                return Err(fm_core::Error::TargetIsNewer {
+                    target: target_date.to_string(),
+                    backup: backup_date.to_string(),
+                });
+            }
+        }
+        Err(_) if target.exists() && !force => {
+            return Err(fm_core::Error::Backup(format!(
+                "{} is not a save, so restoring onto it would replace an existing file",
+                target.display()
+            )));
+        }
+        Err(_) => {}
     }
     Ok(())
 }
