@@ -387,6 +387,7 @@ Any table name works.";
             "shortlist",
             "notes",
             "saved-filters",
+            "tui",
             "info",
             "catalog-players",
             "catalog-staff",
