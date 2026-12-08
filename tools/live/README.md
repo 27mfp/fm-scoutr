@@ -41,3 +41,27 @@ tools/live/experiment-session.py --languages portuguese,english \
 ```
 
 Set `FM_MCP` to an absolute path when using a binary built outside the checkout.
+
+### Building an offer fixture
+
+When no save has a pending offer, `offer-fixture.py NAME` builds one from a disposable copy. Run
+it as the command passed to `experiment-session.py` with a single language. It advances with
+press conferences sent to the assistant, plays match days with the instant result, and answers
+any decision no game tool handles with a silent option that postpones it, declines it or,
+failing both, costs nothing (an injury left to the physio); it never accepts one. Each choice is printed. It stops on the first
+`game_trade_offer` blocker, checks that Advance with no answers stops on the same offer, and
+writes the career with `game_save_as NAME`, which refuses a name already in use. `--transfer-list
+NAME[:PRICE]` and `--loan-list NAME` invite offers first (Portuguese labels), and `--matches`
+caps the matches it plays (6).
+
+On 2026-12-08 it wrote "Tiago Ramos - Houston oferta pendente" from "Tiago Ramos - Houston
+ofertas (v03)" with `--transfer-list "Lawrence Ennali" --matches 8`: three matches, a few
+decisions declined or left to the physio, then the Sporting KC trade, confirmed and saved in the
+local games folder. The career smoke test passed on it in Portuguese and English. The game's
+simulation is not deterministic, so another run may stop elsewhere.
+
+```sh
+tools/live/experiment-session.py --languages portuguese \
+  --games "$FM_LOCAL_GAMES" --preferences "$FM_PREFERENCES" "$FM_SOURCE_SAVE" \
+  -- tools/live/offer-fixture.py "Offer fixture" --matches 8
+```

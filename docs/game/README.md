@@ -291,10 +291,28 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   the mark-read wait before it is reported as a hold. An incoming offer (a message whose options
   include "Ver Prop.") is never answered silently, though its "Rejeitar" and "Aceitar" are silent
   replies: it is a blocker that names `game_trade_offer` with the message's index. A blocker's
-  index is read again by the message's id just before the reply. Messages can arrive while the
+  index is read again by the message's id just before the reply, and the id stays on the blocker
+  and on each listed decision: it is the stable handle `game_trade_offer` takes as `message_id`
+  (from #144 until 2026-12-07 the re-indexing removed it, and the app's **Review offer** reads
+  the id from the blocker). Messages can arrive while the
   messages are answered and marked read, and they shift the list: live (2026-12-01) "Negócio de
   Lawrence Ennali cancelado" arrived on top, and the injury the advance had named as message 0
   was message 1.
+- A day that outlasts the server's wait ends the run with `stopped: busy`; it is not a decision.
+  Wait until `game_state` reads `is_processing: false` and advance again by the days left
+  (`tools/live/career-smoke.py` does). Live (2026-12-07), two runs with `answer: press_conference`
+  ended in errors rather than a stop: after "Participar" on "Prazo-limite para transferências é
+  hoje" the next advance failed with "the complete inbox was not delivered by the game", and a
+  later one, after two matches, with "the game did not finish the request in time". Both are the
+  plugin's inbox reader timing out: it waits on the game's frames and data channels, which a busy
+  game holds back. `inbox_list` and `inbox_options` are now read up to four times (a response is
+  never repeated), and if every read is late Advance stops `busy` with `inbox_error`; a blocker
+  already found survives a late re-read.
+- With the instant result, the team selection stays open beneath the game's processing overlay
+  until the result is in, so `game_match_play` waits up to `SIMULATE_TRIES` for the stage to move
+  past the start dialog instead of `WAIT_TRIES` (six simulated matches over two runs live on
+  2026-12-07, where the shorter wait had failed with "the flow moving on from start_dialog did not
+  happen").
 - `game_inbox_view` opens a message and reads it as the inbox screen draws it: the texts under
   `MessageAttachments` in screen order, once two reads agree. `game_inbox_read` reads the game's
   record of the message instead, which holds only the first paragraph; the substance is in the

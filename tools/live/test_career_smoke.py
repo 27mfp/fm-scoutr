@@ -56,6 +56,25 @@ class CareerSmokeTests(unittest.TestCase):
                 call("save_list", {"root": str(save.parent), "limit": 50}),
             ])
 
+    def test_resumes_advance_after_a_busy_stop(self):
+        mcp = Mock()
+        mcp.call.side_effect = [
+            {"phase": "in_game", "is_live_match": False},
+            {"dry_run": True},
+            {"stopped": "busy", "continues": 2, "is_processing": True},
+            {"is_processing": True},
+            {"is_processing": False},
+            {"stopped": "blocked", "continues": 1, "blocker": {"tool": "game_squad_register", "title": "Registration"}},
+        ]
+        with self.assertRaisesRegex(RuntimeError, "Registration"):
+            run_smoke(mcp, Path("scoutr-experiment-unused.fm"), 5)
+        self.assertEqual(mcp.call.call_args_list[2:], [
+            call("game_advance", {"days_or_times": 5, "answer": "none", "apply": True}),
+            call("game_state", None),
+            call("game_state", None),
+            call("game_advance", {"days_or_times": 3, "answer": "none", "apply": True}),
+        ])
+
     def test_stops_on_a_different_decision(self):
         mcp = Mock()
         mcp.call.side_effect = [

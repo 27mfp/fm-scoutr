@@ -3219,12 +3219,13 @@ pub fn output(name: &str) -> Value {
         "game_advance" => json!({
             "stopped": {"type": "string", "description": "max_continues, match_day, blocked, unknown_state, not_in_game, busy or stalled."},
             "continues": {"type": "integer", "description": "Continue presses made."},
+            "inbox_error": {"type": "string", "description": "Only on a busy stop where the game did not hand its inbox over in time, after the reads were repeated: the plugin's message."},
             "log": {"type": "array", "items": {"type": "object"}, "description": "Every step taken, in order: continue, answer, mark_all_read."},
             "flow_state": {"type": ["string", "null"]},
             "is_processing": {"type": "boolean"},
             "phase": {"type": "string"},
             "open_panels": {"type": "array"},
-            "blocker": {"type": ["object", "null"], "description": "The message that holds the game back or the new decision the run stopped on: index, title, reason, options, tool, next_step, others (how many more blockers), decisions (index, title and options of every decision found)."},
+            "blocker": {"type": ["object", "null"], "description": "The message that holds the game back or the new decision the run stopped on: id (the inbox message id game_trade_offer takes as message_id; stable as messages arrive), index, title, reason, options, tool, next_step, others (how many more blockers), decisions (id, index, title and options of every decision found)."},
             "next_step": {"type": "string"}
         }),
         "game_inbox_open_action" => json!({
