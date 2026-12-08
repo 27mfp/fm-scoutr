@@ -105,7 +105,7 @@ fn import(save: &str, database: &str, names: Option<&CompetitionNames>) -> fm_st
 }
 
 fn snapshots(database: &str) -> fm_store::Result<()> {
-    use super::table::{Column, file_name, print_listing, stdout_is_terminal};
+    use super::table::{Column, home_relative, print_listing, stdout_is_terminal};
     let aligned = stdout_is_terminal();
     let catalog = Catalog::open_read_only(database)?;
     let rows: Vec<Vec<Option<String>>> = catalog
@@ -113,7 +113,7 @@ fn snapshots(database: &str) -> fm_store::Result<()> {
         .into_iter()
         .map(|snapshot| {
             let source = if aligned {
-                file_name(std::path::Path::new(&snapshot.source))
+                home_relative(&snapshot.source)
             } else {
                 snapshot.source
             };
@@ -131,7 +131,7 @@ fn snapshots(database: &str) -> fm_store::Result<()> {
         Column::text("Game", 8),
         Column::text("Date", 10),
         Column::text("Career", 40),
-        Column::text("File", 60),
+        Column::text("Source", usize::MAX),
     ];
     print_listing(&columns, &rows, aligned);
     Ok(())

@@ -62,12 +62,20 @@ pub(super) fn grouped(number: i64) -> String {
     out
 }
 
-/// The last component of a path, which is what a terminal table shows of a long one.
-pub(super) fn file_name(path: &std::path::Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    )
+/// A path as a terminal table shows it: whole, so it can be pasted, with the home folder as `~`.
+pub(super) fn home_relative(path: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    shorten(path, &home)
+}
+
+fn shorten(path: &str, home: &str) -> String {
+    let home = home.trim_end_matches('/');
+    match path.strip_prefix(home) {
+        Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => {
+            format!("~{rest}")
+        }
+        _ => path.to_owned(),
+    }
 }
 
 /// One column: its header, the most characters a cell keeps, and whether it holds numbers,
@@ -164,7 +172,16 @@ pub(super) fn render(columns: &[Column], rows: &[Vec<Option<String>>]) -> Vec<St
         .iter()
         .map(|column| column.header.to_string())
         .collect();
-    let rule: Vec<String> = widths.iter().map(|width| "-".repeat(*width)).collect();
+    // The last column is never padded, so its rule may stop short of a long cell rather than
+    // wrap the terminal for a path.
+    let rule: Vec<String> = widths
+        .iter()
+        .enumerate()
+        .map(|(at, width)| {
+            let last = at + 1 == widths.len() && !columns[at].numeric;
+            "-".repeat(if last { (*width).min(60) } else { *width })
+        })
+        .collect();
     let mut lines = vec![line(&headers), line(&rule)];
     lines.extend(cells.iter().map(|row| line(row)));
     lines
@@ -202,6 +219,13 @@ mod tests {
         assert_eq!(grouped(1_000), "1,000");
         assert_eq!(grouped(-29_869_583), "-29,869,583");
         assert_eq!(grouped(i64::MIN), "-9,223,372,036,854,775,808");
+    }
+
+    #[test]
+    fn a_path_under_home_starts_with_a_tilde() {
+        assert_eq!(shorten("/home/a/Games/x.fm", "/home/a"), "~/Games/x.fm");
+        assert_eq!(shorten("/home/ab/x.fm", "/home/a"), "/home/ab/x.fm");
+        assert_eq!(shorten("/srv/x.fm", ""), "/srv/x.fm");
     }
 
     #[test]
