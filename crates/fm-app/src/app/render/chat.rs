@@ -360,10 +360,10 @@ impl FmScoutr {
                             .absolute()
                             .right(px(-3.))
                             .bottom(px(-3.))
-                            .size(px(7.))
+                            .size(px(8.))
                             .rounded_full()
                             .bg(status_dot)
-                            .border_1()
+                            .border_2()
                             .border_color(theme.background),
                     ),
             )
@@ -1135,6 +1135,7 @@ fn entry_view(
             let title = crate::chat::thread::tool_title(&proposal.tool);
             let (tool, args) = (proposal.tool.clone(), proposal.arguments.clone());
             let view2 = view.clone();
+            let accent = super::player_profile_sections::readable(theme.info, cx);
             let open_btn = Button::new(("chat-proposal-open", ix))
                 .primary()
                 .small()
@@ -1151,15 +1152,15 @@ fn entry_view(
                 .rounded_md()
                 .border_1()
                 .border_l_4()
-                .border_color(theme.info)
-                .bg(theme.info.opacity(0.04))
+                .border_color(accent)
+                .bg(accent.opacity(0.05))
                 .child(
                     h_flex()
                         .gap_1p5()
                         .items_center()
                         .text_xs()
-                        .text_color(theme.info)
-                        .child(mark_icon(Glyph::Lightbulb, theme.info))
+                        .text_color(accent)
+                        .child(mark_icon(Glyph::Lightbulb, accent))
                         .child(div().font_weight(FW::MEDIUM).child(t(lang, "Proposal")))
                         .child(
                             div()

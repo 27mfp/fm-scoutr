@@ -86,6 +86,8 @@ impl FmScoutr {
         let import = self.render_import_action(cx).into_any_element();
         let el = v_flex()
             .w_full()
+            .flex_1()
+            .justify_center()
             .py_8()
             .gap_3()
             .items_center()
