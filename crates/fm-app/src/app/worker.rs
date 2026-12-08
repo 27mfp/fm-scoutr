@@ -78,6 +78,8 @@ pub(super) enum Worker {
     SaveFoldersChanged,
     SaveRemoved {
         path: PathBuf,
+        /// Why the save's Chat conversations stayed, when they did.
+        chat_error: Option<String>,
     },
     SaveRemoveFailed {
         path: PathBuf,
@@ -210,12 +212,16 @@ impl FmScoutr {
                 self.start_saves(cx);
                 self.start_tables(cx);
             }
-            W::SaveRemoved { path } if self.remove_running.as_ref() == Some(&path) => {
+            W::SaveRemoved { path, chat_error } if self.remove_running.as_ref() == Some(&path) => {
                 (self.remove_running, self.remove_pending) = (None, None);
                 let sel = self.selected_entry().map(|e| e.path.clone());
                 let n = path.file_name().unwrap_or_default().to_string_lossy();
+                let chat = match chat_error {
+                    None => String::from("its Chat conversations were deleted"),
+                    Some(e) => format!("its Chat conversations could not be deleted: {e}"),
+                };
                 let m = format!(
-                    "{n} moved to Trash. Imported snapshots and backups were kept; its Chat conversations were deleted."
+                    "{n} moved to Trash. Imported snapshots and backups were kept; {chat}."
                 );
                 self.remove_message = Some(Ok(m));
                 self.saves.retain(|e| e.path != path);

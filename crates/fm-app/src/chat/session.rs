@@ -139,7 +139,16 @@ impl Settings {
             ));
         }
         let own = preset.list_own_servers().unwrap_or_default();
-        Ok(preset.launch(&own))
+        Ok(self.with_claude_login(preset, preset.launch(&own)))
+    }
+
+    /// With the subscription, a key exported in the shell stays away from Claude, which would
+    /// otherwise bill it instead of the user's Claude login.
+    fn with_claude_login(&self, preset: &Preset, mut launch: acp::Launch) -> acp::Launch {
+        if preset.id == "claude" && self.chat.claude_login == ClaudeLogin::Subscription {
+            launch.unset.push(CLAUDE_API_KEY_ENV.to_owned());
+        }
+        launch
     }
 }
 
@@ -956,6 +965,15 @@ mod tests {
         if std::env::var_os(CLAUDE_API_KEY_ENV).is_none_or(|k| k.is_empty()) {
             assert!(s.launch(preset).unwrap_err().contains(CLAUDE_API_KEY_ENV));
         }
+        // With the API key the agent inherits it; with the subscription it never sees one.
+        assert!(
+            s.with_claude_login(preset, preset.launch(&[]))
+                .unset
+                .is_empty()
+        );
+        s.chat.claude_login = ClaudeLogin::Subscription;
+        let subscription = s.with_claude_login(preset, preset.launch(&[]));
+        assert_eq!(subscription.unset, [CLAUDE_API_KEY_ENV]);
     }
 
     #[test]

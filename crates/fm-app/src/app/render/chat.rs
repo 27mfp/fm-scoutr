@@ -192,7 +192,9 @@ impl FmScoutr {
             self.chat_history(lang, cx)
         } else {
             match &status {
-                Status::NoLogin { hint, methods } => self.chat_no_login(hint, methods, lang, cx),
+                Status::NoLogin { hint, methods } if !has_conversation => {
+                    self.chat_no_login(hint, methods, lang, cx)
+                }
                 Status::Failed(e) if !has_conversation => self.chat_failed(e, lang, cx),
                 _ if !has_conversation => self.chat_welcome(lang, cx),
                 _ => self.chat_thread(w, cx),
@@ -205,6 +207,12 @@ impl FmScoutr {
                 .min_h(px(0.))
                 .child(body),
         );
+        // A conversation stays in view while the agent asks for a sign-in.
+        if let Status::NoLogin { hint, methods } = &status
+            && has_conversation
+        {
+            panel = panel.child(self.chat_no_login(hint, methods, lang, cx));
+        }
         if let Status::Failed(e) = &status
             && has_conversation
         {

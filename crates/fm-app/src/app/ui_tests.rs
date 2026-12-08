@@ -925,7 +925,13 @@ fn successful_removal_reconciles_selection_without_deleting_other_saves(cx: &mut
             this.selected = Some(0);
             let path = this.saves[0].path.clone();
             this.remove_running = Some(path.clone());
-            this.apply(vec![Worker::SaveRemoved { path }], cx);
+            this.apply(
+                vec![Worker::SaveRemoved {
+                    path,
+                    chat_error: None,
+                }],
+                cx,
+            );
             assert_eq!(this.saves.len(), 1);
             assert_eq!(this.selected, Some(0));
             assert_eq!(this.selected_entry().unwrap().file_name, "second.fm");
@@ -943,7 +949,13 @@ fn successful_removal_reconciles_selection_without_deleting_other_saves(cx: &mut
             this.selected = Some(0);
             let path = this.saves[0].path.clone();
             this.remove_running = Some(path.clone());
-            this.apply(vec![Worker::SaveRemoved { path }], cx);
+            this.apply(
+                vec![Worker::SaveRemoved {
+                    path,
+                    chat_error: None,
+                }],
+                cx,
+            );
             assert!(this.saves.is_empty());
             assert_eq!(this.selected, None);
         });
@@ -978,7 +990,13 @@ fn removing_an_unselected_save_preserves_the_selected_path_and_errors_do_not_rem
             assert_eq!(this.saves.len(), 2);
             assert!(this.remove_message.as_ref().unwrap().is_err());
             this.remove_running = Some(path.clone());
-            this.apply(vec![Worker::SaveRemoved { path }], cx);
+            this.apply(
+                vec![Worker::SaveRemoved {
+                    path,
+                    chat_error: None,
+                }],
+                cx,
+            );
         });
     });
     cx.run_until_parked();

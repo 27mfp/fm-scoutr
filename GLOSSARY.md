@@ -365,6 +365,13 @@ that.
 _Avoid_: suggestion, draft, pending write, action (the engine's word for a tool run)
 _(`crates/fm-mcp/src/chat_propose.rs`; ADR 0015)_
 
+**Signal** (Sinal):
+Something on **Home** worth a question, worked out by Scoutr from the dashboard without the **Chat**:
+contracts ending within six months, injuries, suspensions, the next match. Each opens the **Chat**
+with a question already written.
+_Avoid_: alert, insight, notification
+_(`home_signals` in `crates/fm-app/src/app/chat.rs`)_
+
 **Fence** (Vedação):
 What keeps a **chat agent** to Scoutr's tools: the client's refusal of every other tool's permission
 request and its stop on a foreign call that runs unasked, plus what each preset removes or locks in

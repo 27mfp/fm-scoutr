@@ -366,10 +366,10 @@ pub(crate) fn home_signals(d: &dashboard_view::DashboardData, lang: i18n::Langua
     if n > 0 {
         out.push(Signal {
             text: pick(
-                format!(
-                    "{n} contract{} end within six months",
-                    if n == 1 { "" } else { "s" }
-                ),
+                match n {
+                    1 => String::from("1 contract ends within six months"),
+                    n => format!("{n} contracts end within six months"),
+                },
                 format!(
                     "{n} contrato{} acaba{} nos próximos seis meses",
                     if n == 1 { "" } else { "s" },

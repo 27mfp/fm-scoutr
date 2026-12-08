@@ -230,6 +230,20 @@ impl FmScoutr {
             .into_any_element()
     }
 
+    /// Enter in the palette: a `?` question goes to the Chat.
+    pub(crate) fn palette_enter(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.palette_input.read(cx).value().trim().to_owned();
+        let Some(question) = raw.strip_prefix('?').map(str::trim) else {
+            return;
+        };
+        if question.is_empty() {
+            return;
+        }
+        let question = question.to_owned();
+        self.pal_close(false, cx);
+        self.ask_chat(&question, w, cx);
+    }
+
     fn palette_frame(&mut self, res: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.theme();
         let (mf, bg_c, bdr, ov) = (t.muted_foreground, t.background, t.border, t.overlay);
