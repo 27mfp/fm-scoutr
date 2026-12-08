@@ -290,12 +290,7 @@ pub(super) fn run(database: &str, id: i64, mut request: Request) -> ExitCode {
     }
 }
 
-fn list(
-    database: &str,
-    id: i64,
-    request: &Request,
-    filter: PlayerFilter,
-) -> Result<(), String> {
+fn list(database: &str, id: i64, request: &Request, filter: PlayerFilter) -> Result<(), String> {
     let catalog = Catalog::open_read_only(database).map_err(|error| error.to_string())?;
     let players = load_views(&catalog, id)?;
     let mut shown = select(&catalog, id, request, filter, &players)?;
