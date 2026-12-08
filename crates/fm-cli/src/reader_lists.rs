@@ -245,6 +245,16 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_list_file_is_an_empty_list() {
+        let path = scratch("empty");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"").unwrap();
+        assert!(notes_command(&path, &[]).is_ok());
+        assert!(shortlist_command(&path, &args(&["Benfica", "add", "9"])).is_ok());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
     fn a_note_is_set_read_listed_and_cleared() {
         let path = scratch("notes");
         assert_eq!(

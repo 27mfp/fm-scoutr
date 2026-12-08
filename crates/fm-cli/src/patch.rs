@@ -382,6 +382,11 @@ fn find_preset(name: &str, path: &Path) -> Result<Preset, String> {
 /// `fm bulk`: apply one preset, built-in or the window's, to several players in a verified copy.
 fn bulk(request: &BulkRequest) -> Result<(), String> {
     let preset = find_preset(&request.preset, &custom_presets::config_path())?;
+    crate::prompt::refuse_before_asking(
+        Path::new(&request.out),
+        Some(Path::new(&request.save)),
+        request.force,
+    )?;
     if crate::prompt::should_ask(crate::prompt::interactive(), request.yes) {
         for line in bulk_plan(&preset, &request.uids, &request.save) {
             eprintln!("{line}");
@@ -520,6 +525,7 @@ fn patch(request: &Request) -> Result<(), String> {
         crate::warn_unregistered_build(&info);
     }
 
+    crate::prompt::refuse_before_asking(out, Some(save), force)?;
     if crate::prompt::should_ask(crate::prompt::interactive(), yes) {
         let described = describe(&container, &info, sets)?;
         for line in &described.lines {
@@ -692,6 +698,7 @@ fn undo_plan(journal: &Path) -> Result<Vec<String>, String> {
 
 /// `fm undo`: put a journal's before bytes back into a copy of its output.
 fn undo(journal: &Path, out: &Path, force: bool, yes: bool) -> Result<(), String> {
+    crate::prompt::refuse_before_asking(out, None, force)?;
     if crate::prompt::should_ask(crate::prompt::interactive(), yes) {
         for line in undo_plan(journal)? {
             eprintln!("{line}");
