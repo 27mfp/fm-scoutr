@@ -118,14 +118,25 @@ pub fn codex_config(servers: &[String]) -> String {
     config.to_string()
 }
 
-/// The names in `codex mcp list --json`.
+/// The enabled servers in `codex mcp list --json`. A disabled one is left alone: it may come from
+/// a layer other than the user's `config.toml`, and a bare `enabled = false` for it is an entry
+/// with no transport, which Codex refuses to load.
 pub fn parse_codex_servers(json: &str) -> Result<Vec<String>, serde_json::Error> {
     #[derive(serde::Deserialize)]
     struct Server {
         name: String,
+        #[serde(default = "enabled")]
+        enabled: bool,
+    }
+    fn enabled() -> bool {
+        true
     }
     let servers: Vec<Server> = serde_json::from_str(json)?;
-    Ok(servers.into_iter().map(|server| server.name).collect())
+    Ok(servers
+        .into_iter()
+        .filter(|server| server.enabled)
+        .map(|server| server.name)
+        .collect())
 }
 
 /// The agents in the ACP registry that most users already have. The adapters come from the
@@ -587,7 +598,7 @@ mod tests {
             r#"[{"name":"node_repl","enabled":true,"transport":{}},{"name":"scoutr-chat","enabled":true},{"name":"codex_app","enabled":false}]"#,
         )
         .unwrap();
-        assert_eq!(servers, ["node_repl", "scoutr-chat", "codex_app"]);
+        assert_eq!(servers, ["node_repl", "scoutr-chat"]);
         let launch = preset("codex").unwrap().launch(&servers);
         let (key, config) = &launch.env[0];
         assert_eq!(key, "CODEX_CONFIG");
@@ -595,7 +606,7 @@ mod tests {
         assert_eq!(config["features"]["shell_tool"], false);
         assert_eq!(config["features"]["unified_exec"], false);
         assert_eq!(config["mcp_servers"]["node_repl"]["enabled"], false);
-        assert_eq!(config["mcp_servers"]["codex_app"]["enabled"], false);
+        assert!(config["mcp_servers"].get("codex_app").is_none());
         // The Chat's own server is the one the session adds, never switched off.
         assert!(config["mcp_servers"].get("scoutr-chat").is_none());
         let bare: serde_json::Value = serde_json::from_str(&codex_config(&[])).unwrap();
