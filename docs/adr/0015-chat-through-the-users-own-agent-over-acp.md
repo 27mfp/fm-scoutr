@@ -50,7 +50,9 @@ The agent is kept to that server's tools in two layers:
   and `allowedTools` for Scoutr's read-only tools only, and switches to the `default` mode, so a
   write still asks the user even when their settings start Claude in `auto`. Codex
   (`codex-acp`) starts in its `read-only` mode with `CODEX_CONFIG` switching off its shell, web
-  search, sub-agent and image features. `agy acp` starts with `--sandbox` and has no way to remove
+  search, sub-agent, image and ChatGPT-apps features, and every MCP server the user added to
+  Codex (listed by name with `codex-acp cli mcp list --json`): in `read-only` Codex runs an MCP
+  tool without asking, and the trace showed it reaching for the user's `node_repl` to run `ls`. `agy acp` starts with `--sandbox` and has no way to remove
   its tools, so it relies on the two client layers.
 
 The message types come from `agent-client-protocol-schema` (serde only, pinned exactly). The
