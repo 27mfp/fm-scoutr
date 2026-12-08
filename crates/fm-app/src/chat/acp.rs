@@ -196,8 +196,10 @@ struct Shared {
     /// Every tool call of this session so far, for judging permission requests that name only
     /// the call's id.
     calls: Mutex<HashMap<ToolCallId, Seen>>,
-    /// Calls already shown as blocked, so each is reported and cancelled once.
-    stopped: Mutex<HashSet<ToolCallId>>,
+    /// Calls already shown as blocked, so each is reported once.
+    blocked: Mutex<HashSet<ToolCallId>>,
+    /// Calls that already triggered a turn cancel, so each cancels once.
+    cancelled: Mutex<HashSet<ToolCallId>>,
     /// The agent's config options as last reported, for refusing changes the user may not make.
     config: Mutex<Vec<SessionConfigOption>>,
     /// While `session/load` replays the old conversation, which the window already has.
@@ -228,7 +230,8 @@ impl Shared {
             agent: Mutex::default(),
             session: Mutex::default(),
             calls: Mutex::default(),
-            stopped: Mutex::default(),
+            blocked: Mutex::default(),
+            cancelled: Mutex::default(),
             config: Mutex::default(),
             loading: AtomicBool::new(false),
             resumed: AtomicBool::new(false),
@@ -452,11 +455,14 @@ impl Shared {
 
     /// Pass a permission request for the allowed server's tools to the user; refuse any other.
     fn ask_permission(&self, id: RequestId, params: RequestPermissionRequest) -> io::Result<()> {
-        let mut seen = lock(&self.calls)
-            .get(&params.tool_call.tool_call_id)
-            .cloned()
-            .unwrap_or_default();
-        seen.merge(&params.tool_call);
+        let seen = {
+            let mut calls = lock(&self.calls);
+            let entry = calls
+                .entry(params.tool_call.tool_call_id.clone())
+                .or_default();
+            entry.merge(&params.tool_call);
+            entry.clone()
+        };
         if let Some(tool) = seen.registered_tool_on(&self.setup.allowed_server) {
             lock(&self.permissions).insert(id.clone());
             self.emit(Event::Permission {
@@ -473,10 +479,11 @@ impl Shared {
             None => RequestPermissionOutcome::Cancelled,
         };
         let answered = self.reply(&id, RequestPermissionResponse::new(outcome));
-        lock(&self.stopped).insert(params.tool_call.tool_call_id.clone());
-        self.emit(Event::Blocked {
-            tool_call: Box::new(params.tool_call),
-        });
+        if lock(&self.blocked).insert(params.tool_call.tool_call_id.clone()) {
+            self.emit(Event::Blocked {
+                tool_call: Box::new(params.tool_call),
+            });
+        }
         answered
     }
 
@@ -496,17 +503,19 @@ impl Shared {
             || seen
                 .registered_tool_on(&self.setup.allowed_server)
                 .is_some()
-            || !lock(&self.stopped).insert(id.clone())
+            || !lock(&self.cancelled).insert(id.clone())
         {
             return Ok(());
         }
-        let fields = ToolCallUpdateFields::new()
-            .title(seen.title)
-            .kind(seen.kind)
-            .status(status);
-        self.emit(Event::Blocked {
-            tool_call: Box::new(ToolCallUpdate::new(id, fields)),
-        });
+        if lock(&self.blocked).insert(id.clone()) {
+            let fields = ToolCallUpdateFields::new()
+                .title(seen.title)
+                .kind(seen.kind)
+                .status(status);
+            self.emit(Event::Blocked {
+                tool_call: Box::new(ToolCallUpdate::new(id, fields)),
+            });
+        }
         self.cancel_turn()
     }
 
@@ -1672,6 +1681,56 @@ mod tests {
         assert!(sent.lines().is_empty());
         assert!(
             matches!(&events.lock().unwrap()[1], Event::Permission { tool, .. } if tool == "game_individual_training_set")
+        );
+    }
+
+    #[test]
+    fn a_refused_foreign_call_that_runs_anyway_cancels_the_turn_once() {
+        let (shared, events, sent) = wired(SessionSetup {
+            allowed_server: "scoutr-chat".into(),
+            ..SessionSetup::default()
+        });
+        *shared.session.lock().unwrap() = Some(SessionId::new("s"));
+        shared.handle_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"b1","title":"ls /","kind":"execute","status":"pending","_meta":{"claudeCode":{"toolName":"Bash"}}}}}"#);
+        shared.handle_line(r#"{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"b1"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}"#);
+        // The agent ignores the refusal and runs the tool anyway.
+        shared.handle_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"b1","status":"in_progress"}}}"#);
+        shared.handle_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"b1","status":"completed"}}}"#);
+        let lines = sent.lines();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0]["id"], "p1");
+        assert_eq!(lines[1]["method"], "session/cancel");
+        let blocked = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, Event::Blocked { .. }))
+            .count();
+        assert_eq!(blocked, 1);
+    }
+
+    #[test]
+    fn a_permission_that_identifies_a_scoutr_call_is_remembered_for_later_updates() {
+        let (shared, events, sent) = wired(SessionSetup {
+            allowed_server: "scoutr-chat".into(),
+            ..SessionSetup::default()
+        });
+        *shared.session.lock().unwrap() = Some(SessionId::new("s"));
+        shared.handle_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"m1","title":"Tool","kind":"execute","status":"pending"}}}"#);
+        shared.handle_line(r#"{"jsonrpc":"2.0","id":8,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"m1","_meta":{"claudeCode":{"toolName":"mcp__scoutr-chat__game_tactics_set"}}},"options":[{"optionId":"ok","name":"Allow","kind":"allow_once"}]}}"#);
+        assert!(
+            matches!(&events.lock().unwrap()[1], Event::Permission { tool, .. } if tool == "game_tactics_set")
+        );
+        // Later updates omit `_meta`; the call is still Scoutr's and must not be cancelled.
+        shared.handle_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"m1","status":"in_progress"}}}"#);
+        shared.handle_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"m1","status":"completed"}}}"#);
+        assert!(sent.lines().is_empty(), "{:?}", sent.lines());
+        assert!(
+            !events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, Event::Blocked { .. }))
         );
     }
 

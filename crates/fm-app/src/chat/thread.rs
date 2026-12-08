@@ -308,8 +308,9 @@ impl Thread {
         tool: &str,
     ) -> Splice {
         let id = params.tool_call.tool_call_id.0.to_string();
-        let mut seen = self.seen.get(&id).cloned().unwrap_or_default();
+        let seen = self.seen.entry(id).or_default();
         seen.merge(&params.tool_call);
+        let detail = detail(seen.raw_input.as_ref());
         let options = params
             .options
             .iter()
@@ -328,7 +329,7 @@ impl Thread {
             request,
             tool: tool.to_owned(),
             title: tool_title(tool),
-            detail: detail(seen.raw_input.as_ref()),
+            detail,
             options,
             answer: None,
         }))
@@ -954,6 +955,37 @@ mod tests {
             }
         );
         assert_eq!(thread.answer(&RequestId::Number(7), Some("allow")), None);
+    }
+
+    #[test]
+    fn a_permission_that_identifies_a_scoutr_call_keeps_later_updates_in_tools() {
+        let mut thread = Thread::new(SERVER);
+        thread.ask("q");
+        let params: RequestPermissionRequest = serde_json::from_value(json!({
+            "sessionId": "s",
+            "toolCall": {
+                "toolCallId": "m1",
+                "title": "Tool",
+                "kind": "execute",
+                "_meta": {"claudeCode": {"toolName": "mcp__scoutr-chat__game_tactics_set"}},
+            },
+            "options": [
+                {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+            ],
+        }))
+        .unwrap();
+        thread.permission(RequestId::Number(7), &params, "game_tactics_set");
+        thread.apply(&update(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "m1",
+            "status": "completed",
+        })));
+        assert_eq!(kinds(&thread), ["question", "permission", "tools"]);
+        let Entry::Tools { calls } = &thread.entries[2] else {
+            unreachable!()
+        };
+        assert_eq!(calls[0].tool, "game_tactics_set");
+        assert_eq!(calls[0].state, CallState::Done);
     }
 
     #[test]
