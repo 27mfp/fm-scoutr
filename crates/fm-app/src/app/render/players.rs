@@ -34,7 +34,7 @@ fn pair_in(a: In<'_>, b: In<'_>, cx: &App) -> Div {
 impl FmScoutr {
     pub(crate) fn render_players(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let ready = matches!(self.players_state, LoadState::Ready);
-        let avail = self.table_room(w);
+        let avail = self.table_room(w, cx);
         let hint = matches!(&self.table, Some(t) if t.read(cx).delegate().overflows(avail));
         let cnt = players_table::count_label(self.visible.len(), self.players.len());
         let mut sum = if ready { cnt } else { String::new() };
@@ -193,13 +193,19 @@ impl FmScoutr {
         let search = gpui_component::input::Input::new(&inp.search)
             .small()
             .w(px(240.));
-        let search = search.prefix(small_icon(G::Search, mf));
+        let search = search.prefix(small_icon(G::Search, mf)).cleanable(true);
+        // Each field says what it filters with an icon as well as its placeholder, so a typed
+        // value ("Benfica", "DC") still reads as a club or a position.
         let club = gpui_component::input::Input::new(&inp.club)
             .small()
-            .w(px(150.));
+            .w(px(160.))
+            .prefix(small_icon(G::Building, mf))
+            .cleanable(true);
         let pos = gpui_component::input::Input::new(&inp.position)
             .small()
-            .w(px(120.));
+            .w(px(170.))
+            .prefix(small_icon(G::Crosshair, mf))
+            .cleanable(true);
         let top = h_flex().w_full().flex_wrap().gap_2().items_center();
         let top = top.children([search, club, pos]);
         let top = top.children(club_tgl).children(gen_tgl).child(sl_tgl);
@@ -286,7 +292,7 @@ impl FmScoutr {
         let (ps, vis) = (self.players.clone(), self.visible.clone());
         let (gfx, nat) = (self.graphics.clone(), self.nations_map.clone());
         let prefs = self.display_preferences.clone();
-        let (col, opt) = (self.table_room(w), prefs.player_columns.clone());
+        let (col, opt) = (self.table_room(w, cx), prefs.player_columns.clone());
         let t = cx.new(|cx| st_cols(ps, vis, gfx, col, hi_uid, &opt, nat, prefs, sy, w, cx));
         let sub = cx.subscribe(&t, |this, tbl, ev: &E, cx| match ev {
             E::ColumnWidthsChanged(_) => tbl.update(cx, |s, _| s.delegate_mut().resized_by_hand()),
@@ -317,7 +323,7 @@ impl FmScoutr {
             return d.into_any_element();
         }
         let table = self.table.clone().unwrap_or_else(|| self.init_table(w, cx));
-        let avail = self.table_room(w);
+        let avail = self.table_room(w, cx);
         table.update(cx, |s, cx| {
             s.delegate_mut().fit_to(avail).then(|| s.refresh(cx))
         });

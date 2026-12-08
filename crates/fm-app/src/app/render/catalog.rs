@@ -18,7 +18,7 @@ impl FmScoutr {
             _ => CatalogView::Clubs,
         };
         let input = self.inputs.catalog_search(cv).clone();
-        let avail = self.table_room(w);
+        let avail = self.table_room(w, cx);
         let s = self.catalog(cv);
         let (total, vis, state) = (s.rows.len(), s.visible.len(), s.state.clone());
         let hint = matches!(&s.table, Some(t) if t.read(cx).delegate().overflows(avail));
@@ -62,13 +62,15 @@ impl FmScoutr {
         let exp = exp.disabled(!ready || vis == 0);
         let hdr = h_flex().gap_3().items_center().flex_wrap();
         let hdr = hdr.justify_between().child(title).child(exp);
-        let c = input.clone();
-        let f = on_w!(cx, move |_, w, cx| c
-            .update(cx, |s, cx| s.set_value("", w, cx)));
-        let clr = ui::btn("clear-catalog-search", "Clear search", Btn::Ghost, f);
-        let search = h_flex().gap_2().items_end().flex_wrap();
-        let search = search.child(labeled_input("Search by name", &input, 260., cx));
-        let search = search.child(clr.disabled(input.read(cx).value().is_empty()));
+        // The same search field as Players: an icon, a placeholder and its own clear button.
+        let mf = cx.theme().muted_foreground;
+        let field = gpui_component::input::Input::new(&input)
+            .small()
+            .w(px(260.));
+        let field = field
+            .prefix(ui::small_icon(Glyph::Search, mf))
+            .cleanable(true);
+        let search = h_flex().gap_2().items_center().child(field);
         let root = v_flex().relative().flex_1().min_h(px(0.));
         let root = root.overflow_hidden().gap_2().child(hdr).child(search);
         let root = root.child(status).child(body).children(popup);
@@ -100,7 +102,7 @@ impl FmScoutr {
             let s = self.catalog(cv);
             let (h, r, v) = (s.headers, s.rows.clone(), s.visible.clone());
             let (g, n) = (self.graphics.clone(), self.view.row_noun());
-            let room = self.table_room(w);
+            let room = self.table_room(w, cx);
             let t = cx.new(|cx| catalog_table::state(h, r, v, g, n, room, w, cx));
             let sub = cx.subscribe(&t, |this, tbl, ev: &E, cx| match ev {
                 E::ColumnWidthsChanged(_) => {
@@ -118,7 +120,7 @@ impl FmScoutr {
             (slot.table_subscription, slot.table) = (Some(sub), Some(t.clone()));
             t
         });
-        let avail = self.table_room(w);
+        let avail = self.table_room(w, cx);
         table.update(cx, |s, cx| {
             s.delegate_mut().fit_to(avail).then(|| s.refresh(cx))
         });
