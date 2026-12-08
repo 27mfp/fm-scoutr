@@ -305,8 +305,12 @@ impl FmScoutr {
 
 /// The text without the line break the multi-line input added at the caret when Enter was
 /// pressed.
+/// `caret` is the input's cursor, a UTF-8 byte offset.
 fn without_caret_break(text: &str, caret: usize) -> String {
-    let at = caret.min(text.len());
+    let mut at = caret.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
     let before = &text[..at];
     match before.strip_suffix('\n') {
         Some(b) => format!("{b}{}", &text[at..]),
@@ -499,9 +503,12 @@ mod tests {
 
     #[test]
     fn enter_drops_the_break_it_added_and_keeps_the_others() {
-        assert_eq!(without_caret_break("olá\n", 4), "olá");
+        // The caret is a byte offset: "olá" is four bytes.
+        assert_eq!(without_caret_break("olá\n", "olá\n".len()), "olá");
         assert_eq!(without_caret_break("a\nb\n", 4), "a\nb");
         assert_eq!(without_caret_break("ab\ncd", 3), "abcd");
+        assert_eq!(without_caret_break("é\nça", "é\n".len()), "éça");
+        assert_eq!(without_caret_break("é\nça", 1), "é\nça");
     }
 
     #[test]

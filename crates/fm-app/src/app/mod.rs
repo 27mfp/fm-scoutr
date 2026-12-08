@@ -32,6 +32,8 @@ macro_rules! make_scoutr {
 }
 
 mod chat;
+#[cfg(test)]
+mod chat_tests;
 mod edit;
 #[cfg(test)]
 mod edit_tests;

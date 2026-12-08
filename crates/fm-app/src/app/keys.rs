@@ -65,12 +65,16 @@ pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScoutr>) {
     });
     let chat = view.clone();
     cx.on_action(move |_: &ToggleChat, cx| {
-        // Opening focuses the box, which needs the window.
-        let Some(window) = cx.active_window() else {
+        // Opening focuses the box, which needs the window; the key arrives while the window is
+        // being updated, so the toggle waits for that update to end.
+        let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
             return;
         };
-        let _ = window.update(cx, |_, w, cx| {
-            chat.update(cx, |this, cx| this.toggle_chat(w, cx))
+        let chat = chat.clone();
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, w, cx| {
+                chat.update(cx, |this, cx| this.toggle_chat(w, cx))
+            });
         });
     });
     let esc = view.clone();
