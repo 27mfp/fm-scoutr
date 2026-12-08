@@ -95,6 +95,7 @@ pub enum StopUnasked {
     /// does not cancel a turn the fence would have kept going.
     OnFinish,
     /// Never. The smoke uses it to see whether an agent's own fence holds alone.
+    #[cfg_attr(not(test), allow(dead_code))]
     Never,
 }
 
@@ -385,6 +386,25 @@ impl Shared {
             },
             "session/new",
             request,
+        )
+    }
+
+    /// The first request of every connection.
+    fn initialize(&self) -> io::Result<()> {
+        self.request(
+            Pending::Initialize,
+            "initialize",
+            InitializeRequest::new(PROTOCOL)
+                .client_capabilities(
+                    ClientCapabilities::new()
+                        .fs(FileSystemCapabilities::new()
+                            .read_text_file(false)
+                            .write_text_file(false))
+                        .terminal(false),
+                )
+                .client_info(
+                    Implementation::new("fm-scoutr", env!("CARGO_PKG_VERSION")).title("Scoutr"),
+                ),
         )
     }
 
@@ -973,24 +993,27 @@ impl Connection {
         let shared = Arc::new(shared);
         spawn_stderr(stderr, Arc::clone(&shared));
         spawn_reader(stdout, Arc::clone(&shared));
-        shared.request(
-            Pending::Initialize,
-            "initialize",
-            InitializeRequest::new(PROTOCOL)
-                .client_capabilities(
-                    ClientCapabilities::new()
-                        .fs(FileSystemCapabilities::new()
-                            .read_text_file(false)
-                            .write_text_file(false))
-                        .terminal(false),
-                )
-                .client_info(
-                    Implementation::new("fm-scoutr", env!("CARGO_PKG_VERSION")).title("Scoutr"),
-                ),
-        )?;
+        shared.initialize()?;
         Ok(Self {
             shared,
             child: Mutex::new(Some(child)),
+        })
+    }
+
+    /// A connection over any pair of streams, for the tests' in-process fake agent.
+    #[cfg(test)]
+    pub(super) fn over(
+        writer: impl Write + Send + 'static,
+        reader: impl Read + Send + 'static,
+        setup: SessionSetup,
+        sink: impl Fn(Event) + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        let shared = Arc::new(Shared::new(setup, Some(Box::new(writer)), Box::new(sink)));
+        spawn_reader(reader, Arc::clone(&shared));
+        shared.initialize()?;
+        Ok(Self {
+            shared,
+            child: Mutex::new(None),
         })
     }
 

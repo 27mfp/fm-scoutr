@@ -118,6 +118,7 @@ impl Seen {
         None
     }
 
+    #[cfg(test)]
     pub fn belongs_to(&self, server: &str) -> bool {
         self.tool_on(server).is_some()
     }

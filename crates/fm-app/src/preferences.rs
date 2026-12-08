@@ -39,6 +39,7 @@ pref_enum!(Zone, 2; Local => "Local (device)", Utc => "UTC");
 pref_enum!(ImportTime, 2; Relative => "Relative", Exact => "Exact date & time");
 pref_enum!(WagePeriod, 4; suffix; AsStored => ("As stored", ""), Weekly => ("Weekly", "/wk"), Monthly => ("Monthly", "/mo"), Yearly => ("Yearly", "/yr"));
 pref_enum!(ThemeChoice, 3; System => "Match system", Light => "Light", Dark => "Dark");
+pref_enum!(ClaudeLogin, 2; Subscription => "Subscription", ApiKey => "API key");
 
 pub const DEFAULT_MONEY_SCALE: f64 = 1.0;
 pub const DEFAULT_UI_SCALE: f64 = 1.0;
@@ -83,6 +84,43 @@ pub struct Preferences {
     pub auto_poll_live: bool,
     #[serde(default = "default_player_columns")]
     pub player_columns: Vec<String>,
+    pub chat: ChatPreferences,
+}
+
+/// The narrowest and widest the Chat panel may be dragged, in pixels at 100% zoom.
+pub const CHAT_WIDTH: (f32, f32) = (300.0, 720.0);
+pub const DEFAULT_CHAT_WIDTH: f32 = 400.0;
+
+/// The Chat panel and its agent. Never a credential: the agent keeps its own login, and the
+/// Claude API key stays in the environment Scoutr starts from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatPreferences {
+    /// A preset id (`claude`, `codex`, `gemini`) or `custom`.
+    pub agent: String,
+    /// The ACP command for the `custom` agent, as typed.
+    pub custom_command: String,
+    pub open: bool,
+    pub width: f32,
+    /// The agent may propose writes through `chat_propose`.
+    pub proposals: bool,
+    pub claude_login: ClaudeLogin,
+    /// The last model, effort and speed chosen, per agent: agent id → option id → value id.
+    pub choices: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+}
+
+impl Default for ChatPreferences {
+    fn default() -> Self {
+        Self {
+            agent: "claude".to_owned(),
+            custom_command: String::new(),
+            open: false,
+            width: DEFAULT_CHAT_WIDTH,
+            proposals: true,
+            claude_login: ClaudeLogin::default(),
+            choices: Default::default(),
+        }
+    }
 }
 
 impl Default for Preferences {
@@ -104,6 +142,7 @@ impl Default for Preferences {
             language: crate::i18n::Language::default(),
             auto_poll_live: false,
             player_columns: default_player_columns(),
+            chat: ChatPreferences::default(),
         }
     }
 }
@@ -113,6 +152,11 @@ impl Preferences {
         if !self.money_scale.is_finite() || self.money_scale <= 0.0 {
             self.money_scale = DEFAULT_MONEY_SCALE;
         }
+        self.chat.width = if self.chat.width.is_finite() {
+            self.chat.width.clamp(CHAT_WIDTH.0, CHAT_WIDTH.1)
+        } else {
+            DEFAULT_CHAT_WIDTH
+        };
         self.ui_scale = if self.ui_scale.is_finite() {
             self.ui_scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE)
         } else {
@@ -335,6 +379,19 @@ mod tests {
                 String::from("est_value"),
                 String::from("best_role"),
             ],
+            chat: ChatPreferences {
+                agent: String::from("codex"),
+                custom_command: String::from("my-agent --acp"),
+                open: true,
+                width: 520.0,
+                proposals: false,
+                claude_login: ClaudeLogin::ApiKey,
+                choices: [(
+                    String::from("codex"),
+                    [(String::from("model"), String::from("gpt-5"))].into(),
+                )]
+                .into(),
+            },
         };
         save_to(&path, &prefs).unwrap();
         assert_eq!(load_from(&path), prefs);
@@ -353,6 +410,7 @@ mod tests {
         assert_eq!(older.language, crate::i18n::Language::English);
         assert!(!older.auto_poll_live);
         assert_eq!(older.player_columns, default_player_columns());
+        assert_eq!(older.chat, ChatPreferences::default());
         std::fs::write(&path, b"not json").unwrap();
         assert_eq!(load_from(&path), Preferences::default());
         std::fs::remove_dir_all(folder).unwrap();

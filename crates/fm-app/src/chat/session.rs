@@ -1,0 +1,951 @@
+//! The Chat's live side: one agent process, the conversation it holds, and what the panel shows
+//! about it.
+//!
+//! [`ChatSession`] owns the [`Connection`] and the [`Thread`]. The connection's events arrive on
+//! another thread; they go through a channel to a task on the window's executor, which folds every
+//! event already waiting into the thread and notifies once, so a burst of answer chunks costs one
+//! frame rather than one per chunk.
+//!
+//! Conversations are kept in the catalog, per Career, through `fm-store`. A kept conversation is
+//! resumed with `session/load` when the same agent can load it; otherwise it stays readable and
+//! the next question starts a new one.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use fm_mcp::Policy;
+use fm_mcp::fog::FogOfWar;
+use fm_store::{Catalog, ConversationSummary};
+use futures::StreamExt;
+use futures::channel::mpsc;
+use gpui::{AppContext, Context, EventEmitter, ListAlignment, ListState, Task, px};
+
+use super::acp::{
+    self, AuthMethodAgent, AvailableCommand, Connection, Event, SessionConfigKind,
+    SessionConfigOption, SessionConfigSelectOptions, SessionId, SessionUpdate,
+};
+use super::commands::{self, Match};
+use super::thread::{Entry, Splice, Thread};
+use super::{Context as AskContext, Preset, Rules};
+use crate::i18n::Language;
+use crate::preferences::{ChatPreferences, ClaudeLogin};
+
+/// The environment variable the Claude agent reads its API key from. The Chat only checks that it
+/// is set; the key itself never passes through Scoutr.
+pub const CLAUDE_API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
+
+/// How long a conversation title is when it comes from the first question.
+const TITLE_CHARS: usize = 60;
+
+/// Where the agent is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Status {
+    /// Not started: nothing asked yet, or the settings changed.
+    Off,
+    Starting,
+    Ready,
+    /// A turn is running.
+    Answering,
+    /// The agent wants a login the user does in a terminal.
+    NoLogin {
+        hint: String,
+        methods: Vec<AuthMethodAgent>,
+    },
+    Failed(String),
+}
+
+/// What the window must keep when the session changes it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChatEvent {
+    /// The user chose a model, an effort or a speed; the window remembers it for this agent.
+    Chose {
+        agent: String,
+        option: String,
+        value: String,
+    },
+}
+
+/// Everything the session is started from. A change to any of it starts a new agent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub chat: ChatPreferences,
+    pub fog_of_war: bool,
+    pub language: Language,
+    pub bridge_addr: String,
+    pub catalog: PathBuf,
+    /// Where the agent's empty working folder goes.
+    pub data_dir: PathBuf,
+    /// This executable, which the agent starts as Scoutr's MCP server.
+    pub exe: PathBuf,
+}
+
+impl Settings {
+    /// The preset the settings name, or `None` for an unknown id.
+    pub fn preset(&self) -> Option<&'static Preset> {
+        if self.chat.agent == super::CUSTOM.id {
+            Some(&super::CUSTOM)
+        } else {
+            super::preset(&self.chat.agent)
+        }
+    }
+
+    fn policy(&self) -> Policy {
+        Policy {
+            read_only: true,
+            proposals: self.chat.proposals,
+            fog_of_war: Some(if self.fog_of_war {
+                FogOfWar::On
+            } else {
+                FogOfWar::Off
+            }),
+            ..Policy::default()
+        }
+    }
+
+    fn rules(&self) -> Rules {
+        Rules {
+            fog_of_war: self.policy().fog_of_war,
+            read_only: true,
+            proposals: self.chat.proposals,
+            language: Some(
+                match self.language {
+                    Language::English => "English",
+                    Language::Portuguese => "Portuguese (Portugal)",
+                }
+                .to_owned(),
+            ),
+        }
+    }
+
+    /// How to start the agent, or why it cannot start.
+    fn launch(&self, preset: &Preset) -> Result<acp::Launch, String> {
+        if preset.id == super::CUSTOM.id {
+            return super::custom_launch(&self.chat.custom_command);
+        }
+        if preset.id == "claude"
+            && self.chat.claude_login == ClaudeLogin::ApiKey
+            && std::env::var_os(CLAUDE_API_KEY_ENV).is_none_or(|key| key.is_empty())
+        {
+            return Err(format!(
+                "{CLAUDE_API_KEY_ENV} is not set. Set it in the environment Scoutr starts from; \
+                 Scoutr never stores the key."
+            ));
+        }
+        let own = preset.list_own_servers().unwrap_or_default();
+        Ok(preset.launch(&own))
+    }
+}
+
+/// The save a question is about. Conversations are kept per `career`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Save {
+    pub career: String,
+    /// The save's canonical path.
+    pub source: Option<String>,
+}
+
+/// The Chat's agent and conversation.
+pub struct ChatSession {
+    settings: Settings,
+    status: Status,
+    connection: Option<Connection>,
+    /// Takes the connection's events; dropping it stops reading them.
+    reader: Option<Task<()>>,
+    pub thread: Thread,
+    /// The panel's list, kept in step with [`Thread::entries`].
+    pub list: ListState,
+    save: Option<Save>,
+    /// The catalog id of this conversation once it is stored. Shared with the writes in flight,
+    /// which run one at a time, so the first creates the row and the rest update it.
+    stored: Arc<Mutex<Option<i64>>>,
+    /// The agent's session id, kept with the conversation for `session/load`.
+    session_id: Option<String>,
+    /// The agent the conversation was held with, for resuming it.
+    agent_of_conversation: Option<String>,
+    /// The agent commands the Chat passes on.
+    pub commands: Vec<AvailableCommand>,
+    /// The agent's config options as last reported.
+    config: Vec<SessionConfigOption>,
+    /// The rules, still to go with the first prompt when the agent took no system prompt.
+    instructions: Option<String>,
+    /// Questions asked before the agent was ready.
+    queued: Vec<(String, AskContext)>,
+    /// A notice above the conversation, such as a conversation that could not be resumed.
+    pub notice: Option<String>,
+    /// The conversations of this Career, newest first, once listed.
+    pub history: Option<Vec<ConversationSummary>>,
+    /// The agent's last stderr lines, shown when it fails.
+    log: Vec<String>,
+}
+
+impl EventEmitter<ChatEvent> for ChatSession {}
+
+impl ChatSession {
+    pub fn new(settings: Settings) -> Self {
+        Self {
+            settings,
+            status: Status::Off,
+            connection: None,
+            reader: None,
+            thread: Thread::new(super::SERVER_NAME),
+            list: new_list(0),
+            save: None,
+            stored: Arc::default(),
+            session_id: None,
+            agent_of_conversation: None,
+            commands: Vec::new(),
+            config: Vec::new(),
+            instructions: None,
+            queued: Vec::new(),
+            notice: None,
+            history: None,
+            log: Vec::new(),
+        }
+    }
+
+    pub fn status(&self) -> &Status {
+        &self.status
+    }
+
+    /// The custom agent starts with no fence of its own; the panel says so.
+    pub fn unfenced(&self) -> bool {
+        self.settings
+            .preset()
+            .is_some_and(|p| p.fence == super::Fence::None)
+    }
+
+    /// The agent's label, for the panel's header.
+    pub fn agent_label(&self) -> &'static str {
+        self.settings.preset().map_or("?", |p| p.label)
+    }
+
+    /// The options the user may change: the model, the effort and the speed, as selects.
+    pub fn choices(&self) -> Vec<&SessionConfigOption> {
+        self.config
+            .iter()
+            .filter(|option| acp::user_may_set(option))
+            .filter(|option| matches!(option.kind, SessionConfigKind::Select(_)))
+            .collect()
+    }
+
+    /// A conversation is open in the panel.
+    pub fn has_conversation(&self) -> bool {
+        !self.thread.entries.is_empty()
+    }
+
+    /// Change what the session starts from. Anything that reaches the agent ends the running one;
+    /// the conversation stays and the next question resumes it when it can.
+    pub fn set_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
+        if settings == self.settings {
+            return;
+        }
+        let restart = settings.chat.agent != self.settings.chat.agent
+            || settings.chat.custom_command != self.settings.chat.custom_command
+            || settings.chat.proposals != self.settings.chat.proposals
+            || settings.chat.claude_login != self.settings.chat.claude_login
+            || settings.fog_of_war != self.settings.fog_of_war
+            || settings.language != self.settings.language
+            || settings.bridge_addr != self.settings.bridge_addr
+            || settings.catalog != self.settings.catalog;
+        self.settings = settings;
+        if restart {
+            self.stop();
+            cx.notify();
+        }
+    }
+
+    /// The save the window shows. Another Career gets its own conversations.
+    pub fn set_save(&mut self, save: Option<Save>, cx: &mut Context<Self>) {
+        let career = |s: &Option<Save>| s.as_ref().map(|s| s.career.clone());
+        if career(&save) != career(&self.save) {
+            self.save = save;
+            self.history = None;
+            self.new_conversation(cx);
+        } else {
+            self.save = save;
+        }
+    }
+
+    /// Start the agent now, for the panel opening: the selectors and a missing login show before
+    /// the first question.
+    pub fn warm_up(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.status, Status::Off) {
+            self.start(cx);
+        }
+    }
+
+    /// Run one of the agent's own sign-in methods; the agent opens the session once it is done.
+    /// The login is the agent's own: Scoutr never sees a credential.
+    pub fn sign_in(&mut self, method: acp::AuthMethodId, cx: &mut Context<Self>) {
+        let Some(connection) = &self.connection else {
+            return self.retry(cx);
+        };
+        self.status = match connection.authenticate(method) {
+            Ok(()) => Status::Starting,
+            Err(e) => Status::Failed(e.to_string()),
+        };
+        cx.notify();
+    }
+
+    /// Try again after a failure or a login.
+    pub fn retry(&mut self, cx: &mut Context<Self>) {
+        self.stop();
+        self.start(cx);
+    }
+
+    /// Clear the panel for a new conversation. The agent is stopped; the next question starts
+    /// a new session.
+    pub fn new_conversation(&mut self, cx: &mut Context<Self>) {
+        self.stop();
+        self.thread = Thread::new(super::SERVER_NAME);
+        self.list = new_list(0);
+        self.stored = Arc::default();
+        self.session_id = None;
+        self.agent_of_conversation = None;
+        self.notice = None;
+        cx.notify();
+    }
+
+    /// Open a kept conversation. The agent starts and resumes it when it can.
+    pub fn open_conversation(&mut self, id: i64, cx: &mut Context<Self>) {
+        let catalog = self.settings.catalog.clone();
+        let task = cx.background_spawn(async move {
+            Catalog::open(&catalog)
+                .and_then(|c| c.conversation(id))
+                .map_err(|e| e.to_string())
+        });
+        cx.spawn(async move |this, cx| {
+            let found = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match found {
+                    Ok(Some(conversation)) => {
+                        this.stop();
+                        let entries: Vec<Entry> =
+                            serde_json::from_str(&conversation.entries).unwrap_or_default();
+                        this.thread =
+                            Thread::restore(super::SERVER_NAME, Some(conversation.title), entries);
+                        this.list = new_list(this.thread.entries.len());
+                        this.stored = Arc::new(Mutex::new(Some(conversation.id)));
+                        this.session_id = conversation.session_id;
+                        this.agent_of_conversation = Some(conversation.agent);
+                        this.notice = None;
+                        this.start(cx);
+                    }
+                    Ok(None) => this.notice = Some("That conversation is gone.".to_owned()),
+                    Err(e) => this.notice = Some(format!("Couldn't open the conversation: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// List this Career's conversations into [`ChatSession::history`].
+    pub fn load_history(&mut self, cx: &mut Context<Self>) {
+        let Some(save) = self.save.clone() else {
+            self.history = Some(Vec::new());
+            return;
+        };
+        let catalog = self.settings.catalog.clone();
+        let task = cx.background_spawn(async move {
+            Catalog::open(&catalog)
+                .and_then(|c| c.conversations(&save.career))
+                .unwrap_or_default()
+        });
+        cx.spawn(async move |this, cx| {
+            let list = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.history = Some(list);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Delete a kept conversation; the open one is cleared.
+    pub fn delete_conversation(&mut self, id: i64, cx: &mut Context<Self>) {
+        if *lock(&self.stored) == Some(id) {
+            self.new_conversation(cx);
+        }
+        if let Some(history) = &mut self.history {
+            history.retain(|c| c.id != id);
+        }
+        let catalog = self.settings.catalog.clone();
+        cx.background_spawn(async move {
+            let _ = Catalog::open(&catalog).and_then(|c| c.delete_conversation(id));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Ask `text` with what the window shows. A `/` command expands first: Scoutr's into its
+    /// question, the agent's own passed on as typed. Asking before the agent is ready queues
+    /// the question.
+    pub fn send(&mut self, text: &str, context: AskContext, cx: &mut Context<Self>) {
+        let text = text.trim();
+        if text.is_empty() || matches!(self.status, Status::Answering) {
+            return;
+        }
+        let question = self.expand(text);
+        let splice = self.thread.ask(&question);
+        self.splice(splice);
+        self.notice = None;
+        match self.status {
+            Status::Ready => self.prompt(question, context),
+            Status::Starting => self.queued.push((question, context)),
+            Status::Off | Status::Failed(_) | Status::NoLogin { .. } | Status::Answering => {
+                self.queued.push((question, context));
+                self.stop_keeping_queue();
+                self.start(cx);
+            }
+        }
+        self.persist(cx);
+        cx.notify();
+    }
+
+    /// Stop the running turn.
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if let Some(connection) = &self.connection {
+            let _ = connection.cancel();
+        }
+        cx.notify();
+    }
+
+    /// Answer a permission card with one of its option ids, or `None` to refuse it.
+    pub fn answer(
+        &mut self,
+        request: &acp::RequestId,
+        option: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(connection) = &self.connection {
+            let _ = connection.answer_permission(
+                request,
+                option.map(|o| acp::PermissionOptionId::new(o.to_owned())),
+            );
+        }
+        if let Some(splice) = self.thread.answer(request, option) {
+            self.splice(splice);
+        }
+        cx.notify();
+    }
+
+    /// Change the model, the effort or the speed, and remember it for this agent.
+    pub fn choose(&mut self, option: &str, value: &str, cx: &mut Context<Self>) {
+        let Some(connection) = &self.connection else {
+            return;
+        };
+        match connection.set_config_option(option, value) {
+            Ok(()) => {
+                set_current(&mut self.config, option, value);
+                cx.emit(ChatEvent::Chose {
+                    agent: self.settings.chat.agent.clone(),
+                    option: option.to_owned(),
+                    value: value.to_owned(),
+                });
+            }
+            Err(e) => self.notice = Some(e.to_string()),
+        }
+        cx.notify();
+    }
+
+    /// The `/` menu for what the user has typed so far.
+    pub fn command_matches(&self, typed: &str) -> Vec<Match<'_>> {
+        commands::matching(typed, &self.commands)
+    }
+
+    fn expand(&self, text: &str) -> String {
+        let Some(name) = text.strip_prefix('/') else {
+            return text.to_owned();
+        };
+        let (name, rest) = name.split_once(char::is_whitespace).unwrap_or((name, ""));
+        match commands::SCOUTR_COMMANDS.iter().find(|c| c.name == name) {
+            Some(command) => {
+                let prompt = match self.settings.language {
+                    Language::English => command.prompt_en,
+                    Language::Portuguese => command.prompt_pt,
+                };
+                if rest.trim().is_empty() {
+                    prompt.to_owned()
+                } else {
+                    format!("{prompt}\n{}", rest.trim())
+                }
+            }
+            None => text.to_owned(),
+        }
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) {
+        let Some(preset) = self.settings.preset() else {
+            self.status = Status::Failed(format!("Unknown agent {:?}.", self.settings.chat.agent));
+            return;
+        };
+        let launch = match self.settings.launch(preset) {
+            Ok(launch) => launch,
+            Err(e) => {
+                self.status = if preset.id == "claude" {
+                    Status::NoLogin {
+                        hint: e,
+                        methods: Vec::new(),
+                    }
+                } else {
+                    Status::Failed(e)
+                };
+                return;
+            }
+        };
+        let cwd = match super::work_dir(&self.settings.data_dir) {
+            Ok(cwd) => cwd,
+            Err(e) => {
+                self.status = Status::Failed(format!("Couldn't make the Chat's folder: {e}"));
+                return;
+            }
+        };
+        if let Err(e) = preset.prepare_work_dir(&cwd, &self.settings.exe) {
+            self.status = Status::Failed(format!("Couldn't prepare the Chat's folder: {e}"));
+            return;
+        }
+        let env = super::HostEnv {
+            saves: std::env::var("FM_SCOUTR_SAVES").ok(),
+            catalog: Some(self.settings.catalog.clone()),
+            bridge_addr: Some(self.settings.bridge_addr.clone()).filter(|a| !a.is_empty()),
+        };
+        let server = super::scoutr_server(&self.settings.exe, self.settings.policy(), &env);
+        let rules = self.settings.rules().instructions();
+        let mut setup = preset.session(cwd, server, Some(rules));
+        let same_agent = self.agent_of_conversation.as_deref() == Some(preset.id);
+        setup.resume = self
+            .session_id
+            .clone()
+            .filter(|_| same_agent)
+            .map(SessionId::new);
+        let (sender, mut receiver) = mpsc::unbounded();
+        let connection = match Connection::start(&launch, setup, move |event| {
+            let _ = sender.unbounded_send(event);
+        }) {
+            Ok(connection) => connection,
+            Err(e) => {
+                self.status = Status::Failed(start_error(&launch.program, &e, preset));
+                return;
+            }
+        };
+        self.connection = Some(connection);
+        self.status = Status::Starting;
+        self.log.clear();
+        self.reader = Some(cx.spawn(async move |this, cx| {
+            while let Some(first) = receiver.next().await {
+                let mut batch = vec![first];
+                while let Ok(event) = receiver.try_recv() {
+                    batch.push(event);
+                }
+                let alive = this.update(cx, |this, cx| {
+                    for event in batch {
+                        this.handle(event, cx);
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn stop(&mut self) {
+        self.queued.clear();
+        self.stop_keeping_queue();
+    }
+
+    fn stop_keeping_queue(&mut self) {
+        self.reader = None;
+        if let Some(connection) = self.connection.take() {
+            connection.close();
+        }
+        self.status = Status::Off;
+        self.commands.clear();
+        self.config.clear();
+        self.instructions = None;
+    }
+
+    fn prompt(&mut self, question: String, context: AskContext) {
+        let Some(connection) = &self.connection else {
+            return;
+        };
+        let blocks = super::prompt_blocks(self.instructions.take().as_deref(), &context, &question);
+        match connection.prompt(blocks) {
+            Ok(()) => self.status = Status::Answering,
+            Err(e) => {
+                let splice = self
+                    .thread
+                    .error(format!("Couldn't send the question: {e}"));
+                self.splice(splice);
+            }
+        }
+    }
+
+    fn handle(&mut self, event: Event, cx: &mut Context<Self>) {
+        match event {
+            Event::Ready {
+                session,
+                system_prompt,
+                resumed,
+                ..
+            } => {
+                self.ready(*session, system_prompt, resumed, cx);
+            }
+            Event::AuthRequired { methods } => {
+                let hint = self
+                    .settings
+                    .preset()
+                    .map_or("", |p| p.login_hint)
+                    .to_owned();
+                self.status = Status::NoLogin { hint, methods };
+            }
+            Event::Update(update) => {
+                match update.as_ref() {
+                    SessionUpdate::AvailableCommandsUpdate(update) => {
+                        self.commands =
+                            commands::allowed_agent_commands(&update.available_commands);
+                    }
+                    SessionUpdate::ConfigOptionUpdate(update) => {
+                        self.config = update.config_options.clone();
+                    }
+                    _ => {}
+                }
+                if let Some(splice) = self.thread.apply(&update) {
+                    self.splice(splice);
+                }
+            }
+            Event::Permission {
+                request,
+                params,
+                tool,
+            } => {
+                let splice = self.thread.permission(request, &params, &tool);
+                self.splice(splice);
+            }
+            Event::Blocked { tool_call } => {
+                let splice = self.thread.blocked(&tool_call);
+                self.splice(splice);
+            }
+            Event::TurnEnded(response) => {
+                if let Some(splice) = self.thread.ended(response.as_deref()) {
+                    self.splice(splice);
+                }
+                if matches!(self.status, Status::Answering) {
+                    self.status = Status::Ready;
+                }
+                self.persist(cx);
+                self.next_queued();
+            }
+            Event::Error(message) => {
+                if matches!(self.status, Status::Starting) {
+                    self.status = Status::Failed(message);
+                } else {
+                    let splice = self.thread.error(message);
+                    self.splice(splice);
+                }
+            }
+            Event::Log(line) => {
+                self.log.push(line);
+                if self.log.len() > 20 {
+                    self.log.remove(0);
+                }
+            }
+            Event::Exited(code) => {
+                self.connection = None;
+                if !matches!(self.status, Status::Off | Status::NoLogin { .. }) {
+                    let last = self.log.last().cloned().unwrap_or_default();
+                    self.status = Status::Failed(match code {
+                        Some(code) => format!("The agent stopped (exit code {code}). {last}"),
+                        None => format!("The agent stopped. {last}"),
+                    });
+                }
+                self.persist(cx);
+            }
+        }
+    }
+
+    fn ready(
+        &mut self,
+        session: acp::NewSessionResponse,
+        system_prompt: bool,
+        resumed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.status = Status::Ready;
+        self.config = session.config_options.unwrap_or_default();
+        let wanted_resume = self.session_id.is_some() && self.has_conversation();
+        if wanted_resume && !resumed {
+            // The agent could not load it: the old conversation stays kept and readable, and a
+            // new one starts from the questions still queued.
+            self.notice = Some(
+                "This agent couldn't resume the conversation, so a new one started.".to_owned(),
+            );
+            let questions: Vec<String> = self.queued.iter().map(|(q, _)| q.clone()).collect();
+            self.thread = Thread::new(super::SERVER_NAME);
+            self.stored = Arc::default();
+            for question in questions {
+                let _ = self.thread.ask(&question);
+            }
+            self.list = new_list(self.thread.entries.len());
+        }
+        self.session_id = self
+            .connection
+            .as_ref()
+            .and_then(|c| c.session())
+            .map(|s| s.0.to_string());
+        self.agent_of_conversation = Some(self.settings.chat.agent.clone());
+        // A resumed session had the rules with its first prompt already.
+        self.instructions =
+            (!system_prompt && !resumed).then(|| self.settings.rules().instructions());
+        self.apply_remembered_choices();
+        self.persist(cx);
+        self.next_queued();
+    }
+
+    /// Put back the model, effort and speed last chosen with this agent.
+    fn apply_remembered_choices(&mut self) {
+        let Some(connection) = &self.connection else {
+            return;
+        };
+        let Some(remembered) = self.settings.chat.choices.get(&self.settings.chat.agent) else {
+            return;
+        };
+        for (option, value) in remembered {
+            let Some(current) = self.config.iter().find(|o| o.id.0.as_ref() == option) else {
+                continue;
+            };
+            if current_value(current).as_deref() == Some(value.as_str()) || !offers(current, value)
+            {
+                continue;
+            }
+            if connection.set_config_option(option, value).is_ok() {
+                set_current(&mut self.config, option, value);
+            }
+        }
+    }
+
+    fn next_queued(&mut self) {
+        if !matches!(self.status, Status::Ready) || self.queued.is_empty() {
+            return;
+        }
+        let (question, context) = self.queued.remove(0);
+        self.prompt(question, context);
+    }
+
+    fn splice(&self, splice: Splice) {
+        self.list
+            .splice(splice.start..splice.start + splice.removed, splice.inserted);
+    }
+
+    /// Keep the conversation in the catalog. Writes run one at a time off the window's thread.
+    fn persist(&mut self, cx: &mut Context<Self>) {
+        let Some(save) = self.save.clone() else {
+            return;
+        };
+        if !self.has_conversation() {
+            return;
+        }
+        let Ok(entries) = serde_json::to_string(&self.thread.kept_entries()) else {
+            return;
+        };
+        let title = self
+            .thread
+            .title
+            .clone()
+            .or_else(|| {
+                self.thread
+                    .first_question()
+                    .map(|q| shorten(q, TITLE_CHARS))
+            })
+            .unwrap_or_default();
+        let agent = self
+            .agent_of_conversation
+            .clone()
+            .unwrap_or_else(|| self.settings.chat.agent.clone());
+        let session_id = self.session_id.clone();
+        let catalog = self.settings.catalog.clone();
+        let stored = Arc::clone(&self.stored);
+        cx.background_spawn(async move {
+            let mut id = lock(&stored);
+            let result = Catalog::open(&catalog).and_then(|c| {
+                let row = match *id {
+                    Some(row) => row,
+                    None => c.create_conversation(&save.career, save.source.as_deref(), &agent)?,
+                };
+                *id = Some(row);
+                c.save_conversation(row, session_id.as_deref(), &title, &entries)
+            });
+            if let Err(e) = result {
+                eprintln!("[chat] couldn't keep the conversation: {e}");
+            }
+        })
+        .detach();
+    }
+}
+
+impl Drop for ChatSession {
+    fn drop(&mut self) {
+        if let Some(connection) = self.connection.take() {
+            connection.close();
+        }
+    }
+}
+
+fn new_list(count: usize) -> ListState {
+    ListState::new(count, ListAlignment::Bottom, px(600.))
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The value a select option has now.
+pub fn current_value(option: &SessionConfigOption) -> Option<String> {
+    match &option.kind {
+        SessionConfigKind::Select(select) => Some(select.current_value.0.to_string()),
+        _ => None,
+    }
+}
+
+/// The values a select option offers, as `(value, name)`.
+pub fn values(option: &SessionConfigOption) -> Vec<(String, String)> {
+    let SessionConfigKind::Select(select) = &option.kind else {
+        return Vec::new();
+    };
+    match &select.options {
+        SessionConfigSelectOptions::Ungrouped(options) => options
+            .iter()
+            .map(|o| (o.value.0.to_string(), o.name.clone()))
+            .collect(),
+        SessionConfigSelectOptions::Grouped(groups) => groups
+            .iter()
+            .flat_map(|g| &g.options)
+            .map(|o| (o.value.0.to_string(), o.name.clone()))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn offers(option: &SessionConfigOption, value: &str) -> bool {
+    values(option).iter().any(|(v, _)| v == value)
+}
+
+fn set_current(config: &mut [SessionConfigOption], id: &str, value: &str) {
+    for option in config.iter_mut().filter(|o| o.id.0.as_ref() == id) {
+        if let SessionConfigKind::Select(select) = &mut option.kind {
+            select.current_value = acp::SessionConfigValueId::new(value.to_owned());
+        }
+    }
+}
+
+fn shorten(text: &str, chars: usize) -> String {
+    let line = text.lines().next().unwrap_or("").trim();
+    if line.chars().count() <= chars {
+        return line.to_owned();
+    }
+    let mut cut: String = line.chars().take(chars - 1).collect();
+    cut.push('…');
+    cut
+}
+
+/// Why the agent's program did not start, with what to do about it.
+fn start_error(program: &str, error: &std::io::Error, preset: &Preset) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        match preset.id {
+            "claude" | "codex" => format!(
+                "Couldn't find {program}. Install Node.js, which brings npx, and try again."
+            ),
+            "gemini" => "Couldn't find agy. Install Antigravity and run `agy` once.".to_owned(),
+            _ => format!("Couldn't find {program}."),
+        }
+    } else {
+        format!("Couldn't start {program}: {error}")
+    }
+}
+
+/// The catalog path the window uses, and the folder the Chat keeps its working directory in.
+pub fn data_dir(catalog: &Path) -> PathBuf {
+    if cfg!(test) {
+        return catalog.with_extension("chat-data");
+    }
+    crate::notes::data_path()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| catalog.parent().unwrap_or(Path::new(".")).to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_first_question_is_cut_on_a_character() {
+        assert_eq!(shorten("Quem renovar?\nmais", 60), "Quem renovar?");
+        let cut = shorten(&"é".repeat(80), 10);
+        assert_eq!(cut.chars().count(), 10);
+        assert!(cut.ends_with('…'));
+    }
+
+    fn settings(agent: &str) -> Settings {
+        Settings {
+            chat: ChatPreferences {
+                agent: agent.to_owned(),
+                ..ChatPreferences::default()
+            },
+            fog_of_war: true,
+            language: Language::Portuguese,
+            bridge_addr: String::new(),
+            catalog: PathBuf::from("/tmp/catalog.sqlite"),
+            data_dir: PathBuf::from("/tmp"),
+            exe: PathBuf::from("/bin/true"),
+        }
+    }
+
+    #[test]
+    fn the_session_is_read_only_and_proposes_when_asked() {
+        let policy = settings("claude").policy();
+        assert!(policy.read_only);
+        assert!(policy.proposals);
+        assert_eq!(policy.fog_of_war, Some(FogOfWar::On));
+        let rules = settings("codex").rules().instructions();
+        assert!(rules.contains("chat_propose"), "{rules}");
+        assert!(rules.contains("Portuguese (Portugal)"), "{rules}");
+    }
+
+    #[test]
+    fn scoutr_commands_expand_in_the_windows_language_and_agent_commands_pass() {
+        let session = ChatSession::new(settings("claude"));
+        assert_eq!(
+            session.expand("/squad"),
+            commands::SCOUTR_COMMANDS[0].prompt_pt
+        );
+        assert!(session.expand("/renew Quenda").ends_with("\nQuenda"));
+        assert_eq!(session.expand("/compact"), "/compact");
+        assert_eq!(session.expand("olá"), "olá");
+    }
+
+    #[test]
+    fn the_api_key_login_needs_the_variable_and_never_reads_it_into_the_launch() {
+        let mut s = settings("claude");
+        s.chat.claude_login = ClaudeLogin::ApiKey;
+        let preset = s.preset().unwrap();
+        // The launch never carries the key: either it fails for want of it, or the agent finds
+        // it in the environment it inherits.
+        match s.launch(preset) {
+            Ok(launch) => assert!(launch.env.iter().all(|(k, _)| k != CLAUDE_API_KEY_ENV)),
+            Err(e) => assert!(e.contains(CLAUDE_API_KEY_ENV)),
+        }
+    }
+
+    #[test]
+    fn a_custom_agent_is_unfenced_and_an_unknown_one_has_no_preset() {
+        let mut s = settings("custom");
+        s.chat.custom_command = "my-agent --acp".to_owned();
+        assert!(ChatSession::new(s.clone()).unfenced());
+        assert_eq!(s.launch(s.preset().unwrap()).unwrap().program, "my-agent");
+        assert!(settings("nope").preset().is_none());
+        assert!(!ChatSession::new(settings("claude")).unfenced());
+    }
+}
