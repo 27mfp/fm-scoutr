@@ -137,6 +137,8 @@ writes a custom preset into the window's `custom-presets.json`, through the same
 `fm_store::custom_presets` code, with each field as `FIELD=N`, `FIELD>=N`, `FIELD+N` or `FIELD-N`. As with the shortlist, a window that is open keeps its own copy and writes
 it back on its next preset edit, so a preset saved here while it runs is lost then.
 
+`fm` alone prints each section of the usage text with its command names, and `fm help` the whole
+text. A mistyped command is answered with the nearest command or table name.
 `fm help <command>` and `fm <command> --help` print that command's part of the usage text, and
 `fm completions` writes a shell script to source (`source <(fm completions bash)`) that completes
 the command names it lists, so a command documented there is also one the shell offers.

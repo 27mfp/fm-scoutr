@@ -26,12 +26,14 @@ use args::{expand_option_values, options, positionals};
 const USAGE: &str = "\
 fm inspects Football Manager saves.
 
-Usage:
+Help:
   fm help [<command>]             this text, or one command's part of it; `fm <command>
                                   --help` is the same
   fm --version                    the version of this build
   fm completions bash|zsh|fish    a script that completes command names, then paths;
                                   source it, e.g. source <(fm completions bash)
+
+Game and tools:
   fm tools [--domain SLUG] [--json]
                                   the MCP server's tool registry: name, domain, backend,
                                   read or write, and title; --json adds each tool's
@@ -51,6 +53,8 @@ Usage:
   fm doctor [--game-dir DIR] [--json]
                                   check the chain the bridge needs, from the game files
                                   to the plugin answering, as fm-mcp doctor does
+
+Saves and lists:
   fm saves [--json] [--root DIR ...]
                                   every save on this machine, newest first, found by the
                                   window's own walk: in-game date, game, name, size and
@@ -66,6 +70,8 @@ Usage:
   fm saved-filters [remove <name>]
                                   the window's saved Players filters as JSON lines, or
                                   delete one; catalog-players --saved-filter applies one
+
+Reading a save:
   fm info <save.fm> [--json]      game, build, database version, in-game date
   fm sections <save.fm> [--json] [--all]
                                   every section in the save, with sizes; --all adds the
@@ -79,9 +85,11 @@ Usage:
   fm players <save.fm> --json [--limit N]
                                   every player, one JSON object per line
   fm perf <save.fm>               how long each stage of a read takes
+
+Catalog:
   fm import <save.fm> <catalog.sqlite> [--names NAMES.csv]
                                   import one snapshot and print its id
-  fm catalog [<catalog.sqlite>]  list imported snapshots
+  fm catalog [<catalog.sqlite>]   list imported snapshots
   fm catalog-tables [<catalog.sqlite>] <save-id>
                                   list imported tables and their row counts
   fm catalog-table [<catalog.sqlite>] <save-id> <name> [--limit N] [--offset N]
@@ -135,6 +143,8 @@ Usage:
                                   what changed between two imported snapshots: per
                                   table, rows and keys added, removed and changed;
                                   --table adds the keys, and the fields that moved
+
+Backups and edits:
   fm backup <save.fm> [--keep N]  copy the save into its own backup folder; --keep N
                                   (5 by default) is how many copies to keep
   fm backups [<save.fm>]          the backups taken, newest first
@@ -199,8 +209,8 @@ fn main() -> ExitCode {
 
     let args: Vec<String> = expand_option_values(std::env::args().skip(1).collect());
     let Some(command) = args.first() else {
-        eprintln!("{USAGE}");
-        return ExitCode::from(2);
+        println!("{}", help::overview(USAGE, style::out()));
+        return ExitCode::SUCCESS;
     };
     let _ = COMMAND.set(command.clone());
     if let Some(result) = help::run(USAGE, command, &args[1..]) {
@@ -317,12 +327,10 @@ fn main() -> ExitCode {
 static COMMAND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 fn usage_error() -> ExitCode {
-    let own = COMMAND
-        .get()
-        .and_then(|command| help::command_help(USAGE, command));
-    match own {
+    let command = COMMAND.get().map_or("", String::as_str);
+    match help::topic_help(USAGE, command) {
         Some(own) => eprintln!("Usage:\n{own}\n\n`fm help` lists every command."),
-        None => eprintln!("{USAGE}"),
+        None => help::unknown(USAGE, command),
     }
     ExitCode::from(2)
 }
