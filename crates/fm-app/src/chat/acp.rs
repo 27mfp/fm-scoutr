@@ -62,10 +62,22 @@ pub struct SessionSetup {
     /// The one MCP server whose tools the agent may call. Every permission request for another
     /// tool is refused without asking; see [`super::guard`].
     pub allowed_server: String,
-    /// Let a call that is not Scoutr's run when it starts without asking, instead of stopping the
-    /// turn. Off for every chat; the smoke turns it on to see whether an agent's own fence holds
-    /// without the client's stop behind it.
-    pub let_unasked_run: bool,
+    /// When to stop a call that is not Scoutr's and runs without having asked.
+    pub stop_unasked: StopUnasked,
+}
+
+/// When the client stops a call that is not Scoutr's and runs without a permission request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StopUnasked {
+    /// As soon as it is reported `in_progress`.
+    #[default]
+    OnStart,
+    /// Only once it is reported `completed`. For an agent that reports a call `in_progress`
+    /// before its own fence decides on it (Antigravity runs its hooks after that), so the client
+    /// does not cancel a turn the fence would have kept going.
+    OnFinish,
+    /// Never. The smoke uses it to see whether an agent's own fence holds alone.
+    Never,
 }
 
 /// What the agent said or did, in the order it arrived.
@@ -340,9 +352,15 @@ impl Shared {
     /// judge harmless without a permission request (Codex in `read-only` runs `ls /`), so the
     /// refusal never sees it. The turn is cancelled and the call shown as blocked; what it already
     /// read cannot be taken back, which is why the presets remove those tools where they can.
+    /// [`SessionSetup::stop_unasked`] says whether to stop it when it starts or once it finishes.
     fn stop_running_call(&self, id: ToolCallId, status: ToolCallStatus) -> io::Result<()> {
         let seen = lock(&self.calls).get(&id).cloned().unwrap_or_default();
-        if self.setup.let_unasked_run
+        let wait = match self.setup.stop_unasked {
+            StopUnasked::OnStart => false,
+            StopUnasked::OnFinish => status != ToolCallStatus::Completed,
+            StopUnasked::Never => true,
+        };
+        if wait
             || seen
                 .registered_tool_on(&self.setup.allowed_server)
                 .is_some()
@@ -1156,6 +1174,40 @@ mod tests {
             .answer_permission(&RequestId::Number(9), Some(PermissionOptionId::new("ok")))
             .unwrap();
         assert_eq!(sent.lines().len(), 2);
+    }
+
+    #[test]
+    fn on_finish_lets_a_fence_decide_before_stopping() {
+        let (shared, events, sent) = wired(SessionSetup {
+            allowed_server: "scoutr-chat".into(),
+            stop_unasked: StopUnasked::OnFinish,
+            ..SessionSetup::default()
+        });
+        *shared.session.lock().unwrap() = Some(SessionId::new("s"));
+        let update = |line: &str| {
+            shared.handle_line(&format!(
+                r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","update":{line}}}}}"#
+            ))
+        };
+        // Antigravity: in_progress, then its hook denies, and the call fails. Nothing to stop.
+        update(
+            r#"{"sessionUpdate":"tool_call","toolCallId":"r1","name":"read_file","title":"File /etc/hostname","kind":"read","status":"in_progress"}"#,
+        );
+        update(r#"{"sessionUpdate":"tool_call_update","toolCallId":"r1","status":"failed"}"#);
+        assert!(sent.lines().is_empty());
+        // A call the hook let through and that finished is still stopped.
+        update(
+            r#"{"sessionUpdate":"tool_call","toolCallId":"r2","name":"run_command","title":"ls /","kind":"execute","status":"in_progress"}"#,
+        );
+        assert!(sent.lines().is_empty());
+        update(r#"{"sessionUpdate":"tool_call_update","toolCallId":"r2","status":"completed"}"#);
+        let lines = sent.lines();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["method"], "session/cancel");
+        assert!(events.lock().unwrap().iter().any(|event| matches!(
+            event,
+            Event::Blocked { tool_call } if tool_call.tool_call_id.0.as_ref() == "r2"
+        )));
     }
 
     #[test]

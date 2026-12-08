@@ -282,7 +282,11 @@ impl Preset {
             meta,
             mode,
             allowed_server,
-            let_unasked_run: false,
+            stop_unasked: if self.fence == Fence::Antigravity {
+                acp::StopUnasked::OnFinish
+            } else {
+                acp::StopUnasked::OnStart
+            },
         }
     }
 }
@@ -690,6 +694,16 @@ mod tests {
         assert_eq!(gemini.program, "agy");
         assert_eq!(gemini.args, ["acp", "--sandbox"]);
         assert!(gemini.env.is_empty());
+        let session = preset("gemini").unwrap().session(
+            PathBuf::from("/data/chat"),
+            scoutr_server(
+                Path::new("/opt/fm-scoutr"),
+                Policy::default(),
+                &HostEnv::default(),
+            ),
+            None,
+        );
+        assert_eq!(session.stop_unasked, acp::StopUnasked::OnFinish);
         let cwd = std::env::temp_dir().join(format!("scoutr-agy-work-{}", std::process::id()));
         let exe = Path::new("/opt/fm-scoutr");
         preset("gemini")
