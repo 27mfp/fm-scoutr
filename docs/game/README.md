@@ -303,8 +303,11 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   (`tools/live/career-smoke.py` does). Live (2026-12-07), two runs with `answer: press_conference`
   ended in errors rather than a stop: after "Participar" on "Prazo-limite para transferências é
   hoje" the next advance failed with "the complete inbox was not delivered by the game", and a
-  later one, after two matches, with "the game did not finish the request in time". Neither cause
-  is established.
+  later one, after two matches, with "the game did not finish the request in time". Both are the
+  plugin's inbox reader timing out: it waits on the game's frames and data channels, which a busy
+  game holds back. `inbox_list` and `inbox_options` are now read up to four times (a response is
+  never repeated), and if every read is late Advance stops `busy` with `inbox_error`; a blocker
+  already found survives a late re-read.
 - With the instant result, the team selection stays open beneath the game's processing overlay
   until the result is in, so `game_match_play` waits up to `SIMULATE_TRIES` for the stage to move
   past the start dialog instead of `WAIT_TRIES` (six simulated matches over two runs live on
