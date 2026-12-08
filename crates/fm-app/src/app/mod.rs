@@ -122,14 +122,17 @@ pub(crate) fn table_available_width(w: &Window, collapsed: bool) -> f32 {
 impl FmScoutr {
     /// The width a table may fill: the window less the sidebar and, while it is open, the Chat
     /// docked beside the view, so the columns end where the view does.
-    pub(crate) fn table_room(&self, w: &Window) -> f32 {
+    pub(crate) fn table_room(&self, w: &Window, cx: &App) -> f32 {
         let chat = &self.display_preferences.chat;
         let (lo, hi) = preferences::CHAT_WIDTH;
-        let docked = if chat.open {
-            chat.width.clamp(lo, hi)
-        } else {
-            0.
-        };
+        // The split hands the panel more than its preferred width when the window is wide, so the
+        // laid-out size wins once there is one.
+        let laid = self.chat_ui.resize.as_ref();
+        let laid = laid
+            .and_then(|s| s.read(cx).sizes().get(1).copied())
+            .map(f32::from);
+        let width = laid.filter(|w| *w > 0.).unwrap_or(chat.width.clamp(lo, hi));
+        let docked = if chat.open { width } else { 0. };
         (table_available_width(w, self.sidebar_collapsed) - docked).max(320.)
     }
 }
