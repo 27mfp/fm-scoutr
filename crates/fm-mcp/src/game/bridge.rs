@@ -468,6 +468,69 @@ pub fn ui_hover(path: &str, expect: Option<&str>) -> Result<Value, ToolError> {
     request("ui_hover", fields)
 }
 
+/// The `ui_pointer` bridge primitive: synthetic pointer events at the centre of an element's
+/// world bound, for the few controls that answer only the pointer. `action` is `"click"` (a
+/// press and release on `path`) or `"drag"` (press on `path`, `steps` moves, release on
+/// `to_path`); each goes out as the UI Toolkit pointer event and its mouse twin. `click_event`
+/// also sends a `ClickEvent` (off by default: one on an `SIButton` crashed the game natively).
+/// The reply lists the events sent and the ones that threw, with the world bounds used. Unproven
+/// live. Returns `Ok(None)` on an older bridge that predates `ui_pointer`, so callers can refuse
+/// with a precise message (see [`ui_pointer_required`]).
+pub fn ui_pointer(
+    path: &str,
+    expect: Option<&str>,
+    action: &str,
+    to_path: Option<&str>,
+    steps: Option<u64>,
+    click_event: bool,
+) -> Result<Option<Value>, ToolError> {
+    let mut fields = Map::new();
+    fields.insert("path".into(), json!(path));
+    if let Some(expect) = expect {
+        fields.insert("expect".into(), json!(expect));
+    }
+    fields.insert("action".into(), json!(action));
+    if let Some(to_path) = to_path {
+        fields.insert("to_path".into(), json!(to_path));
+    }
+    if let Some(steps) = steps {
+        fields.insert("steps".into(), json!(steps));
+    }
+    if click_event {
+        fields.insert("click_event".into(), json!(true));
+    }
+    match request("ui_pointer", fields) {
+        Ok(reply) => Ok(Some(reply)),
+        Err(error)
+            if error.code == Code::BackendError
+                && error.message == "NotSupportedException: unknown op 'ui_pointer'" =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// [`ui_pointer`] for a caller with no other way: an older bridge is a refusal that says which
+/// plugin to install, not a silent no-op.
+pub fn ui_pointer_required(
+    path: &str,
+    expect: Option<&str>,
+    action: &str,
+    to_path: Option<&str>,
+    steps: Option<u64>,
+    click_event: bool,
+) -> Result<Value, ToolError> {
+    ui_pointer(path, expect, action, to_path, steps, click_event)?.ok_or_else(|| {
+        ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the installed FmAgent.dll has no ui_pointer op, so nothing was clicked or dragged",
+            "Build and install the current plugin (docs/developing.md), restart the game, and retry.",
+        )
+    })
+}
+
 /// The `ui_press` bridge primitive on a link: follow the `<link="n">` tag numbered `link` of the
 /// text at `path`, as a click on the link's characters does (a person's name in a list).
 pub fn ui_follow_link(path: &str, expect: Option<&str>, link: u64) -> Result<Value, ToolError> {
@@ -997,6 +1060,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn ui_pointer_sends_its_fields() {
+        let server = TestServer::start(|line| {
+            format!(
+                r#"{{"id":{},"ok":true,"result":{{"sent":["PointerDownEvent"]}}}}"#,
+                id_of(line)
+            )
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let reply = ui_pointer("0/1", Some("2"), "drag", Some("0/2"), Some(4), true)
+            .unwrap()
+            .expect("a reply");
+        assert_eq!(reply["sent"], json!(["PointerDownEvent"]));
+        let request: Value = serde_json::from_str(&server.request()).unwrap();
+        assert_eq!(request["op"], "ui_pointer");
+        assert_eq!(request["path"], "0/1");
+        assert_eq!(request["expect"], "2");
+        assert_eq!(request["action"], "drag");
+        assert_eq!(request["to_path"], "0/2");
+        assert_eq!(request["steps"], 4);
+        assert_eq!(request["click_event"], true);
+    }
+
+    #[test]
+    fn ui_pointer_tells_an_older_plugin_apart() {
+        let old = ScriptedServer::start(|line| {
+            json!({"id": id_of(line), "ok": false,
+                "error": "NotSupportedException: unknown op 'ui_pointer'"})
+            .to_string()
+        });
+        let _env = BridgeEnv::set(old.addr());
+        assert!(
+            ui_pointer("0/1", None, "click", None, None, false)
+                .unwrap()
+                .is_none()
+        );
+        let refused = ui_pointer_required("0/1", None, "click", None, None, false).unwrap_err();
+        assert_eq!(refused.code, Code::PreconditionFailed);
+        assert!(
+            refused.message.contains("ui_pointer"),
+            "{}",
+            refused.message
+        );
+        let request = &old.requests()[0];
+        assert!(request.get("click_event").is_none() && request.get("to_path").is_none());
+    }
+
+    #[test]
     fn the_inbox_ops_keep_their_names() {
         for (op, call) in [
             (
@@ -1058,6 +1168,11 @@ pub(crate) mod tests {
             (
                 "ui_set_value",
                 (|| ui_set_value("0/1", json!("text"))) as fn() -> Result<Value, ToolError>,
+            ),
+            (
+                "ui_pointer",
+                (|| ui_pointer_required("0/1", None, "click", None, None, false))
+                    as fn() -> Result<Value, ToolError>,
             ),
             (
                 "open_tab",

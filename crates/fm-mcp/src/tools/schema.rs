@@ -1316,6 +1316,28 @@ pub fn list() -> Vec<Value> {
             json!(["path"]),
         ),
         tool_requiring(
+            "game_ui_pointer",
+            "Send synthetic pointer events to one live UI element, for the few controls that \
+             answer only the pointer (a bare VisualElement toggle with no bound events, an \
+             FMDraggableObject). click presses and releases the pointer at the centre of the \
+             element's world bound; drag presses at the centre of path, moves in steps to the \
+             centre of to_path and releases there. Each goes out as the UI Toolkit pointer \
+             event and its mouse twin (PointerDown/Move/Up, MouseDown/Move/Up). Prefer \
+             game_ui_press for any element with a game control: a synthetic ClickEvent on an \
+             SIButton crashed the game natively, so click_event is off by default. Unproven live: \
+             the reply lists the events sent, those that threw and the world bounds used, and \
+             the effect must be read back with game_state or game_ui_find. Needs apply: true.",
+            json!({
+                "path": {"type": "string", "description": "The element's path from game_ui_find (the drag's source)."},
+                "action": {"type": "string", "enum": ["click", "drag"], "description": "click, or drag from path to to_path."},
+                "to_path": {"type": "string", "description": "For drag: the drop target's path from game_ui_find."},
+                "steps": {"type": "integer", "minimum": 1, "maximum": 40, "default": 6, "description": "For drag: how many pointer moves between the press and the release."},
+                "expect": {"type": "string", "description": "Text the element's text or name must contain, so a stale path fails instead of acting on something else."},
+                "click_event": {"type": "boolean", "default": false, "description": "For click: also send a ClickEvent. Off by default; a synthetic ClickEvent on an SIButton crashed the game."}
+            }),
+            json!(["path", "action"]),
+        ),
+        tool_requiring(
             "game_ui_set_value",
             "Set the value of one live UI field through its own setter, which notifies the \
              screen: a TextField takes a string, a LongField, IntegerField, Slider or \
@@ -2475,20 +2497,26 @@ pub fn list() -> Vec<Value> {
              secondary, its fallback) and confirm it by reading the row back. A wrong instruction \
              or template returns the options; an instruction the menu greys out, because another \
              slot holds one (as primary or secondary) that only a single slot may hold, is refused \
-             with the slots holding it and the menu closed. Edits apply to the current routine; \
-             switching to another one is not supported (the game's routine toggles are bare \
-             VisualElements with no bound events and answer only a pointer click). With preview, \
+             with the slots holding it and the menu closed. Edits apply to the current routine. With routine, the numbered toggle of \
+             another routine is clicked first by synthetic pointer events (game_ui_pointer's op: \
+             the toggles are bare VisualElements with no bound events) and the routine's label \
+             is read back; with action drag, slot's draggable row is dragged onto to_slot's the \
+             same way, the slots are read back, and no change is refused. Both pointer paths are \
+             unproven live, and an older plugin without ui_pointer refuses them. With preview, \
              also read the starting-eleven preview across attacking/defending corners and free \
              kicks: which player takes each instruction (with number and position), the active \
              side (left/right), and the taker (for attacking routines); the preview is turned off \
              again. Which player fills a slot follows from the slot's category and the squad's \
              ranking for it (game_set_piece_priorities); the game moves instructions between \
-             categories only by dragging, which this tool cannot do.",
+             categories only by dragging (action drag, unproven live).",
             json!({
                 "set_piece_type": {"type": "string", "description": "Optional, chosen first: a type of the set-piece type menu: Cantos / Corners, or a type inside the Livres / Free Kicks or Lançamentos / Throw-Ins folder (Largo / Wide, Terço central / Middle Third), alone or as \"Folder / Type\". A folder alone or an unknown type returns every option."},
                 "scenario": {"type": "string", "description": "Optional: attacking or defending, chosen first."},
                 "side": {"type": "string", "enum": ["left", "right"], "description": "Optional: switch the pitch/preview side (left / right, Esquerdo / Direito) and confirm via SetPieceSide."},
-                "action": {"type": "string", "enum": ["create", "duplicate", "remove"], "description": "Optional: create a new routine from template, duplicate the current one, or remove the current one (its confirmation is accepted; the game allows it only with more than one)."},
+                "action": {"type": "string", "enum": ["create", "duplicate", "remove", "drag"], "description": "Optional: create a new routine from template, duplicate the current one, remove the current one (its confirmation is accepted; the game allows it only with more than one), or drag slot's row onto to_slot's by synthetic pointer events (unproven live)."},
+                "routine": {"type": ["string", "integer"], "description": "Optional: the number on a routine's toggle (1, 2...) to make current by a synthetic pointer click, read back from the routine label (unproven live)."},
+                "to_slot": {"type": "string", "description": "For action drag: the slot code whose row slot's row is dropped on."},
+                "steps": {"type": "integer", "minimum": 1, "maximum": 40, "default": 6, "description": "For action drag: how many pointer moves between the press and the release."},
                 "template": {"type": "string", "description": "For create: the starting routine, e.g. Primeiro Poste (Efeito Para Fora); a wrong one returns the options."},
                 "slot": {"type": "string", "description": "Slot code to change, e.g. A1, C2, D3."},
                 "instruction": {"type": "string", "description": "The instruction label for slot, e.g. Atacar 2º Poste."},
@@ -2513,7 +2541,10 @@ pub fn list() -> Vec<Value> {
              player) and action move_up or move_down, reorder that category in category_order \
              (the fixed taker entry is refused); with action coach_assign, ask the set-piece coach \
              to assign all categories (omit category) or one category (pass category) via \
-             SIDropdown_AskSetPieceCoachToAssign. Without apply: true only the planned change and \
+             SIDropdown_AskSetPieceCoachToAssign; with action drag, drag a row onto another by \
+             synthetic pointer events (player onto to_player in the ranking, or category onto \
+             to_category in category_order), read the lists back, and refuse when they did not \
+             change (unproven live; an older plugin without ui_pointer refuses). Without apply: true only the planned change and \
              options are reported. The lists are read back, and the popup is closed again. The \
              ranking is virtualised; the whole squad is read by scrolling it, and a player \
              anywhere in it can be moved.",
@@ -2522,7 +2553,10 @@ pub fn list() -> Vec<Value> {
                 "scenario": {"type": "string", "description": "Optional: attacking or defending, chosen first."},
                 "category": {"type": "string", "description": "Optional: the category tab to show (or assign with coach_assign), e.g. Criadores; default the one the popup opens on (or all categories for coach_assign). A wrong one returns the categories."},
                 "player": {"type": "string", "description": "With action move_up/move_down: the player to move, as the ranking lists them."},
-                "action": {"type": "string", "enum": ["move_up", "move_down", "coach_assign"], "description": "Optional: move player/category one place up or down, or coach_assign to ask the set-piece coach to assign one or all categories."}
+                "action": {"type": "string", "enum": ["move_up", "move_down", "drag", "coach_assign"], "description": "Optional: move player/category one place up or down, drag it onto another row (to_player / to_category, synthetic pointer events, unproven live), or coach_assign to ask the set-piece coach to assign one or all categories."},
+                "to_player": {"type": "string", "description": "With action drag and player: the ranking row to drop it on; both rows must be on screen at once, so pick a close one."},
+                "to_category": {"type": "string", "description": "With action drag and category (no player): the category_order row to drop it on."},
+                "steps": {"type": "integer", "minimum": 1, "maximum": 40, "default": 6, "description": "With action drag: how many pointer moves between the press and the release."}
             }),
         ),
         tool_requiring(
@@ -3598,6 +3632,15 @@ pub fn output(name: &str) -> Value {
             "via": {"type": "string", "description": "How the game control was pressed."},
             "control": {"type": "string", "description": "self, ancestor, descendant, event, or link when a text's link was followed."}
         }),
+        "game_ui_pointer" => json!({
+            "sent": {"type": "array", "items": {"type": "string"}, "description": "The events sent, with a count when repeated (PointerMoveEvent x6)."},
+            "failed": {"type": "array", "items": {"type": "string"}, "description": "The events that threw, with the error."},
+            "world_bound": {"type": "object", "description": "The source's {x, y, width, height} in panel coordinates."},
+            "point": {"type": "object", "description": "{x, y} the press went to."},
+            "to_world_bound": {"type": "object"},
+            "to_point": {"type": "object"},
+            "via": {"type": "string"}
+        }),
         "game_ui_hover" => json!({
             "path": {"type": "string"},
             "via": {"type": "string", "description": "Which hover events were dispatched."}
@@ -3987,6 +4030,8 @@ pub fn output(name: &str) -> Value {
             "slots": {"type": "array", "items": {"type": "object"}, "description": "{slot, area, category, instruction, secondary} per slot."},
             "changed": {"type": ["object", "null"], "description": "{slot, before, after} when a slot was set."},
             "action": {"type": ["object", "null"], "description": "{action, routines_before, routines_after} when an action ran."},
+            "routine_switch": {"type": ["object", "null"], "description": "With routine: {switched, routine_before, current_routine, pointer}; pointer is the ui_pointer reply (events sent, world bound). Unproven live."},
+            "dragged": {"type": ["object", "null"], "description": "With action drag: {slot, to_slot, instruction_moved_to_target, before, after, pointer}. Unproven live."},
             "preview": {"type": ["object", "null"], "description": "With preview: {set_piece_type, scenario, players: [{player, number, position, instruction}], taker}; the side shown (left or right) is not read."},
             "note": {"type": ["string", "null"], "description": "Set when no instruction rows were read, as with throw-ins."}
         }),
@@ -3998,6 +4043,10 @@ pub fn output(name: &str) -> Value {
             "category": {"type": "string"},
             "rank_before": {"type": "integer"},
             "rank_after": {"type": "integer"},
+            "onto": {"type": "string", "description": "With drag: the row it was dropped on."},
+            "onto_rank": {"type": "integer"},
+            "landed_on_target": {"type": "boolean", "description": "With a confirmed drag: whether the dragged row now sits where the target was."},
+            "pointer": {"type": "object", "description": "With a confirmed drag: the ui_pointer reply (events sent, world bounds)."},
             "after": {"type": "object", "description": "With a confirmed move: the lists read back."},
             "note": {"type": "string"},
             "popup_closed": {"type": "boolean"},
