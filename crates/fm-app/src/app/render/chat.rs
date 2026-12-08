@@ -230,9 +230,17 @@ impl FmScoutr {
                     .child(t(lang, "This custom agent has no fence of its own: only Scoutr's refusal keeps it to Scoutr's tools.")),
             );
         }
-        if let Some(n) = notice {
+        if !self.chat_ui.history_open
+            && let Some(n) = notice
+        {
             let n = i18n::tr(lang, &n).to_owned();
-            panel = panel.child(div().mx_3().mb_2().child(muted_xs(n, cx)));
+            panel = panel.child(
+                div()
+                    .debug_selector(|| String::from("chat-notice"))
+                    .mx_3()
+                    .mb_2()
+                    .child(muted_xs(n, cx)),
+            );
         }
         let body: AnyElement = if self.chat_ui.history_open {
             self.chat_history(lang, cx)
@@ -312,7 +320,10 @@ impl FmScoutr {
                     resize: t.chat_ui.resize.take(),
                     ..ChatUi::default()
                 };
-                t.chat.update(cx, |c, cx| c.new_conversation(cx))
+                t.chat.update(cx, |c, cx| {
+                    c.new_conversation(cx);
+                    c.warm_up(cx);
+                })
             }));
         let close = icon("chat-close", Glyph::X, "Close the Chat (Ctrl+J)")
             .on_click(on_w!(cx, |t, w, cx| t.set_chat_open(false, w, cx)));
@@ -327,7 +338,7 @@ impl FmScoutr {
                     .flex_1()
                     .min_w(px(0.))
                     .overflow_hidden()
-                    .whitespace_nowrap()
+                    .line_clamp(1)
                     .text_ellipsis()
                     .px_1()
                     .text_sm()
@@ -547,7 +558,7 @@ impl FmScoutr {
             .border_1()
             .border_color(cx.theme().border)
             .child(title_sm(t(lang, "Sign-in needed")))
-            .child(div().text_sm().child(hint.to_owned()))
+            .child(div().text_sm().child(i18n::tr(lang, hint).to_owned()))
             .children(sign_ins)
             .child(h_flex().gap_2().flex_wrap().child(retry).child(other))
             .into_any_element()
@@ -642,7 +653,14 @@ impl FmScoutr {
                         v_flex()
                             .flex_1()
                             .min_w(px(0.))
-                            .child(div().text_sm().truncate().child(c.title.clone()))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .overflow_hidden()
+                                    .line_clamp(1)
+                                    .text_ellipsis()
+                                    .child(c.title.clone()),
+                            )
                             .child(muted_xs(when, cx)),
                     )
                     .child(del),

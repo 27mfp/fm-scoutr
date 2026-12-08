@@ -125,10 +125,16 @@ impl Settings {
             && self.chat.claude_login == ClaudeLogin::ApiKey
             && std::env::var_os(CLAUDE_API_KEY_ENV).is_none_or(|key| key.is_empty())
         {
-            return Err(format!(
-                "{CLAUDE_API_KEY_ENV} is not set. Set it in the environment Scoutr starts from; \
-                 Scoutr never stores the key."
-            ));
+            return Err(match self.language {
+                Language::English => format!(
+                    "{CLAUDE_API_KEY_ENV} is not set. Set it in the environment Scoutr starts from; \
+                     Scoutr never stores the key."
+                ),
+                Language::Portuguese => format!(
+                    "{CLAUDE_API_KEY_ENV} não está definida. Define-a no ambiente a partir do qual \
+                     o Scoutr arranca; o Scoutr nunca guarda a chave."
+                ),
+            });
         }
         // A test never starts, or asks about, the user's own agents.
         if cfg!(test) && !allow_test_preset {
@@ -589,7 +595,12 @@ impl ChatSession {
 
     fn start(&mut self, cx: &mut Context<Self>) {
         let Some(preset) = self.settings.preset() else {
-            self.status = Status::Failed(format!("Unknown agent {:?}.", self.settings.chat.agent));
+            self.status = Status::Failed(match self.settings.language {
+                Language::English => format!("Unknown agent {:?}.", self.settings.chat.agent),
+                Language::Portuguese => {
+                    format!("Agente desconhecido {:?}.", self.settings.chat.agent)
+                }
+            });
             return;
         };
         #[cfg(test)]
@@ -626,7 +637,11 @@ impl ChatSession {
                         let own = match own {
                             Ok(own) => own,
                             Err(e) => {
-                                this.status = Status::Failed(own_servers_error(preset, &e));
+                                this.status = Status::Failed(own_servers_error(
+                                    preset,
+                                    &e,
+                                    this.settings.language,
+                                ));
                                 cx.notify();
                                 return None;
                             }
@@ -683,12 +698,18 @@ impl ChatSession {
         let cwd = match super::work_dir(&self.settings.data_dir) {
             Ok(cwd) => cwd,
             Err(e) => {
-                self.status = Status::Failed(format!("Couldn't make the Chat's folder: {e}"));
+                self.status = Status::Failed(match self.settings.language {
+                    Language::English => format!("Couldn't make the Chat's folder: {e}"),
+                    Language::Portuguese => format!("Não foi possível criar a pasta do Chat: {e}"),
+                });
                 return None;
             }
         };
         if let Err(e) = preset.prepare_work_dir(&cwd, &self.settings.exe) {
-            self.status = Status::Failed(format!("Couldn't prepare the Chat's folder: {e}"));
+            self.status = Status::Failed(match self.settings.language {
+                Language::English => format!("Couldn't prepare the Chat's folder: {e}"),
+                Language::Portuguese => format!("Não foi possível preparar a pasta do Chat: {e}"),
+            });
             return None;
         }
         let env = super::HostEnv {
@@ -711,7 +732,12 @@ impl ChatSession {
         }) {
             Ok(connection) => connection,
             Err(e) => {
-                self.status = Status::Failed(start_error(&launch.program, &e, preset));
+                self.status = Status::Failed(start_error(
+                    &launch.program,
+                    &e,
+                    preset,
+                    self.settings.language,
+                ));
                 return None;
             }
         };
@@ -847,9 +873,15 @@ impl ChatSession {
                 self.connection = None;
                 if !matches!(self.status, Status::Off | Status::NoLogin { .. }) {
                     let last = self.log.last().cloned().unwrap_or_default();
-                    self.status = Status::Failed(match code {
-                        Some(code) => format!("The agent stopped (exit code {code}). {last}"),
-                        None => format!("The agent stopped. {last}"),
+                    self.status = Status::Failed(match (self.settings.language, code) {
+                        (Language::English, Some(code)) => {
+                            format!("The agent stopped (exit code {code}). {last}")
+                        }
+                        (Language::English, None) => format!("The agent stopped. {last}"),
+                        (Language::Portuguese, Some(code)) => {
+                            format!("O agente parou (código de saída {code}). {last}")
+                        }
+                        (Language::Portuguese, None) => format!("O agente parou. {last}"),
                     });
                 }
                 self.persist(cx);
@@ -1109,32 +1141,54 @@ async fn read_events(
 }
 
 /// Why the agent's own MCP server list could not be read, and what to check.
-fn own_servers_error(preset: &Preset, error: &std::io::Error) -> String {
+fn own_servers_error(preset: &Preset, error: &std::io::Error, lang: Language) -> String {
     if error.kind() == std::io::ErrorKind::NotFound {
-        return start_error(&super::program_name(preset.program), error, preset);
+        return start_error(&super::program_name(preset.program), error, preset, lang);
     }
-    format!(
-        "Couldn't list {}'s MCP servers, so the Chat didn't start (Codex runs its own MCP \
-         servers without asking): {error}. Check that `{} {} cli mcp list --json` works in a \
-         terminal and check your Codex config.",
-        preset.label,
-        preset.program,
-        preset.args.join(" "),
-    )
+    match lang {
+        Language::English => format!(
+            "Couldn't list {}'s MCP servers, so the Chat didn't start (Codex runs its own MCP \
+             servers without asking): {error}. Check that `{} {} cli mcp list --json` works in a \
+             terminal and check your Codex config.",
+            preset.label,
+            preset.program,
+            preset.args.join(" "),
+        ),
+        Language::Portuguese => format!(
+            "Não foi possível listar os servidores MCP de {}, por isso o Chat não arrancou (o \
+             Codex corre os seus próprios servidores MCP sem perguntar): {error}. Verifica se \
+             `{} {} cli mcp list --json` funciona num terminal e revê a configuração do Codex.",
+            preset.label,
+            preset.program,
+            preset.args.join(" "),
+        ),
+    }
 }
 
 /// Why the agent's program did not start, with what to do about it.
-fn start_error(program: &str, error: &std::io::Error, preset: &Preset) -> String {
+fn start_error(program: &str, error: &std::io::Error, preset: &Preset, lang: Language) -> String {
     if error.kind() == std::io::ErrorKind::NotFound {
-        match preset.id {
-            "claude" | "codex" => format!(
+        match (lang, preset.id) {
+            (Language::English, "claude" | "codex") => format!(
                 "Couldn't find {program}. Install Node.js, which brings npx, and try again."
             ),
-            "gemini" => "Couldn't find agy. Install Antigravity and run `agy` once.".to_owned(),
-            _ => format!("Couldn't find {program}."),
+            (Language::Portuguese, "claude" | "codex") => format!(
+                "Não foi encontrado {program}. Instala o Node.js, que inclui o npx, e tenta de novo."
+            ),
+            (Language::English, "gemini") => {
+                "Couldn't find agy. Install Antigravity and run `agy` once.".to_owned()
+            }
+            (Language::Portuguese, "gemini") => {
+                "Não foi encontrado agy. Instala o Antigravity e corre `agy` uma vez.".to_owned()
+            }
+            (Language::English, _) => format!("Couldn't find {program}."),
+            (Language::Portuguese, _) => format!("Não foi encontrado {program}."),
         }
     } else {
-        format!("Couldn't start {program}: {error}")
+        match lang {
+            Language::English => format!("Couldn't start {program}: {error}"),
+            Language::Portuguese => format!("Não foi possível iniciar {program}: {error}"),
+        }
     }
 }
 
@@ -1315,11 +1369,21 @@ mod tests {
         match status {
             Status::Failed(message) => {
                 assert!(message.contains("broken codex config"), "{message}");
-                assert!(message.contains("MCP servers"), "{message}");
+                assert!(message.contains("servidores MCP"), "{message}");
                 assert!(message.contains("cli mcp list --json"), "{message}");
             }
             other => panic!("expected Failed, got {other:?}"),
         }
+        // English setting produces the English message too.
+        let mut en = settings("codex");
+        en.language = Language::English;
+        let en_msg = own_servers_error(
+            en.preset().unwrap(),
+            &std::io::Error::other("broken codex config"),
+            Language::English,
+        );
+        assert!(en_msg.contains("MCP servers"), "{en_msg}");
+        assert!(en_msg.contains("cli mcp list --json"), "{en_msg}");
         assert!(
             session
                 .read_with(cx, |s, _| s.last_launch.clone())
