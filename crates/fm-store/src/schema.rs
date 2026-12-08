@@ -419,6 +419,7 @@ CREATE TABLE IF NOT EXISTS chat_conversations (
     session_id TEXT,
     title TEXT NOT NULL DEFAULT '',
     entries TEXT NOT NULL DEFAULT '[]',
+    instructions TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) STRICT;
@@ -477,6 +478,7 @@ pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
         }
         backfill_player_unique_ids(&transaction)?;
         transaction.execute_batch(CHAT)?;
+        add_column(&transaction, "chat_conversations", "instructions", "TEXT")?;
         if version < VERSION {
             transaction.pragma_update(None, "user_version", VERSION)?;
         }

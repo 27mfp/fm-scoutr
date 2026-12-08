@@ -28,6 +28,8 @@ pub struct Conversation {
     pub title: String,
     /// The window's entries as JSON. The catalog does not read them.
     pub entries: String,
+    /// The rules text last sent to the agent in this session, for detecting changes on resume.
+    pub instructions: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -73,21 +75,23 @@ impl Catalog {
         Ok(self.connection.last_insert_rowid())
     }
 
-    /// Replace a conversation's session id, title and entries, and touch `updated_at`.
-    /// Returns `false` when no conversation with `id` exists (for example, it was deleted with its
-    /// save).
+    /// Replace a conversation's session id, title, entries and last sent instructions, and touch
+    /// `updated_at`. Returns `false` when no conversation with `id` exists (for example, it was
+    /// deleted with its save).
     pub fn save_conversation(
         &self,
         id: i64,
         session_id: Option<&str>,
         title: &str,
         entries: &str,
+        instructions: Option<&str>,
     ) -> Result<bool> {
         let updated = self.connection.execute(
             "UPDATE chat_conversations
-             SET session_id = ?2, title = ?3, entries = ?4, updated_at = CURRENT_TIMESTAMP
+             SET session_id = ?2, title = ?3, entries = ?4, instructions = ?5,
+                 updated_at = CURRENT_TIMESTAMP
              WHERE id = ?1",
-            params![id, session_id, title, entries],
+            params![id, session_id, title, entries, instructions],
         )?;
         Ok(updated > 0)
     }
@@ -107,7 +111,9 @@ impl Catalog {
         Ok(self
             .connection
             .query_row(
-                &format!("SELECT {SUMMARY_COLUMNS}, entries FROM chat_conversations WHERE id = ?1"),
+                &format!(
+                    "SELECT {SUMMARY_COLUMNS}, entries, instructions FROM chat_conversations WHERE id = ?1"
+                ),
                 [id],
                 |row| {
                     let summary = summary_row(row)?;
@@ -119,6 +125,7 @@ impl Catalog {
                         session_id: summary.session_id,
                         title: summary.title,
                         entries: row.get(8)?,
+                        instructions: row.get(9)?,
                         created_at: summary.created_at,
                         updated_at: summary.updated_at,
                     })
@@ -181,9 +188,16 @@ mod tests {
         assert_eq!(fresh.entries, "[]");
         assert_eq!(fresh.title, "");
         assert_eq!(fresh.session_id, None);
+        assert_eq!(fresh.instructions, None);
         assert!(
             catalog
-                .save_conversation(id, Some("s-1"), "Scouting", r#"[{"k":1}]"#)
+                .save_conversation(
+                    id,
+                    Some("s-1"),
+                    "Scouting",
+                    r#"[{"k":1}]"#,
+                    Some("Fog of war is on."),
+                )
                 .unwrap()
         );
         let other = catalog
@@ -196,6 +210,7 @@ mod tests {
         assert_eq!(loaded.session_id.as_deref(), Some("s-1"));
         assert_eq!(loaded.title, "Scouting");
         assert_eq!(loaded.entries, r#"[{"k":1}]"#);
+        assert_eq!(loaded.instructions.as_deref(), Some("Fog of war is on."));
         assert_eq!(loaded.source.as_deref(), Some("/saves/a.fm"));
         let listed = catalog.conversations("Career A").unwrap();
         assert_eq!(listed.len(), 2);
@@ -270,14 +285,54 @@ mod tests {
             .unwrap();
         assert!(
             catalog
-                .save_conversation(id, Some("s-1"), "Title", "[]")
+                .save_conversation(id, Some("s-1"), "Title", "[]", None)
                 .unwrap()
         );
         assert_eq!(catalog.delete_conversations_for_source("/a.fm").unwrap(), 1);
         assert!(
             !catalog
-                .save_conversation(id, Some("s-1"), "Title", r#"[{"k":2}]"#)
+                .save_conversation(id, Some("s-1"), "Title", r#"[{"k":2}]"#, None)
                 .unwrap()
+        );
+    }
+
+    #[test]
+    fn an_older_chat_table_gains_the_instructions_column_on_open() {
+        let (_dir, path, catalog) = catalog();
+        drop(catalog);
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "DROP TABLE chat_conversations;
+                 CREATE TABLE chat_conversations (
+                     id INTEGER PRIMARY KEY,
+                     career TEXT NOT NULL,
+                     source TEXT,
+                     agent TEXT NOT NULL,
+                     session_id TEXT,
+                     title TEXT NOT NULL DEFAULT '',
+                     entries TEXT NOT NULL DEFAULT '[]',
+                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                 ) STRICT;",
+            )
+            .unwrap();
+        drop(connection);
+        let catalog = Catalog::open(&path).unwrap();
+        let id = catalog.create_conversation("C", None, "claude").unwrap();
+        assert!(
+            catalog
+                .save_conversation(id, Some("s"), "T", "[]", Some("rules"))
+                .unwrap()
+        );
+        assert_eq!(
+            catalog
+                .conversation(id)
+                .unwrap()
+                .unwrap()
+                .instructions
+                .as_deref(),
+            Some("rules")
         );
     }
 }
