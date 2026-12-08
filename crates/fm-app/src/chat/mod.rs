@@ -9,9 +9,12 @@
 
 pub mod acp;
 pub mod commands;
+#[cfg(test)]
+mod fake_agent;
 pub mod guard;
 pub mod hook;
 pub mod propose;
+pub mod session;
 pub mod thread;
 
 use std::path::{Path, PathBuf};
