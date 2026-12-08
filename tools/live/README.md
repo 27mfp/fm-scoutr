@@ -119,3 +119,34 @@ finish processing and tries to open them (`game_trade_offer`, `game_inbox_open_a
 Advance preview). It then offers the player to clubs outside MLS and advances up to seven days,
 rejecting trades, to catch a cash offer and counter it at twice its fee. Run it through
 `experiment-session.py`, as above.
+
+## state-fixtures.py
+
+Plays an experiment career forward. Each time one of these states first appears, it saves a fixture with `game_save_as` under `PREFIX <suffix>`:
+
+- a call-up (`convocatoria`)
+- another club's cash offer (`proposta em dinheiro`)
+- a job interview (`entrevista`)
+- youth intake (`juniores`)
+- the transfer window reopening (`janela aberta`)
+
+After each fixture it plays on under `PREFIX caca N`, so autosaves never overwrite a fixture. It answers what blocks the run so the days can pass:
+
+- an offer is rejected
+- an interview is declined
+- any other decision is answered as `offer-fixture.py` answers it, and printed
+
+Run it through `experiment-session.py`, as in this example:
+
+    env PYTHONPATH=tools/live python3 -u tools/live/state-fixtures.py "Tiago Ramos - Houston" --want cash --steps 200
+
+## loan-in-probe.py
+
+Run it on a save whose transfer window is open. For each target it:
+
+1. Previews a loan with the option to buy ("Valor opcional futuro") set.
+2. Sends the loan offer, and reads the transfer activity.
+3. Advances a day at a time, and accepts the deal's decisions for the player.
+4. Once the player has joined, reads his Actions menu and the dry run of `game_loan_recall`.
+
+With `--save NAME`, it then writes the career as a fixture.
