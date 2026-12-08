@@ -116,10 +116,10 @@ impl Settings {
         }
     }
 
-    /// How to start the agent, or why it cannot start.
-    fn launch(&self, preset: &Preset) -> Result<acp::Launch, String> {
+    /// Check the synchronous preconditions for starting `preset`.
+    fn check_launch(&self, preset: &Preset, allow_test_preset: bool) -> Result<(), String> {
         if preset.id == super::CUSTOM.id {
-            return super::custom_launch(&self.chat.custom_command);
+            return super::custom_launch(&self.chat.custom_command).map(|_| ());
         }
         if preset.id == "claude"
             && self.chat.claude_login == ClaudeLogin::ApiKey
@@ -131,14 +131,28 @@ impl Settings {
             ));
         }
         // A test never starts, or asks about, the user's own agents.
-        if cfg!(test) {
+        if cfg!(test) && !allow_test_preset {
             return Err(format!(
                 "tests start only a custom agent, not {}",
                 preset.label
             ));
         }
-        let own = preset.list_own_servers().unwrap_or_default();
-        Ok(self.with_claude_login(preset, preset.launch(&own)))
+        Ok(())
+    }
+
+    /// Build the launch configuration once any required server list is ready.
+    fn launch_with(&self, preset: &Preset, own: &[super::OwnServer]) -> Result<acp::Launch, String> {
+        if preset.id == super::CUSTOM.id {
+            return super::custom_launch(&self.chat.custom_command);
+        }
+        Ok(self.with_claude_login(preset, preset.launch(own)))
+    }
+
+    /// How to start the agent without listing external servers, for unit tests.
+    #[cfg(test)]
+    fn launch(&self, preset: &Preset) -> Result<acp::Launch, String> {
+        self.check_launch(preset, false)?;
+        self.launch_with(preset, &[])
     }
 
     /// With the subscription, a key exported in the shell stays away from Claude, which would
@@ -191,6 +205,12 @@ pub struct ChatSession {
     pub history: Option<Vec<ConversationSummary>>,
     /// The agent's last stderr lines, shown when it fails.
     log: Vec<String>,
+    /// Test hook replacing `Preset::list_own_servers` so tests never spawn `npx`.
+    #[cfg(test)]
+    own_servers: Option<Arc<dyn Fn() -> std::io::Result<Vec<super::OwnServer>> + Send + Sync>>,
+    /// The last launch handed to [`ChatSession::connect`], for tests.
+    #[cfg(test)]
+    last_launch: Option<acp::Launch>,
 }
 
 impl EventEmitter<ChatEvent> for ChatSession {}
@@ -215,6 +235,10 @@ impl ChatSession {
             notice: None,
             history: None,
             log: Vec::new(),
+            #[cfg(test)]
+            own_servers: None,
+            #[cfg(test)]
+            last_launch: None,
         }
     }
 
@@ -500,30 +524,104 @@ impl ChatSession {
             self.status = Status::Failed(format!("Unknown agent {:?}.", self.settings.chat.agent));
             return;
         };
-        let launch = match self.settings.launch(preset) {
+        #[cfg(test)]
+        let allow_test_preset = self.own_servers.is_some();
+        #[cfg(not(test))]
+        let allow_test_preset = false;
+        if let Err(e) = self.settings.check_launch(preset, allow_test_preset) {
+            self.status = if preset.id == "claude" {
+                Status::NoLogin {
+                    hint: e,
+                    methods: Vec::new(),
+                }
+            } else {
+                Status::Failed(e)
+            };
+            return;
+        }
+        if preset.needs_own_servers() {
+            self.status = Status::Starting;
+            self.log.clear();
+            #[cfg(test)]
+            let lister = self.own_servers.clone();
+            let listed = cx.background_spawn(async move {
+                #[cfg(test)]
+                if let Some(lister) = lister {
+                    return lister();
+                }
+                preset.list_own_servers()
+            });
+            self.reader = Some(cx.spawn(async move |this, cx| {
+                let own = listed.await;
+                let receiver = this
+                    .update(cx, |this, cx| {
+                        let own = match own {
+                            Ok(own) => own,
+                            Err(e) => {
+                                this.status = Status::Failed(own_servers_error(preset, &e));
+                                cx.notify();
+                                return None;
+                            }
+                        };
+                        let receiver = match this.settings.launch_with(preset, &own) {
+                            Ok(launch) => this.connect(preset, launch),
+                            Err(e) => {
+                                this.status = Status::Failed(e);
+                                None
+                            }
+                        };
+                        cx.notify();
+                        receiver
+                    })
+                    .ok()
+                    .flatten();
+                if let Some(receiver) = receiver {
+                    read_events(this, receiver, cx).await;
+                }
+            }));
+            return;
+        }
+        let launch = match self.settings.launch_with(preset, &[]) {
             Ok(launch) => launch,
             Err(e) => {
-                self.status = if preset.id == "claude" {
-                    Status::NoLogin {
-                        hint: e,
-                        methods: Vec::new(),
-                    }
-                } else {
-                    Status::Failed(e)
-                };
+                self.status = Status::Failed(e);
                 return;
             }
         };
+        if let Some(receiver) = self.connect(preset, launch) {
+            self.reader = Some(cx.spawn(async move |this, cx| {
+                read_events(this, receiver, cx).await;
+            }));
+        }
+    }
+
+    fn connect(
+        &mut self,
+        preset: &'static Preset,
+        launch: acp::Launch,
+    ) -> Option<mpsc::UnboundedReceiver<Event>> {
+        #[cfg(test)]
+        {
+            self.last_launch = Some(launch.clone());
+            // A test never starts a real preset binary (`npx`, `agy`).
+            if preset.id != super::CUSTOM.id {
+                self.status = Status::Failed(format!(
+                    "tests start only a custom agent, not {}",
+                    preset.label
+                ));
+                return None;
+            }
+        }
         let cwd = match super::work_dir(&self.settings.data_dir) {
             Ok(cwd) => cwd,
             Err(e) => {
                 self.status = Status::Failed(format!("Couldn't make the Chat's folder: {e}"));
-                return;
+                return None;
             }
         };
         if let Err(e) = preset.prepare_work_dir(&cwd, &self.settings.exe) {
             self.status = Status::Failed(format!("Couldn't prepare the Chat's folder: {e}"));
-            return;
+            return None;
         }
         let env = super::HostEnv {
             saves: std::env::var("FM_SCOUTR_SAVES").ok(),
@@ -539,36 +637,20 @@ impl ChatSession {
             .clone()
             .filter(|_| same_agent)
             .map(SessionId::new);
-        let (sender, mut receiver) = mpsc::unbounded();
+        let (sender, receiver) = mpsc::unbounded();
         let connection = match Connection::start(&launch, setup, move |event| {
             let _ = sender.unbounded_send(event);
         }) {
             Ok(connection) => connection,
             Err(e) => {
                 self.status = Status::Failed(start_error(&launch.program, &e, preset));
-                return;
+                return None;
             }
         };
         self.connection = Some(connection);
         self.status = Status::Starting;
         self.log.clear();
-        self.reader = Some(cx.spawn(async move |this, cx| {
-            while let Some(first) = receiver.next().await {
-                let mut batch = vec![first];
-                while let Ok(event) = receiver.try_recv() {
-                    batch.push(event);
-                }
-                let alive = this.update(cx, |this, cx| {
-                    for event in batch {
-                        this.handle(event, cx);
-                    }
-                    cx.notify();
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        }));
+        Some(receiver)
     }
 
     fn stop(&mut self) {
@@ -877,6 +959,43 @@ fn shorten(text: &str, chars: usize) -> String {
     cut
 }
 
+async fn read_events(
+    this: gpui::WeakEntity<ChatSession>,
+    mut receiver: mpsc::UnboundedReceiver<Event>,
+    cx: &mut gpui::AsyncApp,
+) {
+    while let Some(first) = receiver.next().await {
+        let mut batch = vec![first];
+        while let Ok(event) = receiver.try_recv() {
+            batch.push(event);
+        }
+        let alive = this.update(cx, |this, cx| {
+            for event in batch {
+                this.handle(event, cx);
+            }
+            cx.notify();
+        });
+        if alive.is_err() {
+            break;
+        }
+    }
+}
+
+/// Why the agent's own MCP server list could not be read, and what to check.
+fn own_servers_error(preset: &Preset, error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        return start_error(&super::program_name(preset.program), error, preset);
+    }
+    format!(
+        "Couldn't list {}'s MCP servers, so the Chat didn't start (Codex runs its own MCP \
+         servers without asking): {error}. Check that `{} {} cli mcp list --json` works in a \
+         terminal and check your Codex config.",
+        preset.label,
+        preset.program,
+        preset.args.join(" "),
+    )
+}
+
 /// Why the agent's program did not start, with what to do about it.
 fn start_error(program: &str, error: &std::io::Error, preset: &Preset) -> String {
     if error.kind() == std::io::ErrorKind::NotFound {
@@ -989,5 +1108,107 @@ mod tests {
         assert_eq!(s.launch(s.preset().unwrap()).unwrap().program, "my-agent");
         assert!(settings("nope").preset().is_none());
         assert!(!ChatSession::new(settings("claude")).unfenced());
+    }
+
+    #[gpui::test]
+    fn codex_lists_its_own_servers_off_the_main_thread_while_starting(cx: &mut gpui::TestAppContext) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let called = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&called);
+        let session = cx.new(|_| {
+            let mut s = ChatSession::new(settings("codex"));
+            s.own_servers = Some(Arc::new(move || {
+                flag.store(true, Ordering::SeqCst);
+                Ok(vec![super::super::OwnServer {
+                    name: "node_repl".to_owned(),
+                    transport: ("command", "/bin/node_repl".to_owned()),
+                }])
+            }));
+            s
+        });
+        session.update(cx, |s, cx| s.warm_up(cx));
+        // The listing has not blocked the main thread; the session is already Starting.
+        assert!(!called.load(Ordering::SeqCst));
+        assert_eq!(
+            session.read_with(cx, |s, _| s.status().clone()),
+            Status::Starting
+        );
+        cx.run_until_parked();
+        assert!(called.load(Ordering::SeqCst));
+        let launch = session
+            .read_with(cx, |s, _| s.last_launch.clone())
+            .expect("launch reached connect");
+        let (_, raw) = launch
+            .env
+            .iter()
+            .find(|(k, _)| k == "CODEX_CONFIG")
+            .expect("CODEX_CONFIG");
+        let config: serde_json::Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(config["mcp_servers"]["node_repl"]["enabled"], false);
+    }
+
+    #[gpui::test]
+    fn stopping_while_listing_servers_drops_the_pending_start(cx: &mut gpui::TestAppContext) {
+        let session = cx.new(|_| {
+            let mut s = ChatSession::new(settings("codex"));
+            s.own_servers = Some(Arc::new(|| Ok(Vec::new())));
+            s
+        });
+        session.update(cx, |s, cx| {
+            s.warm_up(cx);
+            assert_eq!(*s.status(), Status::Starting);
+            s.stop();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            session.read_with(cx, |s, _| s.status().clone()),
+            Status::Off
+        );
+        assert!(session.read_with(cx, |s, _| s.last_launch.clone()).is_none());
+    }
+
+    #[gpui::test]
+    fn codex_fails_closed_when_listing_its_own_servers_errors(cx: &mut gpui::TestAppContext) {
+        let session = cx.new(|_| {
+            let mut s = ChatSession::new(settings("codex"));
+            s.own_servers = Some(Arc::new(|| Err(std::io::Error::other("broken codex config"))));
+            s
+        });
+        session.update(cx, |s, cx| s.warm_up(cx));
+        cx.run_until_parked();
+        let status = session.read_with(cx, |s, _| s.status().clone());
+        match status {
+            Status::Failed(message) => {
+                assert!(message.contains("broken codex config"), "{message}");
+                assert!(message.contains("MCP servers"), "{message}");
+                assert!(message.contains("cli mcp list --json"), "{message}");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        assert!(
+            session.read_with(cx, |s, _| s.last_launch.clone()).is_none(),
+            "Codex must not launch when its own MCP servers could not be listed"
+        );
+
+        // Missing `npx` explains what to install.
+        let missing = cx.new(|_| {
+            let mut s = ChatSession::new(settings("codex"));
+            s.own_servers = Some(Arc::new(|| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "no such file",
+                ))
+            }));
+            s
+        });
+        missing.update(cx, |s, cx| s.warm_up(cx));
+        cx.run_until_parked();
+        match missing.read_with(cx, |s, _| s.status().clone()) {
+            Status::Failed(message) => {
+                assert!(message.contains("Node.js"), "{message}");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        assert!(missing.read_with(cx, |s, _| s.last_launch.clone()).is_none());
     }
 }

@@ -247,11 +247,17 @@ impl Preset {
         Ok(())
     }
 
+    /// Whether this preset must list the user's own MCP servers before starting, so they can be
+    /// switched off in its launch configuration.
+    pub fn needs_own_servers(&self) -> bool {
+        self.fence == Fence::Codex
+    }
+
     /// The MCP servers the user added to this agent, which [`Preset::launch`] switches off.
     /// `codex-acp cli` runs the Codex CLI it ships with, against the user's own Codex config;
     /// only the names are read. Other presets have nothing to list.
     pub fn list_own_servers(&self) -> std::io::Result<Vec<OwnServer>> {
-        if self.fence != Fence::Codex {
+        if !self.needs_own_servers() {
             return Ok(Vec::new());
         }
         let output = std::process::Command::new(program_name(self.program))
@@ -332,7 +338,7 @@ fn claude_options(server: &str) -> acp::Meta {
 }
 
 /// `npx` is a batch file on Windows, which `Command` finds only by its full name.
-fn program_name(program: &str) -> String {
+pub(crate) fn program_name(program: &str) -> String {
     if cfg!(windows) && program == "npx" {
         "npx.cmd".to_owned()
     } else {
