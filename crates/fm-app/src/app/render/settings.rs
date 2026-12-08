@@ -236,14 +236,46 @@ impl FmScoutr {
         let c = self.display_preferences.chat.clone();
         let custom = c.agent == agent_chat::CUSTOM.id;
         let agents = agent_chat::PRESETS.iter().chain([&agent_chat::CUSTOM]);
+        let (bd, fg_border, hover) = (
+            cx.theme().border,
+            cx.theme().foreground,
+            cx.theme().list_hover,
+        );
         let mut row = hw();
         for (i, p) in agents.enumerate() {
             let (id, on) = (p.id, c.agent == p.id);
-            let b = act!(cx; ("chat-agent", i); self.tr(p.label); Btn::toggle(on); |t, cx| t.set_chat_preferences(cx, |c| c.agent = id.to_owned()));
+            let name = p.label.split(" (").next().unwrap_or(p.label);
+            let note = match id {
+                "claude" => self.tr("Subscription or API key"),
+                "codex" => "codex login",
+                "gemini" => "agy acp --sandbox",
+                _ => self.tr("ACP command"),
+            };
+            let card = h_flex()
+                .id(("chat-agent", i))
+                .w(px(210.))
+                .gap_2()
+                .items_center()
+                .px_3()
+                .py_2()
+                .rounded_lg()
+                .border_1()
+                .border_color(if on { fg_border } else { bd })
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .on_click(on!(cx, move |t, cx| t
+                    .set_chat_preferences(cx, |c| c.agent = id.to_owned())))
+                .child(agent_logo(id, Sz::Medium, cx))
+                .child(
+                    v_flex()
+                        .min_w(px(0.))
+                        .child(div().text_sm().child(self.tr(name)))
+                        .child(muted_xs(note, cx)),
+                );
             row = row.child(
                 div()
                     .debug_selector(move || format!("settings-chat-agent-{id}"))
-                    .child(b),
+                    .child(card),
             );
         }
         let agent = blk!(self.tr("Agent"); row);

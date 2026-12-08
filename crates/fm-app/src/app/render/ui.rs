@@ -257,6 +257,24 @@ pub(crate) fn small_icon(glyph: Glyph, color: Hsla) -> Icon {
         .text_color(color)
 }
 
+/// The logo and colour that stand for a chat agent (`claude`, `codex`, `gemini`, anything else
+/// is a custom command). The Chat's selector, its conversation list and Settings share it.
+pub(crate) fn agent_mark(id: &str, cx: &App) -> (Glyph, Hsla) {
+    let theme = cx.theme();
+    match id {
+        "claude" => (Glyph::BrandClaude, gpui::rgb(0xD97757).into()),
+        "codex" => (Glyph::BrandOpenAi, theme.foreground),
+        "gemini" => (Glyph::BrandGemini, gpui::rgb(0x8E75B2).into()),
+        _ => (Glyph::Terminal, theme.muted_foreground),
+    }
+}
+
+/// An agent's logo in its colour.
+pub(crate) fn agent_logo(id: &str, size: gpui_component::Size, cx: &App) -> Icon {
+    let (glyph, color) = agent_mark(id, cx);
+    Icon::new(glyph).with_size(size).text_color(color)
+}
+
 pub(crate) fn status_dot(connected: bool, cx: &App) -> Div {
     let color = if connected {
         cx.theme().success
