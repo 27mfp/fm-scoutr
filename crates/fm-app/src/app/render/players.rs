@@ -14,15 +14,6 @@ macro_rules! ftgl {
         on!($cx, |t, cx| (t.$f = !t.$f, t.refilter(cx)))
     };
 }
-macro_rules! grp {
-    ($s:expr; $cx:expr; $id:expr; $l:expr; $ic:expr; $f:ident; $c:expr) => {{
-        let on = $s.$f;
-        let ic = [$ic, G::ChevronDown][usize::from(on)];
-        let lbl = filter_toggle_label($l, $c);
-        let b = ibtn($id, ic, lbl, Outline, ftgl!($cx; $f));
-        tagged($id, b.selected(on))
-    }};
-}
 fn pad_m(m: impl Into<SharedString>, cx: &App) -> AnyElement {
     div().p_3().child(muted_sm(m, cx)).into_any_element()
 }
@@ -65,7 +56,7 @@ impl FmScoutr {
         let snap = self.selected_snapshot_id().is_some();
         let body = match &self.players_state {
             LoadState::Empty if snap => pad_m("Reading the imported players…", cx),
-            LoadState::Empty => pad_m("Import this save to browse its players.", cx),
+            LoadState::Empty => self.render_players_empty(cx),
             LoadState::Loading => pad_m("Loading players…", cx),
             LoadState::Failed(e) => {
                 let d = danger_xs(format!("Could not read the players: {e}"), cx);
@@ -77,29 +68,33 @@ impl FmScoutr {
         let prof = sp.then(|| self.render_player_profile(w, cx));
         let cmp = self.player_comparison.is_some();
         let compare = cmp.then(|| self.render_player_comparison(w, cx));
-        let hi_btn = self.managed_club.as_ref().map(|(_, club)| {
-            let lbl = ["My club · Off", "My club · On"][usize::from(self.highlight_my_club)];
-            let f = on!(cx, |t, cx| {
-                t.highlight_my_club = !t.highlight_my_club;
-                t.update_my_club_highlight(cx);
-            });
-            let b = ibtn("toggle-my-club-highlight", G::Shield, lbl, Outline, f);
-            let tip = format!("Highlight players belonging to {club}");
-            tip_b("my-club-highlight", b, tip)
-        });
-        let fe = on!(cx, |t, cx| t.export_csv(cx));
-        let no_e = !ready || self.visible.is_empty();
-        let exp = btn("export", "Export CSV", Outline, fe).disabled(no_e);
         let sum_el = (!sum.is_empty()).then(|| muted_xs(sum, cx));
         let title = v_flex().gap_1().child(title_lg("Players")).children(sum_el);
-        let acts = h_flex().gap_2().items_center().children(hi_btn).child(exp);
-        let hdr = h_flex().gap_3().items_center().flex_wrap();
-        let hdr = hdr.justify_between().children([title, acts]);
+        let hdr = h_flex().gap_3().items_center().flex_wrap().child(title);
         let root = v_flex().relative().flex_1().min_h(px(0.));
         let root = root.overflow_hidden().gap_2().child(hdr);
         let root = root.child(self.render_filter_bar(cx)).child(status);
         let root = root.child(body).children(prof);
         root.children(compare).into_any_element()
+    }
+    /// The Players view before the save is imported: what to do, and the button that does it.
+    fn render_players_empty(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mf = cx.theme().muted_foreground;
+        let ic = gpui_component::Icon::new(G::Database).with_size(gpui_component::Size::Large);
+        let msg = self.tr("Import this save to browse its players.");
+        let sub = self.tr("Scoutr reads the save once and keeps the players on this computer, so browsing stays fast.");
+        let import = self.render_import_action(cx).into_any_element();
+        let el = v_flex()
+            .w_full()
+            .py_8()
+            .gap_3()
+            .items_center()
+            .text_center();
+        let el = el.debug_selector(|| "players-empty-state".into());
+        let el = el.child(ic.text_color(mf)).child(title_sm(msg));
+        let sub = muted_xs(sub, cx).max_w(px(420.));
+        let el = el.child(sub);
+        el.child(import).into_any_element()
     }
     pub(crate) fn profile_drawer_shown(&self) -> bool {
         self.player_comparison.is_none()
@@ -108,12 +103,13 @@ impl FmScoutr {
     pub(crate) fn render_filter_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         use gpui_component::Selectable as _;
         let texts = self.inputs.texts(cx);
-        let ab_n = texts[3..7].iter().filter(|t| !t.is_empty()).count();
-        let more_n = texts[7..13].iter().filter(|t| !t.is_empty()).count();
+        let drawer_n = texts[3..13].iter().filter(|t| !t.is_empty()).count();
+        let s_open = self.show_ability_filters || self.show_more_filters;
         let (s_ab, s_more) = (self.show_ability_filters, self.show_more_filters);
         let (s_sav, s_col) = (self.show_saved_filters, self.show_column_picker);
         let (f_club, f_gen) = (self.my_club_filter, self.same_gender_filter);
         let f_sl = self.shortlist_filter;
+        let ready = matches!(self.players_state, LoadState::Ready);
         let club_tgl = self.managed_club.is_some().then(|| {
             let (id, st) = ("toggle-my-club-filter", Btn::toggle(f_club));
             let f = ftgl!(cx; my_club_filter; rf);
@@ -134,16 +130,16 @@ impl FmScoutr {
         let sl_b = ibtn(id, G::Star, "Shortlist only", st, f_st);
         let sl_tip = "Keep only the players starred in this career";
         let sl_tgl = tip_b("shortlist-filter", sl_b, sl_tip);
-        let sy_run = self.shortlist_sync_running;
-        let sy_l = ["Sync from Live Game", "Syncing…"][usize::from(sy_run)];
-        let f_sy = on!(cx, |t, cx| t.start_shortlist_import_from_game(cx));
-        let sy_b = ibtn("sync-shortlist-live", G::Refresh, sy_l, Outline, f_sy);
-        let sy_tip = "Import shortlisted players from the running Football Manager session";
-        let sy_tgl = tip_b("shortlist-sync-live", sy_b.disabled(sy_run), sy_tip);
-        let (cid, f_co) = ("players-columns-toggle", ftgl!(cx; show_column_picker));
-        let col_b = ibtn(cid, G::Columns, self.tr("Columns"), Outline, f_co);
-        let ctip = "Choose optional columns for the Players table";
-        let col_tgl = tip_b(cid, col_b.selected(s_col), ctip);
+        // One Filters button opens the ability and the other filters together.
+        let f_fl = on!(cx, |t, cx| {
+            let open = !(t.show_ability_filters && t.show_more_filters);
+            (t.show_ability_filters, t.show_more_filters) = (open, open);
+            cx.notify();
+        });
+        let fl_l = filter_toggle_label(self.tr("Filters"), ToggleCount::Active(drawer_n));
+        let fl_b = ibtn("filters-toggle", G::SlidersHorizontal, fl_l, Outline, f_fl);
+        let fl_tip = self.tr("Ability, age, wage, contract and value filters");
+        let fl_tgl = tip_b("filters-toggle", fl_b.selected(s_open), fl_tip);
         let no_flt = texts.iter().all(|t| t.is_empty()) && !f_club && !f_sl;
         let f_cl = on_w!(cx, |t, w, cx| {
             for inp in t.inputs.states() {
@@ -153,24 +149,65 @@ impl FmScoutr {
             t.refilter(cx);
         });
         let cl_id = "clear-player-filters";
-        let clr_b = btn(cl_id, "Clear filters", Ghost, f_cl).disabled(no_flt);
-        let clr_tgl = tagged(cl_id, clr_b);
-        let (c1, c2) = (ToggleCount::Active(ab_n), ToggleCount::Active(more_n));
-        let c3 = ToggleCount::Saved(self.saved_filters.filters.len());
-        let g1 = grp!(self; cx; "ability-filter-toggle"; "Ability filters"; G::SlidersHorizontal; show_ability_filters; c1);
-        let g2 =
-            grp!(self; cx; "more-filter-toggle"; "More filters"; G::Filter; show_more_filters; c2);
-        let g3 = grp!(self; cx; "saved-filter-toggle"; "Saved filters"; G::Filter; show_saved_filters; c3);
-        let toggles = hw().children(club_tgl).children(gen_tgl);
-        let toggles = toggles.children([sl_tgl, sy_tgl, g1, g2, g3, col_tgl, clr_tgl]);
+        let clr_b = btn(cl_id, self.tr("Clear filters"), Ghost, f_cl);
+        let clr_tgl = (!no_flt).then(|| tagged(cl_id, clr_b));
+        // The icon buttons on the right, each with its tooltip.
+        let sy_run = self.shortlist_sync_running;
+        let f_sy = on!(cx, |t, cx| t.start_shortlist_import_from_game(cx));
+        let sy_tip = ["Sync shortlist from Live Game", "Syncing…"][usize::from(sy_run)];
+        let sy_b = icon_btn(
+            "sync-shortlist-live",
+            G::Refresh,
+            self.tr(sy_tip),
+            false,
+            f_sy,
+        );
+        let sy_tgl = tagged("shortlist-sync-live", sy_b.disabled(sy_run));
+        let hi_btn = self.managed_club.as_ref().map(|(_, club)| {
+            let on = self.highlight_my_club;
+            let f = on!(cx, |t, cx| {
+                t.highlight_my_club = !t.highlight_my_club;
+                t.update_my_club_highlight(cx);
+            });
+            let state = self.tr(["Off", "On"][usize::from(on)]);
+            let tip = format!("{} {club} · {state}", self.tr("Highlight players of"));
+            let b = icon_btn("toggle-my-club-highlight", G::Highlighter, tip, on, f);
+            tagged("my-club-highlight", b)
+        });
+        let n_saved = self.saved_filters.filters.len();
+        let sv_tip = filter_toggle_label("Saved filters", ToggleCount::Saved(n_saved));
+        let f_sv = ftgl!(cx; show_saved_filters);
+        let sv_b = icon_btn("saved-filter-toggle", G::Bookmark, sv_tip, s_sav, f_sv);
+        let sv_tgl = tagged("saved-filter-toggle", sv_b);
+        let (cid, f_co) = ("players-columns-toggle", ftgl!(cx; show_column_picker));
+        let col_tip = "Choose optional columns for the Players table";
+        let col_b = icon_btn(cid, G::Columns, self.tr(col_tip), s_col, f_co);
+        let col_tgl = tagged(cid, col_b);
+        let fe = on!(cx, |t, cx| t.export_csv(cx));
+        let no_e = !ready || self.visible.is_empty();
+        let exp_b = icon_btn("export", G::FileDown, self.tr("Export CSV"), false, fe);
+        let exp_tgl = tagged("export-csv", exp_b.disabled(no_e));
+        let icons = h_flex().gap_0p5().items_center().ml_auto();
+        let icons = icons
+            .children(hi_btn)
+            .children([sy_tgl, sv_tgl, col_tgl, exp_tgl]);
         let inp = &self.inputs;
-        let i1 = labeled_input("Search by name", &inp.search, 210., cx);
-        let i2 = labeled_input("Club", &inp.club, 190., cx);
-        let i3 = labeled_input("Position", &inp.position, 120., cx);
-        let top = h_flex().flex_wrap().gap_2().items_end();
-        let mut bar = v_flex()
-            .gap_2()
-            .child(top.children([i1, i2, i3]).child(toggles));
+        let mf = cx.theme().muted_foreground;
+        let search = gpui_component::input::Input::new(&inp.search)
+            .small()
+            .w(px(240.));
+        let search = search.prefix(small_icon(G::Search, mf));
+        let club = gpui_component::input::Input::new(&inp.club)
+            .small()
+            .w(px(150.));
+        let pos = gpui_component::input::Input::new(&inp.position)
+            .small()
+            .w(px(120.));
+        let top = h_flex().w_full().flex_wrap().gap_2().items_center();
+        let top = top.children([search, club, pos]);
+        let top = top.children(club_tgl).children(gen_tgl).child(sl_tgl);
+        let top = top.child(fl_tgl).children(clr_tgl).child(icons);
+        let mut bar = v_flex().gap_2().child(top);
         if s_col {
             let cols = &self.display_preferences.player_columns;
             let mut row = hw().debug_selector(|| String::from("players-columns-bar"));

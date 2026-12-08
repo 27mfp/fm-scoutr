@@ -551,13 +551,13 @@ fn advanced_ability_filters_open_only_when_requested(cx: &mut TestAppContext) {
 
     assert!(!cx.update(|_, app| view.read(app).show_ability_filters));
     let toggle = cx
-        .debug_bounds("ability-filter-toggle")
+        .debug_bounds("filters-toggle")
         .expect("ability filters toggle not rendered");
     cx.simulate_click(toggle.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert!(cx.update(|_, app| view.read(app).show_ability_filters));
 
-    let toggle = cx.debug_bounds("ability-filter-toggle").unwrap();
+    let toggle = cx.debug_bounds("filters-toggle").unwrap();
     cx.simulate_click(toggle.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert!(!cx.update(|_, app| view.read(app).show_ability_filters));
@@ -572,7 +572,7 @@ fn more_filters_and_my_club_are_opt_in(cx: &mut TestAppContext) {
 
     assert!(!cx.update(|_, app| view.read(app).show_more_filters));
     let toggle = cx
-        .debug_bounds("more-filter-toggle")
+        .debug_bounds("filters-toggle")
         .expect("more filters toggle not rendered");
     cx.simulate_click(toggle.center(), gpui::Modifiers::none());
     cx.run_until_parked();
@@ -879,8 +879,12 @@ fn removing_a_save_requires_explicit_confirmation_and_can_be_cancelled(cx: &mut 
 
     assert!(cx.update(|_, app| view.read(app).remove_pending.is_none()));
     assert!(cx.debug_bounds("remove-save-confirmation").is_none());
+    // The action lives in the "more" menu: its button is there, and the menu's Remove item calls
+    // the same method (the popup's items carry no selectors to click in a test).
     let remove = cx.debug_bounds("remove-save-action").unwrap();
     cx.simulate_click(remove.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|_, app| view.update(app, |this, cx| this.ask_remove_save(cx)));
     cx.run_until_parked();
     assert_eq!(
         cx.update(|_, app| view

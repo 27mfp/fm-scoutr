@@ -3,6 +3,7 @@
 use super::super::*;
 use super::ui::{self, Btn, tagged as tg};
 use gpui::FontWeight as FW;
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::{Selectable as _, tooltip::Tooltip};
 use saves_list::DEFAULT_VISIBLE_SAVES as VIS;
 use std::collections::HashSet;
@@ -159,8 +160,7 @@ impl FmScoutr {
         let logo = div().p_2().rounded_md().bg(gb);
         let logo = logo.child(ic.text_color(pr));
         let sc = div().text_xl().font_weight(FW::BOLD).child("Scoutr");
-        let sub = (sw > 220.).then(|| ui::muted_xs("FM saves", cx).whitespace_nowrap());
-        let bt = v_flex().gap_0p5().min_w(px(0.)).child(sc).children(sub);
+        let bt = v_flex().gap_0p5().min_w(px(0.)).child(sc);
         let brand = h2().min_w(px(0.)).children([logo, bt]);
         let p_cb = upd(cx, |t| (t.palette_open, t.palette_selected) = (true, 0));
         let tip = "Command Palette (Ctrl+K)";
@@ -181,10 +181,23 @@ impl FmScoutr {
         let saves = saves.track_scroll(&self.sidebar_scroll).children(list);
         let m_on = !self.show_settings && self.view == View::Manage;
         let conn = self.manage.live.as_ref().is_some_and(|s| s.connected);
-        let lbl = yn(conn, "Manage · Live", "Manage Game");
         let m_cb = on!(cx, |t, cx| t.open_manage_view(cx));
-        let mb = ui::btn("manage-sidebar-toggle", lbl, Btn::tab(m_on), m_cb);
-        let m = tg("manage-navigation", mb.icon(Glyph::Shield)).into_any_element();
+        let dot = conn.then(|| ui::status_dot(true, cx));
+        let lbl = self.tr("Manage Game");
+        let mb = ui::nav_row(
+            "manage-sidebar-toggle",
+            Glyph::Gamepad,
+            lbl,
+            m_on,
+            None,
+            cx,
+            m_cb,
+        );
+        let mb = match dot {
+            Some(d) => ui::with_tip(mb.child(d), self.tr("Live bridge connected")),
+            None => mb,
+        };
+        let m = tg("manage-navigation", mb).into_any_element();
         let s = self.render_settings_access(cx);
         let root = v_flex().w(px(sw)).h_full().flex_shrink_0().gap_3().p_3();
         let root = root.bg(sb_bg).children([hdr, c_hdr.children(cnt)]);
@@ -201,28 +214,59 @@ impl FmScoutr {
         let (name, mut pri, mut saved) = (g.name.clone(), Vec::new(), None);
         for p in saves_list::group_heading_parts(g, &self.saves, &self.display_preferences) {
             match p.strip_prefix("saved ") {
-                Some(r) => saved = Some(format!("Saved {r}")),
+                Some(r) => saved = Some(format!("{} {r}", self.tr("Saved"))),
                 None => pri.push(p),
             }
         }
+        // The count comes first in the parts; the row reads `in-game date · N saves`.
+        pri.rotate_left(1);
         let (toggled, shown) = (name.clone(), name.clone());
+        let t = cx.theme();
+        let (mf, hv, ok, tint) = (t.muted_foreground, t.list_hover, t.success, t.primary);
         let g_ic = yn(open, Glyph::ChevronDown, Glyph::ChevronRight);
-        let ic = ui::small_icon(g_ic, cx.theme().muted_foreground);
-        let top = h2().child(ic.flex_shrink_0());
-        let top = top.child(ui::title_sm(shown).flex_1().min_w(px(0.)));
-        let p_el = ui::muted_xs(pri.join(" · "), cx).whitespace_nowrap();
-        let sel_b = || "career-last-played-badge".into();
-        let lp = last.then(|| accent_badge(sel_b, Glyph::Clock, "Last played", cx));
-        let meta = h_flex().pl(px(16.)).gap_x_2().gap_y_0p5().items_center();
-        let meta = meta.justify_between().flex_wrap().child(p_el).children(lp);
+        let ic = ui::small_icon(g_ic, mf).flex_shrink_0();
+        let ini = saves_list::career_initials(&name);
+        let disc = div().flex_shrink_0().size(px(22.)).rounded_full();
+        let disc = disc
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(tint.opacity(0.16));
+        let disc = disc
+            .text_color(tint)
+            .text_xs()
+            .font_weight(FW::SEMIBOLD)
+            .child(ini);
+        let top = h2().child(ic).child(disc);
+        let top = top.child(ui::title_sm(shown).flex_1().min_w(px(0.)).truncate());
+        let dot = div().size(px(8.)).rounded_full().bg(ok);
+        let dot = dot.debug_selector(|| "career-last-played-badge".into());
+        let dot = last.then(|| {
+            let d = h_flex()
+                .id(("career-last-played", pos))
+                .flex_shrink_0()
+                .child(dot);
+            ui::with_tip(d.p_1(), self.tr("Last played"))
+        });
+        let top = top.children(dot);
+        let p_el = ui::muted_xs(pri.join(" · "), cx)
+            .whitespace_nowrap()
+            .truncate();
+        let meta = h_flex().pl(px(46.)).child(p_el);
         let cb = upd(cx, move |t| toggle(&mut t.expanded_careers, &toggled));
-        let hv = cx.theme().list_hover;
-        let el = v_flex().id(("career", pos)).gap_0p5().px_2().pt_2().pb_1();
+        let el = v_flex()
+            .id(("career", pos))
+            .gap_0p5()
+            .px_2()
+            .pt_2()
+            .pb_1p5();
         let el = el.debug_selector(move || format!("career-{name}"));
         let el = el.rounded_md().cursor_pointer().on_click(cb);
         let el = el.hover(move |s| s.bg(hv)).children([top, meta]);
-        let saved_el = saved.map(|s| ui::muted_xs(s, cx).pl(px(16.)).whitespace_nowrap());
-        el.children(saved_el).into_any_element()
+        match saved {
+            Some(s) => ui::with_tip(el, s).into_any_element(),
+            None => el.into_any_element(),
+        }
     }
     pub(crate) fn render_save_row(
         &self,
@@ -313,11 +357,18 @@ impl FmScoutr {
         let sp = &self.saves_pane;
         let busy = self.remove_running.is_some() || self.import_running();
         let busy = busy || sp.backup_action().running() || sp.restore_action().running();
-        let lbl = yn(self.remove_running.is_some(), "Moving…", "Remove");
-        let tip = "Move this save to the system Trash";
-        let cb = on!(cx, |t, cx| t.ask_remove_save(cx));
-        let rm = gic("remove-save", Glyph::Trash, tip).label(lbl);
-        let rm = tg("remove-save-action", rm.disabled(busy).on_click(cb));
+        let lbl = self.tr(yn(self.remove_running.is_some(), "Moving…", "Remove"));
+        let this = cx.entity();
+        let more = Button::new("remove-save").ghost().icon(Glyph::Ellipsis);
+        let more = more.tooltip(self.tr("More actions")).disabled(busy);
+        let more = more.dropdown_menu(move |menu, _, _| {
+            let this = this.clone();
+            let item = PopupMenuItem::new(lbl).icon(Glyph::Trash);
+            menu.item(item.on_click(move |_, _, cx| {
+                this.update(cx, |t, cx| t.ask_remove_save(cx));
+            }))
+        });
+        let rm = tg("remove-save-action", more);
         let right = h2().child(self.render_import_action(cx)).child(rm);
         let id_box = div().flex_1().min_w(px(0.)).child(identity);
         let hdr = h_flex().w_full().gap_3().items_center().justify_between();
@@ -393,19 +444,34 @@ impl FmScoutr {
     ) -> AnyElement {
         let p = &self.display_preferences;
         let date = info.game_date.map(|d| p.game_date(d));
-        let date = date.unwrap_or_else(|| "date unreadable".into());
+        let date = date.unwrap_or_else(|| self.tr("date unreadable").into());
         let snap = self.selected_snapshot();
-        let saved = format!("Saved {}", p.optional_timestamp(entry.modified));
+        let saved = p.optional_timestamp(entry.modified);
         let sz = saves_view::bytes_label(entry.size_bytes);
-        let dates = whole_units(vec![format!("In-game: {date}"), saved, sz]);
-        let dates = dates.debug_selector(|| "identity-dates".into());
-        let dates = dates.text_xs().text_color(cx.theme().muted_foreground);
+        let mf = cx.theme().muted_foreground;
+        let item = |g: Glyph, t: String| h2().gap_1().child(ui::small_icon(g, mf)).child(t);
+        let d_tip = self.tr("In-game date");
+        let s_tip = self.tr("Saved");
+        let d_el = ui::with_tip(item(Glyph::Calendar, date).id("identity-date"), d_tip);
+        let s_el = ui::with_tip(item(Glyph::Save, saved).id("identity-saved"), s_tip);
+        let z_el = item(Glyph::HardDrive, sz).id("identity-size");
+        let z_el = ui::with_tip(z_el, entry.file_name.clone());
         let f_cat = || saves_list::catalog_line(snap, SystemTime::now(), p);
-        let cat = snap.map_or_else(|| "Not imported yet".into(), |_| f_cat());
+        let cat = match snap {
+            Some(_) => ui::muted_xs(f_cat(), cx).into_any_element(),
+            None => {
+                let w = cx.theme().warning_active;
+                let t = ui::tag_icon(Glyph::CircleDashed, self.tr("Not imported yet"), w);
+                t.debug_selector(|| "identity-not-imported".into())
+                    .into_any_element()
+            }
+        };
+        let dates = h_flex().gap_x_3().gap_y_1().items_center().flex_wrap();
+        let dates = dates.debug_selector(|| "identity-dates".into());
+        let dates = dates.text_xs().text_color(mf).children([d_el, s_el, z_el]);
+        let dates = dates.child(cat);
         let n = div().text_2xl().font_weight(FW::BOLD);
         let n = n.child(entry.name.clone());
-        let f = div().text_sm().font_weight(FW::MEDIUM);
-        let f = f.child(entry.file_name.clone());
         let m1 = "Compatibility mode · some values may differ from the game";
         let w1 = (!info.known_build).then(|| warning_notice("compatibility-warning", m1, cx));
         let m2 = "New save data available. Update the catalog to see the latest changes.";
@@ -413,7 +479,7 @@ impl FmScoutr {
         let w2 = stale.then(|| warning_notice("outdated-warning", m2, cx));
         let el = v_flex()
             .gap_1()
-            .children([n, f, dates, ui::muted_xs(cat, cx)]);
+            .children([n.into_any_element(), dates.into_any_element()]);
         el.children(w1).children(w2).into_any_element()
     }
     pub(crate) fn render_import_action(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -453,30 +519,55 @@ impl FmScoutr {
         el.into_any_element()
     }
     pub(crate) fn render_view_switcher(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let tabs = View::ALL.into_iter().map(|v| {
-            let label = self.tr(v.label());
-            let tip = format!("{label} ({})", v.shortcut_hint());
-            let b = ui::selected_btn(v.slug(), self.view == v, label);
-            let cb = on!(cx, move |t, cx| t.set_view(v, cx));
-            let ic = match v {
-                View::Players => Glyph::Players,
-                View::Catalog(CatalogView::Clubs) => Glyph::Building,
-                View::Catalog(CatalogView::Staff) => Glyph::Person,
-                View::Compare => Glyph::Compare,
-                View::Saves => Glyph::Archive,
-                View::Tables => Glyph::Table,
-                View::Squad => Glyph::Squad,
-                View::Manage => Glyph::Shield,
-                View::Home => Glyph::Trophy,
-                View::Fixtures => Glyph::CalendarClock,
-            };
-            let b = b.icon(ic).tooltip(tip).on_click(cb);
-            let d = div().debug_selector(move || format!("tab-{}", v.slug()));
-            d.child(b)
-        });
-        let row = h_flex().gap_1().items_center().flex_wrap().pb_2();
-        let row = row.border_b_1().border_color(cx.theme().border);
-        row.children(tabs).into_any_element()
+        use CatalogView::{Clubs, Staff};
+        const GROUPS: [&[View]; 3] = [
+            &[View::Home, View::Squad, View::Fixtures],
+            &[
+                View::Players,
+                View::Catalog(Staff),
+                View::Catalog(Clubs),
+                View::Compare,
+            ],
+            &[View::Manage, View::Tables, View::Saves],
+        ];
+        let t = cx.theme();
+        let (fg, mf, bd) = (t.foreground, t.muted_foreground, t.border);
+        let mut row = h_flex().gap_1().items_center().flex_wrap().pb_0();
+        row = row.border_b_1().border_color(bd);
+        for (gi, group) in GROUPS.iter().enumerate() {
+            if gi > 0 {
+                row = row.child(div().w(px(1.)).h(px(16.)).mx_1().bg(bd));
+            }
+            for &v in *group {
+                let active = self.view == v;
+                let label = self.tr(v.label());
+                let tip = format!("{label} ({})", v.shortcut_hint());
+                let cb = on!(cx, move |t, cx| t.set_view(v, cx));
+                let ic = match v {
+                    View::Players => Glyph::Players,
+                    View::Catalog(CatalogView::Clubs) => Glyph::Building,
+                    View::Catalog(CatalogView::Staff) => Glyph::Person,
+                    View::Compare => Glyph::Compare,
+                    View::Saves => Glyph::Archive,
+                    View::Tables => Glyph::Table,
+                    View::Squad => Glyph::Squad,
+                    View::Manage => Glyph::Shield,
+                    View::Home => Glyph::House,
+                    View::Fixtures => Glyph::CalendarClock,
+                };
+                let c = yn(active, fg, mf);
+                let tab = h2().id(v.slug()).gap_1p5().px_2().py_1p5().mb(px(-1.));
+                let tab = tab.cursor_pointer().text_sm().text_color(c).border_b_2();
+                let tab = tab.border_color(yn(active, fg, gpui::transparent_black()));
+                let tab = tab.when(active, |d| d.font_weight(FW::MEDIUM));
+                let tab = tab.hover(move |s| s.text_color(fg)).on_click(cb);
+                let tab = tab.child(ui::small_icon(ic, c)).child(label);
+                let tab = ui::with_tip(tab, tip);
+                let d = div().debug_selector(move || format!("tab-{}", v.slug()));
+                row = row.child(d.child(tab));
+            }
+        }
+        row.into_any_element()
     }
 }
 

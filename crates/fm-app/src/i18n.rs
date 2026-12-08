@@ -122,6 +122,18 @@ translations! {
     "The agent refused to answer." => "O agente recusou responder.",
     "The answer reached the agent's token limit." => "A resposta chegou ao limite de tokens do agente.",
     "The agent stopped after too many steps." => "O agente parou após demasiados passos.",
+    "Saved" => "Guardado", "Live bridge connected" => "Ligação ao jogo ativa", "date unreadable" => "data ilegível",
+    "In-game date" => "Data no jogo", "Not imported yet" => "Ainda não importada", "Moving…" => "A mover…",
+    "Remove" => "Remover", "More actions" => "Mais ações",
+    "Import this save to browse its players." => "Importa esta gravação para ver os jogadores.",
+    "Scoutr reads the save once and keeps the players on this computer, so browsing stays fast." =>
+        "O Scoutr lê a gravação uma vez e guarda os jogadores neste computador, para a consulta ser rápida.",
+    "Filters" => "Filtros", "Ability, age, wage, contract and value filters" =>
+        "Filtros de capacidade, idade, salário, contrato e valor",
+    "Clear filters" => "Limpar filtros", "Sync shortlist from Live Game" => "Sincronizar a lista de observação do jogo",
+    "Syncing…" => "A sincronizar…", "Highlight players of" => "Realçar jogadores do",
+    "Choose optional columns for the Players table" => "Escolher colunas opcionais da tabela de jogadores",
+    "Export CSV" => "Exportar CSV",
 }
 
 #[cfg(test)]
