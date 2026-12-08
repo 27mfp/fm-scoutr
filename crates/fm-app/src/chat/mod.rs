@@ -44,8 +44,9 @@ pub struct Preset {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fence {
     /// `claude-agent-acp` passes `_meta.claudeCode.options` to the Claude Agent SDK: `tools: []`
-    /// removes every built-in tool, and `allowedTools` lets read-only Scoutr tools run without a
-    /// prompt. The session also switches to the `default` ("Manual") mode: the user's own
+    /// removes every built-in tool, `strictMcpConfig` hides every MCP server the user added to
+    /// Claude (user settings, `.mcp.json`, plugins), and `allowedTools` lets read-only Scoutr
+    /// tools run without a prompt. The session also switches to the `default` ("Manual") mode: the user's own
     /// settings may start Claude in `auto`, where its classifier, not the user, approves a write.
     ClaudeOptions,
     /// Codex: its `read-only` mode, and a `CODEX_CONFIG` ([`codex_config`]) that switches off its
@@ -285,6 +286,8 @@ fn claude_options(server: &str) -> acp::Meta {
         "claudeCode": {
             "options": {
                 "tools": [],
+                // Only the servers the session passes; the user's own stay out of the chat.
+                "strictMcpConfig": true,
                 "allowedTools": allowed,
                 "disallowedTools": CLAUDE_BUILT_IN_TOOLS,
             },
@@ -600,6 +603,7 @@ mod tests {
         assert_eq!(setup.allowed_server, SERVER_NAME);
         let options = &setup.meta.unwrap()["claudeCode"]["options"];
         assert_eq!(options["tools"], serde_json::json!([]));
+        assert_eq!(options["strictMcpConfig"], true);
         let allowed: Vec<&str> = options["allowedTools"]
             .as_array()
             .unwrap()
