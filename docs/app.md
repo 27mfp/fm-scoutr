@@ -410,7 +410,10 @@ direct **Edit stats** button on any selected squad player and a full 63-field **
 builder (ability, match readiness, club/physical metadata, reputation, both feet, and all 52
 attributes). Custom edits support multi-field drafts (`Set`, `At least`, or `Add` per field) and
 reusable saved custom **presets** persisted atomically in
-`~/.config/fm-scoutr/custom-presets.json` (or under `$XDG_CONFIG_HOME`). The
+`~/.config/fm-scoutr/custom-presets.json` (or under `$XDG_CONFIG_HOME`), which `fm presets`
+also lists, saves to and removes from and `fm bulk --preset` applies; the window rewrites the
+file from its own copy on its next preset edit, so a change made there while it is open is lost
+then. The
 scope is first team only by default; the toggle includes every team the club runs. The card says
 which players that is — `Applies to 26 first-team players of the 105 in the squad` — so its count
 and the squad's never read as two answers to one question. A preset is

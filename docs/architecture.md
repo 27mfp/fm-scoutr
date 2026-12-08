@@ -1,14 +1,15 @@
 # Architecture
 
-The MCP server and the desktop app's **Manage** view share the tool registry, validation,
-write guard and backends. The CLI and the save-browsing views use the save reader and catalog
-directly.
+The MCP server, the desktop app's **Manage** view and the CLI's `fm tool` share the tool
+registry, validation, write guard and backends. The rest of the CLI and the save-browsing views
+use the save reader and catalog directly.
 
 ```mermaid
 flowchart LR
     MCP["MCP client"] -->|stdio| Server["fm-mcp"]
     Server --> Engine["Tool registry and action engine"]
     Manage["Scoutr Manage"] -->|in-process| Engine
+    Cli["fm tool"] -->|in-process| Engine
     Engine --> Save["fm-core save reader"]
     Engine -->|TCP 127.0.0.1:27127| Agent["FmAgent in Football Manager 27"]
     Engine --> Desktop["linux_ui.py desktop fallback"]

@@ -27,7 +27,8 @@ Usage:
   fm help [<command>]             this text, or one command's part of it; `fm <command>
                                   --help` is the same
   fm --version                    the version of this build
-  fm completions bash|zsh|fish    a script that completes command names, then paths
+  fm completions bash|zsh|fish    a script that completes command names, then paths;
+                                  source it, e.g. source <(fm completions bash)
   fm tools [--domain SLUG] [--json]
                                   the MCP server's tool registry: name, domain, backend,
                                   read or write, and title; --json adds each tool's
@@ -89,7 +90,7 @@ Usage:
           [--min-pa N] [--max-pa N] [--min-age N] [--max-age N] [--max-wage N]
           [--max-value N] [--contract-before YYYY-MM-DD] [--gender men|women]
           [--my-club] [--sort name|age|ca|pa|value|wage|contract [--reverse]]
-          [--shortlist] [--saved-filter NAME] [--limit N] [--csv | --table]
+          [--shortlist] [--saved-filter NAME] [--limit N] [--csv | --text]
                                   one snapshot's players filtered as the Players tab
                                   filters them, one JSON object per line or the tab's
                                   CSV; --name searches names, --club matches part of the
@@ -101,7 +102,7 @@ Usage:
                                   starred players; --saved-filter fills the flags left
                                   empty from a filter saved in the window; --sort puts
                                   the largest numbers and the earliest name or contract
-                                  first; --table prints an aligned table to read
+                                  first; --text prints an aligned table to read
   fm catalog-player <catalog.sqlite> <save-id> <uid>
                                   one player's whole archived record as JSON
   fm catalog-player-compare <catalog.sqlite> <save-id> <uid> <uid> [--json]
@@ -114,8 +115,8 @@ Usage:
   fm catalog-progression <catalog.sqlite> <save-id> <uid>
                                   that player's CA, PA, value, wage and attributes in
                                   every snapshot of the same career, oldest first
-  fm catalog-clubs <catalog.sqlite> <save-id> [--name TEXT] [--limit N] [--table]
-  fm catalog-staff <catalog.sqlite> <save-id> [--name TEXT] [--limit N] [--table]
+  fm catalog-clubs <catalog.sqlite> <save-id> [--name TEXT] [--limit N] [--text]
+  fm catalog-staff <catalog.sqlite> <save-id> [--name TEXT] [--limit N] [--text]
                                   the club or staff list in name order, one JSON object
                                   per line or an aligned table; --name searches names
   fm catalog-club <catalog.sqlite> <save-id> <uid>

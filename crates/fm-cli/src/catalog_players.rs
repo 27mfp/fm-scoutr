@@ -94,7 +94,7 @@ pub(super) struct Request {
     pub(super) limit: Option<usize>,
     pub(super) csv: bool,
     /// An aligned text table, for reading in a terminal.
-    pub(super) table: bool,
+    pub(super) text: bool,
     /// Keep only the players starred in the snapshot's career.
     pub(super) shortlist: bool,
     /// A filter saved in the window, whose fields fill those the flags leave empty.
@@ -119,7 +119,7 @@ impl Request {
                 "--my-club" => request.my_club = true,
                 "--reverse" => request.reverse = true,
                 "--csv" => request.csv = true,
-                "--table" => request.table = true,
+                "--text" => request.text = true,
                 "--shortlist" => request.shortlist = true,
                 _ => {
                     let value = rest.next()?.clone();
@@ -152,7 +152,7 @@ impl Request {
                 }
             }
         }
-        if (request.reverse && request.sort.is_none()) || (request.csv && request.table) {
+        if (request.reverse && request.sort.is_none()) || (request.csv && request.text) {
             return None;
         }
         Some(request)
@@ -308,7 +308,7 @@ fn list(
         sort(&mut shown, &players, key, request.reverse);
     }
     shown.truncate(request.limit.unwrap_or(usize::MAX));
-    if request.table {
+    if request.text {
         for line in table_lines(&players, &shown) {
             println!("{line}");
         }
@@ -467,8 +467,8 @@ mod tests {
         assert!(Request::parse(&options(&["--sort", "speed"])).is_none());
         assert!(Request::parse(&options(&["--reverse"])).is_none());
         assert!(Request::parse(&options(&["--csv", "--csv"])).is_none());
-        assert!(Request::parse(&options(&["--csv", "--table"])).is_none());
-        assert!(Request::parse(&options(&["--table"])).is_some_and(|request| request.table));
+        assert!(Request::parse(&options(&["--csv", "--text"])).is_none());
+        assert!(Request::parse(&options(&["--text"])).is_some_and(|request| request.text));
     }
 
     #[test]
