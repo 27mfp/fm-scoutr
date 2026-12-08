@@ -236,6 +236,56 @@ pub fn dump_ui() -> Result<Value, ToolError> {
     request("dump_ui", Map::new())
 }
 
+/// What the plugin answers when the game did not hand its inbox over in time: the list channel
+/// was not delivered within the reader's 4 s, the reader outlasted the bridge's 20 s, or the
+/// reader a late request left behind is still running. The plugin's reader waits on the game's
+/// own frames and data channels, so a game busy with a long day (deadline day, a match round)
+/// answers this way; live on 2026-12-07 two advances failed on it.
+const INBOX_LATE: [&str; 4] = [
+    "complete inbox was not delivered",
+    "did not finish the request in time",
+    "another inbox request is still running",
+    "previous inbox request was abandoned",
+];
+
+/// Reads of the inbox made before a late one is reported.
+const INBOX_READ_TRIES: u32 = 4;
+
+/// The wait between them. The plugin abandons a reader after 15 s, so by the time a 20 s reply
+/// arrives the next request takes over at once; a list that was not delivered needs the game to
+/// get on.
+#[cfg(not(test))]
+const INBOX_RETRY_PAUSE: Duration = Duration::from_secs(3);
+#[cfg(test)]
+const INBOX_RETRY_PAUSE: Duration = Duration::from_millis(1);
+
+/// Whether `error` is the plugin saying the game did not hand its inbox over in time.
+pub fn inbox_late(error: &ToolError) -> bool {
+    error.code == Code::BackendError && INBOX_LATE.iter().any(|late| error.message.contains(late))
+}
+
+/// One read-only inbox op, repeated while the game is late handing the inbox over. Only reads go
+/// through here: a response repeated after a late reply could answer a message twice.
+fn read_inbox(op: &str, fields: Map<String, Value>) -> Result<Value, ToolError> {
+    let mut tries = 1;
+    loop {
+        match request(op, fields.clone()) {
+            Err(error) if inbox_late(&error) && tries < INBOX_READ_TRIES => {
+                tries += 1;
+                std::thread::sleep(INBOX_RETRY_PAUSE);
+            }
+            Err(mut error) if inbox_late(&error) => {
+                error.message = format!("{} ({tries} reads)", error.message);
+                error.next_step =
+                    "The game is busy: call game_state until is_processing is false, then retry."
+                        .into();
+                return Err(error);
+            }
+            other => return other,
+        }
+    }
+}
+
 /// The manager's inbox: every message with the fields the game exposes, read-only.
 ///
 /// `detail` adds the secondary fields (importance, time, deadline, attachments) and `sender` adds
@@ -249,7 +299,7 @@ pub fn inbox_list(detail: bool, sender: bool) -> Result<Value, ToolError> {
     if sender {
         fields.insert("sender".into(), Value::Bool(true));
     }
-    request("inbox_list", fields)
+    read_inbox("inbox_list", fields)
 }
 
 /// The response options one inbox message offers.
@@ -260,7 +310,7 @@ pub fn inbox_options(index: i64, chain: bool) -> Result<Value, ToolError> {
     let mut fields = Map::new();
     fields.insert("index".into(), json!(index));
     fields.insert("chain".into(), json!(chain));
-    request("inbox_options", fields)
+    read_inbox("inbox_options", fields)
 }
 
 /// Dispatch one response option of one news message.
@@ -771,6 +821,51 @@ pub(crate) mod tests {
         request["id"]
             .as_i64()
             .expect("the request has an integer id")
+    }
+
+    #[test]
+    fn a_late_inbox_is_read_again_and_reported_after_the_last_try() {
+        let late = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(2));
+        let left = late.clone();
+        let server = ScriptedServer::start(move |line| {
+            if left.load(Ordering::SeqCst) > 0 {
+                left.fetch_sub(1, Ordering::SeqCst);
+                return format!(
+                    r#"{{"id":{},"ok":false,"error":"TimeoutException: the complete inbox was not delivered by the game"}}"#,
+                    id_of(line)
+                );
+            }
+            format!(
+                r#"{{"id":{},"ok":true,"result":{{"messages":[]}}}}"#,
+                id_of(line)
+            )
+        });
+        let _env = BridgeEnv::set(server.addr());
+        assert_eq!(
+            inbox_list(false, false).expect("the third read"),
+            json!({"messages": []})
+        );
+        assert_eq!(server.requests().len(), 3);
+
+        late.store(10, Ordering::SeqCst);
+        let error = inbox_list(false, false).expect_err("every read was late");
+        assert!(inbox_late(&error), "{}", error.message);
+        assert!(error.message.ends_with("(4 reads)"), "{}", error.message);
+        assert_eq!(server.requests().len(), 4);
+    }
+
+    #[test]
+    fn a_late_response_is_not_sent_again() {
+        let server = ScriptedServer::start(|line| {
+            format!(
+                r#"{{"id":{},"ok":false,"error":"the game did not finish the request in time"}}"#,
+                id_of(line)
+            )
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let error = inbox_respond(0, 0, true, true).expect_err("the response was late");
+        assert!(inbox_late(&error));
+        assert_eq!(server.requests().len(), 1);
     }
 
     #[test]
