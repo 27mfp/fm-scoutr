@@ -340,6 +340,7 @@ pub struct FmScoutr {
     chat_input: Inp,
     chat_command_input: Inp,
     chat_ui: chat::ChatUi,
+    placeholders_language: Language,
 }
 
 impl FmScoutr {
@@ -348,10 +349,11 @@ impl FmScoutr {
     }
     fn with_save_roots(cat: PathBuf, st: Instant, w: &mut Win, cx: &mut Cx<'_>, r: Roots) -> Self {
         let (sender, events) = mpsc::channel();
-        let inputs = Inputs::new(w, cx);
+        let (dp_path, dp) = ld(&cat, "display.json", pr::config_path, pr::load_from);
+        let lang = dp.language;
+        let inputs = Inputs::new(lang, w, cx);
         let sub_f = |s| on_input_change(s, cx, |t, _, cx| t.refilter(cx));
         let mut subs: Vec<_> = inputs.all().map(sub_f).collect();
-        let (dp_path, dp) = ld(&cat, "display.json", pr::config_path, pr::load_from);
         let (shortlist_path, shortlist) = ld(&cat, "shortlist.json", sl::data_path, sl::load_from);
         let (saved_filters_path, saved_filters) =
             ld(&cat, "saved-filters.json", sf::config_path, sf::load_from);
@@ -361,16 +363,19 @@ impl FmScoutr {
         let (chat, chat_input, chat_command_input, chat_subs) = Self::new_chat(&cat, &dp, w, cx);
         subs.extend(chat_subs);
         let mut inp = |ph, v| new_input(ph, v, w, cx);
-        let saved_filter_name = inp("Name this filter", None);
+        let saved_filter_name = inp(i18n::tr(lang, "Name this filter"), None);
         let manage_search_input = inp("Search all actions (name, domain, description)…", None);
         let custom_field_filter = inp("Filter 63 writable fields…", None);
-        let pal_ph = "Jump to tab, player, club, or any of the 158 actions…";
+        let pal_ph = i18n::tr(
+            lang,
+            "Jump to tab, player, club, or any of the 158 actions…",
+        );
         let palette_input = inp(pal_ph, None);
         let addr = fm_mcp::game::bridge::DEFAULT_ADDR;
         let bridge_addr_input = inp(addr, Some(dp.bridge_addr.clone()));
         let custom_bulk_value = inp("Value (e.g. 10000, 180, or 1)", Some("10000".into()));
         let custom_preset_name = inp("Preset name (e.g. Match Ready)", None);
-        let note_input = inp("Add a career note…", None);
+        let note_input = inp(i18n::tr(lang, "Add a career note…"), None);
         let s_br = cx.subscribe_in(&bridge_addr_input, w, |t, _, ev: &InputEvent, _, cx| {
             let enter = matches!(ev, InputEvent::PressEnter { .. });
             let _ = enter.then(|| t.save_bridge_addr_setting(cx));
@@ -417,7 +422,8 @@ impl FmScoutr {
             fixtures: fixtures_view::FixturesView::new(), manage: manage_view::ManageView::new(),
             manage_search_input, bridge_addr_input, notes, notes_path, note_input, palette_input, inputs,
             same_gender_filter: true, shortlist, shortlist_path, saved_filters, saved_filters_path,
-            saved_filter_name, events, sender, _subscriptions: subs, chat, chat_input, chat_command_input;
+            saved_filter_name, events, sender, _subscriptions: subs, chat, chat_input,
+            chat_command_input, placeholders_language: lang;
             catalog_error, saves, save_folder_pending, save_folder_error, expanded_careers, expanded_save_lists,
             snapshots, selected, remove_pending, remove_running, remove_message, sidebar_collapsed, sidebar_scroll,
             sidebar_layout, sidebar_follow, sidebar_animation, show_settings, show_advanced_settings,
@@ -518,8 +524,33 @@ fn labeled_input(label: &'static str, st: &Inp, w: f32, cx: &App) -> AnyElement 
     v_flex().gap_1().child(hdr).child(inp).into_any_element()
 }
 
+impl FmScoutr {
+    fn sync_input_placeholders(&mut self, w: &mut Window, cx: &mut Cx<'_>) {
+        let lang = self.display_preferences.language;
+        if self.placeholders_language == lang {
+            return;
+        }
+        self.placeholders_language = lang;
+        self.inputs.apply_language(lang, w, cx);
+        let pairs: [(&Inp, &'static str); 4] = [
+            (&self.chat_input, "Ask about your save…"),
+            (&self.saved_filter_name, "Name this filter"),
+            (
+                &self.palette_input,
+                "Jump to tab, player, club, or any of the 158 actions…",
+            ),
+            (&self.note_input, "Add a career note…"),
+        ];
+        for (input, key) in pairs {
+            let ph = i18n::tr(lang, key);
+            input.update(cx, |s, cx| s.set_placeholder(ph, w, cx));
+        }
+    }
+}
+
 impl Render for FmScoutr {
     fn render(&mut self, w: &mut Window, cx: &mut Cx<'_>) -> impl IntoElement {
+        self.sync_input_placeholders(w, cx);
         let pal = self
             .palette_open
             .then(|| self.render_command_palette(w, cx));

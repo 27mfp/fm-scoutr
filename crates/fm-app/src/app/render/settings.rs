@@ -331,7 +331,9 @@ impl FmScoutr {
             cx,
         );
         let proposals = blk!(self.tr("Write proposals"); hw().children([p0, p1]).child(pnote));
-        let sub = "Ask your own agent about this save. It reaches Scoutr's tools only, and reads them as Manage does.";
+        let sub = self.tr(
+            "Ask your own agent about this save. It reaches Scoutr's tools only, and reads them as Manage does.",
+        );
         let card = scard_r(G::Info, self.tr("Chat"), sub, None, cx);
         let card = ds("settings-chat", card)
             .gap_4()

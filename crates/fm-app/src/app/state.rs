@@ -211,23 +211,56 @@ pub(super) struct Inputs {
 }
 
 impl Inputs {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<FmScoutr>) -> Self {
+    pub(super) fn new(
+        lang: crate::i18n::Language,
+        window: &mut Window,
+        cx: &mut Context<FmScoutr>,
+    ) -> Self {
+        let tr = |k: &'static str| crate::i18n::tr(lang, k);
         Self {
-            search: cx.new(|cx| InputState::new(window, cx).placeholder("Search by name")),
-            clubs_search: cx.new(|cx| InputState::new(window, cx).placeholder("Search clubs")),
-            staff_search: cx.new(|cx| InputState::new(window, cx).placeholder("Search staff")),
-            club: cx.new(|cx| InputState::new(window, cx).placeholder("Club")),
-            position: cx.new(|cx| InputState::new(window, cx).placeholder("Position: ST, DC")),
-            ca_min: cx.new(|cx| InputState::new(window, cx).placeholder("min")),
-            ca_max: cx.new(|cx| InputState::new(window, cx).placeholder("max")),
-            pa_min: cx.new(|cx| InputState::new(window, cx).placeholder("min")),
-            pa_max: cx.new(|cx| InputState::new(window, cx).placeholder("max")),
-            age_min: cx.new(|cx| InputState::new(window, cx).placeholder("min")),
-            age_max: cx.new(|cx| InputState::new(window, cx).placeholder("max")),
-            wage_max: cx.new(|cx| InputState::new(window, cx).placeholder("raw max")),
-            contract_before: cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD")),
-            value_max: cx.new(|cx| InputState::new(window, cx).placeholder("raw max")),
+            search: cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search by name"))),
+            clubs_search: cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search clubs"))),
+            staff_search: cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search staff"))),
+            club: cx.new(|cx| InputState::new(window, cx).placeholder(tr("Club"))),
+            position: cx.new(|cx| InputState::new(window, cx).placeholder(tr("Position: ST, DC"))),
+            ca_min: cx.new(|cx| InputState::new(window, cx).placeholder(tr("min"))),
+            ca_max: cx.new(|cx| InputState::new(window, cx).placeholder(tr("max"))),
+            pa_min: cx.new(|cx| InputState::new(window, cx).placeholder(tr("min"))),
+            pa_max: cx.new(|cx| InputState::new(window, cx).placeholder(tr("max"))),
+            age_min: cx.new(|cx| InputState::new(window, cx).placeholder(tr("min"))),
+            age_max: cx.new(|cx| InputState::new(window, cx).placeholder(tr("max"))),
+            wage_max: cx.new(|cx| InputState::new(window, cx).placeholder(tr("raw max"))),
+            contract_before: cx.new(|cx| InputState::new(window, cx).placeholder(tr("YYYY-MM-DD"))),
+            value_max: cx.new(|cx| InputState::new(window, cx).placeholder(tr("raw max"))),
             familiarity_min: cx.new(|cx| InputState::new(window, cx).placeholder("1–20")),
+        }
+    }
+
+    pub(super) fn apply_language(
+        &self,
+        lang: crate::i18n::Language,
+        window: &mut Window,
+        cx: &mut Context<FmScoutr>,
+    ) {
+        let pairs: [(&Entity<InputState>, &'static str); 14] = [
+            (&self.search, "Search by name"),
+            (&self.clubs_search, "Search clubs"),
+            (&self.staff_search, "Search staff"),
+            (&self.club, "Club"),
+            (&self.position, "Position: ST, DC"),
+            (&self.ca_min, "min"),
+            (&self.ca_max, "max"),
+            (&self.pa_min, "min"),
+            (&self.pa_max, "max"),
+            (&self.age_min, "min"),
+            (&self.age_max, "max"),
+            (&self.wage_max, "raw max"),
+            (&self.contract_before, "YYYY-MM-DD"),
+            (&self.value_max, "raw max"),
+        ];
+        for (input, key) in pairs {
+            let ph = crate::i18n::tr(lang, key);
+            input.update(cx, |s, cx| s.set_placeholder(ph, window, cx));
         }
     }
 
