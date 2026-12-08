@@ -26,6 +26,26 @@ pub(super) fn emit(columns: &[Column], rows: &[Vec<Option<String>>], aligned: bo
         .collect()
 }
 
+/// Print a listing: a styled table when `aligned`, otherwise its tab-separated lines.
+pub(super) fn print_listing(columns: &[Column], rows: &[Vec<Option<String>>], aligned: bool) {
+    let lines = emit(columns, rows, aligned);
+    let lines = if aligned {
+        super::style::table(lines, super::style::out())
+    } else {
+        lines
+    };
+    for line in lines {
+        println!("{line}");
+    }
+}
+
+/// Print a table from `render`, its header bold and its rule dim on a colour terminal.
+pub(super) fn print(lines: Vec<String>) {
+    for line in super::style::table(lines, super::style::out()) {
+        println!("{line}");
+    }
+}
+
 /// The last component of a path, which is what a terminal table shows of a long one.
 pub(super) fn file_name(path: &std::path::Path) -> String {
     path.file_name().map_or_else(

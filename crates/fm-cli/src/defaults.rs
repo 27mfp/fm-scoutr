@@ -119,8 +119,8 @@ pub(super) fn fill(command: &str, mut rest: Vec<String>) -> Result<Vec<String>, 
         .map_err(|error| error.to_string())?;
     for at in keyworded {
         let snapshot = pick(&rest[at], &snapshots)?;
-        eprintln!(
-            "fm: {} is snapshot {} · {} · {}",
+        note!(
+            "{} is snapshot {} · {} · {}",
             rest[at],
             snapshot.id,
             snapshot.save_name,

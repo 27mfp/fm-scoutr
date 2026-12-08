@@ -5,6 +5,8 @@ use std::time::Instant;
 
 use fm_core::{Container, SaveInfo, json_string};
 
+#[macro_use]
+mod style;
 mod args;
 mod backups;
 mod catalog;
@@ -207,7 +209,7 @@ fn main() -> ExitCode {
     let rest = match defaults::fill(command, args[1..].to_vec()) {
         Ok(rest) => rest,
         Err(message) => {
-            eprintln!("fm: {message}");
+            fail!("{message}");
             return ExitCode::FAILURE;
         }
     };
@@ -222,7 +224,7 @@ fn main() -> ExitCode {
         Some(names_path) => match fm_core::names::CompetitionNames::read(names_path) {
             Ok(names) => Some(names),
             Err(error) => {
-                eprintln!("fm: {error}");
+                fail!("{error}");
                 return ExitCode::FAILURE;
             }
         },
@@ -258,7 +260,7 @@ fn main() -> ExitCode {
     let parsed = match options(command, rest) {
         Ok(parsed) => parsed,
         Err(wrong) => {
-            eprintln!("fm: {wrong}");
+            fail!("{wrong}");
             return usage_error();
         }
     };
@@ -305,7 +307,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("fm: {error}");
+            fail!("{error}");
             ExitCode::FAILURE
         }
     }
@@ -347,8 +349,8 @@ fn info(path: &str, json: bool) -> fm_core::Result<()> {
         .map(|entry| entry.name.as_str())
         .collect();
     if !unreadable.is_empty() {
-        eprintln!(
-            "fm: {} section(s) could not be read in full: {}",
+        warn!(
+            "{} section(s) could not be read in full: {}",
             unreadable.len(),
             unreadable.join(", ")
         );
@@ -484,8 +486,8 @@ fn warn_unregistered_build(info: &SaveInfo) {
         .strip_prefix("FM")
         .and_then(|major| major.parse::<u16>().ok())
         .unwrap_or(27);
-    eprintln!(
-        "fm: build {} has no registered layout; borrowing the {} layout",
+    warn!(
+        "build {} has no registered layout; borrowing the {} layout",
         info.build,
         registered_build(major)
     );
@@ -519,7 +521,7 @@ fn players(
             player.name.as_deref().unwrap_or("-")
         );
     }
-    eprintln!("fm: {}", table.summary());
+    fail!("{}", table.summary());
     Ok(())
 }
 
@@ -570,7 +572,7 @@ fn table(
     for row in &read.rows[..count] {
         println!("{row}");
     }
-    eprintln!("fm: {}", read.summary);
+    fail!("{}", read.summary);
     Ok(())
 }
 

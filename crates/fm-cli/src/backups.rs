@@ -23,7 +23,7 @@ pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
     Some(match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("fm: {error}");
+            fail!("{error}");
             ExitCode::FAILURE
         }
     })

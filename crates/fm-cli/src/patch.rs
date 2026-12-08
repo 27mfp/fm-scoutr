@@ -88,7 +88,7 @@ pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
     Some(match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("fm: {message}");
+            fail!("{message}");
             ExitCode::FAILURE
         }
     })

@@ -114,7 +114,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         request.roots
     };
     if roots.is_empty() {
-        eprintln!("fm: no save folders found; set FM_SCOUTR_SAVES or pass --root");
+        fail!("no save folders found; set FM_SCOUTR_SAVES or pass --root");
         return ExitCode::FAILURE;
     }
     let mut found: Vec<Found> = fm_core::saves::find(&roots)
@@ -127,7 +127,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             println!("{}", save.json());
         }
     } else {
-        use super::table::{Column, emit, stdout_is_terminal};
+        use super::table::{Column, print_listing, stdout_is_terminal};
         let aligned = stdout_is_terminal();
         let columns = [
             Column::text("Modified", 20),
@@ -138,12 +138,10 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             Column::text("File", 60),
         ];
         let rows: Vec<_> = found.iter().map(|save| save.cells(aligned)).collect();
-        for line in emit(&columns, &rows, aligned) {
-            println!("{line}");
-        }
+        print_listing(&columns, &rows, aligned);
     }
-    eprintln!(
-        "fm: {} save(s) in {} folder(s): {}",
+    note!(
+        "{} save(s) in {} folder(s): {}",
         found.len(),
         roots.len(),
         roots

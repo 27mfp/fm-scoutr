@@ -80,7 +80,7 @@ pub(super) fn run(
     Some(match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("fm: {error}");
+            fail!("{error}");
             ExitCode::FAILURE
         }
     })
@@ -105,7 +105,7 @@ fn import(save: &str, database: &str, names: Option<&CompetitionNames>) -> fm_st
 }
 
 fn snapshots(database: &str) -> fm_store::Result<()> {
-    use super::table::{Column, emit, file_name, stdout_is_terminal};
+    use super::table::{Column, file_name, print_listing, stdout_is_terminal};
     let aligned = stdout_is_terminal();
     let catalog = Catalog::open_read_only(database)?;
     let rows: Vec<Vec<Option<String>>> = catalog
@@ -133,9 +133,7 @@ fn snapshots(database: &str) -> fm_store::Result<()> {
         Column::text("Career", 40),
         Column::text("File", 60),
     ];
-    for line in emit(&columns, &rows, aligned) {
-        println!("{line}");
-    }
+    print_listing(&columns, &rows, aligned);
     Ok(())
 }
 

@@ -64,11 +64,11 @@ pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
     Some(match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure::Store(error)) => {
-            eprintln!("fm: {error}");
+            fail!("{error}");
             ExitCode::FAILURE
         }
         Err(Failure::Missing(what)) => {
-            eprintln!("fm: {what}");
+            fail!("{what}");
             ExitCode::FAILURE
         }
     })
@@ -160,9 +160,7 @@ fn list(database: &str, id: i64, view: View, listing: &Listing<'_>) -> Result<()
         .take(listing.limit.unwrap_or(usize::MAX))
         .collect();
     if listing.text {
-        for line in view_table(&table, &shown) {
-            println!("{line}");
-        }
+        super::table::print(view_table(&table, &shown));
         return Ok(());
     }
     for row in shown {

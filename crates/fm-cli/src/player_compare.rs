@@ -149,6 +149,35 @@ pub(super) fn table(lines: &[Line]) -> Vec<String> {
     render(&columns, &rows)
 }
 
+/// The table with its header and rule styled, each `[Group]` row cyan, and a difference green
+/// where the right side leads and red where it trails.
+fn painted(lines: Vec<String>, on: bool) -> Vec<String> {
+    use super::style::{cyan, green, red, table};
+    table(lines, on)
+        .into_iter()
+        .enumerate()
+        .map(|(at, line)| {
+            if at < 2 || !on {
+                return line;
+            }
+            if line.starts_with('[') {
+                return cyan(&line, on);
+            }
+            let Some((head, last)) = line.rsplit_once(' ') else {
+                return line;
+            };
+            let signed = last.len() > 1
+                && last[1..].bytes().all(|byte| byte.is_ascii_digit())
+                && (last.starts_with('+') || last.starts_with('-'));
+            match last.as_bytes().first() {
+                Some(b'+') if signed => format!("{head} {}", green(last, on)),
+                Some(b'-') if signed => format!("{head} {}", red(last, on)),
+                _ => line,
+            }
+        })
+        .collect()
+}
+
 pub(super) fn line_json(line: &Line) -> String {
     json!({
         "group": line.group,
@@ -179,14 +208,14 @@ pub(super) fn run(args: &[String]) -> ExitCode {
                     println!("{}", line_json(line));
                 }
             } else {
-                for line in table(&lines) {
+                for line in painted(table(&lines), super::style::out()) {
                     println!("{line}");
                 }
             }
             ExitCode::SUCCESS
         }
         Err(message) => {
-            eprintln!("fm: {message}");
+            fail!("{message}");
             ExitCode::FAILURE
         }
     }
@@ -248,6 +277,28 @@ mod tests {
         let pace = table.iter().find(|line| line.starts_with("Pace")).unwrap();
         assert!(pace.trim_end().ends_with("-3"));
         assert!(table.iter().any(|line| line.starts_with("[Technical]")));
+    }
+
+    #[test]
+    fn a_lead_is_green_a_deficit_red_and_groups_cyan() {
+        let lines = table(&lines(&player("Ana", 140, 15), &player("Bia", 150, 12)));
+        let coloured = painted(lines.clone(), true);
+        let pace = coloured
+            .iter()
+            .find(|line| line.starts_with("Pace"))
+            .unwrap();
+        assert!(pace.ends_with("\x1b[31m-3\x1b[0m"));
+        let current = coloured
+            .iter()
+            .find(|line| line.starts_with("Current"))
+            .unwrap();
+        assert!(current.ends_with("\x1b[32m+10\x1b[0m"));
+        assert!(
+            coloured
+                .iter()
+                .any(|line| line.starts_with("\x1b[36m[Technical]"))
+        );
+        assert_eq!(painted(lines.clone(), false), lines);
     }
 
     #[test]
