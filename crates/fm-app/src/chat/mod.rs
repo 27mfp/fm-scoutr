@@ -97,19 +97,35 @@ const CODEX_FEATURES_OFF: &[&str] = &[
     "connectors",
 ];
 
+/// An MCP server the user added to their agent, as much of it as switching it off needs: its
+/// name and where it runs. Its arguments, environment and headers are never read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnServer {
+    pub name: String,
+    /// `command` for a stdio server, `url` for an HTTP one.
+    pub transport: (&'static str, String),
+}
+
 /// The JSON `codex-acp` merges into every session's Codex config: the features above off, web
 /// search disabled, and each of `servers` (the MCP servers the user added to Codex) disabled.
-/// Codex merges config layers table by table, so `enabled = false` keeps the rest of a server's
-/// entry.
-pub fn codex_config(servers: &[String]) -> String {
+/// A server may come from a layer other than the user's `config.toml` (a plugin), where a bare
+/// `enabled = false` is an entry with no transport that Codex refuses to load; the command or
+/// URL makes it a whole entry, which is never started.
+pub fn codex_config(servers: &[OwnServer]) -> String {
     let features: serde_json::Map<String, serde_json::Value> = CODEX_FEATURES_OFF
         .iter()
         .map(|feature| ((*feature).to_owned(), serde_json::Value::Bool(false)))
         .collect();
     let disabled: serde_json::Map<String, serde_json::Value> = servers
         .iter()
-        .filter(|name| name.as_str() != SERVER_NAME)
-        .map(|name| (name.clone(), serde_json::json!({"enabled": false})))
+        .filter(|server| server.name != SERVER_NAME)
+        .map(|server| {
+            let (key, value) = &server.transport;
+            (
+                server.name.clone(),
+                serde_json::json!({"enabled": false, *key: value}),
+            )
+        })
         .collect();
     let mut config = serde_json::json!({"features": features, "web_search": "disabled"});
     if !disabled.is_empty() {
@@ -118,15 +134,20 @@ pub fn codex_config(servers: &[String]) -> String {
     config.to_string()
 }
 
-/// The enabled servers in `codex mcp list --json`. A disabled one is left alone: it may come from
-/// a layer other than the user's `config.toml`, and a bare `enabled = false` for it is an entry
-/// with no transport, which Codex refuses to load.
-pub fn parse_codex_servers(json: &str) -> Result<Vec<String>, serde_json::Error> {
+/// The enabled servers in `codex mcp list --json`, with the command or URL each runs. One that is
+/// already off, or whose transport is neither, is left alone.
+pub fn parse_codex_servers(json: &str) -> Result<Vec<OwnServer>, serde_json::Error> {
+    #[derive(serde::Deserialize)]
+    struct Transport {
+        command: Option<String>,
+        url: Option<String>,
+    }
     #[derive(serde::Deserialize)]
     struct Server {
         name: String,
         #[serde(default = "enabled")]
         enabled: bool,
+        transport: Option<Transport>,
     }
     fn enabled() -> bool {
         true
@@ -135,7 +156,18 @@ pub fn parse_codex_servers(json: &str) -> Result<Vec<String>, serde_json::Error>
     Ok(servers
         .into_iter()
         .filter(|server| server.enabled)
-        .map(|server| server.name)
+        .filter_map(|server| {
+            let transport = server.transport?;
+            let transport = match (transport.command, transport.url) {
+                (Some(command), _) => ("command", command),
+                (None, Some(url)) => ("url", url),
+                (None, None) => return None,
+            };
+            Some(OwnServer {
+                name: server.name,
+                transport,
+            })
+        })
         .collect())
 }
 
@@ -176,7 +208,7 @@ pub const PRESETS: &[Preset] = &[
 impl Preset {
     /// How to start the agent, switching off `servers`, the MCP servers the user added to the
     /// agent itself (see [`Preset::list_own_servers`]).
-    pub fn launch(&self, servers: &[String]) -> acp::Launch {
+    pub fn launch(&self, servers: &[OwnServer]) -> acp::Launch {
         let mut env: Vec<(String, String)> = self
             .env
             .iter()
@@ -195,7 +227,7 @@ impl Preset {
     /// The MCP servers the user added to this agent, which [`Preset::launch`] switches off.
     /// `codex-acp cli` runs the Codex CLI it ships with, against the user's own Codex config;
     /// only the names are read. Other presets have nothing to list.
-    pub fn list_own_servers(&self) -> std::io::Result<Vec<String>> {
+    pub fn list_own_servers(&self) -> std::io::Result<Vec<OwnServer>> {
         if self.fence != Fence::Codex {
             return Ok(Vec::new());
         }
@@ -595,17 +627,29 @@ mod tests {
         assert_eq!(codex.mode.as_deref(), Some("read-only"));
         assert_eq!(codex.meta, None);
         let servers = parse_codex_servers(
-            r#"[{"name":"node_repl","enabled":true,"transport":{}},{"name":"scoutr-chat","enabled":true},{"name":"codex_app","enabled":false}]"#,
+            r#"[{"name":"node_repl","enabled":true,"transport":{"type":"stdio","command":"/bin/node_repl","args":["--secret"],"env":{"TOKEN":"x"}}},
+                {"name":"docs","enabled":true,"transport":{"type":"streamable_http","url":"https://example.test/mcp","bearer_token_env_var":"T"}},
+                {"name":"scoutr-chat","enabled":true,"transport":{"type":"stdio","command":"fm-scoutr"}},
+                {"name":"codex_app","enabled":false,"transport":{"type":"stdio","command":"/x"}}]"#,
         )
         .unwrap();
-        assert_eq!(servers, ["node_repl", "scoutr-chat"]);
+        let names: Vec<_> = servers.iter().map(|server| server.name.as_str()).collect();
+        assert_eq!(names, ["node_repl", "docs", "scoutr-chat"]);
         let launch = preset("codex").unwrap().launch(&servers);
         let (key, config) = &launch.env[0];
         assert_eq!(key, "CODEX_CONFIG");
         let config: serde_json::Value = serde_json::from_str(config).unwrap();
         assert_eq!(config["features"]["shell_tool"], false);
         assert_eq!(config["features"]["unified_exec"], false);
-        assert_eq!(config["mcp_servers"]["node_repl"]["enabled"], false);
+        // Off, with only what makes the entry whole: no arguments, environment or token.
+        assert_eq!(
+            config["mcp_servers"]["node_repl"],
+            serde_json::json!({"enabled": false, "command": "/bin/node_repl"})
+        );
+        assert_eq!(
+            config["mcp_servers"]["docs"],
+            serde_json::json!({"enabled": false, "url": "https://example.test/mcp"})
+        );
         assert!(config["mcp_servers"].get("codex_app").is_none());
         // The Chat's own server is the one the session adds, never switched off.
         assert!(config["mcp_servers"].get("scoutr-chat").is_none());
