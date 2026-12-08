@@ -356,6 +356,23 @@ An AI program the user already has and has logged in to — Claude Code, Codex, 
 other ACP agent — that the **Chat** starts over ACP. Not a player's agent and not `FmAgent`.
 _Avoid_: agent (alone), bot, assistant
 
+**Proposal** (Proposta):
+A change the **chat agent** suggests instead of making: a registered write tool, the arguments it
+would take and a one-sentence summary, recorded by the read-only `chat_propose` tool and shown in
+the **Conversation** as a card. Opening it fills the Manage form; the write is then previewed,
+passes the **write gate** and is confirmed like any other. Nothing is written until the user does
+that.
+_Avoid_: suggestion, draft, pending write, action (the engine's word for a tool run)
+_(`crates/fm-mcp/src/chat_propose.rs`; ADR 0015)_
+
+**Fence** (Vedação):
+What keeps a **chat agent** to Scoutr's tools: the client's refusal of every other tool's permission
+request and its stop on a foreign call that runs unasked, plus what each preset removes or locks in
+the agent at startup. A custom agent has only the client's part.
+_Avoid_: sandbox (a Fence also covers the agent's own tools and mode), allowlist (alone), guard
+(the code module `guard.rs` is one part of it)
+_(`crates/fm-app/src/chat/guard.rs`, `hook.rs`, `mod.rs`; ADR 0015)_
+
 **Tool registry**:
 The list of tools `fm-mcp` advertises — each tool's schema, title, hints and whether this build
 wires it to a backend — with one entry per tool in `crates/fm-mcp/src/tools/`. Not the SQLite

@@ -27,7 +27,7 @@ for any MCP client, so the open choice is who runs the model and who pays for it
 
 The first Chat is an ACP client. The window starts a chat agent (presets for Claude, Codex and
 Gemini through `agy`; the command is the user's to change) in an empty folder the Chat owns, and gives it one MCP
-server: the same `fm-scoutr` executable run as `fm-scoutr mcp`, under an `fm_mcp::Policy`:
+server: the same `fm-scoutr` executable run as `fm-scoutr mcp [--read-only] [--proposals] [--fog on|off]`, under an `fm_mcp::Policy`:
 
 - the fog of war is pinned to the window's preference; per-call `fog_of_war` and
   `server_fog_of_war_set` cannot change it, and with the fog on the raw-row reads
@@ -69,6 +69,43 @@ whose GPUI pairing is pinned (ADR 0002). The session's rules (fog of war, read-o
 as `session/new`'s `systemPrompt` when the agent offers it and with the first prompt otherwise;
 every prompt carries a context block (save, managed club, date, view, selection).
 
+### What the agent may do besides read
+
+- **It proposes; it never writes.** The agent has no write tool. In its place the server lists
+  `chat_propose`, a read-only tool that exists only under `Policy::proposals` (`--proposals`). The
+  agent names a write tool, the arguments and a one-sentence summary; the tool validates the
+  arguments against that tool's input schema, answers `recorded` and changes nothing. A write tool
+  the fog rules hide cannot be proposed. The window reads the proposal from the tool call's
+  **result** text, not from `rawInput`: `agy` does not send `rawInput`, and all three agents
+  forward the result. The proposal appears as a card; "Abrir na Gestão" (Open in Manage) opens the
+  Manage form for that tool, prefilled, and the write goes through the usual preview, write gate
+  and confirmation.
+- **Elicitation is not advertised.** The client does not declare the capability, so an agent
+  cannot ask the user through it and the fence that was proven stays as it is. This departs from
+  the approved design, which had Codex ask through `elicitation/create` and the permission card
+  answer it. The card answers `session/request_permission` only.
+- **The mode is held.** For Claude (`default`) and Codex (`read-only`) the client sets the mode
+  after `session/new`. If a `current_mode_update` or a `mode` config update later says the agent
+  left it (a slash command, its own plan mode, a setting), the client re-imposes it once. A second
+  drift in the same turn, or a re-impose that fails, ends the turn with an error.
+- **`session/load` resumes a conversation.** The load resends what `session/new` sent: the
+  servers, `_meta` and the mode. The replayed history is hidden, because the window already has the
+  entries. If the agent cannot load sessions, or the load fails, a new session starts and the old
+  conversation stays read-only. `session/list` is not used: the catalog stores the conversations
+  (`chat_conversations`), per career, with the agent's session id.
+- **Agent commands are a fixed list.** Claude advertises about 106 commands and Codex about 152,
+  and some change permissions, the mode or the working directory. The `/` menu passes on only
+  `compact`, `context`, `usage` and `cost`, and only when the agent advertises them. A rule of "all
+  except some" is not used, because a command added by a new agent version would pass.
+- **The user may change only the model, the effort and the speed.** They come from the agent's
+  `configOptions`, by category. `mode` and Codex's `collaboration_mode` are never shown or set,
+  because changing either could open the fence.
+- **A custom agent has no startup fence.** The user may enter any ACP command. It gets the
+  client's refusal and its stop on a call that runs unasked, and nothing else; the panel and the
+  settings say so.
+- **Windows.** `npx` runs as `npx.cmd`, the agent starts with `CREATE_NO_WINDOW`, and its process
+  tree ends with `taskkill /T`. This is implemented but unverified: no Windows run has been made.
+
 ## Consequences
 
 - No credentials, OAuth or billing in Scoutr. A login the agent reports (`-32000`) is shown as "log in
@@ -81,7 +118,8 @@ every prompt carries a context block (save, managed club, date, view, selection)
   third-party interface over ACP and forbid using its OAuth tokens outside it. OpenAI says nothing
   either way about `codex-acp`. So Scoutr never reads, stores or passes any agent's credentials,
   never offers a login of its own, never starts an agent with a permission bypass, identifies
-  itself in `clientInfo`, and offers an API key for Claude as the path the terms clearly allow.
+  itself in `clientInfo` (`fm-scoutr`, titled Scoutr), and offers an API key for Claude as the
+  path the terms clearly allow. Scoutr never stores the key.
 - Users without Node or one of the CLIs get no Chat until a second provider exists. A built-in
   provider (Sign in with ChatGPT or an API key over the Responses API, calling the tool registry
   in-process) remains open and would reuse the same policy and context.

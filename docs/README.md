@@ -7,9 +7,9 @@ Every document in the repository, by the job it does. Start at the root
 
 | File | What is in it |
 |---|---|
-| [`architecture.md`](architecture.md) | The stack, the rules for choosing a backend, and the failure modes that shaped it |
+| [`architecture.md`](architecture.md) | The stack, the rules for choosing a backend, the Chat's boundary, and the failure modes that shaped it |
 | [`tables.md`](tables.md) | Every table, its key, and what is decoded from it |
-| [`app.md`](app.md) | The window in detail: state, workers, filtering, rendering |
+| [`app.md`](app.md) | The window in detail: state, workers, filtering, rendering, the Chat panel |
 | [`mcp.md`](mcp.md) | Connecting a client, stdio examples for both protocol versions, tool discovery, fog of war and writes |
 
 ## Verify and change the readers
