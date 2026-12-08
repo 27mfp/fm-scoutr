@@ -7,6 +7,10 @@ reads the rows back. A type left without `choice` must be refused with the choic
 negotiation is cancelled at the end: nothing is signed.
 
 usage: contract-choice.py PLAYER|auto [bonuses|clauses=TYPE=CHOICE[=AMOUNT]]...
+
+TYPE may be @choice (the first available type that asks a further choice) and CHOICE @N (that
+type's Nth listed choice), so one spec runs in any client language. CONTRACT_ENTRY names the
+player menu entry that opens the renewal when the default is not found.
 """
 
 import json
@@ -38,24 +42,37 @@ def main():
 def one(mcp, player, specs):
     if True:
         print("player", player, flush=True)
-        card = mcp.call("game_contract_negotiate", {"player": player})
+        opener = {"player": player, "apply": True}
+        if os.environ.get("CONTRACT_ENTRY"):
+            opener["entry"] = os.environ["CONTRACT_ENTRY"]
+        card = mcp.call("game_contract_negotiate", opener)
+        show("OPEN", {k: card.get(k) for k in ("error", "person", "actions", "promise_types", "bonus_types")})
+        if "error" in card:
+            return 1
         if card.get("promise_types") is not None or not card.get("clause_types"):
             show("SIGN promises", mcp.call("game_contract_negotiate", {"action": "sign", "apply": True}))
-            card = mcp.call("game_contract_negotiate", {})
+            card = mcp.call("game_contract_negotiate", {"apply": True})
         for key in ("bonus_types", "clause_types"):
             show(key, card.get(key))
         failed = 0
         for spec in specs:
             menu, kind, *rest = spec.split("=")
+            types = card.get("bonus_types" if menu == "bonuses" else "clause_types") or []
+            if kind == "@choice":
+                # The first available type with a further choice, so one spec works in any language.
+                kind = next((t["type"] for t in types if t.get("available") and t.get("choices")), kind)
+            choices = next((t.get("choices") or [] for t in types if t["type"] == kind), [])
+            if rest and rest[0].startswith("@") and rest[0][1:].isdigit() and int(rest[0][1:]) < len(choices):
+                rest[0] = choices[int(rest[0][1:])]
             item = {"type": kind}
             if rest and rest[0]:
                 item["choice"] = rest[0]
             if len(rest) > 1:
                 item["amount"] = int(rest[1])
-            reply = mcp.call("game_contract_negotiate", {menu: [item] })
+            reply = mcp.call("game_contract_negotiate", {menu: [item], "apply": True})
             show(f"ADD {spec}", {k: reply.get(k) for k in ("error", "added", "term_rows", "next_step")})
             failed += "error" in reply
-        show("ROWS", mcp.call("game_contract_negotiate", {}).get("term_rows"))
+        show("ROWS", mcp.call("game_contract_negotiate", {"apply": True}).get("term_rows"))
         show("CANCEL", mcp.call("game_contract_negotiate", {"action": "cancel", "apply": True}))
         return failed
 
