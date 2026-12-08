@@ -560,7 +560,16 @@ terminal for it and never sees a credential. *Failed* shows
 the error and offers a restart. Every question carries a context block: the save, the managed
 club, the in-game date, the active view and the selection.
 
-**Conversations.** Each career has its own list of conversations, opened from the `≡` button.
+**Header and selector row.** The header has three icon buttons (conversations, new
+conversation, close, each with a tooltip) and a title that ends in an ellipsis when it is too long.
+Below it, one row holds the **agent chip** (the agent's logo, its name and a dot over the logo:
+green when ready or answering, amber while starting, muted otherwise), then the model, effort and
+speed dropdowns, and, right-aligned, two icons with tooltips: a lock (read-only: the agent proposes,
+you apply) and an eye (fog of war off or on). The agent's logo and colour come from one function,
+`agent_mark` in `app/render/ui.rs`, shared by the chip, the conversation list and Settings.
+
+**Conversations.** Each career has its own list of conversations, opened from the conversations
+icon in the header; each row starts with the logo of the agent that holds it.
 They are stored in the catalog with the agent's session id and removed with the save.
 Resuming one uses `session/load`, which resends the servers, options and mode, and the
 replayed history is not shown a second time. A conversation resumes only with the agent that
@@ -573,7 +582,7 @@ an on/off option is not yet. `mode` and Codex's `collaboration_mode` are
 never shown, because changing them would open the fence.
 
 **Calls.** Scoutr tool calls that follow one another group into one collapsible block ("Consulted
-Scoutr · 3") with each call's state. A call to any other tool is shown as its own red **Blocked**
+Scoutr · 3") with each call's state (a check, a cross, or a spinner while it runs). A call to any other tool is shown as its own red **Blocked**
 line, never inside a group: the agent asked for something outside Scoutr's tools, the request was
 refused without asking, or the call ran unasked and the turn was stopped. A permission card
 appears only for a Scoutr tool, with the options the agent sends (Allow, Always in this
@@ -581,7 +590,8 @@ conversation, Reject). The agent's thinking, plan and answer, which is Markdown,
 entries in the same conversation.
 
 **Proposals.** The agent never writes. When it wants a change, it calls the read-only
-`chat_propose` tool, and the window shows a card with the summary. **Open in Manage** opens the
+`chat_propose` tool, and the window shows a card with the summary. The card has a blue accent edge, a lightbulb, the tool's name in monospace and an **Open in Manage**
+button. **Open in Manage** opens the
 Manage form for that write tool with the arguments filled in; saving it goes through the usual
 preview, write gate and confirmation. The card reads the proposal from the call's result, not its
 input. A write tool the fog of war hides cannot be proposed.
@@ -590,9 +600,15 @@ input. A write tool the fog of war hides cannot be proposed.
 renew, finances), each of which sends a question, and a fixed short list of the agent's commands:
 `compact`, `context`, `usage` and `cost`, when the agent offers them. No other agent command is
 passed on. `@` searches players, clubs and staff in the catalog and sends the ID with the name.
-`Enter` sends and `Shift+Enter` starts a new line.
+`Enter` sends and `Shift+Enter` starts a new line; the send button's tooltip says so. The `@` and `/`
+icons under the text insert the character and focus the box. The empty panel lists the four commands
+as rows, each with an icon, its label and the `/command` in muted text.
 
-**Context meter.** The footer shows how much of the agent's context window is used, as `used / size`
+**Composer.** The input, the `@` and `/` buttons, the context meter and a round send button
+(a stop button while answering) share one rounded box. "Starting the agent…" and "Answering…" show
+small beside the meter.
+
+**Context meter.** The composer shows how much of the agent's context window is used, as `used / size`
 tokens from the agent's usage update (for example `38k / 300k`). It is not a cost: neither agent
 reports one.
 
@@ -604,7 +620,7 @@ Command Palette (`Ctrl+K`), starting with `?` turns the text into a question to 
 `Enter` or by clicking its row. A player's
 profile has **Ask the Chat**, which opens the Chat with the player named as an `@` mention.
 
-**Settings → Chat.** The agent (Claude, Codex, Gemini or custom), the command it runs, the Claude
+**Settings → Chat.** The agent (Claude, Codex, Gemini or custom, each a card with its logo), the command it runs, the Claude
 account (subscription or API key), and whether write proposals are on. With an API key, Claude reads
 `ANTHROPIC_API_KEY` from the environment Scoutr starts from; Scoutr never stores the key, and the
 setting only says whether it is set. With the subscription, Scoutr removes `ANTHROPIC_API_KEY` from

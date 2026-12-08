@@ -15,13 +15,48 @@ use gpui_component::input::Input;
 use gpui_component::menu::DropdownMenu as _;
 use gpui_component::menu::PopupMenuItem;
 use gpui_component::resizable::{h_resizable, resizable_panel};
+use gpui_component::spinner::Spinner;
 use gpui_component::text::TextView;
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{Selectable, Size};
 
 type L = i18n::Language;
 
 /// One string in the window's language.
 fn t(lang: L, key: &'static str) -> &'static str {
     i18n::tr(lang, key)
+}
+
+/// What an agent's option is, when the panel can tell from its id or name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OptionKind {
+    Effort,
+    Speed,
+    Other,
+}
+
+fn option_kind(id: &str, name: &str) -> OptionKind {
+    let is = |words: &[&str]| {
+        words
+            .iter()
+            .any(|w| id.to_lowercase().contains(w) || name.contains(w))
+    };
+    if is(&["effort", "reasoning", "thought"]) {
+        OptionKind::Effort
+    } else if is(&["fast", "speed"]) {
+        OptionKind::Speed
+    } else {
+        OptionKind::Other
+    }
+}
+
+/// Whether a speed option's value reads as on or off; `None` for any other wording.
+fn speed_on(value: &str) -> Option<bool> {
+    match value.to_lowercase().as_str() {
+        "on" | "true" | "fast" | "enabled" => Some(true),
+        "off" | "false" | "standard" | "normal" | "default" | "disabled" => Some(false),
+        _ => None,
+    }
 }
 
 /// Tokens as the meter shows them: `38k`, `1.2M`.
@@ -237,88 +272,110 @@ impl FmScoutr {
 
     fn chat_header(&self, lang: L, cx: &mut Cx<'_>) -> AnyElement {
         let c = self.chat.read(cx);
-        let busy = matches!(c.status(), Status::Starting | Status::Answering);
-        let live = matches!(c.status(), Status::Ready | Status::Answering);
-        let label = c.agent_label();
-        let theme = cx.theme();
-        let dot_color = if live {
-            theme.success
-        } else if busy {
-            theme.warning
-        } else {
-            theme.muted_foreground
-        };
-        let history = btn(
-            "chat-history",
-            "≡",
-            Btn::tab(self.chat_ui.history_open),
-            on!(cx, |t, cx| {
-                t.chat_ui.history_open = !t.chat_ui.history_open;
-                if t.chat_ui.history_open {
-                    t.chat.update(cx, |c, cx| c.load_history(cx));
-                }
-                cx.notify()
-            }),
-        )
-        .tooltip(t(lang, "Conversations"));
-        let new = btn(
-            "chat-new",
-            "＋",
-            CGhost,
-            on!(cx, |t, cx| {
-                t.chat_ui = ChatUi {
-                    resize: t.chat_ui.resize.take(),
-                    ..ChatUi::default()
-                };
-                t.chat.update(cx, |c, cx| c.new_conversation(cx))
-            }),
-        )
-        .tooltip(t(lang, "New conversation"));
-        let close = btn(
-            "chat-close",
-            "✕",
-            CGhost,
-            on_w!(cx, |t, w, cx| t.set_chat_open(false, w, cx)),
-        )
-        .tooltip(t(lang, "Close the Chat (Ctrl+J)"));
         let title = c
             .thread
             .title
             .clone()
             .or_else(|| c.thread.first_question().map(str::to_owned))
             .unwrap_or_else(|| t(lang, "Chat").to_owned());
+        let icon = |id: &'static str, glyph: Glyph, tip: &'static str| {
+            Button::new(id)
+                .compact()
+                .ghost()
+                .small()
+                .icon(glyph)
+                .tooltip(t(lang, tip))
+        };
+        let history = icon("chat-history", Glyph::Messages, "Conversations")
+            .selected(self.chat_ui.history_open)
+            .on_click(on!(cx, |t, cx| {
+                t.chat_ui.history_open = !t.chat_ui.history_open;
+                if t.chat_ui.history_open {
+                    t.chat.update(cx, |c, cx| c.load_history(cx));
+                }
+                cx.notify()
+            }));
+        let new =
+            icon("chat-new", Glyph::SquarePen, "New conversation").on_click(on!(cx, |t, cx| {
+                t.chat_ui = ChatUi {
+                    resize: t.chat_ui.resize.take(),
+                    ..ChatUi::default()
+                };
+                t.chat.update(cx, |c, cx| c.new_conversation(cx))
+            }));
+        let close = icon("chat-close", Glyph::X, "Close the Chat (Ctrl+J)")
+            .on_click(on_w!(cx, |t, w, cx| t.set_chat_open(false, w, cx)));
         h_flex()
-            .px_3()
+            .px_2()
             .py_2()
-            .gap_2()
+            .gap_1()
             .items_center()
             .child(history)
             .child(
                 div()
                     .flex_1()
                     .min_w(px(0.))
-                    .truncate()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .px_1()
                     .text_sm()
                     .font_weight(FW::SEMIBOLD)
                     .child(title),
-            )
-            .child(
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(dot_color))
-                    .child(div().text_xs().child(label)),
             )
             .child(new)
             .child(close)
             .into_any_element()
     }
 
-    /// The model, effort and speed the agent offers, and the session's limits.
+    /// The agent, its model, effort and speed, and the session's limits, as one compact row.
     fn chat_selectors(&self, lang: L, cx: &mut Cx<'_>) -> AnyElement {
         let chat = self.chat.clone();
         let c = chat.read(cx);
-        let mut row = h_flex().px_3().pb_2().gap_1().flex_wrap().items_center();
+        let theme = cx.theme().clone();
+        let (status_dot, status_text) = match c.status() {
+            Status::Ready => (theme.success, t(lang, "Ready")),
+            Status::Answering => (theme.success, t(lang, "Answering…")),
+            Status::Starting => (theme.warning, t(lang, "Starting the agent…")),
+            Status::NoLogin { .. } => (theme.muted_foreground, t(lang, "Sign-in needed")),
+            _ => (theme.muted_foreground, t(lang, "The agent couldn't start")),
+        };
+        let agent_id = c.agent_id().to_owned();
+        let name = c.agent_label().split(" (").next().unwrap_or_default();
+        let (glyph, color) = agent_mark(&agent_id, cx);
+        let tip: SharedString = format!("{}: {name} · {status_text}", t(lang, "Agent")).into();
+        let chip = h_flex()
+            .id("chat-agent")
+            .gap_1p5()
+            .items_center()
+            .px_2()
+            .h(px(26.))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .relative()
+                    .child(Icon::new(glyph).with_size(Size::Small).text_color(color))
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(-3.))
+                            .bottom(px(-3.))
+                            .size(px(7.))
+                            .rounded_full()
+                            .bg(status_dot)
+                            .border_1()
+                            .border_color(theme.background),
+                    ),
+            )
+            .child(div().text_xs().font_weight(FW::MEDIUM).child(name))
+            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx));
+        let mut row = h_flex()
+            .px_2()
+            .pb_2()
+            .gap_0p5()
+            .flex_wrap()
+            .items_center()
+            .child(chip);
         for (i, option) in c.choices().into_iter().enumerate() {
             debug_assert!(user_may_set(option));
             let values = session::values(option);
@@ -328,40 +385,72 @@ impl FmScoutr {
                 .find(|(v, _)| *v == current)
                 .map_or(current.clone(), |(_, n)| n.clone());
             let id = option.id.0.to_string();
-            let chat = chat.clone();
-            let button = Button::new(("chat-option", i))
+            let kind = option_kind(&id, &option.name.to_lowercase());
+            let mut button = Button::new(("chat-option", i))
                 .compact()
                 .ghost()
                 .small()
-                .label(format!("{} ▾", shown))
-                .tooltip(option.name.clone())
-                .dropdown_menu(move |mut menu, _, _| {
-                    for (value, name) in &values {
-                        let (chat, id, value) = (chat.clone(), id.clone(), value.clone());
-                        menu = menu.item(
-                            PopupMenuItem::new(name.clone())
-                                .checked(value == current)
-                                .on_click(move |_, _, cx| {
-                                    chat.update(cx, |c, cx| c.choose(&id, &value, cx))
-                                }),
-                        );
-                    }
-                    menu
-                });
+                .dropdown_caret(true);
+            button = match kind {
+                OptionKind::Effort => button.icon(Glyph::Brain).label(shown.clone()),
+                OptionKind::Speed => match speed_on(&current) {
+                    Some(on) => button.icon(if on { Glyph::Zap } else { Glyph::ZapOff }),
+                    None => button.icon(Glyph::Zap).label(shown.clone()),
+                },
+                OptionKind::Other => button.label(shown.clone()),
+            };
+            let tip = if matches!(kind, OptionKind::Speed) {
+                format!("{}: {shown}", option.name)
+            } else {
+                option.name.clone()
+            };
+            let chat = chat.clone();
+            let button = button.tooltip(tip).dropdown_menu(move |mut menu, _, _| {
+                for (value, name) in &values {
+                    let (chat, id, value) = (chat.clone(), id.clone(), value.clone());
+                    menu = menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .checked(value == current)
+                            .on_click(move |_, _, cx| {
+                                chat.update(cx, |c, cx| c.choose(&id, &value, cx))
+                            }),
+                    );
+                }
+                menu
+            });
             row = row.child(button);
         }
-        let fog = if self.display_preferences.fog_of_war {
-            t(lang, "fog of war on")
+        let mf = theme.muted_foreground;
+        let (fog, fog_tip) = if self.display_preferences.fog_of_war {
+            (Glyph::EyeOff, "Fog of war: on")
         } else {
-            t(lang, "fog of war off")
+            (Glyph::Eye, "Fog of war: off")
         };
-        row.child(muted_xs(format!("· {} · {fog}", t(lang, "read-only")), cx))
+        let mark = |id: &'static str, glyph: Glyph, tip: &'static str| {
+            let tip = t(lang, tip);
+            div()
+                .id(id)
+                .size(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(glyph).with_size(Size::Small).text_color(mf))
+                .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+        };
+        row.child(div().flex_1())
+            .child(mark(
+                "chat-read-only",
+                Glyph::Lock,
+                "Read-only: the agent proposes, you apply",
+            ))
+            .child(mark("chat-fog", fog, fog_tip))
             .into_any_element()
     }
 
     fn chat_welcome(&self, lang: L, cx: &mut Cx<'_>) -> AnyElement {
         let starting = matches!(self.chat.read(cx).status(), Status::Starting);
-        let mut col = v_flex().p_4().gap_3();
+        let (hover, mf) = (cx.theme().list_hover, cx.theme().muted_foreground);
+        let mut col = v_flex().p_4().gap_1();
         col = col.child(muted_sm(
             t(lang, "Ask about your squad, a player or the next match. Each question carries what the window shows: the save, the club, the date, the view and the selection."),
             cx,
@@ -375,17 +464,26 @@ impl FmScoutr {
                 L::Portuguese => (c.label_pt, c.prompt_pt),
             };
             let f = on_w!(cx, move |t, w, cx| t.ask_chat(prompt, w, cx));
+            let glyph = match c.name {
+                "squad" => Glyph::Squad,
+                "opponent" => Glyph::Crosshair,
+                "renew" => Glyph::FileText,
+                _ => Glyph::Money,
+            };
             col = col.child(
                 h_flex()
+                    .id(("chat-suggest", i))
                     .gap_2()
                     .items_center()
-                    .child(btn(
-                        ("chat-suggest", i),
-                        format!("/{}", c.name),
-                        COutline,
-                        f,
-                    ))
-                    .child(muted_xs(label, cx)),
+                    .px_2()
+                    .py_1p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .on_click(f)
+                    .child(Icon::new(glyph).with_size(Size::Small).text_color(mf))
+                    .child(div().text_sm().child(label))
+                    .child(muted_xs(format!("/{}", c.name), cx)),
             );
         }
         col.into_any_element()
@@ -526,12 +624,14 @@ impl FmScoutr {
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
                     .on_click(open)
+                    .items_center()
+                    .child(agent_logo(&c.agent, Size::Small, cx))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w(px(0.))
                             .child(div().text_sm().truncate().child(c.title.clone()))
-                            .child(muted_xs(format!("{when} · {}", c.agent), cx)),
+                            .child(muted_xs(when, cx)),
                     )
                     .child(del),
             );
@@ -680,20 +780,45 @@ impl FmScoutr {
         let starting = matches!(status, Status::Starting);
         let chat = self.chat.clone();
         let action = if answering {
-            btn("chat-stop", t(lang, "Stop"), Outline, move |_, _, cx| {
-                chat.update(cx, |c, cx| c.cancel(cx))
-            })
+            Button::new("chat-stop")
+                .primary()
+                .small()
+                .compact()
+                .rounded(px(999.))
+                .icon(Glyph::Square)
+                .tooltip(t(lang, "Stop"))
+                .on_click(move |_, _, cx| chat.update(cx, |c, cx| c.cancel(cx)))
         } else {
-            btn(
-                "chat-send",
-                t(lang, "Send"),
-                Primary,
-                on_w!(cx, |t, w, cx| {
+            Button::new("chat-send")
+                .primary()
+                .small()
+                .compact()
+                .rounded(px(999.))
+                .icon(Glyph::ArrowUp)
+                .tooltip(t(lang, "Send (Enter) · Shift+Enter for a new line"))
+                .on_click(on_w!(cx, |t, w, cx| {
                     let text = t.chat_input.read(cx).value().to_string();
                     set_inp(&t.chat_input, String::new(), w, cx);
                     t.send_chat(text, cx)
-                }),
-            )
+                }))
+        };
+        // `@` and `/` start a mention or a command, as typing them does.
+        let insert = |id: &'static str, glyph: Glyph, tip: &'static str, ch: char| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .compact()
+                .icon(glyph)
+                .tooltip(t(lang, tip))
+                .on_click(on_w!(cx, move |t, w, cx| {
+                    let mut text = t.chat_input.read(cx).value().to_string();
+                    if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+                        text.push(' ');
+                    }
+                    text.push(ch);
+                    set_inp(&t.chat_input, text, w, cx);
+                    t.chat_input.update(cx, |s, cx| s.focus(w, cx))
+                }))
         };
         let usage = self.chat.read(cx).thread.usage;
         let meter = usage.map(|(used, size)| {
@@ -709,9 +834,14 @@ impl FmScoutr {
                 theme.muted_foreground
             };
             div()
+                .id("chat-context")
                 .text_xs()
                 .text_color(color)
                 .child(format!("{} / {}", tokens(used), tokens(size)))
+                .tooltip({
+                    let tip = t(lang, "Context used");
+                    move |w, cx| Tooltip::new(tip).build(w, cx)
+                })
         });
         let busy = (answering || starting).then(|| {
             muted_xs(
@@ -723,36 +853,61 @@ impl FmScoutr {
                 cx,
             )
         });
-        v_flex()
+        let theme = cx.theme();
+        div()
             .p_3()
-            .gap_1()
             .border_t_1()
-            .border_color(cx.theme().border)
+            .border_color(theme.border)
             .child(
-                h_flex()
-                    .gap_2()
-                    .items_end()
+                v_flex()
+                    .gap_1()
+                    .px_2()
+                    .pt_1()
+                    .pb_1p5()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.secondary.opacity(0.3))
+                    .child(Input::new(&self.chat_input).appearance(false))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(Input::new(&self.chat_input)),
-                    )
-                    .child(action),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        muted_xs(t(lang, "Enter sends · Shift+Enter new line · @ · /"), cx)
-                            .flex_1(),
-                    )
-                    .children(busy)
-                    .children(meter),
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(insert(
+                                "chat-at",
+                                Glyph::AtSign,
+                                "Mention a player, club or staff (@)",
+                                '@',
+                            ))
+                            .child(insert("chat-slash", Glyph::Slash, "Commands (/)", '/'))
+                            .child(div().flex_1())
+                            .children(busy)
+                            .children(meter)
+                            .child(action),
+                    ),
             )
             .into_any_element()
     }
+}
+
+/// A small icon in the thread, in one colour.
+fn mark_icon(glyph: Glyph, color: gpui::Hsla) -> AnyElement {
+    Icon::new(glyph)
+        .with_size(Size::Small)
+        .text_color(color)
+        .into_any_element()
+}
+
+/// The disclosure arrow of a collapsible entry.
+fn chevron(open: bool, color: gpui::Hsla) -> AnyElement {
+    mark_icon(
+        if open {
+            Glyph::ChevronDown
+        } else {
+            Glyph::ChevronRight
+        },
+        color,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -801,7 +956,8 @@ fn entry_view(
                 .gap_1()
                 .cursor_pointer()
                 .on_click(toggle(view, chat))
-                .child(muted_xs(if open { "▾" } else { "▸" }, cx))
+                .items_center()
+                .child(chevron(open, theme.muted_foreground))
                 .child(muted_xs(t(lang, "Thought"), cx));
             v_flex()
                 .gap_1()
@@ -822,53 +978,55 @@ fn entry_view(
         Entry::Tools { calls } => {
             let running = calls.iter().any(|c| c.state == CallState::Running);
             let failed = calls.iter().any(|c| c.state == CallState::Failed);
-            let marks: String = calls
-                .iter()
-                .map(|c| match c.state {
-                    CallState::Done => '✓',
-                    CallState::Failed => '✗',
-                    CallState::Running => '…',
-                })
-                .collect();
+            let summary = if failed {
+                mark_icon(Glyph::CircleX, theme.danger)
+            } else if running {
+                Spinner::new()
+                    .icon(Glyph::LoaderCircle)
+                    .with_size(Size::XSmall)
+                    .color(theme.muted_foreground)
+                    .into_any_element()
+            } else {
+                mark_icon(Glyph::Check, theme.success)
+            };
             let head = h_flex()
                 .id(("chat-tools", ix))
                 .debug_selector(move || format!("chat-tools-{ix}"))
-                .gap_2()
+                .gap_1p5()
                 .items_center()
                 .cursor_pointer()
                 .on_click(toggle(view, chat))
-                .child(muted_xs(if open { "▾" } else { "▸" }, cx))
+                .child(chevron(open, theme.muted_foreground))
+                .child(
+                    Icon::new(Glyph::Database)
+                        .with_size(Size::Small)
+                        .text_color(theme.muted_foreground),
+                )
                 .child(div().text_xs().font_weight(FW::MEDIUM).child(format!(
                     "{} · {}",
                     t(lang, "Consulted Scoutr"),
                     calls.len()
                 )))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(if failed {
-                            theme.danger
-                        } else if running {
-                            theme.muted_foreground
-                        } else {
-                            theme.success
-                        })
-                        .child(marks),
-                );
+                .child(summary);
             let mut col = v_flex().gap_1().child(head);
             if open {
                 for c in calls {
-                    let (mark, color) = match c.state {
-                        CallState::Done => ("✓", theme.success),
-                        CallState::Failed => ("✗", theme.danger),
-                        CallState::Running => ("…", theme.muted_foreground),
+                    let mark = match c.state {
+                        CallState::Done => mark_icon(Glyph::Check, theme.success),
+                        CallState::Failed => mark_icon(Glyph::CircleX, theme.danger),
+                        CallState::Running => Spinner::new()
+                            .icon(Glyph::LoaderCircle)
+                            .with_size(Size::XSmall)
+                            .color(theme.muted_foreground)
+                            .into_any_element(),
                     };
                     col = col.child(
                         h_flex()
                             .pl_4()
                             .gap_2()
+                            .items_center()
                             .text_xs()
-                            .child(div().text_color(color).child(mark))
+                            .child(mark)
                             .child(
                                 div()
                                     .font_family(theme.mono_font_family.clone())
@@ -888,45 +1046,60 @@ fn entry_view(
             col.into_any_element()
         }
         Entry::Foreign { title, state, .. } => {
-            let text = match state {
-                ForeignState::Blocked | ForeignState::Attempted => {
-                    format!("⛔ {} {title}", t(lang, "Blocked: the agent tried to use"))
-                }
-                ForeignState::Ran => format!(
-                    "⚠ {}: {title}",
-                    t(lang, "The agent ran a tool outside Scoutr")
+            let (glyph, text) = match state {
+                ForeignState::Blocked | ForeignState::Attempted => (
+                    Glyph::Ban,
+                    format!("{} {title}", t(lang, "Blocked: the agent tried to use")),
+                ),
+                ForeignState::Ran => (
+                    Glyph::TriangleAlert,
+                    format!(
+                        "{}: {title}",
+                        t(lang, "The agent ran a tool outside Scoutr")
+                    ),
                 ),
             };
-            div()
+            h_flex()
+                .gap_1p5()
+                .items_center()
                 .px_2()
                 .py_1()
                 .rounded_md()
                 .bg(theme.danger.opacity(0.10))
                 .text_xs()
                 .text_color(theme.danger)
-                .child(text)
+                .child(mark_icon(glyph, theme.danger))
+                .child(div().flex_1().min_w(px(0.)).child(text))
                 .into_any_element()
         }
         Entry::Answer { text } => {
+            let group = SharedString::from(format!("chat-answer-group-{ix}"));
             let copy = {
                 let text = text.clone();
                 Button::new(("chat-copy", ix))
                     .compact()
                     .ghost()
                     .xsmall()
-                    .label(t(lang, "Copy"))
+                    .icon(Glyph::Copy)
+                    .tooltip(t(lang, "Copy"))
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
                     })
             };
             v_flex()
+                .group(group.clone())
                 .gap_1()
                 .child(
                     TextView::markdown(("chat-answer", ix), text, w, cx)
                         .selectable(true)
                         .text_sm(),
                 )
-                .child(h_flex().justify_end().child(copy))
+                .child(
+                    h_flex()
+                        .invisible()
+                        .group_hover(group, |s| s.visible())
+                        .child(copy),
+                )
                 .into_any_element()
         }
         Entry::Plan { steps } => {
@@ -943,11 +1116,18 @@ fn entry_view(
                 );
             for s in steps {
                 let mark = match s.state {
-                    StepState::Done => "✓",
-                    StepState::Active => "▸",
-                    StepState::Pending => "○",
+                    StepState::Done => mark_icon(Glyph::CircleCheck, theme.success),
+                    StepState::Active => mark_icon(Glyph::ChevronRight, theme.primary),
+                    StepState::Pending => mark_icon(Glyph::Circle, theme.muted_foreground),
                 };
-                col = col.child(div().text_xs().child(format!("{mark} {}", s.text)));
+                col = col.child(
+                    h_flex()
+                        .gap_1p5()
+                        .items_center()
+                        .text_xs()
+                        .child(mark)
+                        .child(div().flex_1().min_w(px(0.)).child(s.text)),
+                );
             }
             col.into_any_element()
         }
@@ -955,27 +1135,42 @@ fn entry_view(
             let title = crate::chat::thread::tool_title(&proposal.tool);
             let (tool, args) = (proposal.tool.clone(), proposal.arguments.clone());
             let view2 = view.clone();
-            let open_btn = btn(
-                ("chat-proposal-open", ix),
-                t(lang, "Open in Manage"),
-                Primary,
-                move |_, w, cx| {
+            let open_btn = Button::new(("chat-proposal-open", ix))
+                .primary()
+                .small()
+                .icon(Glyph::OpenExternal)
+                .label(t(lang, "Open in Manage"))
+                .on_click(move |_, w, cx| {
                     let _ = view2.update(cx, |t, cx| t.open_proposal(&tool, &args, w, cx));
-                },
-            )
-            .disabled(!proposals);
+                })
+                .disabled(!proposals);
             v_flex()
                 .gap_2()
-                .p_3()
+                .py_2p5()
+                .px_3()
                 .rounded_md()
                 .border_1()
-                .border_color(theme.primary)
+                .border_l_4()
+                .border_color(theme.info)
+                .bg(theme.info.opacity(0.04))
                 .child(
                     h_flex()
-                        .gap_2()
+                        .gap_1p5()
                         .items_center()
-                        .child(pill(t(lang, "Proposal"), cx))
-                        .child(muted_xs(title, cx)),
+                        .text_xs()
+                        .text_color(theme.info)
+                        .child(mark_icon(Glyph::Lightbulb, theme.info))
+                        .child(div().font_weight(FW::MEDIUM).child(t(lang, "Proposal")))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_right()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_color(theme.muted_foreground)
+                                .child(title),
+                        ),
                 )
                 .child(div().text_sm().child(proposal.summary))
                 .child(
@@ -1046,16 +1241,22 @@ fn permission_card(
         .rounded_md()
         .border_1()
         .border_color(theme.warning)
-        .child(div().text_sm().child(format!(
-            "{} {}{}",
-            t(lang, "The agent wants to use"),
-            p.title,
-            if p.detail.is_empty() {
-                String::new()
-            } else {
-                format!(" · {}", p.detail)
-            }
-        )))
+        .child(
+            h_flex()
+                .gap_2()
+                .items_start()
+                .child(mark_icon(Glyph::Shield, theme.warning))
+                .child(div().flex_1().min_w(px(0.)).text_sm().child(format!(
+                    "{} {}{}",
+                    t(lang, "The agent wants to use"),
+                    p.title,
+                    if p.detail.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {}", p.detail)
+                    }
+                ))),
+        )
         .child(buttons)
         .into_any_element()
 }
