@@ -208,16 +208,23 @@ impl FmScoutr {
             set_inp(&self.chat_input, String::new(), w, cx);
             return;
         }
-        set_inp(&self.chat_input, String::new(), w, cx);
-        self.send_chat(text, cx);
+        if self.send_chat(text.clone(), cx) {
+            set_inp(&self.chat_input, String::new(), w, cx);
+        } else {
+            set_inp(&self.chat_input, text, w, cx);
+        }
     }
 
-    pub(super) fn send_chat(&mut self, text: String, cx: &mut Cx<'_>) {
-        let text = with_mentions(&text, &std::mem::take(&mut self.chat_ui.mentions));
+    pub(super) fn send_chat(&mut self, text: String, cx: &mut Cx<'_>) -> bool {
+        let text = with_mentions(&text, &self.chat_ui.mentions);
         self.sync_chat_settings(cx);
         self.sync_chat_save(cx);
         let context = self.chat_context();
-        self.chat.update(cx, |c, cx| c.send(&text, context, cx));
+        let accepted = self.chat.update(cx, |c, cx| c.send(&text, context, cx));
+        if accepted {
+            self.chat_ui.mentions.clear();
+        }
+        accepted
     }
 
     /// When the box shows a `/` or `@` menu, the text Enter puts in the box instead of sending.

@@ -798,8 +798,9 @@ impl FmScoutr {
                 .tooltip(t(lang, "Send (Enter) · Shift+Enter for a new line"))
                 .on_click(on_w!(cx, |t, w, cx| {
                     let text = t.chat_input.read(cx).value().to_string();
-                    set_inp(&t.chat_input, String::new(), w, cx);
-                    t.send_chat(text, cx)
+                    if t.send_chat(text, cx) {
+                        set_inp(&t.chat_input, String::new(), w, cx);
+                    }
                 }))
         };
         // `@` and `/` start a mention or a command, as typing them does.
