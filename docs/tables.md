@@ -182,7 +182,8 @@ free agents, and `--my-club` reads the human manager's club from the snapshot's
 `managed-clubs` rows. `--sort` puts the largest numbers and the earliest name or contract end
 first, `--reverse` flips that, and rows without the key always sort last. `--text`, here and on
 `catalog-clubs` and `catalog-staff`, prints an aligned table to read rather than to parse: long
-text is cut with an ellipsis, and a missing value is `-`. `fm saves`, `fm catalog` and
+text is cut with an ellipsis, a missing value is `-`, and wages, values and their differences
+have their thousands grouped (`60,784,545`). `fm saves`, `fm catalog` and
 `fm tools` print that table on their own when stdout is a terminal, with a file name in place of
 its full path; piped, they keep the tab-separated lines with the full path. On a terminal the
 tables, `fm doctor` and the `fm:` messages on stderr are coloured; `NO_COLOR` turns that off and

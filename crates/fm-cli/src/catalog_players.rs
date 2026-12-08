@@ -351,8 +351,8 @@ pub(super) fn table_lines(players: &[PlayerView], shown: &[u32]) -> Vec<String> 
                 Some(row.current_ability.to_string()),
                 number(row.potential_ability),
                 (!row.positions.is_empty()).then(|| row.positions.join(",")),
-                number(row.wage),
-                number(row.transfer_value),
+                row.wage.map(super::table::grouped),
+                row.transfer_value.map(super::table::grouped),
                 row.contract_end.clone(),
             ]
         })
