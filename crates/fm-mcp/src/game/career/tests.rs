@@ -2593,3 +2593,39 @@ fn meeting_options_collapse_promise_badge_inside_same_button() {
         ]
     );
 }
+
+#[test]
+fn advance_stops_busy_when_the_game_is_late_with_its_inbox() {
+    let server = ScriptedServer::start(|line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let elements = vec![el("0/1", "SIButton", "continue-button", "", &[])];
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => json!({
+                "phase": "in_game", "flow_state": "Messages", "is_processing": false,
+                "open_panels": ["PortalMessagesTool"],
+            }),
+            "inbox_list" => {
+                return format!(
+                    r#"{{"id":{},"ok":false,"error":"TimeoutException: the complete inbox was not delivered by the game"}}"#,
+                    request["id"]
+                );
+            }
+            "ui_find" => find_in(&elements, &request),
+            op => panic!("unexpected op {op}"),
+        };
+        reply(line, result)
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let reply = advance(&json!({"days_or_times": 2})).unwrap();
+    assert_eq!(reply["stopped"], json!("busy"));
+    assert_eq!(reply["continues"], json!(0));
+    let error = reply["inbox_error"].as_str().unwrap();
+    assert!(
+        error.contains("not delivered") && error.ends_with("(4 reads)"),
+        "{error}"
+    );
+    let requests = server.requests();
+    let ops = ops(&requests);
+    assert_eq!(ops.iter().filter(|op| **op == "inbox_list").count(), 4);
+    assert!(!ops.contains(&"inbox_respond"));
+}

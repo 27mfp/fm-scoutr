@@ -1149,6 +1149,20 @@ fn stop_next_step(stop: Stop, flow: &Flow) -> String {
     }
 }
 
+/// A `busy` stop for an inbox the game did not hand over in time, naming the read that failed.
+fn late_inbox(run: &Run, error: &ToolError) -> ToolResult {
+    let flow = Flow::read()?;
+    let mut reply = report(
+        run,
+        &flow,
+        "busy",
+        Value::Null,
+        "The game did not hand its inbox over in time: call game_state until is_processing is false, then game_advance again. Messages answered or marked read in this run are in log.".into(),
+    );
+    reply["inbox_error"] = json!(error.message);
+    Ok(reply)
+}
+
 fn advance_loop(max: u64, answer: Answer, run: &mut Run) -> ToolResult {
     let mut waits = 0u32;
     for _ in 0..MAX_PASSES {
@@ -1228,9 +1242,21 @@ fn advance_loop(max: u64, answer: Answer, run: &mut Run) -> ToolResult {
             }
             Move::Messages => {
                 waits = 0;
-                if let Outcome::Blocked(found) = handle_messages(&flow, answer, run)? {
-                    let now = parse_messages(&bridge::inbox_list(false, false)?);
-                    let found = reindexed(found, &now, &flow.panels);
+                let outcome = match handle_messages(&flow, answer, run) {
+                    // The game did not hand its inbox over even after the reads were repeated:
+                    // it is busy, not stuck. What this pass did is in the log.
+                    Err(error) if bridge::inbox_late(&error) => {
+                        return late_inbox(run, &error);
+                    }
+                    other => other?,
+                };
+                if let Outcome::Blocked(found) = outcome {
+                    // A late re-read keeps the blocker found as it was rather than losing it.
+                    let found = match bridge::inbox_list(false, false) {
+                        Ok(list) => reindexed(found, &parse_messages(&list), &flow.panels),
+                        Err(error) if bridge::inbox_late(&error) => found,
+                        Err(error) => return Err(error),
+                    };
                     let next_step = found["next_step"].as_str().unwrap_or_default().to_string();
                     return Ok(report(run, &flow, "blocked", found, next_step));
                 }
