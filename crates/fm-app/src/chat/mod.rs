@@ -80,9 +80,12 @@ const CLAUDE_BUILT_IN_TOOLS: &[&str] = &[
 ];
 
 /// Merged by `codex-acp` into every session's Codex config: no shell, no web search, no
-/// sub-agents and no image viewer, so Scoutr's server is the only thing Codex can call. The keys
+/// sub-agents, no image viewer and no ChatGPT apps (`codex_apps`, which can include a desktop
+/// app with its own `exec_command`), so Scoutr's server is the only thing Codex can call. In
+/// `read-only` Codex runs an MCP tool without asking, so a server the user added to Codex
+/// themselves is still reachable; the client stops such a call once it starts. The keys
 /// are Codex feature flags; an older Codex ignores one it does not know.
-pub const CODEX_CONFIG: &str = r#"{"features":{"shell_tool":false,"unified_exec":false,"web_search_request":false,"view_image_tool":false,"multi_agent":false,"js_repl":false,"apply_patch_freeform":false},"web_search":"disabled"}"#;
+pub const CODEX_CONFIG: &str = r#"{"features":{"shell_tool":false,"unified_exec":false,"web_search_request":false,"view_image_tool":false,"multi_agent":false,"js_repl":false,"apply_patch_freeform":false,"apps":false,"connectors":false},"web_search":"disabled"}"#;
 
 /// The agents in the ACP registry that most users already have. The adapters come from the
 /// protocol project's own npm scope.
