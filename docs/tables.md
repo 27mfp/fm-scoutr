@@ -180,7 +180,9 @@ free agents, and `--my-club` reads the human manager's club from the snapshot's
 `managed-clubs` rows. `--sort` puts the largest numbers and the earliest name or contract end
 first, `--reverse` flips that, and rows without the key always sort last. `--text`, here and on
 `catalog-clubs` and `catalog-staff`, prints an aligned table to read rather than to parse: long
-text is cut with an ellipsis, and a missing value is `-`. Each JSON line carries
+text is cut with an ellipsis, and a missing value is `-`. `fm saves`, `fm catalog` and
+`fm tools` print that table on their own when stdout is a terminal, with a file name in place of
+its full path; piped, they keep the tab-separated lines with the full path. Each JSON line carries
 its `ordinal`, the row's place in the snapshot, which is the key a player's archived profile is
 read back by.
 

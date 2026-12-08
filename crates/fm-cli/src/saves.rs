@@ -80,22 +80,27 @@ impl Found {
         .to_string()
     }
 
-    fn text(&self) -> String {
+    /// The listing's cells; a terminal table shows the file name where a script gets the path.
+    fn cells(&self, aligned: bool) -> Vec<Option<String>> {
         let (game, date) = match &self.info {
             Ok(info) => (
                 info.game.clone(),
-                info.game_date
-                    .map_or_else(|| "-".to_owned(), |date| date.to_string()),
+                info.game_date.map(|date| date.to_string()),
             ),
-            Err(_) => ("?".to_owned(), "unreadable".to_owned()),
+            Err(_) => ("?".to_owned(), Some("unreadable".to_owned())),
         };
-        format!(
-            "{}\t{game}\t{date}\t{}\t{:.1} MB\t{}",
-            self.modified.map_or_else(|| "-".to_owned(), iso_time),
-            self.name,
-            self.bytes as f64 / 1_048_576.0,
-            self.path.display(),
-        )
+        vec![
+            self.modified.map(iso_time),
+            Some(game),
+            date,
+            Some(self.name.clone()),
+            Some(format!("{:.1} MB", self.bytes as f64 / 1_048_576.0)),
+            Some(if aligned {
+                super::table::file_name(&self.path)
+            } else {
+                self.path.display().to_string()
+            }),
+        ]
     }
 }
 
@@ -117,11 +122,24 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         .map(|path| Found::read(path))
         .collect();
     newest_first(&mut found);
-    for save in &found {
-        if request.json {
+    if request.json {
+        for save in &found {
             println!("{}", save.json());
-        } else {
-            println!("{}", save.text());
+        }
+    } else {
+        use super::table::{Column, emit, stdout_is_terminal};
+        let aligned = stdout_is_terminal();
+        let columns = [
+            Column::text("Modified", 20),
+            Column::text("Game", 8),
+            Column::text("Date", 10),
+            Column::text("Career", 40),
+            Column::number("Size"),
+            Column::text("File", 60),
+        ];
+        let rows: Vec<_> = found.iter().map(|save| save.cells(aligned)).collect();
+        for line in emit(&columns, &rows, aligned) {
+            println!("{line}");
         }
     }
     eprintln!(
@@ -195,7 +213,7 @@ mod tests {
         assert_eq!(line["file_size"], 10);
         assert_eq!(line["game"], serde_json::Value::Null);
         assert!(line["error"].is_string());
-        assert!(found.text().contains("unreadable"));
+        assert!(found.cells(false).contains(&Some("unreadable".to_owned())));
 
         let _ = std::fs::remove_dir_all(&folder);
     }

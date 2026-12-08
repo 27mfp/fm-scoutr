@@ -105,16 +105,36 @@ fn import(save: &str, database: &str, names: Option<&CompetitionNames>) -> fm_st
 }
 
 fn snapshots(database: &str) -> fm_store::Result<()> {
+    use super::table::{Column, emit, file_name, stdout_is_terminal};
+    let aligned = stdout_is_terminal();
     let catalog = Catalog::open_read_only(database)?;
-    for snapshot in catalog.snapshots()? {
-        println!(
-            "{}\t{}\t{}\t{}\t{}",
-            snapshot.id,
-            snapshot.game,
-            snapshot.game_date.as_deref().unwrap_or("-"),
-            snapshot.save_name,
-            snapshot.source,
-        );
+    let rows: Vec<Vec<Option<String>>> = catalog
+        .snapshots()?
+        .into_iter()
+        .map(|snapshot| {
+            let source = if aligned {
+                file_name(std::path::Path::new(&snapshot.source))
+            } else {
+                snapshot.source
+            };
+            vec![
+                Some(snapshot.id.to_string()),
+                Some(snapshot.game),
+                snapshot.game_date,
+                Some(snapshot.save_name),
+                Some(source),
+            ]
+        })
+        .collect();
+    let columns = [
+        Column::number("Id"),
+        Column::text("Game", 8),
+        Column::text("Date", 10),
+        Column::text("Career", 40),
+        Column::text("File", 60),
+    ];
+    for line in emit(&columns, &rows, aligned) {
+        println!("{line}");
     }
     Ok(())
 }
