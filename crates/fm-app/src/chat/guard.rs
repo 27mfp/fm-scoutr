@@ -102,10 +102,7 @@ impl Seen {
             .and_then(|rest| rest.strip_prefix(": "))
             .map(|rest| rest.split_whitespace().next().unwrap_or(rest));
         if claude_server == Some(server) || input_server == Some(server) {
-            return input_tool
-                .or(title_tool)
-                .map(str::to_owned)
-                .or(Some(String::new()));
+            return input_tool.or(title_tool).map(str::to_owned);
         }
         // A title alone is what the agent chose to print, and a shell call's title is the command
         // line, so it counts only for calls that are not shell, file or web calls.
@@ -121,6 +118,13 @@ impl Seen {
 
     pub fn belongs_to(&self, server: &str) -> bool {
         self.tool_on(server).is_some()
+    }
+
+    /// The tool on `server`, only when the tool registry has a tool of that name. A call that
+    /// names the server but no tool, or a tool the registry lacks, is not Scoutr's.
+    pub fn registered_tool_on(&self, server: &str) -> Option<String> {
+        self.tool_on(server)
+            .filter(|tool| fm_mcp::tools::TOOLS.iter().any(|known| known.name == tool))
     }
 }
 
@@ -183,6 +187,21 @@ mod tests {
             "rawInput": {"server": "github", "tool": "list_issues"},
         }));
         assert!(!other.belongs_to("scoutr-chat"));
+        let unnamed = seen(json!({
+            "toolCallId": "t", "title": "Tool", "kind": "execute",
+            "rawInput": {"server": "scoutr-chat"},
+        }));
+        assert_eq!(unnamed.tool_on("scoutr-chat"), None);
+        let unknown = seen(json!({
+            "toolCallId": "t", "title": "scoutr-chat: shell", "kind": "execute",
+            "rawInput": {"server": "scoutr-chat", "tool": "shell"},
+        }));
+        assert!(unknown.belongs_to("scoutr-chat"));
+        assert_eq!(unknown.registered_tool_on("scoutr-chat"), None);
+        assert_eq!(
+            call.registered_tool_on("scoutr-chat").as_deref(),
+            Some("save_squad_list")
+        );
     }
 
     #[test]
