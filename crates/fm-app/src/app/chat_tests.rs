@@ -159,10 +159,10 @@ fn the_thread_draws_a_recorded_turn_inside_the_panel(cx: &mut TestAppContext) {
 
 /// The window with a Chat whose agent cannot start, so what is sent stays in the thread and
 /// nothing runs.
-fn open_with_dead_agent<'a>(
-    app: &'a mut TestAppContext,
+fn open_with_dead_agent(
+    app: &mut TestAppContext,
     catalog: PathBuf,
-) -> (Entity<FmScoutr>, &'a mut VisualTestContext) {
+) -> (Entity<FmScoutr>, &mut VisualTestContext) {
     let (view, cx) = open(app, catalog);
     select_a_save(&view, cx);
     cx.update(|_, app| {
