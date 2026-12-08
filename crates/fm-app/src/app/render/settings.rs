@@ -164,7 +164,21 @@ impl FmScoutr {
         c.into_any_element()
     }
     pub(crate) fn render_settings_access(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let b = act!(cx; "settings-navigation" => "settings-toggle"; G::Settings; self.tr("Settings"); [Ghost, Outline][usize::from(self.show_settings)]; false; |t, cx| (t.show_settings = !t.show_settings, cx.notify()));
+        let cb = on!(cx, |t, cx| (
+            t.show_settings = !t.show_settings,
+            cx.notify()
+        ));
+        let lbl = self.tr("Settings");
+        let row = nav_row(
+            "settings-toggle",
+            G::Settings,
+            lbl,
+            self.show_settings,
+            None,
+            cx,
+            cb,
+        );
+        let b = tagged("settings-navigation", row);
         let d = div().pt_3().border_t_1();
         let d = d.border_color(cx.theme().sidebar_border);
         d.child(b).into_any_element()

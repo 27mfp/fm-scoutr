@@ -91,6 +91,21 @@ pub fn group_heading_parts(g: &Group, entries: &[SaveEntry], d: &Preferences) ->
     parts
 }
 
+/// Two letters for a career's avatar: the first letters of its first two words, or the first two
+/// letters of a single word.
+pub fn career_initials(name: &str) -> String {
+    let words: Vec<&str> = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let letters: Vec<char> = match words.as_slice() {
+        [] => Vec::new(),
+        [one] => one.chars().take(2).collect(),
+        [a, b, ..] => a.chars().take(1).chain(b.chars().take(1)).collect(),
+    };
+    letters.iter().flat_map(|c| c.to_uppercase()).collect()
+}
+
 pub fn save_parts(entry: &SaveEntry, d: &Preferences) -> Vec<String> {
     let date = entry.info.as_ref().map_or_else(
         || "date unreadable".into(),
@@ -178,6 +193,14 @@ pub fn catalog_line(snapshot: Option<&Snapshot>, now: SystemTime, d: &Preference
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn career_initials_use_two_words_or_two_letters() {
+        use super::career_initials as i;
+        assert_eq!(i("Tiago Ramos - Houston oferta"), "TR");
+        assert_eq!(i("scoutr-dogfood-small"), "SD");
+        assert_eq!(i("Benfica"), "BE");
+        assert_eq!(i("---"), "");
+    }
     use super::*;
     use std::path::PathBuf;
 

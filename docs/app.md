@@ -14,8 +14,10 @@ when `desktop-file-validate` is available.
 
 ## Discover and import saves
 
-The sidebar groups discovered saves by career. Each row shows the in-game date and file write
-time. Career groups start collapsed. Expand one to see its three most recent saves, then choose
+The sidebar groups discovered saves by career. A career is two lines: a disc with the career's
+initials and its name, then `in-game date · N saves`; the newest save's write time is in the row's
+tooltip, and the most recently played career carries a small green dot (tooltip **Last played**)
+instead of a badge. There is no subtitle under the **Scoutr** name. Career groups start collapsed. Expand one to see its three most recent saves, then choose
 **Show … older saves** to see the rest. Selecting a save shows its identity and import state.
 **Import save** appends a snapshot to `~/.local/share/fm-scoutr/catalog.sqlite3` and reports progress
 per table. Set `FM_SCOUTR_CATALOG` to use a different catalog. See the [save roots](developing.md#save-roots).
@@ -24,7 +26,8 @@ per table. Set `FM_SCOUTR_CATALOG` to use a different catalog. See the [save roo
 
 Three tables read that snapshot and seven further tabs work on comparisons, backups, raw tables,
 the squad, the live game, the manager overview and fixtures — ten tabs in total, switched by the
-tab bar above them or by `Alt+1` through `Alt+0` (`Alt+1` Players, `Alt+2` Clubs, `Alt+3` Staff,
+tab bar above them (underlined tabs with an icon, grouped by thin separators as career — Home, Squad,
+Fixtures; database — Players, Staff, Clubs, Compare; tools — Manage, Tables, Saves) or by `Alt+1` through `Alt+0` (`Alt+1` Players, `Alt+2` Clubs, `Alt+3` Staff,
 `Alt+4` Compare, `Alt+5` Saves, `Alt+6` Tables, `Alt+7` Squad, `Alt+8` Manage, `Alt+9` Home,
 `Alt+0` Fixtures), plus `Ctrl+K` for the **Command Palette** and `Ctrl+B` to toggle the sidebar:
 
@@ -88,15 +91,18 @@ and leaves the explanation to the main pane. The width transitions smoothly over
 without jumping, and retargets if the responsive breakpoint changes. The selected save, active
 tab and filters persist while it is collapsed; the
 table's available width now accounts for the rail instead of an always-open sidebar.
-The selected save's **Import save**, **Refresh data** or **Update data** action sits beside its identity.
-Beside that action, **Remove** opens an inline confirmation naming the exact save path. Confirming
+The selected save's header is its name, then one line of icons: in-game date, write time and size
+(the size's tooltip names the `.fm` file). A save not imported yet shows an amber **Not imported yet**
+tag on that line. The **Import save**, **Refresh data** or **Update data** action sits beside the
+identity, with a **⋯** menu after it. Its **Remove** item opens an inline confirmation naming the exact save path. Confirming
 **Move to Trash** invokes the system Trash/Recycle Bin on a worker thread. It checks the `.fm`
 extension, regular-file identity and recorded size/write time immediately before moving. A failed
 operation leaves the save in place and displays the error; success removes the row and selects the
 next available save. Snapshot imports, backups, filters and other careers are never deleted by
 this operation. A save already moved out of the scanned directories is not reintroduced by a
 stale watcher result.
-The sidebar footer contains **Manage Game** and **Settings**. Settings shows snapshot counts,
+The sidebar footer contains **Manage Game** and **Settings**, as left-aligned icon rows (the first
+carries a green dot while the game bridge is connected). Settings shows snapshot counts,
 the catalog path and graphics configuration, with technical paths under **Show technical details**.
 The UI ships a small embedded Lucide SVG icon set, so tabs and actions have consistent iconography
 without extra installation or network requests.
@@ -330,12 +336,16 @@ pane was checked in the running window, not only compiled: it shows `affiliates 
 61 - - - no row key; compared by row content` and `clubs 34245 34246 20193 14052 14052 1 0
 14052`.
 
-**Advanced filters** extend the Players bar without a new catalog query. Each group folds behind
-a button whose words do not change: the open group's button is shown selected, and a folded group
-holding values says how many (`Ability filters · 2`). `Saved filters` counts something else — the
-filters kept under a name, none of them necessarily in force — so it reads `Saved filters (1
-saved)` rather than borrowing the active count's `· 1`. The toggles wrap together as one group.
-`Ability filters` holds CA and PA bounds; `More filters` holds age, maximum wage, contract end date, maximum transfer
+**Advanced filters** extend the Players bar without a new catalog query. The bar has no labels
+above its inputs: a search field with a magnifier, then compact **Club** and **Position** inputs,
+the `My club only`, `Shortlist only` and gender toggles, one **Filters** button and, only while
+a filter is in force, **Clear filters**. **Filters** opens the ability row and the more-filters row
+together (the two rows keep their own state) and says how many of their inputs hold values
+(`Filters · 2`). On the right, icon buttons with tooltips: **Sync shortlist from Live Game**, the
+managed-club highlight (shown selected while on), **Saved filters** (its tooltip counts them as `Saved
+filters (1 saved)` rather than borrowing the active count's `· 1`), **Columns** and **Export CSV**.
+Before the save is imported the view shows a database icon, a sentence and the **Import** button.
+The ability row holds CA and PA bounds; the second row holds age, maximum wage, contract end date, maximum transfer
 value and minimum position familiarity, which applies with the position filter. `My club only`
 uses the same managed-club UID as the row highlight, so youth teams come with the senior squad.
 When the **managed club**'s **club gender** is known, `Men only` (or `Women only`) hides players at
