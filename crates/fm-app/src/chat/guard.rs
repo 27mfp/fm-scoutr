@@ -14,7 +14,8 @@
 //!   `"<server>: <tool>"`.
 //! - Codex (`codex-acp`): `rawInput` is `{server, tool, arguments}` and the title is
 //!   `"<server>: <tool>"`. Its shell calls share the `execute` kind with MCP calls.
-//! - Gemini (`gemini --acp`): only the title, which is the tool's display name.
+//! - Antigravity (`agy acp`): `name` is `mcp_<server>_<tool>` and the title is
+//!   `"Run mcp_<server>_<tool>"`, kind `other`; `rawInput` holds only a summary.
 
 use serde_json::Value;
 
@@ -77,11 +78,11 @@ impl Seen {
             // Claude names every tool, its own included, so its answer is final.
             return name.strip_prefix(&prefixed).map(str::to_owned);
         }
-        if let Some(tool) = self
-            .name
-            .as_deref()
-            .and_then(|name| name.strip_prefix(&prefixed))
-        {
+        let single = format!("mcp_{server}_");
+        if let Some(tool) = self.name.as_deref().and_then(|name| {
+            name.strip_prefix(&prefixed)
+                .or_else(|| name.strip_prefix(&single))
+        }) {
             return Some(tool.to_owned());
         }
         let claude_server = claude
@@ -202,6 +203,23 @@ mod tests {
             call.registered_tool_on("scoutr-chat").as_deref(),
             Some("save_squad_list")
         );
+    }
+
+    #[test]
+    fn antigravity_names_its_mcp_calls_with_one_underscore() {
+        let call = seen(json!({
+            "toolCallId": "c", "name": "mcp_scoutr-chat_server_status",
+            "title": "Run mcp_scoutr-chat_server_status", "kind": "other", "status": "in_progress",
+            "rawInput": {"toolSummary": "Check scoutr-chat server status"},
+        }));
+        assert_eq!(
+            call.registered_tool_on("scoutr-chat").as_deref(),
+            Some("server_status")
+        );
+        let shell = seen(json!({
+            "toolCallId": "c", "name": "run_command", "title": "Run ls /", "kind": "execute",
+        }));
+        assert!(!shell.belongs_to("scoutr-chat"));
     }
 
     #[test]
