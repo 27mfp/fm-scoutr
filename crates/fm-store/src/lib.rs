@@ -29,6 +29,11 @@ fn read_list<T: serde::de::DeserializeOwned + Default>(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
         Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
     };
+    // An empty file holds no entries yet, as a missing one does; only text that is there and
+    // does not parse is refused.
+    if contents.iter().all(u8::is_ascii_whitespace) {
+        return Ok(T::default());
+    }
     serde_json::from_slice(&contents).map_err(|error| {
         format!(
             "{} does not parse ({error}); fix or move it before editing it here",

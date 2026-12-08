@@ -181,7 +181,9 @@ rest of `fm`.
 same condition. `fm patch` and `fm undo` first print every edit (the field, the value before and
 after, and the bytes), `fm bulk` the preset's fields and the players it covers (the per-player
 values are known only once the save is read, and print as the copy is written), `fm restore` the
-save it replaces, and `fm tool --apply` the tool's own preview. The question is `Write <path>?`,
+save it replaces, and `fm tool --apply` the tool's own preview. A write the save code would refuse (an output that
+exists without `--force`, a restore onto another career or a newer save) is refused before
+anything is asked. The question is `Write <path>?`,
 defaulting to no; answering no exits 1 with nothing written, and Esc or Ctrl-C exits 130. `--yes`
 (`-y`) skips the question. `--dry-run` never asks, and a run that is not on a terminal needs
 no flag and behaves as before.
@@ -223,7 +225,7 @@ club and Shortlist toggles add to the flags', and its Men only / Women only togg
 managed club's gender unless `--gender` names one. The shortlist, the notes and the saved filters
 are the window's own files, read and written through the same `fm-store` code by
 `fm shortlist`, `fm notes` and `fm saved-filters`. A list file that does not parse is refused
-rather than overwritten, and after a write `fm` warns that a window left open keeps its own copy
+rather than overwritten (an empty one counts as an empty list), and after a write `fm` warns that a window left open keeps its own copy
 and writes it back on its next edit to that list.
 
 `fm tui [<catalog.sqlite>] [<save-id>]` is the Players tab for a terminal: a full-screen browser of
@@ -232,8 +234,9 @@ snapshot it opens on a list of the catalog's snapshots, newest first; `latest` a
 as elsewhere. It reads the catalog read-only and writes only the shortlist, and it uses the pieces
 the commands above do rather than copies of them: `catalog-players`' filter, sort and columns
 (`fm_store::filters`), the archived profile and `catalog-player-compare`'s lines, and the shortlist
-file. It refuses to start unless stdin and stdout are terminals, restores the terminal when it
-ends or panics, and with `NO_COLOR` set draws with bold, dim and reverse only. The keys, which `?`
+file, which it reads again before each star and, like `fm shortlist`, never replaces when it does not
+parse. It refuses to start unless stdin and stdout are terminals, restores the terminal when it
+ends or panics, and with `NO_COLOR` set draws with bold, dim, underline and reverse only. The keys, which `?`
 lists:
 
 | Key | What it does |
