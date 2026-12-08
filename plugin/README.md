@@ -481,8 +481,9 @@ became eleven and an eleven-man bench, confirmed by the read-back in 0.6 s.
 
 The UI primitives drive screens that have no game event of their own, such as the manager profile
 wizard. They reach the live `VisualElement` tree by the paths `ui_find` returns, and they only call
-the game's own control APIs: a synthetic pointer `ClickEvent` crashed the game, so no pointer event
-is ever sent (ADR 0011, ADR 0006: clicks stay last).
+the game's own control APIs: a synthetic pointer `ClickEvent` on an `SIButton` crashed the game, so
+`ui_press` never sends a pointer event (ADR 0011, ADR 0006: clicks stay last). `ui_pointer` below is
+the explicit, last-resort exception.
 
 - `{"op":"ui_find","text":"…","name":"…","type":"…","under":"…","limit":N}` (read-only) returns
   the matching elements with `path`, `name`, `type`, `text`, `value`, `enabled`, `shown` and
@@ -499,11 +500,33 @@ is ever sent (ADR 0011, ADR 0006: clicks stay last).
   `VirtualisationController.UpdateSelection(toggleElement: true, selectRange: false, index)`, the
   Ctrl+click path (the recruitment focus editor's scout picker, live 2026-12-03). With `toggle` the
   press reaches nothing but a table row; anywhere else it fails and presses nothing.
+- `{"op":"ui_pointer","path":"…","action":"click"|"drag","to_path":"…","steps":6,"expect":"…","click_event":false}`
+  (`game_ui_pointer`) is the one exception to "no pointer event": for controls
+  that answer only the pointer, such as the set-piece routine toggles (bare `VisualElement`s with
+  no bound events) and `FMDraggableObject` rows. `click` sends a press and a release at the centre
+  of the element's `worldBound` (panel coordinates); `drag` presses at the source's centre, sends
+  `steps` moves to the target's centre and releases on the target. Each step goes out as the UI
+  Toolkit pointer event (`PointerDown/Move/Up`) and its mouse twin (`MouseDown/Move/Up`), built
+  from a `UnityEngine.Event` through `GetPooled(Event)` so position, button and pointer id are set
+  as a real mouse sets them. No `ClickEvent` is sent unless `click_event` is true: the panel makes
+  its own from the release, and a synthetic one on an `SIButton` crashed the game. The reply lists
+  `sent` and `failed` events and the `world_bound` and `point` used. A hidden, zero-size or
+  disabled element is refused. This one-frame form sends every event to the element itself and did
+  not move the set-piece screens (live 2026-12-08: the source row stayed marked `drag-over`).
+- `{"op":"ui_pointer","path":"…","action":"down"|"move"|"up","to_path":"…","fraction":F}` sends one
+  step of a gesture at the centre of `path`, or `F` of the way from it to the centre of `to_path`.
+  The pointer event has no target, so the panel sends it to the capturing element or the one under
+  the point, as for a real mouse, and the panel derives the mouse twin. Each request is answered
+  after one Update tick, so down, moves and up sent as separate requests reach the game's
+  drag-and-drop subsystem over frames. The reply names the element `under` the point. The
+  set-piece tools send their clicks and drags this way (`game_set_piece_routine` `routine` and
+  `action: "drag"`, `game_set_piece_priorities` `action: "drag"`), proven live in Portuguese and
+  English 2026-12-08.
 - `{"op":"ui_set_value","path":"…","value":V}` sets a `TextField`, `Slider`, `SliderInt`, `Toggle`
   or a `ScrollView`'s vertical offset. A scroll reply carries `max`, and moving the offset rebinds
   a virtualised list's ~32 rows, which is how a long dropdown is reached.
 
-The MCP tools are `game_ui_find`, `game_ui_press` and `game_ui_set_value`;
+The MCP tools are `game_ui_find`, `game_ui_press`, `game_ui_pointer` and `game_ui_set_value`;
 `game_manager_profile_create`, `game_new_career`, `game_new_career_club` and
 `game_new_career_begin` are composed on them in
 `crates/fm-mcp/src/game/profile.rs`; `game_advance`, `game_inbox_open_action`, `game_meeting`,

@@ -1220,6 +1220,14 @@ pub const TOOLS: &[Tool] = &[
         run: bridge::ui_hover,
     },
     Tool {
+        name: "game_ui_pointer",
+        title: "Pointer click or drag on UI element",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: bridge::ui_pointer,
+    },
+    Tool {
         name: "game_ui_set_value",
         title: "Set UI value",
         backend: Backend::GameBridge,

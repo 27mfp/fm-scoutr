@@ -80,3 +80,42 @@ tools/live/experiment-session.py --languages portuguese \
   --games "$FM_LOCAL_GAMES" --preferences "$FM_PREFERENCES" "$FM_SOURCE_SAVE" \
   -- tools/live/offer-fixture.py "Offer fixture" --matches 8
 ```
+
+## Contract bonuses and clauses that ask a further choice
+
+`contract-choice.py PLAYER|auto [bonuses|clauses=TYPE=CHOICE[=AMOUNT]]...` opens a renewal for an
+own player (with `auto`, the squad entries named by `PROBE_INDEX`, comma-separated), signs the
+promises stage, prints `bonus_types` and `clause_types` with each type's `choices`, adds every
+given type through `game_contract_negotiate` with its `choice`, prints the rows and cancels the
+negotiation. `TYPE` may be `@choice` (the first available type with a submenu) and `CHOICE` `@N`
+(that type's Nth choice), so the same arguments run in any client language; `CONTRACT_ENTRY` names
+the player-menu entry that opens the renewal when the default is not found, and `EXPECT_ERRORS=1`
+keeps an expected refusal from failing the run. Run it through `experiment-session.py` on a
+disposable copy, as above.
+
+## Set-piece pointer gestures
+
+`set-piece-pointer.py [SLOT TO_SLOT]` reads the corner routine, duplicates it when only one
+exists, switches routine 1 → 2 → 1 by the toggles, drags `SLOT` onto `TO_SLOT` (default A1 onto
+C1) and back, then drags the first movable category onto the next in the priorities and back, and
+the first player onto the second and back, all with `apply: true`. Every gesture is a real write
+on the experiment copy only. Run it through `experiment-session.py` on a disposable copy, as above.
+
+## MLS transfer entries
+
+`mls-trade-probe.py [PLAYER] [pt|en] [--follow | --control]` needs an MLS career (the fixture
+"Tiago Ramos - Houston oferta pendente", default player Duncan McGuire). It runs the report's
+trade request ("Pedir para trocar para outras equipas da MLS" / "Offer for trade with other MLS
+clubs"), reads the card with `game_trade_offer` and sends it with `action: shop`; then sends the
+offer to clubs outside MLS with no club chosen (that entry removes the trade entry, so it goes
+second), and sets and reads back the Bolas Paradas fields. `--follow` stops after the trade
+request and advances day by day, rejecting the offer already pending, until a new message names
+the player; `--control` does the same without the request. Everything is a real write on the
+experiment copy only. Run it through `experiment-session.py`, as above.
+
+`mls-replies-probe.py [PLAYER]` sends the same trade request and prints the SpeakTo bindings of
+its action, advances until the clubs' "propose trade" messages arrive, waits for the game to
+finish processing and tries to open them (`game_trade_offer`, `game_inbox_open_action`, an
+Advance preview). It then offers the player to clubs outside MLS and advances up to seven days,
+rejecting trades, to catch a cash offer and counter it at twice its fee. Run it through
+`experiment-session.py`, as above.

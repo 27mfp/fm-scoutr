@@ -468,6 +468,126 @@ pub fn ui_hover(path: &str, expect: Option<&str>) -> Result<Value, ToolError> {
     request("ui_hover", fields)
 }
 
+/// The `ui_pointer` bridge primitive: synthetic pointer events at the centre of an element's
+/// world bound, for the few controls that answer only the pointer. `action` is `"click"` (a
+/// press and release on `path`) or `"drag"` (press on `path`, `steps` moves, release on
+/// `to_path`); each goes out as the UI Toolkit pointer event and its mouse twin. `click_event`
+/// also sends a `ClickEvent` (off by default: one on an `SIButton` crashed the game natively).
+/// The reply lists the events sent and the ones that threw, with the world bounds used. Unproven
+/// live. Returns `Ok(None)` on an older bridge that predates `ui_pointer`, so callers can refuse
+/// with a precise message (see [`ui_pointer_required`]).
+pub fn ui_pointer(
+    path: &str,
+    expect: Option<&str>,
+    action: &str,
+    to_path: Option<&str>,
+    steps: Option<u64>,
+    click_event: bool,
+) -> Result<Option<Value>, ToolError> {
+    let mut fields = Map::new();
+    fields.insert("path".into(), json!(path));
+    if let Some(expect) = expect {
+        fields.insert("expect".into(), json!(expect));
+    }
+    fields.insert("action".into(), json!(action));
+    if let Some(to_path) = to_path {
+        fields.insert("to_path".into(), json!(to_path));
+    }
+    if let Some(steps) = steps {
+        fields.insert("steps".into(), json!(steps));
+    }
+    if click_event {
+        fields.insert("click_event".into(), json!(true));
+    }
+    match request("ui_pointer", fields) {
+        Ok(reply) => Ok(Some(reply)),
+        Err(error)
+            if error.code == Code::BackendError
+                && error.message == "NotSupportedException: unknown op 'ui_pointer'" =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// [`ui_pointer`] for a caller with no other way: an older bridge is a refusal that says which
+/// plugin to install, not a silent no-op.
+pub fn ui_pointer_required(
+    path: &str,
+    expect: Option<&str>,
+    action: &str,
+    to_path: Option<&str>,
+    steps: Option<u64>,
+    click_event: bool,
+) -> Result<Value, ToolError> {
+    ui_pointer(path, expect, action, to_path, steps, click_event)?.ok_or_else(|| {
+        ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the installed FmAgent.dll has no ui_pointer op, so nothing was clicked or dragged",
+            "Build and install the current plugin (docs/developing.md), restart the game, and retry.",
+        )
+    })
+}
+
+/// A pointer click or drag spread over frames: `ui_pointer` steps (`down`, `move`… , `up`) sent
+/// as separate requests, each answered after one Update tick, with no event target so the panel
+/// routes each to the capturing element or the one under the point, as for a real mouse. The
+/// game's drag manager resolves the drop target from the element under the pointer frame by
+/// frame (live 2026-12-08: a one-frame drag left the source row marked `drag-over` and dropped
+/// nothing). A drag moves `steps` times (default 6) to `to_path`'s centre and dwells there once
+/// more before the release. Every step carries `gesture` and `steps`, ignored by the plugin, so
+/// a log of the requests reads as one gesture. The reply lists the steps' replies; an older
+/// plugin without steps is a refusal naming the plugin to install.
+pub fn pointer_gesture(
+    path: &str,
+    expect: Option<&str>,
+    gesture: &str,
+    to_path: Option<&str>,
+    steps: Option<u64>,
+) -> Result<Value, ToolError> {
+    let steps = steps.unwrap_or(6).clamp(1, 40);
+    let step = |action: &str, fraction: Option<f64>, expect: Option<&str>| {
+        let mut fields = Map::new();
+        fields.insert("path".into(), json!(path));
+        if let Some(expect) = expect {
+            fields.insert("expect".into(), json!(expect));
+        }
+        fields.insert("action".into(), json!(action));
+        fields.insert("gesture".into(), json!(gesture));
+        if let Some(to_path) = to_path {
+            fields.insert("to_path".into(), json!(to_path));
+            fields.insert("fraction".into(), json!(fraction.unwrap_or(1.0)));
+            fields.insert("steps".into(), json!(steps));
+        }
+        request("ui_pointer", fields).map_err(|error| {
+            if error.code == Code::BackendError
+                && (error.message.contains("unknown op 'ui_pointer'")
+                    || error.message.contains("action is click or drag"))
+            {
+                ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "the installed FmAgent.dll has no ui_pointer steps, so nothing was clicked or dragged",
+                    "Build and install the current plugin (docs/developing.md), restart the game, and retry.",
+                )
+            } else {
+                error
+            }
+        })
+    };
+    let mut sent = vec![step("down", Some(0.0), expect)?];
+    if to_path.is_some() {
+        for i in 1..=steps {
+            sent.push(step("move", Some(i as f64 / steps as f64), None)?);
+        }
+        sent.push(step("move", Some(1.0), None)?);
+    }
+    sent.push(step("up", Some(1.0), None)?);
+    Ok(json!({ "gesture": gesture, "path": path, "to_path": to_path, "steps": sent }))
+}
+
 /// The `ui_press` bridge primitive on a link: follow the `<link="n">` tag numbered `link` of the
 /// text at `path`, as a click on the link's characters does (a person's name in a list).
 pub fn ui_follow_link(path: &str, expect: Option<&str>, link: u64) -> Result<Value, ToolError> {
@@ -997,6 +1117,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn ui_pointer_sends_its_fields() {
+        let server = TestServer::start(|line| {
+            format!(
+                r#"{{"id":{},"ok":true,"result":{{"sent":["PointerDownEvent"]}}}}"#,
+                id_of(line)
+            )
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let reply = ui_pointer("0/1", Some("2"), "drag", Some("0/2"), Some(4), true)
+            .unwrap()
+            .expect("a reply");
+        assert_eq!(reply["sent"], json!(["PointerDownEvent"]));
+        let request: Value = serde_json::from_str(&server.request()).unwrap();
+        assert_eq!(request["op"], "ui_pointer");
+        assert_eq!(request["path"], "0/1");
+        assert_eq!(request["expect"], "2");
+        assert_eq!(request["action"], "drag");
+        assert_eq!(request["to_path"], "0/2");
+        assert_eq!(request["steps"], 4);
+        assert_eq!(request["click_event"], true);
+    }
+
+    #[test]
+    fn ui_pointer_tells_an_older_plugin_apart() {
+        let old = ScriptedServer::start(|line| {
+            json!({"id": id_of(line), "ok": false,
+                "error": "NotSupportedException: unknown op 'ui_pointer'"})
+            .to_string()
+        });
+        let _env = BridgeEnv::set(old.addr());
+        assert!(
+            ui_pointer("0/1", None, "click", None, None, false)
+                .unwrap()
+                .is_none()
+        );
+        let refused = ui_pointer_required("0/1", None, "click", None, None, false).unwrap_err();
+        assert_eq!(refused.code, Code::PreconditionFailed);
+        assert!(
+            refused.message.contains("ui_pointer"),
+            "{}",
+            refused.message
+        );
+        let request = &old.requests()[0];
+        assert!(request.get("click_event").is_none() && request.get("to_path").is_none());
+    }
+
+    #[test]
     fn the_inbox_ops_keep_their_names() {
         for (op, call) in [
             (
@@ -1058,6 +1225,11 @@ pub(crate) mod tests {
             (
                 "ui_set_value",
                 (|| ui_set_value("0/1", json!("text"))) as fn() -> Result<Value, ToolError>,
+            ),
+            (
+                "ui_pointer",
+                (|| ui_pointer_required("0/1", None, "click", None, None, false))
+                    as fn() -> Result<Value, ToolError>,
             ),
             (
                 "open_tab",

@@ -11,6 +11,12 @@
 //! card our own **transfer offer** uses, read by `parse_offer`; it is told from ours by its
 //! answers ("Aceitar Proposta", "Rejeitar Proposta"). Accepting it closes the card at once, with
 //! no confirmation.
+//!
+//! The same card opens empty of a receiving club when the manager asks to trade one of his own
+//! players to the other MLS teams (the report's "Pedir para trocar para outras equipas da MLS"):
+//! the given side holds the player and the minimum value, and the one action, "Fomentar o
+//! negócio", shops the player to the league (`action: shop`). Mapped live on 2026-12-08 on
+//! Houston's Duncan McGuire.
 
 use serde_json::{Value, json};
 
@@ -36,6 +42,8 @@ const RESPONSE_REJECT: i64 = 1_852_273_258; // "ngrj"
 const RESPONSE_ADVICE: i64 = 1_852_268_900; // "ngad"
 const RESPONSE_NEGOTIATE: i64 = 1_852_272_231; // "ngng"
 const RESPONSE_DOF_SUGGESTION: i64 = 1_849_970_502; // "nDOF"
+/// "Fomentar o negócio" / "Instigate Trade" on our own trade request (live 2026-12-08).
+const RESPONSE_SHOP: i64 = 1_852_272_752; // "ngpp"
 
 const ACCEPT: &[&str] = &["Aceitar", "Aceitar Proposta"];
 const REJECT: &[&str] = &["Rejeitar", "Rejeitar Proposta"];
@@ -345,6 +353,9 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
     if action == "counter" {
         return counter(arguments);
     }
+    if action == "shop" {
+        return shop();
+    }
     let answer = match action {
         "read" => None,
         _ => Some(
@@ -354,8 +365,10 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
                 .map(|(_, response_value, labels)| (*response_value, *labels))
                 .ok_or_else(|| {
                     ToolError::invalid(
-                        format!("action {action:?} is not read, accept, reject, advice or counter"),
-                        "Pass action read, accept, reject, advice or counter.",
+                        format!(
+                            "action {action:?} is not read, accept, reject, advice, counter or shop"
+                        ),
+                        "Pass action read, accept, reject, advice, counter or shop.",
                     )
                 })?,
         ),
@@ -382,6 +395,9 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
     let Some((response_value, labels)) = answer else {
         let mut reply = before;
         reply["next_step"] = json!(match card {
+            Card::Trade if outgoing_action(&reply).is_some() => {
+                "This is your own trade request, not another club's offer: call again with action shop and apply: true to shop the player to the other MLS clubs, who answer by inbox message."
+            }
             Card::Trade => {
                 "Call again with action accept or reject to answer, or advice to ask the Director of Football first."
             }
@@ -460,6 +476,89 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
         );
     }
     Ok(reply)
+}
+
+/// The one action of the manager's own trade request (`TradeOfferTool` with no receiving club),
+/// "Fomentar o negócio": `None` on another club's offer, which names a receiving club and offers
+/// accept and reject.
+pub(crate) fn outgoing_action(offer: &Value) -> Option<String> {
+    if offer["kind"] != "trade" || !offer["receive"]["club"].is_null() {
+        return None;
+    }
+    if offer["receive"]["items"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty())
+    {
+        return None;
+    }
+    let actions: Vec<&str> = offer["actions"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let [only] = actions.as_slice() else {
+        return None;
+    };
+    let answers = ANSWERS
+        .iter()
+        .any(|(_, _, labels)| action_starts_with(only, labels))
+        || action_starts_with(only, NEGOTIATE);
+    (!answers).then(|| (*only).to_string())
+}
+
+/// Shop the player on the open trade request to the other MLS clubs, then wait for the card to
+/// close (answering a confirmation if one opens).
+fn shop() -> ToolResult {
+    let not_open = || {
+        ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "no trade request is open",
+            "Open it from the player's report with game_player_action, path [\"Transferência\", \"Pedir para trocar para outras equipas da MLS\"] (an MLS career only), apply: true.",
+        )
+    };
+    let Some((Card::Trade, root)) = trade_root()? else {
+        return Err(not_open());
+    };
+    let texts = card_texts(&root)?;
+    let before = parse_trade_offer(&texts);
+    let Some(label) = outgoing_action(&before) else {
+        let mut error = ToolError::invalid(
+            "the open trade card is another club's offer, not your trade request",
+            "Answer it with action accept, reject or advice.",
+        );
+        error.details = Some(Box::new(json!({ "offer": before })));
+        return Err(error);
+    };
+    // The action bound to "ngpp" when the bridge reads bindings; else the card's one action.
+    let label = crate::game::ui::speak_to_action_label(RESPONSE_SHOP)?.unwrap_or(label);
+    let button = action_texts(&texts)
+        .into_iter()
+        .find(|text| plain(text).is_some_and(|shown| shown.eq_ignore_ascii_case(&label)))
+        .ok_or_else(not_open)?;
+    press(button)?;
+    let mut dialog = None;
+    let closed = match wait_tries("trade", "the trade request closing", ANSWER_READS, || {
+        if dialog.is_none() && panel_open(CONFIRM_DIALOG)? {
+            dialog = Some(answer_dialog(true)?);
+            return Ok(None);
+        }
+        Ok((!panel_open(TRADE_TOOL)?).then_some(true))
+    }) {
+        Err(error) if error.code == Code::NotConfirmed => false,
+        other => other?,
+    };
+    Ok(json!({
+        "pressed": label,
+        "dialog": dialog,
+        "request": before,
+        "closed": closed,
+        "next_step": if closed {
+            "The player is shopped to the other MLS clubs; interested clubs answer within days with \"propose trade\" inbox messages (game_advance, then game_inbox_list). Those messages showed no action, even after the game finished processing (live 2026-12-08), so game_trade_offer cannot open them."
+        } else {
+            "The request was pressed but the card is still open: read it with game_trade_offer before pressing again."
+        },
+    }))
 }
 
 /// What a counteroffer call asks for, read before the card opens.
