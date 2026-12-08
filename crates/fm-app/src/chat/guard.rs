@@ -15,7 +15,8 @@
 //! - Codex (`codex-acp`): `rawInput` is `{server, tool, arguments}` and the title is
 //!   `"<server>: <tool>"`. Its shell calls share the `execute` kind with MCP calls.
 //! - Antigravity (`agy acp`): `name` is `mcp_<server>_<tool>` and the title is
-//!   `"Run mcp_<server>_<tool>"`, kind `other`; `rawInput` holds only a summary.
+//!   `"Run mcp_<server>_<tool>"`, kind `other`; `rawInput` holds only a summary. Its hook payload
+//!   carries the same name (see `super::hook`).
 
 use serde_json::Value;
 

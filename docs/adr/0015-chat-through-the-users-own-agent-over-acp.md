@@ -44,16 +44,23 @@ The agent is kept to that server's tools in two layers:
   harmless with no request at all: Codex in `read-only` ran `ls /` that way. When a call that is
   not Scoutr's shows as running or finished, the client cancels the turn and shows the call as
   blocked. What it already read cannot be taken back, so this backs the preset fences up rather
-  than replacing them.
+  than replacing them. For `agy`, which reports a call running before its hook decides on it, the
+  client waits for the call to finish, so a hook refusal is not cut short by a cancelled turn.
 - **Each preset switches off what its adapter lets a client switch off.** Claude
   (`claude-agent-acp`) gets `_meta.claudeCode.options.tools: []`, which removes its built-in tools,
-  and `allowedTools` for Scoutr's read-only tools only, and switches to the `default` mode, so a
+  `strictMcpConfig`, which hides the MCP servers the user added to Claude, and `allowedTools` for Scoutr's read-only tools only, and switches to the `default` mode, so a
   write still asks the user even when their settings start Claude in `auto`. Codex
   (`codex-acp`) starts in its `read-only` mode with `CODEX_CONFIG` switching off its shell, web
   search, sub-agent, image and ChatGPT-apps features, and every MCP server the user added to
   Codex (listed by name with `codex-acp cli mcp list --json`): in `read-only` Codex runs an MCP
-  tool without asking, and the trace showed it reaching for the user's `node_repl` to run `ls`. `agy acp` starts with `--sandbox` and has no way to remove
-  its tools, so it relies on the two client layers.
+  tool without asking, and the trace showed it reaching for the user's `node_repl` to run `ls`. `agy acp` starts with `--sandbox`
+  and takes no tool options over ACP; with `toolPermission: "always-proceed"` in the user's
+  settings it runs every tool without a request. It does run the `PreToolUse` hooks of
+  `<cwd>/.agents/hooks.json` first, whatever those settings say, so the Chat writes one into its
+  own working directory that runs `fm-scoutr acp-gate scoutr-chat`: Scoutr's read-only tools are
+  allowed, its writes answer `force_ask` (which `agy` turns into an ACP permission request), and
+  every other tool is denied before it runs. A smoke with the client's stop turned off showed the
+  hook alone denying `read_file`, `run_command` and `search_web`.
 
 The message types come from `agent-client-protocol-schema` (serde only, pinned exactly). The
 transport, request bookkeeping and threads are written by hand over std threads, like `fm-mcp`'s
@@ -79,7 +86,9 @@ every prompt carries a context block (save, managed club, date, view, selection)
   provider (Sign in with ChatGPT or an API key over the Responses API, calling the tool registry
   in-process) remains open and would reuse the same policy and context.
 - Chat agents are coding agents with their own file and shell tools. Claude's are removed from the
-  client and Codex's through its feature flags; `agy` keeps its own. A foreign read that runs
+  client, Codex's through its feature flags, and `agy`'s are denied by the Chat's hook. The hook
+  is a file in the working directory: if `agy` stops reading it, or the gate cannot start, its
+  tools run unasked again and only the client's stop remains. A foreign read that runs
   without asking is stopped only after it ran, so a fence that removes the tool is the one that
   prevents it; the empty working directory and the absence of fs and terminal capabilities limit
   what such a call reaches.
