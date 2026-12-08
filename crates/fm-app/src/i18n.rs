@@ -39,7 +39,7 @@ macro_rules! translations {
         pub const ALL_KEYS: &[&str] = &[$($en),*];
 
         /// Translate a UI label into `lang`. Unmapped keys return `key` unchanged.
-        pub fn tr(lang: Language, key: &'static str) -> &'static str {
+        pub fn tr(lang: Language, key: &str) -> &str {
             match lang {
                 Language::English => key,
                 Language::Portuguese => match key {
@@ -55,7 +55,7 @@ translations! {
     "Home" => "Início", "Players" => "Jogadores", "Clubs" => "Clubes", "Staff" => "Equipa Técnica",
     "Compare" => "Comparar", "Saves" => "Gravações", "Tables" => "Tabelas", "Squad" => "Plantel",
     "Fixtures" => "Calendário", "Manage" => "Gerir",
-    "Career" => "Carreira", "Inbox" => "Caixa de Entrada", "Tactics" => "Táticas",
+    "Career" => "Carreira", "Careers" => "Carreiras", "Inbox" => "Caixa de Entrada", "Tactics" => "Táticas",
     "Match Day" => "Dia de Jogo", "Recruitment" => "Recrutamento", "Club & Board" => "Clube e Direção",
     "Training" => "Treino", "Save Tools" => "Ferramentas de Gravação", "Diagnostics" => "Diagnóstico",
     "All Actions" => "Todas as Ações",
@@ -74,7 +74,7 @@ translations! {
     "Search commands..." => "Pesquisar comandos...", "Jump to tab" => "Ir para separador",
     "Actions" => "Ações", "Quick actions" => "Ações rápidas",
     "No matching commands" => "Nenhum comando encontrado", "Close" => "Fechar",
-    "Import save" => "Importar gravação", "Refresh data" => "Atualizar dados", "Reload" => "Recarregar",
+    "Import save" => "Importar gravação", "Importing…" => "A importar…", "Refresh data" => "Atualizar dados", "Reload" => "Recarregar",
     "Update data" => "Atualizar dados", "Back" => "Voltar", "Apply" => "Aplicar",
     "Preview" => "Pré-visualizar", "Clear" => "Limpar", "Manage Game" => "Gerir Jogo", "Search" => "Procurar",
     "Shortlist" => "Lista Preferencial", "Edit" => "Editar", "Stop editing" => "Parar edição",
@@ -113,6 +113,12 @@ translations! {
     "Ask about your squad, a player or the next match. Each question carries what the window shows: the save, the club, the date, the view and the selection." =>
         "Pergunta sobre o plantel, um jogador ou o próximo jogo. Cada pergunta leva o que a janela mostra: a gravação, o clube, a data, a vista e a seleção.",
     "Starting the agent…" => "A iniciar o agente…", "Answering…" => "A responder…", "Loading…" => "A carregar…",
+    "Not started" => "Por iniciar",
+    "This agent couldn't resume this conversation. It stays readable here; your next question will start a new one." =>
+        "Este agente não conseguiu retomar esta conversa. Fica legível aqui; a tua próxima pergunta iniciará uma nova.",
+    "This agent couldn't resume the conversation, so a new one started." =>
+        "Este agente não conseguiu retomar a conversa, por isso iniciou-se uma nova.",
+    "That conversation is gone." => "Essa conversa já não existe.",
     "I've signed in, try again" => "Já iniciei sessão, tentar de novo", "Choose another agent" => "Escolher outro agente",
     "Sign-in needed" => "É preciso iniciar sessão", "The agent couldn't start" => "O agente não conseguiu arrancar",
     "No conversations in this career yet." => "Ainda não há conversas nesta carreira.", "Delete" => "Apagar",
@@ -134,7 +140,9 @@ translations! {
         "O Scoutr lê a gravação uma vez e guarda os jogadores neste computador, para a consulta ser rápida.",
     "Filters" => "Filtros", "Ability, age, wage, contract and value filters" =>
         "Filtros de capacidade, idade, salário, contrato e valor",
-    "Clear filters" => "Limpar filtros", "Sync shortlist from Live Game" => "Sincronizar a lista de observação do jogo",
+    "Clear filters" => "Limpar filtros", "My club only" => "Só o meu clube",
+    "Shortlist only" => "Só lista preferencial",
+    "Sync shortlist from Live Game" => "Sincronizar a lista de observação do jogo",
     "Syncing…" => "A sincronizar…", "Highlight players of" => "Realçar jogadores do",
     "Choose optional columns for the Players table" => "Escolher colunas opcionais da tabela de jogadores",
     "Export CSV" => "Exportar CSV",

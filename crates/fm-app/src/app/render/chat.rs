@@ -153,8 +153,14 @@ impl FmScoutr {
             .resize
             .get_or_insert_with(|| cx.new(|_| Default::default()))
             .clone();
-        let width = self.display_preferences.chat.width;
+        let side = sidebar_width(w, self.sidebar_collapsed);
+        let room = (f32::from(w.viewport_size().width) - side).max(0.);
         let (lo, hi) = preferences::CHAT_WIDTH;
+        // Leave enough room for the main view beside the Chat on narrow or half-screen windows,
+        // without permanently overwriting the user's preferred width when room returns.
+        const MIN_MAIN: f32 = 340.0;
+        let max_chat = (room - MIN_MAIN).clamp(lo, hi);
+        let width = self.display_preferences.chat.width.clamp(lo, max_chat);
         let panel = self.render_chat_panel(w, cx);
         let view = cx.entity().downgrade();
         h_flex()
@@ -168,15 +174,19 @@ impl FmScoutr {
                     .child(
                         resizable_panel()
                             .size(px(width))
-                            .size_range(px(lo)..px(hi))
+                            .size_range(px(lo)..px(max_chat))
                             .child(panel),
                     )
                     .on_resize(move |state, _, cx| {
                         let Some(size) = state.read(cx).sizes().get(1).copied() else {
                             return;
                         };
+                        let px_width = f32::from(size).clamp(lo, hi);
+                        if max_chat < hi && px_width >= max_chat - 0.5 {
+                            return;
+                        }
                         let _ = view.update(cx, |t, _| {
-                            t.display_preferences.chat.width = f32::from(size).clamp(lo, hi);
+                            t.display_preferences.chat.width = px_width;
                             t.save_display_preferences();
                         });
                     }),
@@ -221,6 +231,7 @@ impl FmScoutr {
             );
         }
         if let Some(n) = notice {
+            let n = i18n::tr(lang, &n).to_owned();
             panel = panel.child(div().mx_3().mb_2().child(muted_xs(n, cx)));
         }
         let body: AnyElement = if self.chat_ui.history_open {
@@ -334,11 +345,12 @@ impl FmScoutr {
         let c = chat.read(cx);
         let theme = cx.theme().clone();
         let (status_dot, status_text) = match c.status() {
+            Status::Off => (theme.muted_foreground, t(lang, "Not started")),
             Status::Ready => (theme.success, t(lang, "Ready")),
             Status::Answering => (theme.success, t(lang, "Answering…")),
             Status::Starting => (theme.warning, t(lang, "Starting the agent…")),
             Status::NoLogin { .. } => (theme.muted_foreground, t(lang, "Sign-in needed")),
-            _ => (theme.muted_foreground, t(lang, "The agent couldn't start")),
+            Status::Failed(_) => (theme.muted_foreground, t(lang, "The agent couldn't start")),
         };
         let agent_id = c.agent_id().to_owned();
         let name = c.agent_label().split(" (").next().unwrap_or_default();

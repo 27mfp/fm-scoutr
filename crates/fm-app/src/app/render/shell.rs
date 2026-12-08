@@ -175,7 +175,7 @@ impl FmScoutr {
             .child(self.render_sidebar_search(cx));
         let cnt = saves_list::careers_count(groups.len(), self.saves.len());
         let cnt = cnt.map(|c| ui::muted_xs(c, cx).debug_selector(|| "careers-count".into()));
-        let ch = ui::bold_xs("Careers").text_color(mf);
+        let ch = ui::bold_xs(self.tr("Careers")).text_color(mf);
         let c_hdr = h_flex().justify_between().items_center().child(ch);
         let saves = v_flex().id("saves").flex_1().overflow_y_scroll();
         let saves = saves.track_scroll(&self.sidebar_scroll).children(list);
@@ -394,9 +394,19 @@ impl FmScoutr {
             }))
         });
         let rm = tg("remove-save-action", more);
-        let right = h2().child(self.render_import_action(cx)).child(rm);
-        let id_box = div().flex_1().min_w(px(0.)).child(identity);
-        let hdr = h_flex().w_full().gap_3().items_center().justify_between();
+        let right = h2()
+            .flex_shrink_0()
+            .child(self.render_import_action(cx))
+            .child(rm);
+        let id_box = div().flex_1().min_w(px(180.)).child(identity);
+        let hdr = h_flex()
+            .debug_selector(|| "save-header".into())
+            .w_full()
+            .gap_x_3()
+            .gap_y_2()
+            .items_center()
+            .justify_between()
+            .flex_wrap();
         let rm_msg = self.remove_message.as_ref();
         let msg = rm_msg.map(|m| remove_feedback(m, true, cx));
         let mut content = v_flex().flex_1().min_h(px(0.)).gap_3();
@@ -513,7 +523,7 @@ impl FmScoutr {
         let pair = self.selected_entry().zip(self.selected_snapshot());
         let out = pair.is_some_and(|(e, s)| saves_list::written_since_import(e, s).is_some());
         let lbl = yn(out, "Update data", yn(imp, "Refresh data", "Import save"));
-        let lbl = yn(running, "Importing…", lbl);
+        let lbl = self.tr(yn(running, "Importing…", lbl));
         let dis = running || !ok || self.remove_running.is_some();
         let ic = yn(imp, Glyph::Refresh, Glyph::Download);
         let cb = on!(cx, |t, cx| t.start_import(cx));

@@ -327,3 +327,49 @@ fn the_thread_expands_tools_answers_a_permission_and_opens_a_proposal(cx: &mut T
     assert_eq!(action, Some("game_advice_apply"));
     let _ = std::fs::remove_file(&catalog);
 }
+
+#[gpui::test]
+fn opening_the_chat_in_a_narrow_window_keeps_the_save_header_readable(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("chat-narrow-header");
+    let (view, cx) = open_with_dead_agent(cx, catalog.clone());
+    cx.simulate_resize(gpui::size(gpui::px(940.), gpui::px(900.)));
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.display_preferences.chat.width = 440.0;
+            this.saves[0].name = String::from("Carlos Silva - Benfica (v02)");
+            this.saves[0].info = Some(fm_core::SaveInfo {
+                game: String::from("FM27"),
+                build: String::from("27.1.1+2511875"),
+                build_number: 2_511_875,
+                known_build: true,
+                db_version: String::from("27.0.0+0"),
+                game_date: Some(fm_core::Date {
+                    year: 2029,
+                    month: 12,
+                    day: 2,
+                }),
+                time_slot: 2,
+                section_schemas: Vec::new(),
+            });
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes("ctrl-j");
+    cx.run_until_parked();
+
+    let panel = cx.debug_bounds("chat-panel").expect("chat panel");
+    let header = cx.debug_bounds("save-header").expect("save header");
+    assert!(
+        f32::from(panel.size.width) <= 330.0,
+        "chat panel should leave room for the main view, got width {}",
+        f32::from(panel.size.width)
+    );
+    assert!(
+        f32::from(header.size.height) < 180.0,
+        "save header should not wrap one character per line, got height {}",
+        f32::from(header.size.height)
+    );
+    let _ = std::fs::remove_file(&catalog);
+}
