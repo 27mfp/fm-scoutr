@@ -115,7 +115,22 @@ fn shown(line: &Line, value: Option<&Value>) -> Option<String> {
 }
 
 /// The lines as an aligned table, each group under its own heading row.
-pub(super) fn table(lines: &[Line]) -> Vec<String> {
+#[cfg(test)]
+fn table(lines: &[Line]) -> Vec<String> {
+    layout(lines).0
+}
+
+/// What colours a row of the table: a group heading, a lead, a deficit, or nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    Plain,
+    Group,
+    Lead,
+    Deficit,
+}
+
+/// The table and, for each of its lines, how it is coloured.
+fn layout(lines: &[Line]) -> (Vec<String>, Vec<Mark>) {
     use super::table::{Column, render};
     let left = lines
         .first()
@@ -132,10 +147,12 @@ pub(super) fn table(lines: &[Line]) -> Vec<String> {
         Column::number("Diff"),
     ];
     let mut rows = Vec::new();
+    let mut marks = vec![Mark::Plain, Mark::Plain];
     let mut group = "";
     for line in lines.iter().skip(1) {
         if line.group != group {
             group = line.group;
+            marks.push(Mark::Group);
             rows.push(vec![
                 Some(format!("[{group}]")),
                 Some(String::new()),
@@ -143,6 +160,11 @@ pub(super) fn table(lines: &[Line]) -> Vec<String> {
                 Some(String::new()),
             ]);
         }
+        marks.push(match line.difference() {
+            Some(difference) if difference > 0 => Mark::Lead,
+            Some(difference) if difference < 0 => Mark::Deficit,
+            _ => Mark::Plain,
+        });
         rows.push(vec![
             Some(line.label.clone()),
             shown(line, line.left.as_ref()),
@@ -157,35 +179,27 @@ pub(super) fn table(lines: &[Line]) -> Vec<String> {
             ),
         ]);
     }
-    render(&columns, &rows)
+    (render(&columns, &rows), marks)
 }
 
 /// The table with its header and rule styled, each `[Group]` row cyan, and a difference green
 /// where the right side leads and red where it trails.
-fn painted(lines: Vec<String>, on: bool) -> Vec<String> {
+fn painted(lines: &[Line], on: bool) -> Vec<String> {
     use super::style::{cyan, green, red, table};
-    table(lines, on)
+    let (rendered, marks) = layout(lines);
+    table(rendered, on)
         .into_iter()
-        .enumerate()
-        .map(|(at, line)| {
-            if at < 2 || !on {
-                return line;
-            }
-            if line.starts_with('[') {
-                return cyan(&line, on);
-            }
-            let Some((head, last)) = line.rsplit_once(' ') else {
-                return line;
+        .zip(marks)
+        .map(|(line, mark)| {
+            let last = |paint: fn(&str, bool) -> String| match line.rsplit_once(' ') {
+                Some((head, last)) => format!("{head} {}", paint(last, on)),
+                None => line.clone(),
             };
-            let signed = last.len() > 1
-                && last[1..]
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || byte == b',')
-                && (last.starts_with('+') || last.starts_with('-'));
-            match last.as_bytes().first() {
-                Some(b'+') if signed => format!("{head} {}", green(last, on)),
-                Some(b'-') if signed => format!("{head} {}", red(last, on)),
-                _ => line,
+            match mark {
+                Mark::Plain => line.clone(),
+                Mark::Group => cyan(&line, on),
+                Mark::Lead => last(green),
+                Mark::Deficit => last(red),
             }
         })
         .collect()
@@ -221,7 +235,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
                     println!("{}", line_json(line));
                 }
             } else {
-                for line in painted(table(&lines), super::style::out()) {
+                for line in painted(&lines, super::style::out()) {
                     println!("{line}");
                 }
             }
@@ -296,24 +310,24 @@ mod tests {
 
     #[test]
     fn a_lead_is_green_a_deficit_red_and_groups_cyan() {
-        let lines = table(&lines(&player("Ana", 140, 15), &player("Bia", 150, 12)));
-        let coloured = painted(lines.clone(), true);
-        let pace = coloured
-            .iter()
-            .find(|line| line.starts_with("Pace"))
-            .unwrap();
-        assert!(pace.ends_with("\x1b[31m-3\x1b[0m"));
-        let current = coloured
-            .iter()
-            .find(|line| line.starts_with("Current"))
-            .unwrap();
-        assert!(current.ends_with("\x1b[32m+10\x1b[0m"));
+        let compared = lines(&player("Ana", 140, 15), &player("Bia", 150, 12));
+        let coloured = painted(&compared, true);
+        let find = |start: &str| {
+            coloured
+                .iter()
+                .find(|line| line.starts_with(start))
+                .unwrap()
+                .clone()
+        };
+        assert!(find("Pace").ends_with("\x1b[31m-3\x1b[0m"));
+        assert!(find("Current").ends_with("\x1b[32m+10\x1b[0m"));
+        assert!(find("Passing").ends_with("12"));
         assert!(
             coloured
                 .iter()
                 .any(|line| line.starts_with("\x1b[36m[Technical]"))
         );
-        assert_eq!(painted(lines.clone(), false), lines);
+        assert_eq!(painted(&compared, false), table(&compared));
     }
 
     #[test]

@@ -188,6 +188,11 @@ catalog.sqlite3, or FM_SCOUTR_CATALOG), and a <save-id> may be `latest`, the new
 snapshot, or `previous`, the one before it in the same career:
 `fm catalog-players latest --club Benfica`, `fm compare previous latest`.
 
+On a terminal, fm saves, fm catalog and fm tools print an aligned table, with ~ for the
+home folder, and tables, fm doctor and fm: messages are coloured; piped, they print the
+tab-separated lines scripts read, with full paths. NO_COLOR turns colour off and FORCE_COLOR
+on.
+
 Any ported table name also works as a command, so `fm clubs <save.fm> --json` is
 `fm table <save.fm> clubs --json`.
 

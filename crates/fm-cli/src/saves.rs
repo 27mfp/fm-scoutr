@@ -80,7 +80,7 @@ impl Found {
         .to_string()
     }
 
-    /// The listing's cells; a terminal table shows the file name where a script gets the path.
+    /// The listing's cells; a terminal table writes the home folder as `~`.
     fn cells(&self, aligned: bool) -> Vec<Option<String>> {
         let (game, date) = match &self.info {
             Ok(info) => (
@@ -96,7 +96,7 @@ impl Found {
             Some(self.name.clone()),
             Some(format!("{:.1} MB", self.bytes as f64 / 1_048_576.0)),
             Some(if aligned {
-                super::table::file_name(&self.path)
+                super::table::home_relative(&self.path.to_string_lossy())
             } else {
                 self.path.display().to_string()
             }),
@@ -135,7 +135,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             Column::text("Date", 10),
             Column::text("Career", 40),
             Column::number("Size"),
-            Column::text("File", 60),
+            Column::text("Path", usize::MAX),
         ];
         let rows: Vec<_> = found.iter().map(|save| save.cells(aligned)).collect();
         print_listing(&columns, &rows, aligned);

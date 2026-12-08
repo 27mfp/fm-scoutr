@@ -193,15 +193,29 @@ fn distance(left: &str, right: &str) -> usize {
 }
 
 /// The command, or ported table name, nearest to a mistyped one, if one is near enough.
+/// A short word may be one edit off or the start of a name; a longer one may be further off.
 pub(super) fn suggest<'a>(usage: &'a str, word: &str) -> Option<&'a str> {
-    let limit = (word.chars().count() / 3).max(2);
-    commands(usage)
-        .into_iter()
-        .chain(fm_core::tables::IMPLEMENTED.iter().copied())
+    let length = word.chars().count();
+    let limit = if length < 5 { 1 } else { (length / 3).max(2) };
+    let names = || {
+        commands(usage)
+            .into_iter()
+            .chain(fm_core::tables::IMPLEMENTED.iter().copied())
+    };
+    names()
         .map(|name| (distance(word, name), name))
         .filter(|(distance, _)| *distance <= limit)
         .min_by_key(|(distance, _)| *distance)
         .map(|(_, name)| name)
+        .or_else(|| {
+            (length >= 3)
+                .then(|| {
+                    names()
+                        .filter(|name| name.starts_with(word))
+                        .min_by_key(|name| name.len())
+                })
+                .flatten()
+        })
 }
 
 /// An unknown command's error, with the nearest command when one is close.
@@ -346,6 +360,9 @@ Any table name works.";
         );
         assert_eq!(suggest(usage, "doctr"), Some("doctor"));
         assert_eq!(suggest(usage, "xyzzyplugh"), None);
+        assert_eq!(suggest(usage, "sav"), Some("saves"));
+        assert_eq!(suggest(usage, "list"), None);
+        assert_eq!(suggest(usage, "x"), None);
         assert_eq!(distance("kitten", "sitting"), 3);
     }
 
