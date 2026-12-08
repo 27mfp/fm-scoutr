@@ -224,14 +224,18 @@ impl FmScoutr {
                     "{n} moved to Trash. Imported snapshots and backups were kept; {chat}."
                 );
                 self.remove_message = Some(Ok(m));
+                let was_selected = sel.as_ref() == Some(&path);
+                self.chat
+                    .update(cx, |c, _| c.save_removed(&path, was_selected));
                 self.saves.retain(|e| e.path != path);
-                if sel.as_ref() == Some(&path) || sel.is_none() {
+                if was_selected || sel.is_none() {
                     self.selected = None;
                     ret!(!self.saves.is_empty() => self.select_latest_save(cx));
                     (self.saves_pane, self.tables) = (SavesView::new(), TablesView::new());
                     self.clear_players();
                     self.clear_catalog();
                     self.preload_save_tabs(cx);
+                    self.sync_chat_save(cx);
                 } else {
                     self.selected = sel.and_then(|p| self.saves.iter().position(|e| e.path == p));
                 }

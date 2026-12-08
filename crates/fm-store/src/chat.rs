@@ -74,20 +74,22 @@ impl Catalog {
     }
 
     /// Replace a conversation's session id, title and entries, and touch `updated_at`.
+    /// Returns `false` when no conversation with `id` exists (for example, it was deleted with its
+    /// save).
     pub fn save_conversation(
         &self,
         id: i64,
         session_id: Option<&str>,
         title: &str,
         entries: &str,
-    ) -> Result<()> {
-        self.connection.execute(
+    ) -> Result<bool> {
+        let updated = self.connection.execute(
             "UPDATE chat_conversations
              SET session_id = ?2, title = ?3, entries = ?4, updated_at = CURRENT_TIMESTAMP
              WHERE id = ?1",
             params![id, session_id, title, entries],
         )?;
-        Ok(())
+        Ok(updated > 0)
     }
 
     /// The conversations of one career, most recently updated first.
@@ -179,9 +181,11 @@ mod tests {
         assert_eq!(fresh.entries, "[]");
         assert_eq!(fresh.title, "");
         assert_eq!(fresh.session_id, None);
-        catalog
-            .save_conversation(id, Some("s-1"), "Scouting", r#"[{"k":1}]"#)
-            .unwrap();
+        assert!(
+            catalog
+                .save_conversation(id, Some("s-1"), "Scouting", r#"[{"k":1}]"#)
+                .unwrap()
+        );
         let other = catalog
             .create_conversation("Career A", None, "codex")
             .unwrap();
@@ -256,5 +260,24 @@ mod tests {
         let catalog = Catalog::open(&path).unwrap();
         let id = catalog.create_conversation("C", None, "claude").unwrap();
         assert!(catalog.conversation(id).unwrap().is_some());
+    }
+
+    #[test]
+    fn saving_a_deleted_conversation_reports_false() {
+        let (_dir, _path, catalog) = catalog();
+        let id = catalog
+            .create_conversation("C", Some("/a.fm"), "claude")
+            .unwrap();
+        assert!(
+            catalog
+                .save_conversation(id, Some("s-1"), "Title", "[]")
+                .unwrap()
+        );
+        assert_eq!(catalog.delete_conversations_for_source("/a.fm").unwrap(), 1);
+        assert!(
+            !catalog
+                .save_conversation(id, Some("s-1"), "Title", r#"[{"k":2}]"#)
+                .unwrap()
+        );
     }
 }
