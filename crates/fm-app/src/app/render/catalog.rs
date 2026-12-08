@@ -18,7 +18,7 @@ impl FmScoutr {
             _ => CatalogView::Clubs,
         };
         let input = self.inputs.catalog_search(cv).clone();
-        let avail = table_available_width(w, self.sidebar_collapsed);
+        let avail = self.table_room(w);
         let s = self.catalog(cv);
         let (total, vis, state) = (s.rows.len(), s.visible.len(), s.state.clone());
         let hint = matches!(&s.table, Some(t) if t.read(cx).delegate().overflows(avail));
@@ -100,7 +100,8 @@ impl FmScoutr {
             let s = self.catalog(cv);
             let (h, r, v) = (s.headers, s.rows.clone(), s.visible.clone());
             let (g, n) = (self.graphics.clone(), self.view.row_noun());
-            let t = cx.new(|cx| catalog_table::state(h, r, v, g, n, self.sidebar_collapsed, w, cx));
+            let room = self.table_room(w);
+            let t = cx.new(|cx| catalog_table::state(h, r, v, g, n, room, w, cx));
             let sub = cx.subscribe(&t, |this, tbl, ev: &E, cx| match ev {
                 E::ColumnWidthsChanged(_) => {
                     tbl.update(cx, |s, _| s.delegate_mut().resized_by_hand())
@@ -117,7 +118,7 @@ impl FmScoutr {
             (slot.table_subscription, slot.table) = (Some(sub), Some(t.clone()));
             t
         });
-        let avail = table_available_width(w, self.sidebar_collapsed);
+        let avail = self.table_room(w);
         table.update(cx, |s, cx| {
             s.delegate_mut().fit_to(avail).then(|| s.refresh(cx))
         });

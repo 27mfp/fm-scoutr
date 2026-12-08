@@ -119,6 +119,20 @@ pub(crate) fn sidebar_width(w: &Window, collapsed: bool) -> f32 {
 pub(crate) fn table_available_width(w: &Window, collapsed: bool) -> f32 {
     (f32::from(w.viewport_size().width) - sidebar_width(w, collapsed) - 40.).max(320.)
 }
+impl FmScoutr {
+    /// The width a table may fill: the window less the sidebar and, while it is open, the Chat
+    /// docked beside the view, so the columns end where the view does.
+    pub(crate) fn table_room(&self, w: &Window) -> f32 {
+        let chat = &self.display_preferences.chat;
+        let (lo, hi) = preferences::CHAT_WIDTH;
+        let docked = if chat.open {
+            chat.width.clamp(lo, hi)
+        } else {
+            0.
+        };
+        (table_available_width(w, self.sidebar_collapsed) - docked).max(320.)
+    }
+}
 pub(crate) fn apply_appearance(prefs: &Preferences, w: &mut Window, cx: &mut App) {
     use pr::ThemeChoice as T;
     let m = match prefs.theme {
