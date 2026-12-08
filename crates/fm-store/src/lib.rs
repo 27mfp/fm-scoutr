@@ -7,6 +7,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 mod compare;
+pub mod custom_presets;
 pub mod filters;
 mod ingest;
 pub mod notes;
