@@ -69,7 +69,10 @@ impl FmScoutr {
         let cmp = self.player_comparison.is_some();
         let compare = cmp.then(|| self.render_player_comparison(w, cx));
         let sum_el = (!sum.is_empty()).then(|| muted_xs(sum, cx));
-        let title = v_flex().gap_1().child(title_lg("Players")).children(sum_el);
+        let title = v_flex()
+            .gap_1()
+            .child(title_lg(self.tr("Players")))
+            .children(sum_el);
         let hdr = h_flex().gap_3().items_center().flex_wrap().child(title);
         let root = v_flex().relative().flex_1().min_h(px(0.));
         let root = root.overflow_hidden().gap_2().child(hdr);
@@ -110,7 +113,7 @@ impl FmScoutr {
         let club_tgl = self.managed_club.is_some().then(|| {
             let (id, st) = ("toggle-my-club-filter", Btn::toggle(f_club));
             let f = ftgl!(cx; my_club_filter; rf);
-            let b = ibtn(id, G::Shield, "My club only", st, f);
+            let b = ibtn(id, G::Shield, self.tr("My club only"), st, f);
             let tip = "Keep only players at the club your manager runs";
             tip_b("my-club-filter", b, tip)
         });
@@ -124,7 +127,7 @@ impl FmScoutr {
         });
         let (id, st) = ("toggle-shortlist-filter", Btn::toggle(f_sl));
         let f_st = ftgl!(cx; shortlist_filter; rf);
-        let sl_b = ibtn(id, G::Star, "Shortlist only", st, f_st);
+        let sl_b = ibtn(id, G::Star, self.tr("Shortlist only"), st, f_st);
         let sl_tip = "Keep only the players starred in this career";
         let sl_tgl = tip_b("shortlist-filter", sl_b, sl_tip);
         // One Filters button opens the ability and the other filters together.
