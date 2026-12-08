@@ -125,9 +125,22 @@ impl Seen {
     /// The tool on `server`, only when the tool registry has a tool of that name. A call that
     /// names the server but no tool, or a tool the registry lacks, is not Scoutr's.
     pub fn registered_tool_on(&self, server: &str) -> Option<String> {
-        self.tool_on(server)
-            .filter(|tool| fm_mcp::tools::TOOLS.iter().any(|known| known.name == tool))
+        self.tool_on(server).filter(|tool| is_registered(tool))
     }
+}
+
+/// A tool in the registry, or the Chat's own `chat_propose`, which the registry leaves out so no
+/// other host lists it.
+pub fn is_registered(tool: &str) -> bool {
+    tool == super::propose::NAME || fm_mcp::tools::TOOLS.iter().any(|known| known.name == tool)
+}
+
+/// A Scoutr tool that only reads. `chat_propose` reads: it records a proposal and writes nothing.
+pub fn is_read_only(tool: &str) -> bool {
+    tool == super::propose::NAME
+        || fm_mcp::tools::TOOLS
+            .iter()
+            .any(|known| known.name == tool && known.read_only)
 }
 
 /// The option that refuses a call once, else any refusal. `None` means the request offers no

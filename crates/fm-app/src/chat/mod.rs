@@ -7,13 +7,12 @@
 //! and, unless the user allows it, hides every write tool. Login and billing stay with the
 //! agent's own CLI.
 
-// The window's Chat panel is the next slice; until then only `fm-scoutr mcp` and the tests use
-// this module.
-#![allow(dead_code)]
-
 pub mod acp;
+pub mod commands;
 pub mod guard;
 pub mod hook;
+pub mod propose;
+pub mod thread;
 
 use std::path::{Path, PathBuf};
 
@@ -23,6 +22,7 @@ use fm_mcp::fog::FogOfWar;
 /// The first argument that makes `fm-scoutr` serve MCP on stdio instead of opening a window.
 pub const MCP_COMMAND: &str = "mcp";
 const READ_ONLY_FLAG: &str = "--read-only";
+const PROPOSALS_FLAG: &str = "--proposals";
 const FOG_FLAG: &str = "--fog";
 
 /// A chat agent Scoutr knows how to start.
@@ -58,6 +58,9 @@ pub enum Fence {
     /// denies every tool but Scoutr's before it runs. `agy` takes no tool options over ACP, and
     /// the user's own settings may let it run any tool without a permission request.
     Antigravity,
+    /// A custom command: nothing at the start, only the client's refusal and its stop on a call
+    /// that runs unasked. The panel says so.
+    None,
 }
 
 /// The Claude mode that asks before every tool not already allowed.
@@ -222,7 +225,7 @@ impl Preset {
             env.push(("CODEX_CONFIG".to_owned(), codex_config(servers)));
         }
         acp::Launch {
-            program: self.program.to_owned(),
+            program: program_name(self.program),
             args: self.args.iter().map(|arg| (*arg).to_owned()).collect(),
             env,
         }
@@ -244,7 +247,7 @@ impl Preset {
         if self.fence != Fence::Codex {
             return Ok(Vec::new());
         }
-        let output = std::process::Command::new(self.program)
+        let output = std::process::Command::new(program_name(self.program))
             .args(self.args)
             .args(["cli", "mcp", "list", "--json"])
             .stdin(std::process::Stdio::null())
@@ -273,7 +276,7 @@ impl Preset {
                 Some(CLAUDE_ASKING_MODE.to_owned()),
             ),
             Fence::Codex => (None, Some(CODEX_MODE.to_owned())),
-            Fence::Antigravity => (None, None),
+            Fence::Antigravity | Fence::None => (None, None),
         };
         acp::SessionSetup {
             cwd,
@@ -287,6 +290,7 @@ impl Preset {
             } else {
                 acp::StopUnasked::OnStart
             },
+            resume: None,
         }
     }
 }
@@ -297,7 +301,9 @@ fn claude_options(server: &str) -> acp::Meta {
     let allowed: Vec<String> = fm_mcp::tools::TOOLS
         .iter()
         .filter(|tool| tool.read_only)
-        .map(|tool| format!("mcp__{server}__{}", tool.name))
+        .map(|tool| tool.name)
+        .chain([propose::NAME])
+        .map(|name| format!("mcp__{server}__{name}"))
         .collect();
     let options = serde_json::json!({
         "claudeCode": {
@@ -318,6 +324,80 @@ fn claude_options(server: &str) -> acp::Meta {
     }
 }
 
+/// `npx` is a batch file on Windows, which `Command` finds only by its full name.
+fn program_name(program: &str) -> String {
+    if cfg!(windows) && program == "npx" {
+        "npx.cmd".to_owned()
+    } else {
+        program.to_owned()
+    }
+}
+
+/// The preset for a custom ACP command, which has no fence of its own.
+pub const CUSTOM: Preset = Preset {
+    id: "custom",
+    label: "Custom",
+    program: "",
+    args: &[],
+    env: &[],
+    login_hint: "Log in with the agent's own command, then try again.",
+    fence: Fence::None,
+};
+
+/// Split a custom command into its program and arguments, the way a shell would quote them but
+/// without a shell: nothing is expanded or run but the program itself.
+pub fn custom_launch(command: &str) -> Result<acp::Launch, String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut quote: Option<char> = None;
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('"'), '\\') => match chars.next() {
+                Some(next) => word.push(next),
+                None => return Err("the command ends in a backslash".into()),
+            },
+            (Some(_), c) => word.push(c),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                in_word = true;
+            }
+            (None, '\\') => match chars.next() {
+                Some(next) => {
+                    word.push(next);
+                    in_word = true;
+                }
+                None => return Err("the command ends in a backslash".into()),
+            },
+            (None, c) if c.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+            }
+            (None, c) => {
+                word.push(c);
+                in_word = true;
+            }
+        }
+    }
+    if quote.is_some() {
+        return Err("a quote is not closed".into());
+    }
+    if in_word {
+        words.push(word);
+    }
+    let mut words = words.into_iter();
+    let program = words.next().ok_or("the command is empty")?;
+    Ok(acp::Launch {
+        program: program_name(&program),
+        args: words.collect(),
+        env: Vec::new(),
+    })
+}
+
 pub fn preset(id: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|preset| preset.id == id)
 }
@@ -327,6 +407,9 @@ pub fn mcp_args(policy: Policy) -> Vec<String> {
     let mut args = vec![MCP_COMMAND.to_owned()];
     if policy.read_only {
         args.push(READ_ONLY_FLAG.to_owned());
+    }
+    if policy.proposals {
+        args.push(PROPOSALS_FLAG.to_owned());
     }
     if let Some(mode) = policy.fog_of_war.filter(|mode| *mode != FogOfWar::Unset) {
         args.extend([FOG_FLAG.to_owned(), mode.as_str().to_owned()]);
@@ -342,6 +425,7 @@ pub fn parse_mcp_args(args: &[String]) -> Result<Policy, String> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             READ_ONLY_FLAG => policy.read_only = true,
+            PROPOSALS_FLAG => policy.proposals = true,
             FOG_FLAG => {
                 let value = args.next().ok_or("--fog needs on or off")?;
                 policy.fog_of_war = Some(
@@ -444,6 +528,8 @@ pub fn work_dir(data_dir: &Path) -> std::io::Result<PathBuf> {
 pub struct Rules {
     pub fog_of_war: Option<FogOfWar>,
     pub read_only: bool,
+    /// The agent has `chat_propose` (see [`propose`]).
+    pub proposals: bool,
     /// The language the window is shown in, so answers come back in it.
     pub language: Option<String>,
 }
@@ -459,7 +545,9 @@ impl Rules {
             Some(FogOfWar::Off) => lines.push("Fog of war is off: full save data is allowed.".to_owned()),
             _ => {}
         }
-        if self.read_only {
+        if self.proposals {
+            lines.push(format!("You cannot change the save or the game. To suggest a change, call {} with the write tool and its arguments; the user reviews and applies it in Scoutr.", propose::NAME));
+        } else if self.read_only {
             lines.push("This session is read-only. Suggest changes and tell the user to apply them in Scoutr's Manage view.".to_owned());
         }
         if let Some(language) = &self.language {
@@ -537,10 +625,17 @@ mod tests {
             Policy {
                 read_only: true,
                 fog_of_war: Some(FogOfWar::On),
+                ..Policy::default()
             },
             Policy {
                 read_only: false,
                 fog_of_war: Some(FogOfWar::Off),
+                ..Policy::default()
+            },
+            Policy {
+                read_only: true,
+                proposals: true,
+                fog_of_war: Some(FogOfWar::On),
             },
         ] {
             let args = mcp_args(policy);
@@ -562,6 +657,7 @@ mod tests {
             Policy {
                 read_only: true,
                 fog_of_war: Some(FogOfWar::On),
+                ..Policy::default()
             },
             &HostEnv {
                 bridge_addr: Some("127.0.0.1:27127".into()),
@@ -604,6 +700,7 @@ mod tests {
         let rules = Rules {
             fog_of_war: Some(FogOfWar::On),
             read_only: true,
+            proposals: false,
             language: Some("Portuguese (Portugal)".into()),
         };
         let instructions = rules.instructions();
@@ -717,6 +814,22 @@ mod tests {
             .prepare_work_dir(&cwd, exe)
             .unwrap();
         assert!(!cwd.exists());
+    }
+
+    #[test]
+    fn a_custom_command_is_split_without_a_shell() {
+        let launch = custom_launch(r#"my-agent --acp "a b" 'c d' e\ f $HOME;rm"#).unwrap();
+        assert_eq!(launch.program, "my-agent");
+        assert_eq!(launch.args, ["--acp", "a b", "c d", "e f", "$HOME;rm"]);
+        assert!(custom_launch("  ").is_err());
+        assert!(custom_launch("agent 'open").is_err());
+        let setup = CUSTOM.session(
+            PathBuf::from("/tmp"),
+            scoutr_server(Path::new("/x"), Policy::default(), &HostEnv::default()),
+            None,
+        );
+        assert_eq!((setup.meta, setup.mode), (None, None));
+        assert_eq!(setup.stop_unasked, acp::StopUnasked::OnStart);
     }
 
     #[test]

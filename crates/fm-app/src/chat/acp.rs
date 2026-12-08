@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
@@ -64,6 +64,24 @@ pub struct SessionSetup {
     pub allowed_server: String,
     /// When to stop a call that is not Scoutr's and runs without having asked.
     pub stop_unasked: StopUnasked,
+    /// An earlier session of this agent to resume through `session/load`. When the agent cannot
+    /// load sessions, or the load fails, a new session starts instead and [`Event::Ready`] says
+    /// so.
+    pub resume: Option<SessionId>,
+}
+
+/// Whether the agent may change a config option from the window: the model, the reasoning
+/// effort and the speed. Every other option, `mode` and Codex's `collaboration_mode` first,
+/// could undo the fence the session started with.
+pub fn user_may_set(option: &SessionConfigOption) -> bool {
+    matches!(
+        option.category,
+        Some(
+            SessionConfigOptionCategory::Model
+                | SessionConfigOptionCategory::ThoughtLevel
+                | SessionConfigOptionCategory::Speed
+        )
+    ) && option.id.0.as_ref() != "mode"
 }
 
 /// When the client stops a call that is not Scoutr's and runs without a permission request.
@@ -89,6 +107,8 @@ pub enum Event {
         agent: Box<InitializeResponse>,
         session: Box<NewSessionResponse>,
         system_prompt: bool,
+        /// The session is [`SessionSetup::resume`], loaded again; `false` when it is new.
+        resumed: bool,
     },
     /// The agent wants a login first. The methods are the ones it advertised that the agent runs
     /// itself; terminal logins are left to the preset's login hint.
@@ -130,6 +150,14 @@ enum Pending {
     },
     Prompt,
     Authenticate,
+    /// `session/load` of [`SessionSetup::resume`]; its replayed history is not shown again.
+    LoadSession {
+        system_prompt: bool,
+    },
+    /// A model, effort or speed change the user made.
+    SetConfig,
+    /// Putting the fenced mode back after the agent left it.
+    Reimpose,
 }
 
 /// One line from the agent, before its `params` or `result` is given a type.
@@ -167,6 +195,16 @@ struct Shared {
     calls: Mutex<HashMap<ToolCallId, Seen>>,
     /// Calls already shown as blocked, so each is reported and cancelled once.
     stopped: Mutex<HashSet<ToolCallId>>,
+    /// The agent's config options as last reported, for refusing changes the user may not make.
+    config: Mutex<Vec<SessionConfigOption>>,
+    /// While `session/load` replays the old conversation, which the window already has.
+    loading: AtomicBool,
+    /// The session was loaded again rather than started.
+    resumed: AtomicBool,
+    /// [`Event::Ready`] went out; from then on a mode change is the agent's, not the setup's.
+    ready: AtomicBool,
+    /// How often the fenced mode was put back this turn.
+    drift: Mutex<u8>,
     sink: Box<dyn Fn(Event) + Send + Sync>,
     /// Every line in both directions, when [`TRACE_ENV`] names a file.
     trace: Option<Mutex<std::fs::File>>,
@@ -188,6 +226,11 @@ impl Shared {
             session: Mutex::default(),
             calls: Mutex::default(),
             stopped: Mutex::default(),
+            config: Mutex::default(),
+            loading: AtomicBool::new(false),
+            resumed: AtomicBool::new(false),
+            ready: AtomicBool::new(false),
+            drift: Mutex::new(0),
             sink,
             trace: None,
         }
@@ -242,7 +285,74 @@ impl Shared {
         (self.sink)(event);
     }
 
+    /// Load [`SessionSetup::resume`] when the agent can, else start a new session.
+    fn open_session(&self) -> io::Result<()> {
+        let can_load = lock(&self.agent)
+            .as_ref()
+            .is_some_and(|agent| agent.agent_capabilities.load_session);
+        match &self.setup.resume {
+            Some(id) if can_load => self.load_session(id.clone()),
+            Some(_) => {
+                self.emit(Event::Log(
+                    "the agent cannot load sessions; starting a new one".into(),
+                ));
+                self.new_session()
+            }
+            None => self.new_session(),
+        }
+    }
+
+    fn takes_instructions(&self) -> bool {
+        lock(&self.agent).as_ref().is_some_and(|agent| {
+            agent
+                .agent_capabilities
+                .session_capabilities
+                .system_prompt
+                .is_some()
+        })
+    }
+
+    /// `session/load` sends what `session/new` sends: the servers, the `_meta` options and the
+    /// instructions, so a resumed session is fenced like a new one. The session id is set now,
+    /// because the agent replays the history before it answers.
+    fn load_session(&self, id: SessionId) -> io::Result<()> {
+        let mut request = LoadSessionRequest::new(id.clone(), &self.setup.cwd).mcp_servers(
+            self.setup
+                .servers
+                .iter()
+                .cloned()
+                .map(McpServer::Stdio)
+                .collect(),
+        );
+        if let Some(meta) = &self.setup.meta {
+            request = request.meta(meta.clone());
+        }
+        let instructions = self
+            .setup
+            .instructions
+            .as_ref()
+            .filter(|_| self.takes_instructions());
+        if let Some(text) = instructions {
+            request = request.system_prompt(SystemPrompt::new(vec![text.clone().into()]));
+        }
+        *lock(&self.session) = Some(id);
+        self.loading.store(true, Ordering::SeqCst);
+        let sent = self.request(
+            Pending::LoadSession {
+                system_prompt: instructions.is_some(),
+            },
+            "session/load",
+            request,
+        );
+        if sent.is_err() {
+            self.loading.store(false, Ordering::SeqCst);
+        }
+        sent
+    }
+
     fn new_session(&self) -> io::Result<()> {
+        *lock(&self.session) = None;
+        self.resumed.store(false, Ordering::SeqCst);
         let takes_instructions = lock(&self.agent).as_ref().is_some_and(|agent| {
             agent
                 .agent_capabilities
@@ -421,12 +531,22 @@ impl Shared {
                 let current = lock(&self.session).clone();
                 if current.is_none_or(|session| session == notification.session_id) {
                     self.track(&notification.update);
+                    // The history `session/load` replays ran in an earlier turn: the window
+                    // already shows it, and nothing in it can be stopped now.
+                    if self.loading.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    self.note_update(&notification.update);
                     let running = running_call(&notification.update);
+                    let held = self.hold_mode(&notification.update);
                     self.emit(Event::Update(Box::new(notification.update)));
                     if let Some((id, status)) = running
                         && let Err(error) = self.stop_running_call(id, status)
                     {
                         self.emit(Event::Error(format!("could not stop a tool call: {error}")));
+                    }
+                    if let Err(error) = held {
+                        self.fence_lost(&format!("could not put the mode back: {error}"));
                     }
                 }
             }
@@ -457,6 +577,31 @@ impl Shared {
             self.ready((**session).clone(), *system_prompt);
             return;
         }
+        if let (Some(error), Pending::LoadSession { .. }) = (&error, &kind) {
+            self.loading.store(false, Ordering::SeqCst);
+            if error.code == ErrorCode::AuthRequired {
+                self.emit(Event::AuthRequired {
+                    methods: self.agent_auth_methods(),
+                });
+                return;
+            }
+            self.emit(Event::Log(format!(
+                "could not resume the session: {}; starting a new one",
+                describe(error)
+            )));
+            if let Err(error) = self.new_session() {
+                self.emit(Event::Error(error.to_string()));
+            }
+            return;
+        }
+        if let (Some(error), Pending::Reimpose) = (&error, &kind) {
+            self.fence_lost(&format!(
+                "could not put the agent back in mode {:?}: {}",
+                self.setup.mode,
+                describe(error)
+            ));
+            return;
+        }
         if let Some(error) = error {
             let auth = error.code == ErrorCode::AuthRequired;
             if auth && matches!(kind, Pending::NewSession { .. } | Pending::Prompt) {
@@ -475,7 +620,7 @@ impl Shared {
             Pending::Initialize => match serde_json::from_value::<InitializeResponse>(result) {
                 Ok(agent) => {
                     *lock(&self.agent) = Some(agent);
-                    self.new_session()
+                    self.open_session()
                 }
                 Err(error) => {
                     self.emit(Event::Error(format!(
@@ -484,7 +629,7 @@ impl Shared {
                     Ok(())
                 }
             },
-            Pending::Authenticate => self.new_session(),
+            Pending::Authenticate => self.open_session(),
             Pending::NewSession { system_prompt } => {
                 match serde_json::from_value::<NewSessionResponse>(result) {
                     Ok(session) => {
@@ -504,6 +649,49 @@ impl Shared {
                 system_prompt,
             } => {
                 self.ready(*session, system_prompt);
+                Ok(())
+            }
+            Pending::LoadSession { system_prompt } => {
+                self.loading.store(false, Ordering::SeqCst);
+                match serde_json::from_value::<LoadSessionResponse>(result) {
+                    Ok(loaded) => {
+                        self.resumed.store(true, Ordering::SeqCst);
+                        let id = lock(&self.session)
+                            .clone()
+                            .unwrap_or_else(|| SessionId::new(""));
+                        let mut session = NewSessionResponse::new(id);
+                        session.modes = loaded.modes;
+                        session.config_options = loaded.config_options;
+                        self.set_mode_then_ready(session, system_prompt)
+                    }
+                    Err(error) => {
+                        self.emit(Event::Error(format!(
+                            "unreadable session/load result: {error}"
+                        )));
+                        Ok(())
+                    }
+                }
+            }
+            Pending::SetConfig => {
+                match serde_json::from_value::<SetSessionConfigOptionResponse>(result) {
+                    Ok(response) => {
+                        let update = SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(
+                            response.config_options,
+                        ));
+                        self.note_update(&update);
+                        self.emit(Event::Update(Box::new(update)));
+                    }
+                    Err(error) => self.emit(Event::Log(format!(
+                        "unreadable session/set_config_option result: {error}"
+                    ))),
+                }
+                Ok(())
+            }
+            Pending::Reimpose => {
+                self.emit(Event::Log(format!(
+                    "put the agent back in mode {:?}",
+                    self.setup.mode
+                )));
                 Ok(())
             }
             Pending::Prompt => {
@@ -526,11 +714,98 @@ impl Shared {
         let agent = lock(&self.agent)
             .clone()
             .unwrap_or_else(|| InitializeResponse::new(PROTOCOL));
+        if let Some(options) = &session.config_options {
+            lock(&self.config).clone_from(options);
+        }
+        self.ready.store(true, Ordering::SeqCst);
         self.emit(Event::Ready {
             agent: Box::new(agent),
             session: Box::new(session),
             system_prompt,
+            resumed: self.resumed.load(Ordering::SeqCst),
         });
+    }
+
+    /// Keep the config options current.
+    fn note_update(&self, update: &SessionUpdate) {
+        if let SessionUpdate::ConfigOptionUpdate(change) = update {
+            lock(&self.config).clone_from(&change.config_options);
+        }
+    }
+
+    /// The mode the agent says it is in, when an update says so.
+    fn reported_mode(update: &SessionUpdate) -> Option<String> {
+        match update {
+            SessionUpdate::CurrentModeUpdate(change) => Some(change.current_mode_id.0.to_string()),
+            SessionUpdate::ConfigOptionUpdate(change) => {
+                change.config_options.iter().find_map(|option| {
+                    let SessionConfigKind::Select(select) = &option.kind else {
+                        return None;
+                    };
+                    (option.id.0.as_ref() == "mode").then(|| select.current_value.0.to_string())
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The agent left the mode the session was fenced in (a slash command, its own plan mode, a
+    /// setting): put it back once. If it leaves again in the same turn, or cannot be put back,
+    /// the turn ends.
+    fn hold_mode(&self, update: &SessionUpdate) -> io::Result<()> {
+        let (Some(wanted), true) = (
+            self.setup.mode.as_deref(),
+            self.ready.load(Ordering::SeqCst),
+        ) else {
+            return Ok(());
+        };
+        let Some(reported) = Self::reported_mode(update) else {
+            return Ok(());
+        };
+        if reported == wanted {
+            return Ok(());
+        }
+        let session = lock(&self.session).clone();
+        let Some(session) = session else {
+            return Ok(());
+        };
+        let tries = {
+            let mut drift = lock(&self.drift);
+            *drift = drift.saturating_add(1);
+            *drift
+        };
+        if tries > 1 {
+            self.fence_lost(&format!(
+                "the agent left mode {wanted:?} for {reported:?} again"
+            ));
+            return Ok(());
+        }
+        let by_option = matches!(update, SessionUpdate::ConfigOptionUpdate(_));
+        if by_option {
+            self.request(
+                Pending::Reimpose,
+                "session/set_config_option",
+                SetSessionConfigOptionRequest::new(
+                    session,
+                    "mode",
+                    SessionConfigOptionValue::value_id(wanted.to_owned()),
+                ),
+            )
+        } else {
+            self.request(
+                Pending::Reimpose,
+                "session/set_mode",
+                SetSessionModeRequest::new(session, wanted.to_owned()),
+            )
+        }
+    }
+
+    /// The fence cannot be kept: say why and end the turn.
+    fn fence_lost(&self, why: &str) {
+        self.emit(Event::Error(format!("{why}; the turn was stopped")));
+        if let Err(error) = self.cancel_turn() {
+            self.emit(Event::Error(format!("could not stop the turn: {error}")));
+        }
     }
 
     /// Switch to [`SessionSetup::mode`] when the agent offers it and is not in it already, then
@@ -676,6 +951,9 @@ impl Connection {
         // Its own process group, so closing the Chat also ends what `npx` started under it.
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        // No console window for the agent; `close` ends its process tree with `taskkill`.
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
         let mut child = command.spawn()?;
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
@@ -734,10 +1012,37 @@ impl Connection {
         let session = self.session().ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotConnected, "the session has not started")
         })?;
+        *lock(&self.shared.drift) = 0;
         self.shared.request(
             Pending::Prompt,
             "session/prompt",
             PromptRequest::new(session, blocks),
+        )
+    }
+
+    /// Change the model, the effort or the speed. Any other option is refused here, whatever the
+    /// window shows; see [`user_may_set`]. The agent's answer arrives as a config update.
+    pub fn set_config_option(&self, id: &str, value: &str) -> io::Result<()> {
+        let session = self.session().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotConnected, "the session has not started")
+        })?;
+        let allowed = lock(&self.shared.config)
+            .iter()
+            .any(|option| option.id.0.as_ref() == id && user_may_set(option));
+        if !allowed {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("the Chat does not change the agent's {id:?} option"),
+            ));
+        }
+        self.shared.request(
+            Pending::SetConfig,
+            "session/set_config_option",
+            SetSessionConfigOptionRequest::new(
+                session,
+                id.to_owned(),
+                SessionConfigOptionValue::value_id(value.to_owned()),
+            ),
         )
     }
 
@@ -779,10 +1084,24 @@ impl Connection {
                 libc::kill(-pid, libc::SIGTERM);
             }
         }
+        #[cfg(windows)]
+        {
+            let mut taskkill = Command::new("taskkill");
+            taskkill
+                .args(["/T", "/F", "/PID", &child.id().to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            std::os::windows::process::CommandExt::creation_flags(&mut taskkill, CREATE_NO_WINDOW);
+            let _ = taskkill.status();
+        }
         let _ = child.kill();
         let _ = child.wait();
     }
 }
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 impl Drop for Connection {
     fn drop(&mut self) {
@@ -1402,5 +1721,213 @@ mod tests {
         let reply = &sent.lines()[0];
         assert_eq!(reply["id"], 4);
         assert_eq!(reply["error"]["code"], -32601);
+    }
+
+    fn ready_session(mode: &str, config: Value) -> (Shared, Arc<Mutex<Vec<Event>>>, Sent) {
+        let modes = json!({"currentModeId": mode, "availableModes": [{"id": "default", "name": "Ask"}, {"id": "auto", "name": "Auto"}]});
+        let (shared, events, sent) = wired(SessionSetup {
+            mode: Some("default".into()),
+            ..SessionSetup::default()
+        });
+        shared.pending.lock().unwrap().insert(
+            1,
+            Pending::NewSession {
+                system_prompt: false,
+            },
+        );
+        shared.handle_line(&new_session(modes, config).to_string());
+        assert!(matches!(&events.lock().unwrap()[0], Event::Ready { .. }));
+        events.lock().unwrap().clear();
+        sent.0.lock().unwrap().clear();
+        (shared, events, sent)
+    }
+
+    fn mode_update(mode: &str) -> String {
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {"sessionUpdate": "current_mode_update", "currentModeId": mode}}}).to_string()
+    }
+
+    #[test]
+    fn a_mode_change_is_put_back_once_then_ends_the_turn() {
+        let (shared, events, sent) = ready_session("default", Value::Null);
+        // Its own mode reported back is not a change.
+        shared.handle_line(&mode_update("default"));
+        assert!(sent.lines().is_empty());
+        shared.handle_line(&mode_update("auto"));
+        let lines = sent.lines();
+        assert_eq!(lines[0]["method"], "session/set_mode");
+        assert_eq!(lines[0]["params"]["modeId"], "default");
+        assert!(
+            !events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, Event::Error(_)))
+        );
+        shared.handle_line(&mode_update("auto"));
+        let lines = sent.lines();
+        assert_eq!(lines.last().unwrap()["method"], "session/cancel");
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, Event::Error(text) if text.contains("again")))
+        );
+    }
+
+    #[test]
+    fn a_failed_put_back_ends_the_turn() {
+        let (shared, events, sent) = ready_session("default", Value::Null);
+        shared.handle_line(&mode_update("auto"));
+        let id = sent.lines()[0]["id"].clone();
+        shared.handle_line(
+            &json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "no"}})
+                .to_string(),
+        );
+        assert_eq!(sent.lines().last().unwrap()["method"], "session/cancel");
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, Event::Error(text) if text.contains("could not put")))
+        );
+    }
+
+    #[test]
+    fn only_model_effort_and_speed_can_be_set() {
+        let config = json!([
+            {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "a", "options": [{"value": "a", "name": "A"}, {"value": "b", "name": "B"}]},
+            {"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default", "options": [{"value": "default", "name": "Ask"}]},
+            {"id": "collaboration_mode", "name": "Collab", "category": "collaboration_mode", "type": "select", "currentValue": "default", "options": [{"value": "default", "name": "Default"}]},
+            {"id": "ultracode", "name": "Ultracode", "category": "model_config", "type": "select", "currentValue": "off", "options": [{"value": "off", "name": "Off"}]},
+        ]);
+        let (shared, events, sent) = ready_session("default", config);
+        let connection = Connection {
+            shared: Arc::new(shared),
+            child: Mutex::new(None),
+        };
+        for refused in ["mode", "collaboration_mode", "ultracode", "unknown"] {
+            let error = connection.set_config_option(refused, "x").unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{refused}");
+        }
+        assert!(sent.lines().is_empty());
+        connection.set_config_option("model", "b").unwrap();
+        let request = sent.lines()[0].clone();
+        assert_eq!(request["method"], "session/set_config_option");
+        assert_eq!(request["params"]["configId"], "model");
+        assert_eq!(request["params"]["value"], "b");
+        connection.shared.handle_line(
+            &json!({"jsonrpc": "2.0", "id": request["id"], "result": {"configOptions": []}})
+                .to_string(),
+        );
+        assert!(matches!(
+            events.lock().unwrap().last(),
+            Some(Event::Update(update)) if matches!(**update, SessionUpdate::ConfigOptionUpdate(_))
+        ));
+    }
+
+    fn load_setup() -> SessionSetup {
+        SessionSetup {
+            cwd: PathBuf::from("/tmp/chat"),
+            servers: vec![McpServerStdio::new("scoutr-chat", "/opt/fm-scoutr")],
+            meta: Some(
+                json!({"claudeCode": {"options": {"tools": []}}})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+            mode: Some("default".into()),
+            resume: Some(SessionId::new("old")),
+            allowed_server: "scoutr-chat".into(),
+            ..SessionSetup::default()
+        }
+    }
+
+    #[test]
+    fn a_resumed_session_is_fenced_again_and_its_replay_is_not_shown() {
+        let (shared, events, sent) = wired(load_setup());
+        shared
+            .pending
+            .lock()
+            .unwrap()
+            .insert(0, Pending::Initialize);
+        shared.handle_line(&json!({"jsonrpc": "2.0", "id": 0, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}}).to_string());
+        let load = sent.lines()[0].clone();
+        assert_eq!(load["method"], "session/load");
+        assert_eq!(load["params"]["sessionId"], "old");
+        assert_eq!(load["params"]["cwd"], "/tmp/chat");
+        assert_eq!(load["params"]["mcpServers"][0]["name"], "scoutr-chat");
+        assert_eq!(
+            load["params"]["_meta"]["claudeCode"]["options"]["tools"],
+            json!([])
+        );
+        // The replay: an old foreign call that ran is neither shown nor stopped.
+        shared.handle_line(&json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "old", "update": {"sessionUpdate": "tool_call", "toolCallId": "x", "title": "ls /", "kind": "execute", "status": "completed"}}}).to_string());
+        shared.handle_line(&json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "old", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "old"}}}}).to_string());
+        assert!(events.lock().unwrap().is_empty());
+        assert_eq!(sent.lines().len(), 1, "no cancel for the replay");
+        let modes = json!({"currentModeId": "auto", "availableModes": [{"id": "default", "name": "Ask"}, {"id": "auto", "name": "Auto"}]});
+        shared.handle_line(
+            &json!({"jsonrpc": "2.0", "id": load["id"], "result": {"modes": modes}}).to_string(),
+        );
+        let switch = sent.lines()[1].clone();
+        assert_eq!(switch["method"], "session/set_mode");
+        assert_eq!(
+            switch["params"],
+            json!({"sessionId": "old", "modeId": "default"})
+        );
+        shared
+            .handle_line(&json!({"jsonrpc": "2.0", "id": switch["id"], "result": {}}).to_string());
+        assert!(matches!(
+            &events.lock().unwrap()[0],
+            Event::Ready { resumed: true, session, .. } if session.session_id.0.as_ref() == "old"
+        ));
+        // Live updates after the load are shown again.
+        shared.handle_line(&json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "old", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "new"}}}}).to_string());
+        assert!(matches!(
+            events.lock().unwrap().last(),
+            Some(Event::Update(_))
+        ));
+    }
+
+    #[test]
+    fn a_failed_or_unsupported_load_starts_a_new_session() {
+        let (shared, events, sent) = wired(load_setup());
+        shared
+            .pending
+            .lock()
+            .unwrap()
+            .insert(0, Pending::Initialize);
+        shared.handle_line(&json!({"jsonrpc": "2.0", "id": 0, "result": {"protocolVersion": 1, "agentCapabilities": {}}}).to_string());
+        assert_eq!(sent.lines()[0]["method"], "session/new");
+        assert!(
+            matches!(&events.lock().unwrap()[0], Event::Log(text) if text.contains("cannot load"))
+        );
+
+        let (shared, events, sent) = wired(load_setup());
+        shared
+            .pending
+            .lock()
+            .unwrap()
+            .insert(0, Pending::Initialize);
+        shared.handle_line(&json!({"jsonrpc": "2.0", "id": 0, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}}).to_string());
+        let load = sent.lines()[0].clone();
+        shared.handle_line(&json!({"jsonrpc": "2.0", "id": load["id"], "error": {"code": -32002, "message": "Resource not found"}}).to_string());
+        assert_eq!(sent.lines()[1]["method"], "session/new");
+        assert!(shared.session.lock().unwrap().is_none());
+        assert!(!shared.loading.load(Ordering::SeqCst));
+        assert!(
+            matches!(&events.lock().unwrap()[0], Event::Log(text) if text.contains("could not resume"))
+        );
+        shared.handle_line(
+            &new_session(Value::Null, Value::Null)
+                .to_string()
+                .replace("\"id\":1", &format!("\"id\":{}", sent.lines()[1]["id"])),
+        );
+        assert!(matches!(
+            events.lock().unwrap().last(),
+            Some(Event::Ready { resumed: false, .. })
+        ));
     }
 }

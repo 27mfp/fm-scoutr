@@ -39,11 +39,8 @@ pub fn decide(payload: &Value, server: &str) -> Value {
         name: Some(name.to_owned()),
         ..Seen::default()
     };
-    let tool = seen
-        .registered_tool_on(server)
-        .and_then(|tool| fm_mcp::tools::TOOLS.iter().find(|known| known.name == tool));
-    match tool {
-        Some(tool) if tool.read_only => json!({"decision": "allow"}),
+    match seen.registered_tool_on(server) {
+        Some(tool) if super::guard::is_read_only(&tool) => json!({"decision": "allow"}),
         Some(_) => json!({
             "decision": "force_ask",
             "reason": "Scoutr asks before every change to your save or game.",
@@ -137,6 +134,8 @@ mod tests {
             "scoutr-chat",
         );
         assert_eq!(answer["decision"], "allow");
+        let propose = decide(&call("mcp_scoutr-chat_chat_propose"), "scoutr-chat");
+        assert_eq!(propose["decision"], "allow");
         if let Some(write) = fm_mcp::tools::TOOLS.iter().find(|t| !t.read_only) {
             let answer = decide(
                 &call(&format!("mcp_scoutr-chat_{}", write.name)),
