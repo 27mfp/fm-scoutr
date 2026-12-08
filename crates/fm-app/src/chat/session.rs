@@ -234,6 +234,11 @@ impl ChatSession {
         self.settings.preset().map_or("?", |p| p.label)
     }
 
+    /// The id of the agent the settings name (`claude`, `codex`, `gemini` or `custom`).
+    pub fn agent_id(&self) -> &str {
+        &self.settings.chat.agent
+    }
+
     /// The options the user may change: the model, the effort and the speed, as selects.
     pub fn choices(&self) -> Vec<&SessionConfigOption> {
         self.config

@@ -103,8 +103,13 @@ translations! {
     "Close the Chat (Ctrl+J)" => "Fechar o Chat (Ctrl+J)",
     "This custom agent has no fence of its own: only Scoutr's refusal keeps it to Scoutr's tools." =>
         "Este agente personalizado não tem vedação própria: só a recusa do Scoutr o limita às ferramentas do Scoutr.",
-    "Try again" => "Tentar de novo", "fog of war on" => "nevoeiro de guerra ligado",
-    "fog of war off" => "nevoeiro de guerra desligado", "read-only" => "só leitura",
+    "Try again" => "Tentar de novo",
+    "Fog of war: on" => "Nevoeiro de guerra: ligado", "Fog of war: off" => "Nevoeiro de guerra: desligado",
+    "Read-only: the agent proposes, you apply" => "Só leitura: o agente propõe, tu aplicas",
+    "Ready" => "Pronto", "Subscription or API key" => "Subscrição ou chave de API", "ACP command" => "Comando ACP",
+    "Mention a player, club or staff (@)" => "Mencionar jogador, clube ou staff (@)", "Commands (/)" => "Comandos (/)",
+    "Send (Enter) · Shift+Enter for a new line" => "Enviar (Enter) · Shift+Enter para nova linha",
+    "Context used" => "Contexto usado",
     "Ask about your squad, a player or the next match. Each question carries what the window shows: the save, the club, the date, the view and the selection." =>
         "Pergunta sobre o plantel, um jogador ou o próximo jogo. Cada pergunta leva o que a janela mostra: a gravação, o clube, a data, a vista e a seleção.",
     "Starting the agent…" => "A iniciar o agente…", "Answering…" => "A responder…", "Loading…" => "A carregar…",
@@ -112,7 +117,6 @@ translations! {
     "Sign-in needed" => "É preciso iniciar sessão", "The agent couldn't start" => "O agente não conseguiu arrancar",
     "No conversations in this career yet." => "Ainda não há conversas nesta carreira.", "Delete" => "Apagar",
     "From the agent" => "Do agente", "Stop" => "Parar", "Send" => "Enviar",
-    "Enter sends · Shift+Enter new line · @ · /" => "Enter envia · Shift+Enter nova linha · @ · /",
     "Thought" => "Raciocínio", "Consulted Scoutr" => "Consultou o Scoutr",
     "Blocked: the agent tried to use" => "Bloqueado: o agente tentou usar",
     "The agent ran a tool outside Scoutr" => "O agente usou uma ferramenta fora do Scoutr",
