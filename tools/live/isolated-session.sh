@@ -34,32 +34,28 @@ echo "$dir/session" >/tmp/fm-scoutr-isolated-current
 ENV
 chmod +x "$dir/write-env.sh"
 
-cat >"$dir/hyprland.conf" <<CONF
-monitor = , 1920x1080@60, 0x0, 1
-general {
-    gaps_in = 0
-    gaps_out = 0
-    border_size = 0
-}
-xwayland {
-    enabled = true
-    force_zero_scaling = true
-}
-misc {
-    disable_hyprland_logo = true
-    disable_splash_rendering = true
-}
-# Keep Steam and the BepInEx console off workspace 1 so Football Manager 27
-# always starts in true 1920x1080 fullscreen without being half-tiled.
-windowrule = match:class ^(steam)$, workspace 2 silent
-windowrule = match:title ^(BepInEx.*)$, workspace 2 silent
-windowrule = match:initial_title (.*fm\\.exe.*)$, workspace 2 silent
-windowrule = match:title ^(Football Manager.*)$, workspace 1
-windowrule = match:title ^(Football Manager.*)$, fullscreen on
-exec-once = $dir/write-env.sh
+# Hyprland 0.57 reads a Lua config (the Lua manager silently ignores a hyprlang .conf, so
+# write-env.sh never ran and the session looked stuck, live 2026-12-08).
+rm -f "$dir/hyprland.conf"
+cat >"$dir/hyprland.lua" <<CONF
+hl.monitor({ output = "", mode = "1920x1080@60", position = "0x0", scale = 1 })
+hl.config({
+  general = { gaps_in = 0, gaps_out = 0, border_size = 0 },
+  xwayland = { enabled = true, force_zero_scaling = true },
+  misc = { disable_hyprland_logo = true, disable_splash_rendering = true },
+})
+-- Keep Steam and the BepInEx console off workspace 1 so Football Manager 27
+-- always starts in true 1920x1080 fullscreen without being half-tiled.
+hl.window_rule({ match = { class = "^(steam)$" }, workspace = "2 silent" })
+hl.window_rule({ match = { title = "^(BepInEx.*)$" }, workspace = "2 silent" })
+hl.window_rule({ match = { initial_title = "(.*fm\\\\.exe.*)$" }, workspace = "2 silent" })
+hl.window_rule({ match = { title = "^(Football Manager.*)$" }, workspace = "1", fullscreen = true })
+hl.on("hyprland.start", function()
+  hl.exec_cmd("$dir/write-env.sh")
+end)
 CONF
 
-setsid env -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE Hyprland -c "$dir/hyprland.conf" </dev/null >"$dir/hyprland.log" 2>&1 &
+setsid env -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE Hyprland -c "$dir/hyprland.lua" </dev/null >"$dir/hyprland.log" 2>&1 &
 echo "$!" >"$dir/session/hyprland.pid"
 for _ in $(seq 1 300); do [ -f "$dir/session/mcp-env.sh" ] && break; sleep 0.1; done
 [ -f "$dir/session/mcp-env.sh" ] || {
