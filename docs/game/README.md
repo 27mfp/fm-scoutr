@@ -443,8 +443,15 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   the tool refuses it with `held_by` (checking both primary and secondary/fallback holders) and
   closes the menu (live 2026-12-05, #85).
   Which player fills each slot comes from the slot's category and the squad's ranking for it
-  (below); the screen moves an instruction between categories by dragging, and the bridge has no
-  drag. The starting-eleven preview shows the result: the switch is the `SICheckBox` `inputs-switch-toggle-default` under
+  (below); the screen moves an instruction between categories by dragging. `action: "drag"` (slot
+  onto `to_slot`) and `routine` (a click on a routine's numbered toggle, which answers only the
+  pointer) do this through `ui_pointer` steps (a synthetic gesture spread over frames), read the
+  screen back and refuse when it did not change (proven live in Portuguese and English 2026-12-08).
+  The toggles are `SIButton`s under `buttons-hero-toggle-buttons-inactive`; the instruction rows
+  are unnamed `FMDraggableObject`s inside each category's own one. A drop moves one slot into the
+  target's category and the game gives it an instruction of that category ("Atacar 1º Poste"
+  dropped on Criadores became "Chegar Perto"), so the reply counts the slots per category.
+  Sent in one frame, the same events left the source row marked `drag-over` and dropped nothing. The starting-eleven preview shows the result: the switch is the `SICheckBox` `inputs-switch-toggle-default` under
   `Container-PreviewButton`, and each player's card holds `PlayerName`, `Number`,
   `ActualPosition` and `SetPieceInstruction` two levels below the card; the taker sits under
   `SetPieceTakerPreviewVisible`. While the preview is on, the routine's rows and the delivery,
@@ -462,7 +469,9 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   `badge-text` per rating heading after "Escolha" and "Jogador". "Marcador de Cantos" heads the
   category order greyed out (the set piece's taker; "Marcador de Livres" on free kicks). Passing
   `category` without `player` with `action: "move_up" | "move_down"` reorders `category_order`
-  (refusing the fixed taker entry cleanly). The
+  (refusing the fixed taker entry cleanly). `action: "drag"` with `player` and `to_player` (or
+  `category` and `to_category`) drags a row onto another by `ui_pointer` and reads the lists back
+  (proven live in Portuguese and English 2026-12-08; both rows must be bound in one view). The
   ranking is a virtualised list: its `SIScrollView` (the deepest one holding a player name)
   binds only the rows near its offset (13 at the top, 24 halfway down), so the tool scrolls it
   and joins the views by name to read the whole squad (30 players), and scrolls until a player's
@@ -570,7 +579,8 @@ Undo, the switch between transfer and loan included, because the card keeps its 
 its offer type between visits), `game_contract_negotiate` (read, set the wage, sign or cancel the open negotiation),
 `game_transfer_status` (an own player's transfer list, loan list and asking price, in
 `recruitment/selling.rs`), `game_trade_offer` (read, accept, reject or counter an incoming offer for an
-own player, in `recruitment/trade.rs`), `game_loan_recall` (recall an own player from his loan, in
+own player, or shop an own player to the other MLS clubs from his open trade request, in
+`recruitment/trade.rs`), `game_loan_recall` (recall an own player from his loan, in
 `player_actions.rs`), `game_player_offer_to_clubs` (offer an own player to other clubs, for a
 transfer or a loan, with optional `list_player` and `explore_offers` checkboxes, in
 `recruitment/offer_to_clubs.rs`), `game_clause_activate` (trigger a
@@ -770,6 +780,11 @@ The screens, in order:
    excluded by another term; at the promises stage the first lists promises and the second is
    absent. Some types (Bónus Competição, Bónus de Prémios, Prémio de Golo após atingir Marca na
    Época, Bónus de Época Por Assistências, Cláusula de Igualdade) open a further choice in the menu and add nothing on their own.
+   On a renewal of 2026-12-08 (Agustín Bouzat, Portuguese), hovering the row's `ChildDropdown`
+   (`bridge::ui_hover`) opened a second panel (`0/19/1/…`) and pressing one of its entries added the
+   row, labelled by that choice ("Prémio após conquistar Fair Play Individual - MLS (Exclui Época
+   Actual)"). `game_contract_negotiate` drives it with `choice` on a bonus or clause, proven through the
+   tool in Portuguese and English the same day (see `docs/progress.md`).
    Leaving the card by another screen keeps the negotiation and its edits, and reopening the
    renewal resumes it; after a cancel the menu holds only "Contrato", "Dispensar" and "Rescisão
    Amigável". The game rounds some amounts it is given (a loyalty bonus of 580 000 € shows
@@ -1014,7 +1029,8 @@ overflow menus.
    pause the live test and continue any checks that can run without the game.
 
 `tools/live/isolated-session.sh` does all of this: it refuses while the host's Steam is running,
-starts `Hyprland` with a generated config (Xwayland on, an `exec-once` that writes the session's
+starts `Hyprland` with a generated Lua config, `hyprland.lua` (Hyprland 0.57 reads Lua and silently
+ignores a hyprlang `.conf`; Xwayland on, a `hyprland.start` hook that writes the session's
 variables to `$FM_LIVE_DIR/session/mcp-env.sh`, default `~/.local/state/fm-scoutr/live`), then
 starts Steam inside it with `FM_BRIDGE_PORT=27128`, `WINEDLLOVERRIDES="winhttp=n,b"`, and
 `FM_AGENT_SKIP_INTRO=1` (opt-in `SkipIntro` to fast-forward splash videos and skip startup pauses;

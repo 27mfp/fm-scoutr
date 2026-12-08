@@ -845,6 +845,16 @@ _Avoid_: counter-proposal, negotiation (that is the contract's), suggest terms (
 director's own terms, "Sugerir Termos")
 _(`crates/fm-mcp/src/game/recruitment/trade.rs`)_
 
+**Trade request**:
+In an MLS career, our own offer of one of the club's players to the other MLS clubs, opened from
+his report's "Pedir para trocar para outras equipas da MLS" ("Offer for trade with other MLS
+clubs"). It opens `TradeOfferTool` with no receiving club: what we give (the player and the
+minimum value of the offers we accept), and one action, "Fomentar o negócio" ("Instigate
+Trade"), that **shops** him to the league. Interested clubs answer within days with "… propõe
+troca com o Houston" messages. `game_trade_offer` with `action: shop`.
+_Avoid_: trade offer (that is another club's **incoming offer**), listing
+_(`crates/fm-mcp/src/game/recruitment/trade.rs`)_
+
 **Job market**:
 The vacancies the manager can go for, on `JobMarketReport` ("26 Available Jobs"): one row per job
 with the club, its competition, reputation, nation, league position and status ("Available",

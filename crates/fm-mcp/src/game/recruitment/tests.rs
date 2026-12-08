@@ -668,6 +668,38 @@ fn a_trade_offer_reads_both_sides_the_advice_and_the_actions() {
 }
 
 #[test]
+fn only_our_own_trade_request_has_an_outgoing_action() {
+    // Another club's offer names the receiving club and answers with accept and reject.
+    assert_eq!(
+        trade::outgoing_action(&trade::parse_trade_offer(&trade_card())),
+        None
+    );
+    // "Pedir para trocar para outras equipas da MLS", live 2026-12-08: no receiving club, one action.
+    let request = json!({
+        "kind": "trade",
+        "actions": ["Fomentar o negócio"],
+        "receive": {"club": null, "items": []},
+        "give": {"club": "Houston", "items": [
+            {"kind": "Nome", "value": "Duncan McGuire"},
+            {"kind": "Valor mínimo das propostas de outros clubes", "value": "0 €"},
+        ]},
+    });
+    assert_eq!(
+        trade::outgoing_action(&request),
+        Some("Fomentar o negócio".into())
+    );
+    let mut answered = request.clone();
+    answered["actions"] = json!(["Aceitar Proposta"]);
+    assert_eq!(trade::outgoing_action(&answered), None);
+    let mut two = request.clone();
+    two["actions"] = json!(["Fomentar o negócio", "Outra"]);
+    assert_eq!(trade::outgoing_action(&two), None);
+    let mut cash = request;
+    cash["kind"] = json!("transfer");
+    assert_eq!(trade::outgoing_action(&cash), None);
+}
+
+#[test]
 fn a_trade_item_without_a_value_is_kept() {
     let mut texts = trade_card();
     texts.pop();
@@ -1151,11 +1183,13 @@ fn contract_terms_edits_run_adds_then_sets_then_removals() {
             Edit::Add {
                 menu: AddMenu::Bonuses,
                 kind: "Bónus por Golo marcado".into(),
+                choice: None,
                 value: None
             },
             Edit::Add {
                 menu: AddMenu::Clauses,
                 kind: "Cláusula de Rescisão".into(),
+                choice: None,
                 value: Some(TermValue::Amount(50_000_000))
             },
             Edit::Set {
@@ -1190,8 +1224,44 @@ fn contract_terms_edits_run_adds_then_sets_then_removals() {
         vec![Edit::Add {
             menu: AddMenu::Promises,
             kind: "Será nomeado(a) capitã(ã)".into(),
+            choice: None,
             value: None
         }]
+    );
+}
+
+#[test]
+fn contract_terms_edits_read_a_choice_for_a_type_with_a_submenu() {
+    use contract_terms::{AddMenu, Edit};
+    let edits = contract_terms::parse_edits(&json!({"bonuses": [
+        {"type": "Bónus de Prémios", "choice": " Fair Play ", "amount": 97000},
+        {"type": "Bónus de Prémios", "choice": "Outro"},
+    ]}))
+    .unwrap();
+    assert!(matches!(
+        &edits[0],
+        Edit::Add { menu: AddMenu::Bonuses, choice: Some(choice), .. } if choice == "Fair Play"
+    ));
+    // The same type with another choice is a second row, not a repeat.
+    assert_eq!(edits.len(), 2);
+    assert!(
+        contract_terms::parse_edits(&json!({"bonuses": [
+            {"type": "Bónus de Prémios", "choice": "Fair Play"},
+            {"type": "Bónus de Prémios", "choice": "fair play"},
+        ]}))
+        .is_err()
+    );
+    assert!(
+        contract_terms::parse_edits(
+            &json!({"bonuses": [{"type": "Bónus de Prémios", "choice": 4}]})
+        )
+        .is_err()
+    );
+    assert!(
+        contract_terms::parse_edits(
+            &json!({"bonuses": [{"type": "Bónus de Prémios", "choice": " "}]})
+        )
+        .is_err()
     );
 }
 
