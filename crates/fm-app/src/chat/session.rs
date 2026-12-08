@@ -324,7 +324,9 @@ impl ChatSession {
         if career(&save) != career(&self.save) {
             self.save = save;
             self.history = None;
-            self.new_conversation(cx);
+            if self.has_conversation() || self.session_id.is_some() {
+                self.new_conversation(cx);
+            }
         } else {
             self.save = save;
         }
@@ -1691,5 +1693,28 @@ mod tests {
                 .is_some_and(|i| i.contains("answer in English."))
         );
         let _ = std::fs::remove_file(&catalog_path);
+    }
+
+    #[gpui::test]
+    fn initial_save_selection_does_not_stop_a_warm_up_in_progress(cx: &mut gpui::TestAppContext) {
+        let session = cx.new(|_| {
+            let mut s = ChatSession::new(settings("codex"));
+            s.own_servers = Some(Arc::new(|| Ok(Vec::new())));
+            s
+        });
+        session.update(cx, |s, cx| {
+            s.warm_up(cx);
+            assert_eq!(*s.status(), Status::Starting);
+            s.set_save(
+                Some(Save {
+                    career: "Benfica".to_owned(),
+                    source: Some("/saves/a.fm".to_owned()),
+                }),
+                cx,
+            );
+            assert_eq!(*s.status(), Status::Starting);
+        });
+        cx.run_until_parked();
+        assert!(session.read_with(cx, |s, _| s.last_launch.is_some()));
     }
 }

@@ -266,9 +266,10 @@ impl Preset {
             .stdin(std::process::Stdio::null())
             .output()?;
         if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let detail = strip_npm_notices(&stderr);
             return Err(std::io::Error::other(format!(
-                "`codex mcp list` failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
+                "`codex mcp list` failed: {detail}"
             )));
         }
         parse_codex_servers(&String::from_utf8_lossy(&output.stdout)).map_err(std::io::Error::other)
@@ -334,6 +335,20 @@ fn claude_options(server: &str) -> acp::Meta {
     match options {
         serde_json::Value::Object(map) => map,
         _ => unreachable!("a JSON object literal"),
+    }
+}
+
+/// Drop `npm notice` chatter from `npx` stderr so the agent's real error leads.
+fn strip_npm_notices(stderr: &str) -> String {
+    let useful: Vec<&str> = stderr
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("npm notice"))
+        .collect();
+    let joined = useful.join("\n").trim().to_owned();
+    if joined.is_empty() {
+        stderr.trim().to_owned()
+    } else {
+        joined
     }
 }
 
@@ -798,6 +813,13 @@ mod tests {
         assert!(config["mcp_servers"].get("scoutr-chat").is_none());
         let bare: serde_json::Value = serde_json::from_str(&codex_config(&[])).unwrap();
         assert!(bare.get("mcp_servers").is_none());
+    }
+
+    #[test]
+    fn npm_notices_are_stripped_from_codex_stderr() {
+        let raw = "npm notice run npx\nnpm notice run 'codex-acp' cli mcp list --json\nError: bad config\n";
+        assert_eq!(strip_npm_notices(raw), "Error: bad config");
+        assert_eq!(strip_npm_notices("npm notice only\n"), "npm notice only");
     }
 
     #[test]
