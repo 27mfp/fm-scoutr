@@ -36,6 +36,7 @@ struct Request {
     force: bool,
     journal: Option<String>,
     allow_borrowed_layout: bool,
+    yes: bool,
 }
 
 /// What one `fm undo` invocation asks for.
@@ -43,6 +44,7 @@ struct UndoRequest {
     journal: String,
     out: String,
     force: bool,
+    yes: bool,
 }
 
 /// What one `fm bulk` invocation asks for.
@@ -54,20 +56,13 @@ struct BulkRequest {
     force: bool,
     journal: Option<String>,
     allow_borrowed_layout: bool,
+    yes: bool,
 }
 
 pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
     let result = match command {
         "patch" => match parse(args) {
-            Ok(request) => patch(
-                Path::new(&request.save),
-                Path::new(&request.out),
-                &request.sets,
-                request.dry_run,
-                request.force,
-                request.journal.as_deref(),
-                request.allow_borrowed_layout,
-            ),
+            Ok(request) => patch(&request),
             Err(message) => Err(message),
         },
         "undo" => match parse_undo(args) {
@@ -75,6 +70,7 @@ pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
                 Path::new(&request.journal),
                 Path::new(&request.out),
                 request.force,
+                request.yes,
             ),
             Err(message) => Err(message),
         },
@@ -95,7 +91,7 @@ pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
 }
 
 /// `fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...] [--dry-run] [--force]
-/// [--journal <path>] [--allow-borrowed-layout]`.
+/// [--journal <path>] [--allow-borrowed-layout] [--yes]`.
 ///
 /// The output is required and may not be the save itself: nothing here writes in place, because
 /// the only copy of a career is the one a reader would be modifying. An output that already
@@ -108,12 +104,14 @@ fn parse(args: &[String]) -> Result<Request, String> {
     let mut force = false;
     let mut journal = None;
     let mut allow_borrowed_layout = false;
+    let mut yes = false;
     let mut rest = args.iter();
     while let Some(argument) = rest.next() {
         match argument.as_str() {
             "--out" if out.is_none() => {
                 out = Some(rest.next().ok_or("--out needs a path")?.clone())
             }
+            "--yes" | "-y" if !yes => yes = true,
             "--set" => sets.push(parse_set(
                 rest.next().ok_or("--set needs UID.FIELD=VALUE")?,
             )?),
@@ -152,6 +150,7 @@ fn parse(args: &[String]) -> Result<Request, String> {
         force,
         journal,
         allow_borrowed_layout,
+        yes,
     })
 }
 
@@ -160,6 +159,7 @@ fn parse_undo(args: &[String]) -> Result<UndoRequest, String> {
     let mut journal = None;
     let mut out = None;
     let mut force = false;
+    let mut yes = false;
     let mut rest = args.iter();
     while let Some(argument) = rest.next() {
         match argument.as_str() {
@@ -167,6 +167,7 @@ fn parse_undo(args: &[String]) -> Result<UndoRequest, String> {
                 out = Some(rest.next().ok_or("--out needs a path")?.clone())
             }
             "--force" if !force => force = true,
+            "--yes" | "-y" if !yes => yes = true,
             flag if flag.starts_with("--") => return Err(format!("{flag} is not an option here")),
             path if journal.is_none() => journal = Some(path.to_owned()),
             extra => {
@@ -180,6 +181,7 @@ fn parse_undo(args: &[String]) -> Result<UndoRequest, String> {
         journal: journal.ok_or("undo needs a journal to read")?,
         out: out.ok_or("undo needs --out: it never writes over the journaled output")?,
         force,
+        yes,
     })
 }
 
@@ -193,12 +195,14 @@ fn parse_bulk(args: &[String]) -> Result<BulkRequest, String> {
     let mut force = false;
     let mut journal = None;
     let mut allow_borrowed_layout = false;
+    let mut yes = false;
     let mut rest = args.iter();
     while let Some(argument) = rest.next() {
         match argument.as_str() {
             "--out" if out.is_none() => {
                 out = Some(rest.next().ok_or("--out needs a path")?.clone())
             }
+            "--yes" | "-y" if !yes => yes = true,
             "--preset" if preset.is_none() => {
                 preset = Some(rest.next().ok_or("--preset needs a name")?.clone())
             }
@@ -231,6 +235,7 @@ fn parse_bulk(args: &[String]) -> Result<BulkRequest, String> {
         force,
         journal,
         allow_borrowed_layout,
+        yes,
     })
 }
 
@@ -375,6 +380,12 @@ fn find_preset(name: &str, path: &Path) -> Result<Preset, String> {
 /// `fm bulk`: apply one preset, built-in or the window's, to several players in a verified copy.
 fn bulk(request: &BulkRequest) -> Result<(), String> {
     let preset = find_preset(&request.preset, &custom_presets::config_path())?;
+    if crate::prompt::should_ask(crate::prompt::interactive(), request.yes) {
+        for line in bulk_plan(&preset, &request.uids, &request.save) {
+            eprintln!("{line}");
+        }
+    }
+    crate::prompt::confirm_write(Path::new(&request.out), request.yes)?;
     let started = Instant::now();
     let report = apply_preset(
         Path::new(&request.save),
@@ -407,6 +418,28 @@ fn bulk(request: &BulkRequest) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// What a bulk run is about to do, before it reads the save: the preset's operations and the
+/// players they apply to. The edits themselves, with each value before and after, are known only
+/// once the save is read, and are printed when the copy is written.
+fn bulk_plan(preset: &Preset, uids: &[u32], save: &str) -> Vec<String> {
+    let fields: Vec<String> = preset.fields.iter().map(field_text).collect();
+    let shown: Vec<String> = uids.iter().take(12).map(u32::to_string).collect();
+    let more = uids.len().saturating_sub(shown.len());
+    vec![
+        format!("preset {:?}: {}", preset.name, fields.join(", ")),
+        format!(
+            "on {} player(s) of {save}: {}{}",
+            uids.len(),
+            shown.join(", "),
+            if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            }
+        ),
+    ]
 }
 
 /// `12306.ability.current=180`, and every other field name this build writes.
@@ -457,15 +490,21 @@ fn major(game: &str) -> u16 {
         .unwrap_or(27)
 }
 
-fn patch(
-    save: &Path,
-    out: &Path,
-    sets: &[Set],
-    dry_run: bool,
-    force: bool,
-    journal: Option<&str>,
-    allow_borrowed_layout: bool,
-) -> Result<(), String> {
+fn patch(request: &Request) -> Result<(), String> {
+    let Request {
+        save,
+        out,
+        sets,
+        dry_run,
+        force,
+        journal,
+        allow_borrowed_layout,
+        yes,
+    } = request;
+    let (save, out) = (Path::new(save), Path::new(out));
+    let (dry_run, force, allow_borrowed_layout, yes) =
+        (*dry_run, *force, *allow_borrowed_layout, *yes);
+    let journal = journal.as_deref();
     let started = Instant::now();
     if dry_run {
         return preview(save, sets, journal, allow_borrowed_layout, started);
@@ -478,6 +517,14 @@ fn patch(
     if gate(&info, allow_borrowed_layout, false)?.is_none() {
         crate::warn_unregistered_build(&info);
     }
+
+    if crate::prompt::should_ask(crate::prompt::interactive(), yes) {
+        let described = describe(&container, &info, sets)?;
+        for line in &described.lines {
+            eprintln!("{line}");
+        }
+    }
+    crate::prompt::confirm_write(out, yes)?;
 
     let edits: Vec<(u32, Field, u32)> = sets
         .iter()
@@ -548,44 +595,18 @@ fn preview(
     if gate.is_none() {
         crate::warn_unregistered_build(&info);
     }
-    let mut db = GameDb::read(&container, &info).map_err(|error| error.to_string())?;
+    let described = describe(&container, &info, sets)?;
     let located = started.elapsed();
-
-    let mut edits = Vec::with_capacity(sets.len());
-    let mut unchanged = 0;
-    for set in sets {
-        let edit = set
-            .field
-            .write(&mut db, set.uid, set.value)
-            .map_err(|error| error.to_string())?;
-        if edit.before == edit.after {
-            unchanged += 1;
-            println!(
-                "uid {}\t{}\talready {}",
-                set.uid,
-                set.field.name(),
-                render(&set.field, &edit)
-            );
-        } else {
-            println!(
-                "uid {}\t{}\t{}",
-                set.uid,
-                set.field.name(),
-                render(&set.field, &edit)
-            );
-            println!(
-                "\t{} offset {}: {:02x?} -> {:02x?}",
-                SECTION, edit.offset, edit.before, edit.after
-            );
-        }
-        edits.push(edit);
+    for line in &described.lines {
+        println!("{line}");
     }
+    let (unchanged, edits) = (described.unchanged, sets.len());
     if unchanged == sets.len() {
         println!("dry run: nothing to write; every field already holds the value asked for");
     } else {
         println!(
             "dry run: {} edit(s) in {SECTION} after {:.2} s of reading; nothing written",
-            edits.len(),
+            edits,
             located.as_secs_f64()
         );
     }
@@ -596,6 +617,46 @@ fn preview(
         println!("dry run: no journal was written");
     }
     Ok(())
+}
+
+/// What a patch would change, one block of lines per edit, as the dry run prints them.
+struct Described {
+    lines: Vec<String>,
+    /// How many edits already hold the value asked for.
+    unchanged: usize,
+}
+
+/// Apply `sets` to an in-memory copy of the save and say what each one does. Nothing is written.
+fn describe(container: &Container, info: &SaveInfo, sets: &[Set]) -> Result<Described, String> {
+    let mut db = GameDb::read(container, info).map_err(|error| error.to_string())?;
+    let mut described = Described {
+        lines: Vec::new(),
+        unchanged: 0,
+    };
+    for set in sets {
+        let edit = set
+            .field
+            .write(&mut db, set.uid, set.value)
+            .map_err(|error| error.to_string())?;
+        let shown = render(&set.field, &edit);
+        if edit.before == edit.after {
+            described.unchanged += 1;
+            described.lines.push(format!(
+                "uid {}\t{}\talready {shown}",
+                set.uid,
+                set.field.name()
+            ));
+        } else {
+            described
+                .lines
+                .push(format!("uid {}\t{}\t{shown}", set.uid, set.field.name()));
+            described.lines.push(format!(
+                "\t{} offset {}: {:02x?} -> {:02x?}",
+                SECTION, edit.offset, edit.before, edit.after
+            ));
+        }
+    }
+    Ok(described)
 }
 
 /// The value as the reader would read it: an ability is the number itself, an attribute and a
@@ -610,8 +671,31 @@ fn render(field: &Field, edit: &Edit) -> String {
     format!("{before} -> {after}")
 }
 
+/// What an undo would put back: each journaled edit's field and the bytes it returns to.
+fn undo_plan(journal: &Path) -> Result<Vec<String>, String> {
+    let journal = fm_core::patch::Journal::read(journal).map_err(|error| error.to_string())?;
+    let mut lines = vec![format!(
+        "undo {} edit(s) in {}",
+        journal.edits.len(),
+        journal.header.output
+    )];
+    for edit in &journal.edits {
+        lines.push(format!(
+            "uid {}\t{}\t{:02x?} -> {:02x?}",
+            edit.uid, edit.field, edit.after, edit.before
+        ));
+    }
+    Ok(lines)
+}
+
 /// `fm undo`: put a journal's before bytes back into a copy of its output.
-fn undo(journal: &Path, out: &Path, force: bool) -> Result<(), String> {
+fn undo(journal: &Path, out: &Path, force: bool, yes: bool) -> Result<(), String> {
+    if crate::prompt::should_ask(crate::prompt::interactive(), yes) {
+        for line in undo_plan(journal)? {
+            eprintln!("{line}");
+        }
+    }
+    crate::prompt::confirm_write(out, yes)?;
     let started = Instant::now();
     let report = core_undo(journal, out, force).map_err(|error| error.to_string())?;
     println!(
@@ -837,6 +921,7 @@ mod tests {
             force: false,
             journal: None,
             allow_borrowed_layout: false,
+            yes: true,
         };
         let error = bulk(&request).unwrap_err();
         assert!(error.contains("is not a preset"), "{error}");
