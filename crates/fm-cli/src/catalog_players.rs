@@ -25,6 +25,42 @@ pub(super) enum SortKey {
 }
 
 impl SortKey {
+    /// Every key in the order the terminal browser cycles through them, the abilities first
+    /// because a scout sorts by those most.
+    pub(super) const ALL: [Self; 7] = [
+        Self::CurrentAbility,
+        Self::PotentialAbility,
+        Self::Value,
+        Self::Wage,
+        Self::Age,
+        Self::Name,
+        Self::ContractEnd,
+    ];
+
+    /// The key after this one in [`SortKey::ALL`], wrapping round.
+    pub(super) fn next(self) -> Self {
+        let at = Self::ALL.iter().position(|key| *key == self).unwrap_or(0);
+        Self::ALL[(at + 1) % Self::ALL.len()]
+    }
+
+    /// The column the key sorts, as the table's header names it.
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::Age => "Age",
+            Self::CurrentAbility => "CA",
+            Self::PotentialAbility => "PA",
+            Self::Value => "Value",
+            Self::Wage => "Wage",
+            Self::ContractEnd => "Contract",
+        }
+    }
+
+    /// Whether the largest (or latest) value comes first once `reverse` is applied.
+    pub(super) fn descending(self, reverse: bool) -> bool {
+        self.ascending_by_default() == reverse
+    }
+
     fn parse(text: &str) -> Option<Self> {
         Some(match text {
             "name" => Self::Name,
@@ -71,7 +107,7 @@ impl SortKey {
 }
 
 /// Everything `fm catalog-players` was asked for, before the filter's bounds are checked.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Request {
     pub(super) name: String,
     pub(super) club: String,
@@ -261,19 +297,58 @@ pub(super) fn run(database: &str, id: i64, mut request: Request) -> ExitCode {
     }
 }
 
-fn list(
-    database: &str,
-    id: i64,
-    request: &Request,
-    mut filter: PlayerFilter,
-) -> Result<(), String> {
+fn list(database: &str, id: i64, request: &Request, filter: PlayerFilter) -> Result<(), String> {
     let catalog = Catalog::open_read_only(database).map_err(|error| error.to_string())?;
-    let players: Vec<PlayerView> = catalog
+    let players = load_views(&catalog, id)?;
+    let mut shown = select(&catalog, id, request, filter, &players)?;
+    if request.shortlist {
+        let career = catalog
+            .snapshot(id)
+            .map_err(|error| error.to_string())?
+            .save_name;
+        let starred = shortlist::try_load_from(&shortlist::data_path())?.players(&career);
+        shown.retain(|&index| starred.contains(&players[index as usize].row.uid));
+    }
+    shown.truncate(request.limit.unwrap_or(usize::MAX));
+    if request.text || (!request.csv && !request.json && super::table::stdout_is_terminal()) {
+        super::table::print(table_lines(&players, &shown));
+        return Ok(());
+    }
+    if request.csv {
+        println!("{CSV_HEADER}");
+    }
+    for index in shown {
+        let row = &players[index as usize].row;
+        if request.csv {
+            println!("{}", csv_line(row));
+        } else {
+            println!("{}", line(index as usize, row));
+        }
+    }
+    Ok(())
+}
+
+/// Every player of one snapshot, ready to filter.
+pub(super) fn load_views(catalog: &Catalog, id: i64) -> Result<Vec<PlayerView>, String> {
+    Ok(catalog
         .players(id)
         .map_err(|error| error.to_string())?
         .into_iter()
         .map(PlayerView::new)
-        .collect();
+        .collect())
+}
+
+/// The indices of the players the Players tab's rules keep, sorted as `request` asks: the
+/// search, the managed club and the gender the request names are resolved against the catalog,
+/// then `filter` applies and the sort orders what it keeps. The shortlist and `--limit` are left to the caller, which may hold
+/// the shortlist in memory.
+pub(super) fn select(
+    catalog: &Catalog,
+    id: i64,
+    request: &Request,
+    mut filter: PlayerFilter,
+    players: &[PlayerView],
+) -> Result<Vec<u32>, String> {
     // The search is asked for every hit it holds: a smaller cap would drop matching players
     // before the other filters ever saw them.
     let matched: Option<HashSet<i64>> = if filter.search.is_empty() {
@@ -308,41 +383,18 @@ fn list(
             .filter(|gender| matches!(gender, 0 | 1));
     }
     let my_club = managed.filter(|_| request.my_club);
-    let mut shown = filter.apply(&players, matched.as_ref(), my_club);
-    if request.shortlist {
-        let career = catalog
-            .snapshot(id)
-            .map_err(|error| error.to_string())?
-            .save_name;
-        let starred = shortlist::try_load_from(&shortlist::data_path())?.players(&career);
-        shown.retain(|&index| starred.contains(&players[index as usize].row.uid));
-    }
+    let mut shown = filter.apply(players, matched.as_ref(), my_club);
     if let Some(key) = request.sort {
-        sort(&mut shown, &players, key, request.reverse);
+        sort(&mut shown, players, key, request.reverse);
     }
-    shown.truncate(request.limit.unwrap_or(usize::MAX));
-    if request.text || (!request.csv && !request.json && super::table::stdout_is_terminal()) {
-        super::table::print(table_lines(&players, &shown));
-        return Ok(());
-    }
-    if request.csv {
-        println!("{CSV_HEADER}");
-    }
-    for index in shown {
-        let row = &players[index as usize].row;
-        if request.csv {
-            println!("{}", csv_line(row));
-        } else {
-            println!("{}", line(index as usize, row));
-        }
-    }
-    Ok(())
+    Ok(shown)
 }
 
-/// The kept players as an aligned table, with wage and value in the raw units JSON carries.
-pub(super) fn table_lines(players: &[PlayerView], shown: &[u32]) -> Vec<String> {
-    use super::table::{Column, render};
-    const COLUMNS: [Column; 10] = [
+/// The columns of the players table, which `fm catalog-players --text` and the terminal browser
+/// share.
+pub(super) const COLUMNS: [super::table::Column; 10] = {
+    use super::table::Column;
+    [
         Column::number("UID"),
         Column::text("Name", 28),
         Column::text("Club", 24),
@@ -353,32 +405,38 @@ pub(super) fn table_lines(players: &[PlayerView], shown: &[u32]) -> Vec<String> 
         Column::number("Wage"),
         Column::number("Value"),
         Column::text("Contract", 10),
-    ];
+    ]
+};
+
+/// One player's cells in [`COLUMNS`] order, with wage and value grouped by thousands.
+pub(super) fn cells(row: &PlayerRow) -> Vec<Option<String>> {
     let number = |value: Option<i64>| value.map(|value| value.to_string());
+    vec![
+        Some(row.uid.to_string()),
+        Some(row.name.clone()),
+        row.club.clone(),
+        number(row.age),
+        Some(row.current_ability.to_string()),
+        number(row.potential_ability),
+        (!row.positions.is_empty()).then(|| row.positions.join(",")),
+        row.wage.map(super::table::grouped),
+        row.transfer_value.map(super::table::grouped),
+        row.contract_end.clone(),
+    ]
+}
+
+/// The kept players as an aligned table, with wage and value grouped by thousands.
+pub(super) fn table_lines(players: &[PlayerView], shown: &[u32]) -> Vec<String> {
     let rows: Vec<Vec<Option<String>>> = shown
         .iter()
-        .map(|&index| {
-            let row = &players[index as usize].row;
-            vec![
-                Some(row.uid.to_string()),
-                Some(row.name.clone()),
-                row.club.clone(),
-                number(row.age),
-                Some(row.current_ability.to_string()),
-                number(row.potential_ability),
-                (!row.positions.is_empty()).then(|| row.positions.join(",")),
-                row.wage.map(super::table::grouped),
-                row.transfer_value.map(super::table::grouped),
-                row.contract_end.clone(),
-            ]
-        })
+        .map(|&index| cells(&players[index as usize].row))
         .collect();
-    render(&COLUMNS, &rows)
+    super::table::render(&COLUMNS, &rows)
 }
 
 /// Sort the kept indices by `key`, ties left in snapshot order, rows without the key last.
 pub(super) fn sort(shown: &mut [u32], players: &[PlayerView], key: SortKey, reverse: bool) {
-    let descending = key.ascending_by_default() == reverse;
+    let descending = key.descending(reverse);
     shown.sort_by(|&a, &b| {
         let (a, b) = (&players[a as usize], &players[b as usize]);
         match (key.holds(a), key.holds(b)) {

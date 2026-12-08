@@ -366,6 +366,8 @@ Nothing about it is written into a save or the catalog. When the live **game bri
 player actions can push starred targets back to the live game's shortlist. `fm shortlist`, `fm notes` and
 `fm saved-filters` read and write the same files from a terminal; the window loads them when it
 starts, so a change made there while it is open lasts until the window's next edit.
+`fm tui` stars through the same file, reading it again on every star, so it keeps what the window
+wrote; it is the Players tab for a terminal, not a second window (see `docs/tables.md`).
 
 **Manager Notes and Club Notes.** Per-career reader notes attach to any player (in the Players
 **profile drawer**) or club (in the Clubs **profile drawer**). Like the shortlist, notes are keyed
