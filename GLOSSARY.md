@@ -268,9 +268,10 @@ _(`fm restore`, `backup::restore`)_
 **Preset**:
 A named group of **field** operations (`Match fit`, `Potential at least 170`, `Physical +1`,
 `Technical +1`), resolved against the values the save already holds, so `AtLeast` never lowers and
-`Add` clamps.
+`Add` clamps. The built-in ones ship with the reader; a **custom preset** is one saved in the
+window's Bulk panel or with `fm presets save`, kept in `custom-presets.json`.
 _Avoid_: template, macro, bulk action
-_(`fm_core::patch::builtin_presets`)_
+_(`fm_core::patch::builtin_presets`, `fm_store::custom_presets`)_
 
 **Write gate**:
 The check that refuses a **patch** on a **borrowed layout** until the caller acknowledges it.

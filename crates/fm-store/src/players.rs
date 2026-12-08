@@ -101,6 +101,25 @@ impl Catalog {
         })?))
     }
 
+    /// One player's archived JSON profile found by uid alone, for a caller that holds a uid
+    /// rather than the row's place in the snapshot, or `None` when the snapshot holds no player
+    /// with that uid.
+    pub fn player_profile_by_uid(&self, save_id: i64, uid: i64) -> Result<Option<String>> {
+        self.require_snapshot(save_id)?;
+        let ordinal: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT ordinal FROM players WHERE save_id = ?1 AND uid = ?2 LIMIT 1",
+                params![save_id, uid],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match ordinal {
+            Some(ordinal) => self.player_profile(save_id, ordinal, uid),
+            None => Ok(None),
+        }
+    }
+
     /// Every player of one snapshot, in the order its reader emitted them.
     ///
     /// The tabled columns come from the projection the import bound; the club name comes from

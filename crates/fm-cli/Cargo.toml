@@ -12,5 +12,10 @@ path = "src/main.rs"
 
 [dependencies]
 fm-core = { path = "../fm-core" }
+fm-mcp = { path = "../fm-mcp" }
 fm-store = { path = "../fm-store" }
+indicatif = "0.18"
+inquire = { version = "0.9", default-features = false, features = ["crossterm"] }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+serde_json = "1"
 sha2 = "0.10"

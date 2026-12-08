@@ -1,7 +1,7 @@
 //! Direct in-process engine API over all Football Manager live-game and save-management actions.
 //!
-//! The desktop app (`fm-app`) uses this module directly in Rust — no stdio, no JSON-RPC and no
-//! external MCP client required — while sharing the exact same schema validation, fog-of-war
+//! The desktop app (`fm-app`) and the command line's `fm tool` (`fm-cli`) use this module
+//! directly in Rust — no stdio, no JSON-RPC and no external MCP client required — while sharing the exact same schema validation, fog-of-war
 //! policy, unified dry-run/live-match write guard and bridge flows as `fm-mcp`.
 
 use serde_json::{Map, Value};
