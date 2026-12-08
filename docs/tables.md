@@ -226,6 +226,31 @@ are the window's own files, read and written through the same `fm-store` code by
 rather than overwritten, and after a write `fm` warns that a window left open keeps its own copy
 and writes it back on its next edit to that list.
 
+`fm tui [<catalog.sqlite>] [<save-id>]` is the Players tab for a terminal: a full-screen browser of
+one snapshot's players, for a reader at a prompt who wants to look rather than pipe. With no
+snapshot it opens on a list of the catalog's snapshots, newest first; `latest` and `previous` work
+as elsewhere. It reads the catalog read-only and writes only the shortlist, and it uses the pieces
+the commands above do rather than copies of them: `catalog-players`' filter, sort and columns
+(`fm_store::filters`), the archived profile and `catalog-player-compare`'s lines, and the shortlist
+file. It refuses to start unless stdin and stdout are terminals, restores the terminal when it
+ends or panics, and with `NO_COLOR` set draws with bold, dim and reverse only. The keys, which `?`
+lists:
+
+| Key | What it does |
+|---|---|
+| `↑` `↓` `j` `k`, `PgUp` `PgDn`, `Home` `End` (`g` `G`) | move the cursor, a page, or to either end |
+| `Enter` | the player's archived profile: identity, ability, contract and every attribute group |
+| `/` | search names as you type; `Enter` keeps the text, `Esc` puts the old text back |
+| `f` | the filter form: club, position, min and max CA and PA and age, max wage and value; a bound `fm catalog-players` would refuse is refused here, with its reason; `Ctrl-R` empties the form |
+| `x` | clear the search and the filter |
+| `s`, `r` | cycle the sort key (CA, PA, value, wage, age, name, contract); reverse it |
+| `c` | mark a player, then press it on another to compare them side by side; the right side's lead is green and its deficit red where more is better (ability, feet, attributes), and only differs elsewhere |
+| `*` | star or unstar in the career's shortlist (`★` in the first column); `S` shows only the shortlist |
+| `?`, `q` / `Esc` | the keys; go back (profile, comparison, players, snapshot list), and leave from the first screen; `Ctrl-C` leaves at once |
+
+Only the last text typed is searched when keys arrive faster than the catalog answers, and a
+snapshot's players are read when it opens, which takes seconds on a large one.
+
 The other `catalog-*` readers are the window's profile drawers and browsable views on the
 command line. `catalog-player`, `catalog-club` and `catalog-staff-member` print one record as a
 single JSON object: a player or staff member's whole archived row, and a club with its

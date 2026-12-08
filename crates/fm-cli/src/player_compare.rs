@@ -12,10 +12,10 @@ use serde_json::{Value, json};
 /// right side is above the left.
 #[derive(Debug, PartialEq)]
 pub(super) struct Line {
-    group: &'static str,
-    label: String,
-    left: Option<Value>,
-    right: Option<Value>,
+    pub(super) group: &'static str,
+    pub(super) label: String,
+    pub(super) left: Option<Value>,
+    pub(super) right: Option<Value>,
     /// Whether the values are amounts, which a difference means something for; an id is not.
     quantity: bool,
     /// Whether more is better, so a difference can be coloured as a lead or a deficit: ability,
@@ -24,7 +24,7 @@ pub(super) struct Line {
 }
 
 impl Line {
-    fn difference(&self) -> Option<i64> {
+    pub(super) fn difference(&self) -> Option<i64> {
         if !self.quantity {
             return None;
         }
@@ -108,7 +108,7 @@ pub(super) fn lines(left: &Value, right: &Value) -> Vec<Line> {
     lines
 }
 
-fn cell(value: Option<&Value>) -> Option<String> {
+pub(super) fn cell(value: Option<&Value>) -> Option<String> {
     match value? {
         Value::String(text) => Some(text.clone()),
         other => Some(other.to_string()),
@@ -116,7 +116,7 @@ fn cell(value: Option<&Value>) -> Option<String> {
 }
 
 /// A side's value as the table shows it: an amount with its thousands grouped.
-fn shown(line: &Line, value: Option<&Value>) -> Option<String> {
+pub(super) fn shown(line: &Line, value: Option<&Value>) -> Option<String> {
     match value.and_then(Value::as_i64) {
         Some(number) if line.quantity => Some(super::table::grouped(number)),
         _ => cell(value),
@@ -131,11 +131,33 @@ fn table(lines: &[Line]) -> Vec<String> {
 
 /// What colours a row of the table: a group heading, a lead, a deficit, or nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mark {
+pub(super) enum Mark {
     Plain,
     Group,
     Lead,
     Deficit,
+}
+
+impl Line {
+    /// How the right side stands against the left: a lead or a deficit only where more is
+    /// better and the two differ.
+    pub(super) fn mark(&self) -> Mark {
+        match self.difference().filter(|_| self.ranked) {
+            Some(difference) if difference > 0 => Mark::Lead,
+            Some(difference) if difference < 0 => Mark::Deficit,
+            _ => Mark::Plain,
+        }
+    }
+
+    /// The difference as the table prints it, signed and grouped; empty when equal or unknown.
+    pub(super) fn difference_text(&self) -> String {
+        self.difference()
+            .filter(|difference| *difference != 0)
+            .map_or_else(String::new, |difference| {
+                let sign = if difference > 0 { "+" } else { "" };
+                format!("{sign}{}", super::table::grouped(difference))
+            })
+    }
 }
 
 /// The table and, for each of its lines, how it is coloured.
@@ -169,23 +191,12 @@ fn layout(lines: &[Line]) -> (Vec<String>, Vec<Mark>) {
                 Some(String::new()),
             ]);
         }
-        marks.push(match line.difference().filter(|_| line.ranked) {
-            Some(difference) if difference > 0 => Mark::Lead,
-            Some(difference) if difference < 0 => Mark::Deficit,
-            _ => Mark::Plain,
-        });
+        marks.push(line.mark());
         rows.push(vec![
             Some(line.label.clone()),
             shown(line, line.left.as_ref()),
             shown(line, line.right.as_ref()),
-            Some(
-                line.difference()
-                    .filter(|difference| *difference != 0)
-                    .map_or_else(String::new, |difference| {
-                        let sign = if difference > 0 { "+" } else { "" };
-                        format!("{sign}{}", super::table::grouped(difference))
-                    }),
-            ),
+            Some(line.difference_text()),
         ]);
     }
     (render(&columns, &rows), marks)
@@ -257,16 +268,21 @@ pub(super) fn run(args: &[String]) -> ExitCode {
     }
 }
 
+/// One player's archived profile in a snapshot.
+pub(super) fn profile(catalog: &Catalog, id: i64, uid: i64) -> Result<Value, String> {
+    let text = catalog
+        .player_profile_by_uid(id, uid)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("snapshot {id} holds no player with uid {uid}"))?;
+    serde_json::from_str(&text).map_err(|error| format!("player {uid}: {error}"))
+}
+
 fn compare(database: &str, id: i64, left: i64, right: i64) -> Result<Vec<Line>, String> {
     let catalog = Catalog::open_read_only(database).map_err(|error| error.to_string())?;
-    let profile = |uid: i64| -> Result<Value, String> {
-        let text = catalog
-            .player_profile_by_uid(id, uid)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("snapshot {id} holds no player with uid {uid}"))?;
-        serde_json::from_str(&text).map_err(|error| format!("player {uid}: {error}"))
-    };
-    Ok(lines(&profile(left)?, &profile(right)?))
+    Ok(lines(
+        &profile(&catalog, id, left)?,
+        &profile(&catalog, id, right)?,
+    ))
 }
 
 #[cfg(test)]
