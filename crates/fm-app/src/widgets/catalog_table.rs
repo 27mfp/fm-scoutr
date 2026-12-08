@@ -323,11 +323,10 @@ pub fn state(
     visible: Rc<Vec<u32>>,
     graphics: Rc<Graphics>,
     noun: &'static str,
-    collapsed: bool,
+    av: f32,
     w: &mut Window,
     cx: &mut Cx<'_>,
 ) -> CatalogTableState {
-    let av = crate::app::table_available_width(w, collapsed);
     let d = CatalogTableDelegate::new(headers, rows, visible, graphics, noun, av);
     TableState::new(d, w, cx).sortable(false).col_movable(false)
 }

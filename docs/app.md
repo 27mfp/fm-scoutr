@@ -129,7 +129,9 @@ dashes. A re-import writes the columns and the fallback stops being read.
 The Players, Clubs and Staff tables calculate their starting text-column widths from loaded names,
 clubs, positions and staff jobs, allowing wider cells when content would otherwise be clipped.
 The name is pinned on the left, and its width is bounded by the remaining viewport so a narrow
-window still has a horizontally scrollable region. The built-in horizontal scrollbar remains
+window still has a horizontally scrollable region. The room a table fills is the window less the
+sidebar and, while it is open, the Chat panel. Room left over widens the name column first, up to
+300 px, and then one wide text column (the club, or the short name for Clubs). The built-in horizontal scrollbar remains
 visible, and the column dividers can be dragged to override starting widths. Search/filter and
 graphics refreshes do not reset manually chosen widths. The layout bends rather than truncates
 where it can: the ten tabs wrap onto a second line in a
@@ -568,7 +570,9 @@ for each sign-in method the agent offers that needs no terminal (the agent runs 
 `authenticate`), **I've signed in, try again** and **Choose another agent**. Scoutr never opens a
 terminal for it and never sees a credential. *Failed* shows
 the error and offers a restart. Every question carries a context block: the save, the managed
-club, the in-game date, the active view and the selection.
+club, the in-game date, the active view and the selection. The agent answers in the language the
+question is written in and falls back to the window's language (Settings → Language) when that is
+unclear, so a question in Portuguese gets a Portuguese answer in an English window.
 
 **Header and selector row.** The header has three icon buttons (conversations, new
 conversation, close, each with a tooltip) and a title that ends in an ellipsis when it is too long.

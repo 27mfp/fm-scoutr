@@ -591,12 +591,11 @@ pub fn state(
     players: Rc<Vec<PlayerView>>,
     visible: Rc<Vec<u32>>,
     graphics: Rc<Graphics>,
-    collapsed: bool,
+    av: f32,
     highlight: Option<u32>,
     w: &mut Window,
     cx: &mut Cx<'_>,
 ) -> PlayerTableState {
-    let av = crate::app::table_available_width(w, collapsed);
     let t = PlayerTable::new(players, visible, graphics, av, highlight);
     wrap_state(t, w, cx)
 }
@@ -605,7 +604,7 @@ pub fn state_with_columns(
     players: Rc<Vec<PlayerView>>,
     visible: Rc<Vec<u32>>,
     graphics: Rc<Graphics>,
-    collapsed: bool,
+    av: f32,
     highlight: Option<u32>,
     enabled: &[String],
     nations: Rc<HashMap<i64, String>>,
@@ -614,7 +613,6 @@ pub fn state_with_columns(
     w: &mut Window,
     cx: &mut Cx<'_>,
 ) -> PlayerTableState {
-    let av = crate::app::table_available_width(w, collapsed);
     let t = PlayerTable::new(players, visible, graphics, av, highlight);
     wrap_state(t.with_columns(enabled, nations, prefs, save_year), w, cx)
 }
@@ -832,7 +830,7 @@ mod tests {
                 Rc::new(players),
                 Rc::new(vec![0, 1, 2]),
                 Rc::new(Graphics::default()),
-                false,
+                crate::app::table_available_width(window, false),
                 None,
                 window,
                 cx,

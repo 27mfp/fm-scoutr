@@ -34,7 +34,7 @@ fn pair_in(a: In<'_>, b: In<'_>, cx: &App) -> Div {
 impl FmScoutr {
     pub(crate) fn render_players(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let ready = matches!(self.players_state, LoadState::Ready);
-        let avail = table_available_width(w, self.sidebar_collapsed);
+        let avail = self.table_room(w);
         let hint = matches!(&self.table, Some(t) if t.read(cx).delegate().overflows(avail));
         let cnt = players_table::count_label(self.visible.len(), self.players.len());
         let mut sum = if ready { cnt } else { String::new() };
@@ -286,7 +286,7 @@ impl FmScoutr {
         let (ps, vis) = (self.players.clone(), self.visible.clone());
         let (gfx, nat) = (self.graphics.clone(), self.nations_map.clone());
         let prefs = self.display_preferences.clone();
-        let (col, opt) = (self.sidebar_collapsed, prefs.player_columns.clone());
+        let (col, opt) = (self.table_room(w), prefs.player_columns.clone());
         let t = cx.new(|cx| st_cols(ps, vis, gfx, col, hi_uid, &opt, nat, prefs, sy, w, cx));
         let sub = cx.subscribe(&t, |this, tbl, ev: &E, cx| match ev {
             E::ColumnWidthsChanged(_) => tbl.update(cx, |s, _| s.delegate_mut().resized_by_hand()),
@@ -317,7 +317,7 @@ impl FmScoutr {
             return d.into_any_element();
         }
         let table = self.table.clone().unwrap_or_else(|| self.init_table(w, cx));
-        let avail = table_available_width(w, self.sidebar_collapsed);
+        let avail = self.table_room(w);
         table.update(cx, |s, cx| {
             s.delegate_mut().fit_to(avail).then(|| s.refresh(cx))
         });
