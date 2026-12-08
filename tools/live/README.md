@@ -92,3 +92,11 @@ negotiation. `TYPE` may be `@choice` (the first available type with a submenu) a
 the player-menu entry that opens the renewal when the default is not found, and `EXPECT_ERRORS=1`
 keeps an expected refusal from failing the run. Run it through `experiment-session.py` on a
 disposable copy, as above.
+
+## Set-piece pointer gestures
+
+`set-piece-pointer.py [SLOT TO_SLOT]` reads the corner routine, duplicates it when only one
+exists, switches routine 1 → 2 → 1 by the toggles, drags `SLOT` onto `TO_SLOT` (default A1 onto
+C1) and back, then drags the first movable category onto the next in the priorities and back, and
+the first player onto the second and back, all with `apply: true`. Every gesture is a real write
+on the experiment copy only. Run it through `experiment-session.py` on a disposable copy, as above.

@@ -60,6 +60,9 @@ internal static class UiControl
                         request["toggle"]?.GetValue<bool>() ?? false);
             case "ui_hover":
                 return Hover(Str("path"), Str("expect"));
+            case "ui_pointer" when Str("action") is "down" or "move" or "up":
+                return PointerStep(Str("path"), Str("expect"), Str("action"), Str("to_path"),
+                    request["fraction"]?.GetValue<double>());
             case "ui_pointer":
                 return Pointer(Str("path"), Str("expect"), Str("action"), Str("to_path"),
                     request["steps"]?.GetValue<int>() ?? 6, request["click_event"]?.GetValue<bool>() ?? false);
@@ -852,6 +855,61 @@ internal static class UiControl
         }
         catch (Exception e) { failed.Add("Mouse" + kind + "Event: " + e.GetType().Name + " " + e.Message); }
         return pointerSent;
+    }
+
+    /// <summary>
+    /// One step of a pointer gesture, for a gesture spread over frames: <c>action</c> down, move
+    /// or up, at the centre of the element at <paramref name="path"/>, or, with
+    /// <paramref name="toPath"/>, at <paramref name="fraction"/> of the way from that centre to the
+    /// centre of the element at <paramref name="toPath"/> (default all the way). Unlike
+    /// <see cref="Pointer"/> the event has no target: the panel's dispatcher sends it to the element
+    /// that captured the pointer, or else to the element under the point, as it does for a real
+    /// mouse, so a drag manager that tracks the element under the pointer sees it move. Only the
+    /// pointer event is sent; the panel derives the mouse twin itself. Each call is answered after
+    /// one Update tick, so a caller that sends down, moves and up as separate calls gives a drag
+    /// manager the frames it updates on. The reply names the element under the point.
+    /// </summary>
+    public static object PointerStep(string path, string expect, string action, string toPath, double? fraction)
+    {
+        var element = Resolve(path);
+        Expect(element, path, expect);
+        var (source, sourceBound) = PointerTarget(element, path);
+        var at = PointerPath.Centre(sourceBound.x, sourceBound.y, sourceBound.width, sourceBound.height);
+        if (!string.IsNullOrEmpty(toPath))
+        {
+            var (_, targetBound) = PointerTarget(Resolve(toPath), toPath);
+            var end = PointerPath.Centre(targetBound.x, targetBound.y, targetBound.width, targetBound.height);
+            var t = (float)Math.Clamp(fraction ?? 1.0, 0.0, 1.0);
+            at = (at.X + (end.X - at.X) * t, at.Y + (end.Y - at.Y) * t);
+        }
+        var legacy = new Event
+        {
+            type = action == "down" ? EventType.MouseDown : action == "up" ? EventType.MouseUp : EventType.MouseDrag,
+            mousePosition = new Vector2(at.X, at.Y),
+            button = 0,
+            clickCount = action == "move" ? 0 : 1,
+        };
+        EventBase evt = action switch
+        {
+            "down" => PointerDownEvent.GetPooled(legacy),
+            "up" => PointerUpEvent.GetPooled(legacy),
+            _ => PointerMoveEvent.GetPooled(legacy),
+        };
+        source.panel.visualTree.SendEvent(evt);
+        var reply = new Dictionary<string, object>
+        {
+            ["action"] = action,
+            ["point"] = Point(at),
+            ["sent"] = evt.GetType().Name,
+        };
+        var picked = source.panel.Pick(new Vector2(at.X, at.Y));
+        if (picked != null)
+        {
+            var under = Describe(picked, null);
+            under.Remove("path");
+            reply["under"] = under;
+        }
+        return reply;
     }
 
     /// <summary>Each distinct entry with a count, in first-seen order ("PointerMoveEvent x6").</summary>
