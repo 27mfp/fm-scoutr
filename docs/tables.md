@@ -67,7 +67,10 @@ Name search matches prefixes and folds accents across players, staff, clubs and 
 The import reuses one read session per save for `game_db`, the club and player data, the stage
 and stadium indexes, and the match calendar. Season history and statistics are encoded and
 inserted in batches of up to 256 rows. The CLI reports read time (including JSON encoding)
-and write time (including Zstandard compression and SQLite).
+and write time (including Zstandard compression and SQLite), one line per table on stderr.
+When stderr is a terminal the lines give way to a progress bar (tables done, the table just
+finished, elapsed time and an estimate) that is cleared for a one-line summary; `NO_COLOR` drops
+its colour. `fm saves` shows a spinner on a terminal while it scans. Piped stderr is unchanged.
 
 Schema version 2 adds `competitions` and `stages`, version 3 `affiliates` and
 `transfer_windows`, version 4 the `competitions.name` column, and version 5 the columns the
@@ -112,18 +115,18 @@ fm notes [<career> [player|club <uid> [--set TEXT | --clear]]]
 fm saved-filters [remove <name>]
 fm backup <save.fm> [--keep N]
 fm backups [<save.fm>]
-fm restore <backup.fm> <save.fm> [--force]
+fm restore <backup.fm> <save.fm> [--force] [--yes]
 fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...] [--dry-run] [--force]
-         [--journal <journal.jsonl>] [--allow-borrowed-layout]
-fm undo <journal.jsonl> --out <new.fm> [--force]
+         [--journal <journal.jsonl>] [--allow-borrowed-layout] [--yes]
+fm undo <journal.jsonl> --out <new.fm> [--force] [--yes]
 fm presets [save <name> FIELD=N ... | remove <name>]
 fm bulk <save.fm> --out <new.fm> --preset NAME --uid UID [--uid ...] [--force]
-        [--journal <journal.jsonl>] [--allow-borrowed-layout]
+        [--journal <journal.jsonl>] [--allow-borrowed-layout] [--yes]
 fm tools [--domain SLUG] [--json]
 fm tool <name> --schema
 fm tool save_squad_list --fog off --arg limit=10
 fm tool save_patch --args '{"save": "a.fm", "output": "b.fm", "journal": "b.jsonl",
-        "edits": [{"uid": 7458280, "field": "condition", "value": 9000}]}' [--apply]
+        "edits": [{"uid": 7458280, "field": "condition", "value": 9000}]}' [--apply] [--yes]
 fm live
 fm doctor [--game-dir DIR] [--json]
 fm help [<command>]
@@ -148,7 +151,7 @@ the command names it lists, so a command documented there is also one the shell 
 war is enforced and a write tool previews unless `--apply` is passed, which is the only way
 `apply` is set. Arguments come from `--args JSON` and `--arg KEY=VALUE`, where a value that
 parses as JSON is JSON and anything else is text (`--arg 'name="12"'` keeps a number-like
-string). A process starts with the fog of war unset, so a save tool that reveals ability or
+string), and a parameter the schema types as text keeps the text as written. A process starts with the fog of war unset, so a save tool that reveals ability or
 another club's data needs `--fog on` or `--fog off`. A result is printed as JSON on stdout; a
 failure is the tool error's JSON on stderr, with exit 1. `fm live` is one `game_state` probe and
 exits 1 when the bridge does not answer; `fm doctor` runs `fm-mcp doctor`'s checks.
@@ -160,6 +163,28 @@ or keyword that names no file. A snapshot id may be `latest`, the newest snapsho
 the one before it in the same career, and the snapshot a keyword picks is named on stderr:
 `fm catalog-players latest --club Benfica`, `fm compare previous latest`. `fm import` and
 `fm catalog-prune`, which write a catalog, always name it.
+
+On a terminal, when both stdin and stderr are terminals, `fm` asks for what a catalog command
+leaves out rather than refusing it (`crates/fm-cli/src/prompt.rs`). A command given no snapshot id
+offers the catalog's snapshots, newest first (`6 · scoutr-dogfood-small · 2026-07-06`), and
+`fm compare` asks for the older and then the newer one. `catalog-player`, `catalog-player-history`,
+`catalog-progression` and `catalog-player-compare` given no uid offer the snapshot's players as
+`Name · Club · age · CA`, strongest first; `catalog-club` and `catalog-staff-member` offer the
+clubs and staff the same way. Typing narrows the list, ignoring case and accents and tolerating a
+slip inside a word, and `catalog-player-compare` leaves the first player out of the second list.
+The chosen ids fill the arguments exactly as typed ones would, so no command's parser knows. Esc
+or Ctrl-C leaves with status 130. Piped, or with either stream redirected, nothing is asked: a
+missing argument is the usage error it always was. Prompt colour follows `NO_COLOR` like the
+rest of `fm`.
+
+`fm patch`, `fm bulk`, `fm undo`, `fm restore` and `fm tool --apply` ask before they write, on the
+same condition. `fm patch` and `fm undo` first print every edit (the field, the value before and
+after, and the bytes), `fm bulk` the preset's fields and the players it covers (the per-player
+values are known only once the save is read, and print as the copy is written), `fm restore` the
+save it replaces, and `fm tool --apply` the tool's own preview. The question is `Write <path>?`,
+defaulting to no; answering no exits 1 with nothing written, and Esc or Ctrl-C exits 130. `--yes`
+(`-y`) skips the question. `--dry-run` never asks, and a run that is not on a terminal needs
+no flag and behaves as before.
 
 `fm compare` reads two committed snapshots of one catalog and reports, per table, how many
 rows are unchanged, added and removed, and how many keys appeared, went or changed. `--table`
@@ -197,7 +222,9 @@ applies a filter saved in the window: its fields fill the ones the flags leave e
 club and Shortlist toggles add to the flags', and its Men only / Women only toggle keeps the
 managed club's gender unless `--gender` names one. The shortlist, the notes and the saved filters
 are the window's own files, read and written through the same `fm-store` code by
-`fm shortlist`, `fm notes` and `fm saved-filters`.
+`fm shortlist`, `fm notes` and `fm saved-filters`. A list file that does not parse is refused
+rather than overwritten, and after a write `fm` warns that a window left open keeps its own copy
+and writes it back on its next edit to that list.
 
 The other `catalog-*` readers are the window's profile drawers and browsable views on the
 command line. `catalog-player`, `catalog-club` and `catalog-staff-member` print one record as a

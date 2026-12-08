@@ -19,6 +19,24 @@ pub mod shortlist;
 mod table_writer;
 mod views;
 
+/// A reader list read for an edit: missing is empty, but a file that exists and does not parse is
+/// an error, so writing the edit back cannot replace a damaged or newer file with an empty one.
+fn read_list<T: serde::de::DeserializeOwned + Default>(
+    path: &std::path::Path,
+) -> std::result::Result<T, String> {
+    let contents = match std::fs::read(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+    };
+    serde_json::from_slice(&contents).map_err(|error| {
+        format!(
+            "{} does not parse ({error}); fix or move it before editing it here",
+            path.display()
+        )
+    })
+}
+
 pub use compare::{ABSENT, Change, FieldChange, RowDiff, SnapshotDiff, TableDiff};
 pub use ingest::Progress;
 pub use players::{PlayerProgressionPoint, PlayerRow};
