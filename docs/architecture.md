@@ -1,14 +1,15 @@
 # Architecture
 
-The MCP server and the desktop app's **Manage** view share the tool registry, validation,
-write guard and backends. The CLI and the save-browsing views use the save reader and catalog
-directly.
+The MCP server, the desktop app's **Manage** view and the CLI's `fm tool` share the tool
+registry, validation, write guard and backends. The rest of the CLI and the save-browsing views
+use the save reader and catalog directly.
 
 ```mermaid
 flowchart LR
     MCP["MCP client"] -->|stdio| Server["fm-mcp"]
     Server --> Engine["Tool registry and action engine"]
     Manage["Scoutr Manage"] -->|in-process| Engine
+    Cli["fm tool"] -->|in-process| Engine
     Engine --> Save["fm-core save reader"]
     Engine -->|TCP 127.0.0.1:27127| Agent["FmAgent in Football Manager 27"]
     Engine --> Desktop["linux_ui.py desktop fallback"]
@@ -20,7 +21,7 @@ flowchart LR
 | Piece | Where | Role |
 |---|---|---|
 | Desktop window | `crates/fm-app` | GPUI window over the save reader, SQLite catalog and `fm_mcp::engine`. `fm-scoutr` runs live actions in-process. |
-| Command line | `crates/fm-cli` | the same readers and writer from a terminal; the `fm` binary |
+| Command line | `crates/fm-cli` | the same readers and writer from a terminal, and every MCP tool through `fm_mcp::engine` (`fm tool`); the `fm` binary |
 | Catalog | `crates/fm-store` | SQLite snapshots, row hashes, name search and comparison |
 | MCP server | `crates/fm-mcp` | Stdio JSON-RPC in `lib.rs`, the shared desktop API in `engine.rs`, the tool registry and schemas in `tools/`, and the implementations in `save/`, `game/` and `desktop.rs` |
 | Save reader | `crates/fm-core` | container, metadata, tables and players straight from a `.fm` file |

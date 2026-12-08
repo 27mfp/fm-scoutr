@@ -1814,7 +1814,9 @@ name = "fm-cli"
 version = "0.1.0"
 dependencies = [
  "fm-core",
+ "fm-mcp",
  "fm-store",
+ "serde_json",
  "sha2 0.10.9",
 ]
 
@@ -1847,10 +1849,13 @@ dependencies = [
 name = "fm-store"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "fm-core",
  "rusqlite",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
+ "unicode-normalization",
  "zstd",
 ]
 

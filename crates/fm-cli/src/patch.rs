@@ -15,9 +15,10 @@ use std::time::Instant;
 use fm_core::Container;
 use fm_core::SaveInfo;
 use fm_core::patch::{
-    Edit, Field, GameDb, PresetOp, SECTION, apply_preset, builtin_preset, builtin_presets,
-    undo as core_undo,
+    Edit, Field, GameDb, Preset, PresetField, PresetOp, SECTION, apply_preset, builtin_preset,
+    builtin_presets, undo as core_undo,
 };
+use fm_store::custom_presets::{self, CustomOp, SavedPreset, SavedPresetField};
 
 /// One `--set` on the command line, parsed.
 struct Set {
@@ -87,7 +88,7 @@ pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
     Some(match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("fm: {message}");
+            fail!("{message}");
             ExitCode::FAILURE
         }
     })
@@ -218,7 +219,7 @@ fn parse_bulk(args: &[String]) -> Result<BulkRequest, String> {
     }
     let save = save.ok_or("bulk needs a save to read")?;
     let out = out.ok_or("bulk needs --out: it never writes over its own source")?;
-    let preset = preset.ok_or("bulk needs --preset; fm presets lists the built-in names")?;
+    let preset = preset.ok_or("bulk needs --preset; fm presets lists the names")?;
     if uids.is_empty() {
         return Err("bulk needs at least one --uid".into());
     }
@@ -238,43 +239,142 @@ fn parse_uid(text: &str) -> Result<u32, String> {
         .map_err(|_| format!("{text:?} is not a player uid"))
 }
 
-/// `fm presets`: the built-in names and the fields each one writes.
+/// One preset field as `fm presets` prints and `fm presets save` reads it: `condition=10000`,
+/// `ability.current>=150`, `attribute.pace+2`, `attribute.flair-1`.
+fn field_text(field: &PresetField) -> String {
+    let op = match field.op {
+        PresetOp::Set(value) => format!("={value}"),
+        PresetOp::AtLeast(value) => format!(">={value}"),
+        PresetOp::Add(delta) if delta >= 0 => format!("+{delta}"),
+        PresetOp::Add(delta) => format!("{delta}"),
+    };
+    format!("{}{op}", field.field.name())
+}
+
+/// Read one `FIELD=N`, `FIELD>=N`, `FIELD+N` or `FIELD-N`. The field name is checked when the
+/// whole preset is, so every unknown name is reported the same way.
+pub(super) fn parse_preset_field(text: &str) -> Result<SavedPresetField, String> {
+    let wrong = || format!("{text:?} is not FIELD=N, FIELD>=N, FIELD+N or FIELD-N");
+    let at = text.find(['=', '>', '+', '-']).ok_or_else(wrong)?;
+    let (field, op) = text.split_at(at);
+    if field.is_empty() {
+        return Err(wrong());
+    }
+    let op = if let Some(value) = op.strip_prefix(">=") {
+        CustomOp::AtLeast(value.parse().map_err(|_| wrong())?)
+    } else if let Some(value) = op.strip_prefix('=') {
+        CustomOp::Set(value.parse().map_err(|_| wrong())?)
+    } else if let Some(value) = op.strip_prefix('+') {
+        CustomOp::Add(value.parse().map_err(|_| wrong())?)
+    } else if op.starts_with('-') {
+        CustomOp::Add(op.parse().map_err(|_| wrong())?)
+    } else {
+        return Err(wrong());
+    };
+    Ok(SavedPresetField {
+        field: field.to_owned(),
+        op,
+    })
+}
+
+/// `fm presets [save <name> FIELD=N ... | remove <name>]`: the built-in presets and the window's
+/// own, or save and remove one of the window's.
 fn presets(args: &[String]) -> Result<(), String> {
-    if let Some(flag) = args.iter().find(|argument| argument.starts_with("--")) {
-        return Err(format!("{flag} is not an option here"));
-    }
-    if let Some(extra) = args.first() {
-        return Err(format!(
-            "{extra} is an argument; presets takes no arguments"
-        ));
-    }
-    for preset in builtin_presets() {
-        let fields: Vec<String> = preset
-            .fields
-            .iter()
-            .map(|field| {
-                let op = match field.op {
-                    PresetOp::Set(value) => format!("={value}"),
-                    PresetOp::AtLeast(value) => format!(">={value}"),
-                    PresetOp::Add(delta) if delta >= 0 => format!("+{delta}"),
-                    PresetOp::Add(delta) => format!("{delta}"),
-                };
-                format!("{}{op}", field.field.name())
-            })
-            .collect();
-        println!("{}\t{}", preset.name, fields.join(", "));
+    for line in presets_command(&custom_presets::config_path(), args)? {
+        println!("{line}");
     }
     Ok(())
 }
 
-/// `fm bulk`: apply one built-in preset to several players in a verified copy.
+pub(super) fn presets_command(path: &Path, args: &[String]) -> Result<Vec<String>, String> {
+    let mut custom = custom_presets::load_from(path);
+    match args {
+        [] => {
+            let mut lines: Vec<String> = builtin_presets()
+                .iter()
+                .map(|preset| {
+                    let fields: Vec<String> = preset.fields.iter().map(field_text).collect();
+                    format!("{}\tbuilt-in\t{}", preset.name, fields.join(", "))
+                })
+                .collect();
+            for saved in &custom.presets {
+                lines.push(match saved.to_core_preset() {
+                    Ok(preset) => {
+                        let fields: Vec<String> = preset.fields.iter().map(field_text).collect();
+                        format!("{}\tcustom\t{}", preset.name, fields.join(", "))
+                    }
+                    Err(error) => format!("{}\tcustom\tunusable: {error}", saved.name),
+                });
+            }
+            Ok(lines)
+        }
+        [action, name, fields @ ..] if action == "save" => {
+            let name = name.trim();
+            if builtin_preset(name).is_some() {
+                return Err(format!(
+                    "{name:?} is a built-in preset; choose another name"
+                ));
+            }
+            if fields.is_empty() {
+                return Err("presets save needs at least one FIELD=N".into());
+            }
+            let writable = custom_presets::all_writable_fields();
+            let fields = fields
+                .iter()
+                .map(|text| {
+                    let mut entry = parse_preset_field(text)?;
+                    // Stored under its canonical name, and only a field the window's preset
+                    // editor offers: an attribute name is otherwise checked only when a save is
+                    // patched.
+                    let field = Field::named(&entry.field)
+                        .map(|field| field.name())
+                        .filter(|name| writable.iter().any(|spec| spec.key == name.as_str()))
+                        .ok_or_else(|| format!("{:?} is not a writable field", entry.field))?;
+                    entry.field = field;
+                    Ok(entry)
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let saved = SavedPreset {
+                name: name.to_owned(),
+                fields,
+            };
+            saved.to_core_preset()?;
+            let replaced = custom.find(name).is_some();
+            custom.upsert(saved);
+            custom_presets::save_to(path, &custom)
+                .map_err(|error| format!("could not write {}: {error}", path.display()))?;
+            Ok(vec![format!(
+                "{}\t{name}",
+                if replaced { "replaced" } else { "saved" }
+            )])
+        }
+        [action, name] if action == "remove" => {
+            if !custom.remove(name) {
+                return Err(format!("no custom preset is named {name:?}"));
+            }
+            custom_presets::save_to(path, &custom)
+                .map_err(|error| format!("could not write {}: {error}", path.display()))?;
+            Ok(vec![format!("removed\t{name}")])
+        }
+        [flag, ..] if flag.starts_with("--") => Err(format!("{flag} is not an option here")),
+        _ => Err("presets takes nothing, save <name> FIELD=N ..., or remove <name>".into()),
+    }
+}
+
+/// A preset by name: a built-in one, or else one saved in the window.
+fn find_preset(name: &str, path: &Path) -> Result<Preset, String> {
+    if let Some(preset) = builtin_preset(name) {
+        return Ok(preset);
+    }
+    custom_presets::load_from(path)
+        .find(name)
+        .ok_or_else(|| format!("{name:?} is not a preset; fm presets lists the names"))?
+        .to_core_preset()
+}
+
+/// `fm bulk`: apply one preset, built-in or the window's, to several players in a verified copy.
 fn bulk(request: &BulkRequest) -> Result<(), String> {
-    let preset = builtin_preset(&request.preset).ok_or_else(|| {
-        format!(
-            "{:?} is not a built-in preset; fm presets lists the names",
-            request.preset
-        )
-    })?;
+    let preset = find_preset(&request.preset, &custom_presets::config_path())?;
     let started = Instant::now();
     let report = apply_preset(
         Path::new(&request.save),
@@ -739,13 +839,82 @@ mod tests {
             allow_borrowed_layout: false,
         };
         let error = bulk(&request).unwrap_err();
-        assert!(error.contains("not a built-in preset"), "{error}");
+        assert!(error.contains("is not a preset"), "{error}");
     }
 
     #[test]
-    fn presets_takes_no_arguments_and_writes_nothing() {
-        assert!(presets(&[]).is_ok());
-        assert!(presets(&args(&["extra"])).is_err());
-        assert!(presets(&args(&["--json"])).is_err());
+    fn presets_refuses_what_it_does_not_take() {
+        let path = std::env::temp_dir().join(format!(
+            "fm-cli-presets-refused-{}.json",
+            std::process::id()
+        ));
+        assert!(presets_command(&path, &args(&["extra"])).is_err());
+        assert!(presets_command(&path, &args(&["--json"])).is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_preset_field_reads_each_operation() {
+        let field = |text| parse_preset_field(text).map(|field| (field.field, field.op));
+        assert_eq!(
+            field("condition=10000"),
+            Ok(("condition".into(), CustomOp::Set(10000)))
+        );
+        assert_eq!(
+            field("ability.current>=150"),
+            Ok(("ability.current".into(), CustomOp::AtLeast(150)))
+        );
+        assert_eq!(
+            field("attribute.pace+2"),
+            Ok(("attribute.pace".into(), CustomOp::Add(2)))
+        );
+        assert_eq!(
+            field("attribute.flair-1"),
+            Ok(("attribute.flair".into(), CustomOp::Add(-1)))
+        );
+        for wrong in [
+            "condition",
+            "=5",
+            "condition>5",
+            "condition=x",
+            "condition=-5",
+        ] {
+            assert!(parse_preset_field(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_custom_preset_is_saved_listed_used_and_removed() {
+        let folder = std::env::temp_dir().join(format!("fm-cli-presets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let path = folder.join("custom-presets.json");
+        assert_eq!(
+            presets_command(
+                &path,
+                &args(&["save", "Fit", "condition=10000", "match_sharpness>=8000"])
+            ),
+            Ok(args(&["saved\tFit"]))
+        );
+        assert_eq!(
+            presets_command(&path, &args(&["save", "Fit", "condition=9000"])),
+            Ok(args(&["replaced\tFit"]))
+        );
+        let listed = presets_command(&path, &[]).unwrap();
+        assert_eq!(listed.last().unwrap(), "Fit\tcustom\tcondition=9000");
+        assert!(listed.iter().any(|line| line.contains("\tbuilt-in\t")));
+        assert_eq!(find_preset("Fit", &path).unwrap().fields.len(), 1);
+
+        let builtin = builtin_presets()[0].name.clone();
+        assert!(presets_command(&path, &args(&["save", &builtin, "condition=1"])).is_err());
+        assert!(presets_command(&path, &args(&["save", "Bad", "attribute.nope=3"])).is_err());
+        assert!(presets_command(&path, &args(&["save", "Empty"])).is_err());
+
+        assert_eq!(
+            presets_command(&path, &args(&["remove", "Fit"])),
+            Ok(args(&["removed\tFit"]))
+        );
+        assert!(presets_command(&path, &args(&["remove", "Fit"])).is_err());
+        assert!(find_preset("Fit", &path).is_err());
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

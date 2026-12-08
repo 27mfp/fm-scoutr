@@ -1,0 +1,546 @@
+//! The MCP server's tools on the command line: `fm tools` lists the tool registry, `fm tool`
+//! runs one, `fm live` asks the game bridge what the game is doing, and `fm doctor` checks the
+//! chain the bridge needs. Every call goes through `fm_mcp::engine`, in process, as the window
+//! makes it: the same schema validation, fog of war and write guard, and no MCP client.
+//!
+//! `save_*` tools read a save file. `game_*` tools need the game running with the bridge plugin,
+//! and `desktop_*` tools click on the desktop, so those two need what the MCP server needs.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use fm_mcp::engine::{self, ActionSpec, LiveSnapshot, ParamKind, ParamSpec};
+use fm_mcp::fog::{self, FogOfWar};
+use fm_mcp::reply::Backend;
+use fm_mcp::setup::{self, Check, Live, Machine, Status};
+use serde_json::{Map, Value, json};
+
+pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
+    Some(match command {
+        "tools" => list(args),
+        "tool" => call(args),
+        "live" => live(args),
+        "doctor" => doctor(args),
+        _ => return None,
+    })
+}
+
+fn backend_name(backend: Backend) -> &'static str {
+    match backend {
+        Backend::SaveReader => "save_reader",
+        Backend::GameBridge => "game_bridge",
+        Backend::DesktopFallback => "desktop_fallback",
+        Backend::None => "none",
+    }
+}
+
+/// `fm tools [--domain SLUG] [--json]`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct ListRequest {
+    domain: Option<String>,
+    json: bool,
+    /// The aligned table even when stdout is not a terminal.
+    text: bool,
+}
+
+impl ListRequest {
+    pub(super) fn parse(options: &[String]) -> Option<Self> {
+        let mut request = Self::default();
+        let mut rest = options.iter();
+        while let Some(flag) = rest.next() {
+            match flag.as_str() {
+                "--json" if !request.json && !request.text => request.json = true,
+                "--text" if !request.text && !request.json => request.text = true,
+                "--domain" if request.domain.is_none() => {
+                    request.domain = Some(rest.next()?.clone());
+                }
+                _ => return None,
+            }
+        }
+        Some(request)
+    }
+}
+
+fn list(args: &[String]) -> ExitCode {
+    let Some(request) = ListRequest::parse(args) else {
+        return super::usage_error();
+    };
+    let tools = engine::catalog();
+    if let Some(domain) = &request.domain
+        && !tools.iter().any(|tool| tool.domain.slug() == domain)
+    {
+        let mut slugs: Vec<&str> = tools.iter().map(|tool| tool.domain.slug()).collect();
+        slugs.sort_unstable();
+        slugs.dedup();
+        fail!(
+            "no tool is in domain {domain:?}; the domains are {}",
+            slugs.join(", ")
+        );
+        return ExitCode::FAILURE;
+    }
+    let listed = tools.iter().filter(|tool| {
+        request
+            .domain
+            .as_deref()
+            .is_none_or(|d| tool.domain.slug() == d)
+    });
+    if request.json {
+        for tool in listed {
+            println!("{}", tool_json(tool));
+        }
+        return ExitCode::SUCCESS;
+    }
+    let rows: Vec<Vec<Option<String>>> = listed.map(tool_cells).collect();
+    super::table::print_listing(
+        &TOOL_COLUMNS,
+        &rows,
+        request.text || super::table::stdout_is_terminal(),
+    );
+    ExitCode::SUCCESS
+}
+
+const TOOL_COLUMNS: [super::table::Column; 5] = [
+    super::table::Column::text("Tool", 40),
+    super::table::Column::text("Domain", 16),
+    super::table::Column::text("Backend", 16),
+    super::table::Column::text("Mode", 5),
+    super::table::Column::text("Title", 60),
+];
+
+pub(super) fn tool_cells(tool: &ActionSpec) -> Vec<Option<String>> {
+    let mode = if tool.read_only { "read" } else { "write" };
+    vec![
+        Some(tool.name.to_owned()),
+        Some(tool.domain.slug().to_owned()),
+        Some(backend_name(tool.backend).to_owned()),
+        Some(mode.to_owned()),
+        Some(tool.title.to_owned()),
+    ]
+}
+
+#[cfg(test)]
+fn tool_text(tool: &ActionSpec) -> String {
+    super::table::emit(&TOOL_COLUMNS, &[tool_cells(tool)], false).remove(0)
+}
+
+pub(super) fn tool_json(tool: &ActionSpec) -> Value {
+    json!({
+        "name": tool.name,
+        "title": tool.title,
+        "domain": tool.domain.slug(),
+        "backend": backend_name(tool.backend),
+        "read_only": tool.read_only,
+        "destructive": tool.destructive,
+        "description": tool.description,
+        "params": tool.params.iter().map(param_json).collect::<Vec<_>>(),
+    })
+}
+
+fn param_json(param: &ParamSpec) -> Value {
+    let mut object = Map::new();
+    object.insert("name".into(), json!(param.name));
+    let kind = match &param.kind {
+        ParamKind::String => "string",
+        ParamKind::Integer { minimum, maximum } => {
+            object.insert("minimum".into(), json!(minimum));
+            object.insert("maximum".into(), json!(maximum));
+            "integer"
+        }
+        ParamKind::Number => "number",
+        ParamKind::Boolean => "boolean",
+        ParamKind::Enum(values) => {
+            object.insert("values".into(), json!(values));
+            "enum"
+        }
+        ParamKind::Json => "json",
+    };
+    object.insert("kind".into(), json!(kind));
+    object.insert("required".into(), json!(param.required));
+    object.insert(
+        "default".into(),
+        param.default.clone().unwrap_or(Value::Null),
+    );
+    object.insert("description".into(), json!(param.description));
+    Value::Object(object)
+}
+
+/// `fm tool <name> [--schema | [--args JSON] [--arg KEY=VALUE ...] [--fog on|off] [--apply]
+/// [--pretty]]`.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct CallRequest {
+    name: String,
+    schema: bool,
+    arguments: Map<String, Value>,
+    fog: Option<FogOfWar>,
+    apply: bool,
+    pretty: bool,
+}
+
+impl CallRequest {
+    /// The request, or what is wrong with it.
+    pub(super) fn parse(args: &[String]) -> Result<Self, String> {
+        const USAGE: &str = "usage";
+        let (name, options) = args.split_first().ok_or(USAGE)?;
+        let mut request = Self {
+            name: name.clone(),
+            ..Self::default()
+        };
+        let mut seen_args = false;
+        let mut rest = options.iter();
+        while let Some(flag) = rest.next() {
+            match flag.as_str() {
+                "--schema" if !request.schema => request.schema = true,
+                "--apply" if !request.apply => request.apply = true,
+                "--pretty" if !request.pretty => request.pretty = true,
+                "--fog" if request.fog.is_none() => {
+                    let mode = rest.next().ok_or(USAGE)?;
+                    request.fog = Some(
+                        FogOfWar::parse(mode)
+                            .ok_or_else(|| format!("--fog takes on or off, not {mode:?}"))?,
+                    );
+                }
+                "--args" if !seen_args => {
+                    seen_args = true;
+                    let text = rest.next().ok_or(USAGE)?;
+                    let Ok(Value::Object(object)) = serde_json::from_str(text) else {
+                        return Err(format!("--args takes a JSON object, not {text:?}"));
+                    };
+                    for (key, value) in object {
+                        request.insert(key, value)?;
+                    }
+                }
+                "--arg" => {
+                    let pair = rest.next().ok_or(USAGE)?;
+                    let (key, value) = pair
+                        .split_once('=')
+                        .filter(|(key, _)| !key.is_empty())
+                        .ok_or_else(|| format!("--arg takes KEY=VALUE, not {pair:?}"))?;
+                    request.insert(key.to_owned(), argument_value(value))?;
+                }
+                _ => return Err(USAGE.into()),
+            }
+        }
+        if request.schema
+            && (request.apply || request.fog.is_some() || !request.arguments.is_empty())
+        {
+            return Err("--schema takes no arguments".into());
+        }
+        Ok(request)
+    }
+
+    fn insert(&mut self, key: String, value: Value) -> Result<(), String> {
+        if key == "apply" {
+            return Err("pass --apply rather than an apply argument".into());
+        }
+        if key == "fog_of_war" {
+            return Err("pass --fog on|off rather than a fog_of_war argument".into());
+        }
+        if self.arguments.contains_key(&key) {
+            return Err(format!("argument {key:?} is given twice"));
+        }
+        self.arguments.insert(key, value);
+        Ok(())
+    }
+
+    /// The arguments the engine is called with: `apply` is set only by `--apply`.
+    pub(super) fn engine_arguments(&self) -> Value {
+        let mut arguments = self.arguments.clone();
+        if self.apply {
+            arguments.insert("apply".into(), Value::Bool(true));
+        }
+        Value::Object(arguments)
+    }
+}
+
+/// A `--arg` value: JSON when it parses as JSON (a number, `true`, an array, a quoted string),
+/// and the text itself otherwise.
+pub(super) fn argument_value(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()))
+}
+
+fn printed(value: &Value, pretty: bool) -> String {
+    if pretty {
+        serde_json::to_string_pretty(value).unwrap_or_default()
+    } else {
+        value.to_string()
+    }
+}
+
+fn call(args: &[String]) -> ExitCode {
+    let request = match CallRequest::parse(args) {
+        Ok(request) => request,
+        Err(message) if message == "usage" => return super::usage_error(),
+        Err(message) => {
+            fail!("{message}");
+            return ExitCode::from(2);
+        }
+    };
+    let Some(tool) = engine::action(&request.name) else {
+        fail!("no tool is named {:?}; `fm tools` lists them", request.name);
+        return ExitCode::FAILURE;
+    };
+    if request.schema {
+        println!("{}", printed(&tool.input_schema, true));
+        return ExitCode::SUCCESS;
+    }
+    if let Some(mode) = request.fog {
+        fog::set(mode);
+    }
+    let arguments = request.engine_arguments();
+    let preview = !request.apply && engine::requires_apply(tool.name, &arguments);
+    match engine::execute(tool.name, &arguments) {
+        Ok(result) => {
+            println!("{}", printed(&result, request.pretty));
+            if preview {
+                warn!("a preview; nothing was written. Pass --apply to run it.");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!(
+                "{}",
+                serde_json::to_string(&error).unwrap_or_else(|_| error.to_string())
+            );
+            // The engine's next step names server_fog_of_war_set, which lasts only as long as
+            // the process: on the command line the flag is the way.
+            if error
+                .details
+                .as_deref()
+                .is_some_and(|details| details["fog_of_war"] == "unset")
+            {
+                note!("pass --fog on (what the game shows) or --fog off (full save data)");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+pub(super) fn live_json(snapshot: &LiveSnapshot) -> Value {
+    json!({
+        "connected": snapshot.connected,
+        "addr": snapshot.addr,
+        "phase": snapshot.phase,
+        "flow_state": snapshot.flow_state,
+        "is_live_match": snapshot.is_live_match,
+        "match_screen": snapshot.match_screen,
+        "open_panels": snapshot.open_panels,
+        "error": snapshot.error,
+    })
+}
+
+/// `fm live`: one `game_state` probe, as JSON; exits 1 when the bridge does not answer.
+fn live(args: &[String]) -> ExitCode {
+    if !args.is_empty() {
+        return super::usage_error();
+    }
+    let snapshot = engine::probe_live();
+    println!("{}", live_json(&snapshot));
+    if snapshot.connected {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// `fm doctor [--game-dir DIR] [--json]`: the checks `fm-mcp doctor` runs, from the game files
+/// to the bridge answering. Exits 1 when one fails.
+fn doctor(args: &[String]) -> ExitCode {
+    let mut game_dir = None;
+    let mut as_json = false;
+    let mut rest = args.iter();
+    while let Some(flag) = rest.next() {
+        match flag.as_str() {
+            "--json" if !as_json => as_json = true,
+            "--game-dir" if game_dir.is_none() => match rest.next() {
+                Some(dir) => game_dir = Some(PathBuf::from(dir)),
+                None => return super::usage_error(),
+            },
+            _ => return super::usage_error(),
+        }
+    }
+    let machine = Machine::from_env(game_dir);
+    let saves = newest_saves();
+    let live = Live {
+        bridge: fm_mcp::game::bridge::ping()
+            .map(|reply| reply.to_string())
+            .map_err(|error| error.to_string()),
+        saves: saves.len(),
+        newest_save: saves.first().cloned(),
+    };
+    let checks = setup::doctor(&machine, &live, &mcp_exe());
+    for check in &checks {
+        if as_json {
+            println!("{}", check_json(check));
+        } else {
+            let on = super::style::out();
+            // `Status` writes with `write_str`, which ignores a width, so pad its text.
+            let status = format!("{:>4}", check.status.to_string());
+            let status = match check.status {
+                Status::Ok => super::style::green(&status, on),
+                Status::Warn => super::style::yellow(&status, on),
+                Status::Fail => super::style::alarm(&status, on),
+            };
+            println!("{status}  {:<15} {}", check.name, check.detail);
+            if let Some(next) = &check.next {
+                println!(
+                    "      {:<15} {}",
+                    "",
+                    super::style::dim(&format!("→ {next}"), on)
+                );
+            }
+        }
+    }
+    if checks.iter().any(|check| check.status == Status::Fail) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+pub(super) fn check_json(check: &Check) -> Value {
+    json!({
+        "name": check.name,
+        "status": check.status.to_string().to_lowercase(),
+        "detail": check.detail,
+        "next": check.next,
+    })
+}
+
+/// The file names of every save this machine holds, newest write first.
+fn newest_saves() -> Vec<String> {
+    let mut found: Vec<(Option<std::time::SystemTime>, PathBuf)> =
+        fm_core::saves::find(&fm_core::saves::roots())
+            .into_iter()
+            .map(|path| {
+                let modified = std::fs::metadata(&path)
+                    .and_then(|metadata| metadata.modified())
+                    .ok();
+                (modified, path)
+            })
+            .collect();
+    found.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    found
+        .into_iter()
+        .map(|(_, path)| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// The `fm-mcp` binary the doctor's registration advice names: the one built beside `fm`, or
+/// the bare name on `PATH`.
+fn mcp_exe() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            let sibling = exe.with_file_name(format!("fm-mcp{}", std::env::consts::EXE_SUFFIX));
+            sibling.exists().then(|| sibling.display().to_string())
+        })
+        .unwrap_or_else(|| "fm-mcp".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_listing_takes_a_domain_and_json_once_each() {
+        assert_eq!(ListRequest::parse(&[]), Some(ListRequest::default()));
+        assert_eq!(
+            ListRequest::parse(&args(&["--domain", "squad", "--json"])),
+            Some(ListRequest {
+                domain: Some("squad".into()),
+                json: true,
+                text: false,
+            })
+        );
+        assert_eq!(ListRequest::parse(&args(&["--json", "--json"])), None);
+        assert_eq!(ListRequest::parse(&args(&["--json", "--text"])), None);
+        assert_eq!(ListRequest::parse(&args(&["--domain"])), None);
+    }
+
+    #[test]
+    fn arguments_come_from_json_and_key_value_pairs() {
+        let request = CallRequest::parse(&args(&[
+            "save_info",
+            "--args",
+            r#"{"path": "/a.fm"}"#,
+            "--arg",
+            "limit=5",
+            "--arg",
+            "name=Benfica",
+            "--arg",
+            r#"quoted="12""#,
+        ]))
+        .unwrap();
+        assert_eq!(request.name, "save_info");
+        assert_eq!(
+            request.engine_arguments(),
+            json!({"path": "/a.fm", "limit": 5, "name": "Benfica", "quoted": "12"})
+        );
+    }
+
+    #[test]
+    fn apply_and_fog_come_only_from_their_flags() {
+        let request = CallRequest::parse(&args(&[
+            "game_x", "--apply", "--fog", "off", "--arg", "a=1",
+        ]))
+        .unwrap();
+        assert_eq!(request.fog, Some(FogOfWar::Off));
+        assert_eq!(request.engine_arguments(), json!({"a": 1, "apply": true}));
+
+        for refused in [
+            &["game_x", "--arg", "apply=true"][..],
+            &["game_x", "--args", r#"{"apply": true}"#],
+            &["game_x", "--arg", "fog_of_war=off"],
+            &["game_x", "--arg", "a=1", "--arg", "a=2"],
+            &["game_x", "--args", "[1]"],
+            &["game_x", "--arg", "=1"],
+            &["game_x", "--fog", "maybe"],
+            &["game_x", "--schema", "--apply"],
+        ] {
+            assert!(CallRequest::parse(&args(refused)).is_err(), "{refused:?}");
+        }
+        assert_eq!(
+            CallRequest::parse(&args(&["game_x", "--bogus"])),
+            Err("usage".into())
+        );
+        assert_eq!(CallRequest::parse(&[]), Err("usage".into()));
+    }
+
+    #[test]
+    fn every_registered_tool_lists_with_its_domain_and_backend() {
+        let tools = engine::catalog();
+        assert!(!tools.is_empty());
+        for tool in &tools {
+            let line = tool_text(tool);
+            assert!(line.starts_with(&format!("{}\t{}\t", tool.name, tool.domain.slug())));
+            let object = tool_json(tool);
+            assert_eq!(object["name"], tool.name);
+            assert_eq!(
+                object["params"].as_array().unwrap().len(),
+                tool.params.len()
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_tool_is_refused_without_a_backend() {
+        assert!(engine::action("no_such_tool").is_none());
+    }
+
+    #[test]
+    fn a_disconnected_probe_prints_its_error() {
+        let snapshot = LiveSnapshot::disconnected("127.0.0.1:1".into(), "refused".into());
+        let line = live_json(&snapshot);
+        assert_eq!(line["connected"], false);
+        assert_eq!(line["error"], "refused");
+        assert_eq!(line["open_panels"], json!([]));
+    }
+}
