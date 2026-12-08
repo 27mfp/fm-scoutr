@@ -19,14 +19,14 @@ for any MCP client, so the open choice is who runs the model and who pays for it
 - **API keys or an OpenAI-compatible endpoint.** Stable and provider-neutral, but the user pays per
   token and Scoutr still owns the agent loop.
 - **The agent the user already has.** The Agent Client Protocol (ACP, JSON-RPC over stdio, by Zed
-  and JetBrains) has adapters for Claude Code, Codex and Gemini CLI. `session/new` takes the MCP
+  and JetBrains) has adapters for Claude Code and Codex, and Google's Antigravity CLI (`agy acp`) speaks it itself. `session/new` takes the MCP
   servers the agent should use, permission requests come back to the client, and login stays with
   each CLI, so a ChatGPT, Claude or Gemini subscription is used the way its vendor supports.
 
 ## Decision
 
 The first Chat is an ACP client. The window starts a chat agent (presets for Claude, Codex and
-Gemini; the command is the user's to change) in an empty folder the Chat owns, and gives it one MCP
+Gemini through `agy`; the command is the user's to change) in an empty folder the Chat owns, and gives it one MCP
 server: the same `fm-scoutr` executable run as `fm-scoutr mcp`, under an `fm_mcp::Policy`:
 
 - the fog of war is pinned to the window's preference; per-call `fog_of_war` and
@@ -39,13 +39,19 @@ The agent is kept to that server's tools in two layers:
 
 - **The client refuses every other tool.** A permission request for a tool that is not
   `scoutr-chat`'s is answered with a refusal without asking the user, and shown as blocked. This
-  holds for every agent; the instructions the agent gets are a hint, not a fence.
+  covers every agent's requests; the instructions the agent gets are a hint, not a fence.
+- **The client stops a foreign call that runs without asking.** An agent may run what it judges
+  harmless with no request at all: Codex in `read-only` ran `ls /` that way. When a call that is
+  not Scoutr's shows as running or finished, the client cancels the turn and shows the call as
+  blocked. What it already read cannot be taken back, so this backs the preset fences up rather
+  than replacing them.
 - **Each preset switches off what its adapter lets a client switch off.** Claude
   (`claude-agent-acp`) gets `_meta.claudeCode.options.tools: []`, which removes its built-in tools,
   and `allowedTools` for Scoutr's read-only tools only, and switches to the `default` mode, so a
   write still asks the user even when their settings start Claude in `auto`. Codex
-  (`codex-acp`) has no such option and starts in its `read-only` mode. Gemini starts with
-  `--approval-mode default`, so its non-read-only tools ask and meet the refusal.
+  (`codex-acp`) starts in its `read-only` mode with `CODEX_CONFIG` switching off its shell, web
+  search, sub-agent and image features. `agy acp` starts with `--sandbox` and has no way to remove
+  its tools, so it relies on the two client layers.
 
 The message types come from `agent-client-protocol-schema` (serde only, pinned exactly). The
 transport, request bookkeeping and threads are written by hand over std threads, like `fm-mcp`'s
@@ -61,10 +67,11 @@ every prompt carries a context block (save, managed club, date, view, selection)
 - Users without Node or one of the CLIs get no Chat until a second provider exists. A built-in
   provider (Sign in with ChatGPT or an API key over the Responses API, calling the tool registry
   in-process) remains open and would reuse the same policy and context.
-- Chat agents are coding agents with their own file and shell tools. Only Claude's can be removed
-  from the client. Codex and Gemini keep tools that need no permission in their modes (reads, for
-  example); the empty working directory and the absence of fs and terminal capabilities limit what
-  those reach, and the panel marks any call that is not Scoutr's.
+- Chat agents are coding agents with their own file and shell tools. Claude's are removed from the
+  client and Codex's through its feature flags; `agy` keeps its own. A foreign read that runs
+  without asking is stopped only after it ran, so a fence that removes the tool is the one that
+  prevents it; the empty working directory and the absence of fs and terminal capabilities limit
+  what such a call reaches.
 - The policy binds only the server the Chat hands over, registered as `scoutr-chat`. An agent that
   also has the unrestricted `fm-scoutr` server in its own settings can call that copy too, so the
   Chat must check what the agent loaded and warn, or ask the user to remove that registration.

@@ -40,6 +40,8 @@ pub const TRACE_ENV: &str = "FM_SCOUTR_ACP_TRACE";
 pub struct Launch {
     pub program: String,
     pub args: Vec<String>,
+    /// Added to the environment the agent inherits.
+    pub env: Vec<(String, String)>,
 }
 
 /// What `session/new` asks for.
@@ -147,6 +149,8 @@ struct Shared {
     /// Every tool call of this session so far, for judging permission requests that name only
     /// the call's id.
     calls: Mutex<HashMap<ToolCallId, Seen>>,
+    /// Calls already shown as blocked, so each is reported and cancelled once.
+    stopped: Mutex<HashSet<ToolCallId>>,
     sink: Box<dyn Fn(Event) + Send + Sync>,
     /// Every line in both directions, when [`TRACE_ENV`] names a file.
     trace: Option<Mutex<std::fs::File>>,
@@ -167,6 +171,7 @@ impl Shared {
             agent: Mutex::default(),
             session: Mutex::default(),
             calls: Mutex::default(),
+            stopped: Mutex::default(),
             sink,
             trace: None,
         }
@@ -320,10 +325,50 @@ impl Shared {
             None => RequestPermissionOutcome::Cancelled,
         };
         let answered = self.reply(&id, RequestPermissionResponse::new(outcome));
+        lock(&self.stopped).insert(params.tool_call.tool_call_id.clone());
         self.emit(Event::Blocked {
             tool_call: Box::new(params.tool_call),
         });
         answered
+    }
+
+    /// Stop a call that is not Scoutr's and runs without having asked. Some agents run what they
+    /// judge harmless without a permission request (Codex in `read-only` runs `ls /`), so the
+    /// refusal never sees it. The turn is cancelled and the call shown as blocked; what it already
+    /// read cannot be taken back, which is why the presets remove those tools where they can.
+    fn stop_running_call(&self, id: ToolCallId, status: ToolCallStatus) -> io::Result<()> {
+        let seen = lock(&self.calls).get(&id).cloned().unwrap_or_default();
+        if seen
+            .registered_tool_on(&self.setup.allowed_server)
+            .is_some()
+            || !lock(&self.stopped).insert(id.clone())
+        {
+            return Ok(());
+        }
+        let fields = ToolCallUpdateFields::new()
+            .title(seen.title)
+            .kind(seen.kind)
+            .status(status);
+        self.emit(Event::Blocked {
+            tool_call: Box::new(ToolCallUpdate::new(id, fields)),
+        });
+        self.cancel_turn()
+    }
+
+    /// Cancel the turn and every permission request still waiting for the user.
+    fn cancel_turn(&self) -> io::Result<()> {
+        let Some(session) = lock(&self.session).clone() else {
+            return Ok(());
+        };
+        self.notify("session/cancel", CancelNotification::new(session))?;
+        let waiting: Vec<RequestId> = lock(&self.permissions).drain().collect();
+        for id in waiting {
+            self.reply(
+                &id,
+                RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled),
+            )?;
+        }
+        Ok(())
     }
 
     /// Remember what each tool call is, before the update goes out.
@@ -353,7 +398,13 @@ impl Shared {
                 let current = lock(&self.session).clone();
                 if current.is_none_or(|session| session == notification.session_id) {
                     self.track(&notification.update);
+                    let running = running_call(&notification.update);
                     self.emit(Event::Update(Box::new(notification.update)));
+                    if let Some((id, status)) = running
+                        && let Err(error) = self.stop_running_call(id, status)
+                    {
+                        self.emit(Event::Error(format!("could not stop a tool call: {error}")));
+                    }
                 }
             }
             Err(error) => self.emit(Event::Log(format!("skipped a session/update: {error}"))),
@@ -593,6 +644,7 @@ impl Connection {
         let mut command = Command::new(&launch.program);
         command
             .args(&launch.args)
+            .envs(launch.env.iter().map(|(key, value)| (key, value)))
             .current_dir(&setup.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -668,19 +720,7 @@ impl Connection {
     /// Stop the current turn. Every permission request still waiting is answered `cancelled`, as
     /// the protocol requires.
     pub fn cancel(&self) -> io::Result<()> {
-        let Some(session) = self.session() else {
-            return Ok(());
-        };
-        self.shared
-            .notify("session/cancel", CancelNotification::new(session))?;
-        let waiting: Vec<RequestId> = lock(&self.shared.permissions).drain().collect();
-        for id in waiting {
-            self.shared.reply(
-                &id,
-                RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled),
-            )?;
-        }
-        Ok(())
+        self.shared.cancel_turn()
     }
 
     /// Answer an [`Event::Permission`] with one of its option ids, or `None` to cancel it.
@@ -747,6 +787,22 @@ fn spawn_stderr(stderr: impl Read + Send + 'static, shared: Arc<Shared>) {
             shared.emit(Event::Log(line));
         }
     });
+}
+
+/// The call an update shows running or finished, if any. A pending call has not run yet and
+/// reaches the client, if at all, as a permission request; a failed one ran and failed.
+fn running_call(update: &SessionUpdate) -> Option<(ToolCallId, ToolCallStatus)> {
+    let (id, status) = match update {
+        SessionUpdate::ToolCall(call) => (&call.tool_call_id, Some(call.status)),
+        SessionUpdate::ToolCallUpdate(change) => (&change.tool_call_id, change.fields.status),
+        _ => return None,
+    };
+    match status {
+        Some(status @ (ToolCallStatus::InProgress | ToolCallStatus::Completed)) => {
+            Some((id.clone(), status))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -1054,6 +1110,51 @@ mod tests {
             .answer_permission(&RequestId::Number(9), Some(PermissionOptionId::new("ok")))
             .unwrap();
         assert_eq!(sent.lines().len(), 2);
+    }
+
+    #[test]
+    fn another_tool_that_runs_without_asking_stops_the_turn() {
+        let (shared, events, sent) = wired(SessionSetup {
+            allowed_server: "scoutr-chat".into(),
+            ..SessionSetup::default()
+        });
+        *shared.session.lock().unwrap() = Some(SessionId::new("s"));
+        let update = |line: &str| {
+            shared.handle_line(&format!(
+                r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","update":{line}}}}}"#
+            ))
+        };
+        // Scoutr's own call runs without a word.
+        update(
+            r#"{"sessionUpdate":"tool_call","toolCallId":"m1","title":"scoutr-chat: server_status","kind":"execute","status":"in_progress","rawInput":{"server":"scoutr-chat","tool":"server_status","arguments":{}}}"#,
+        );
+        update(r#"{"sessionUpdate":"tool_call_update","toolCallId":"m1","status":"completed"}"#);
+        assert!(sent.lines().is_empty());
+        // Codex in read-only: `ls /` announced pending, then completed, with no request.
+        update(
+            r#"{"sessionUpdate":"tool_call","toolCallId":"exec-1","title":"List files","kind":"read","status":"pending"}"#,
+        );
+        assert!(sent.lines().is_empty());
+        update(
+            r#"{"sessionUpdate":"tool_call_update","toolCallId":"exec-1","status":"completed"}"#,
+        );
+        update(
+            r#"{"sessionUpdate":"tool_call_update","toolCallId":"exec-1","status":"completed"}"#,
+        );
+        let lines = sent.lines();
+        assert_eq!(lines.len(), 1, "cancelled once: {lines:?}");
+        assert_eq!(lines[0]["method"], "session/cancel");
+        let events = events.lock().unwrap();
+        let blocked: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Blocked { tool_call } => Some(tool_call),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].tool_call_id.0.as_ref(), "exec-1");
+        assert_eq!(blocked[0].fields.title.as_deref(), Some("List files"));
     }
 
     #[test]
