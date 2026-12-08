@@ -1180,6 +1180,7 @@ mod host_policy {
         let policy = Policy {
             fog_of_war: Some(fog::FogOfWar::On),
             read_only: true,
+            ..Policy::default()
         };
         let text = policy.instructions();
         assert!(text.starts_with(instructions::INSTRUCTIONS));

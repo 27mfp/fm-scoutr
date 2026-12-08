@@ -27,6 +27,7 @@ pub(crate) enum WireProtocol {
     Modern,
 }
 
+pub mod chat_propose;
 mod desktop;
 pub mod engine;
 pub mod fog;
@@ -51,6 +52,18 @@ pub struct Policy {
     /// List and run only read-only tools. A write preview can stage changes in an open game
     /// panel, so write tools are hidden rather than limited to previews.
     pub read_only: bool,
+    /// List `chat_propose`, which records a change for the user to review instead of making it.
+    /// A chat host that hides the write tools turns this on.
+    pub proposals: bool,
+}
+
+fn hidden_error(name: &str) -> reply::ToolError {
+    reply::ToolError::new(
+        reply::Code::PreconditionFailed,
+        reply::Backend::None,
+        format!("{name} is not available in this session"),
+        "Use a read-only tool, or ask the user to make the change in Scoutr's Manage view.",
+    )
 }
 
 /// Reads that return a save table's or a snapshot's raw rows, hidden fields included. Fog
@@ -64,9 +77,20 @@ const RAW_ROW_TOOLS: [&str; 3] = [
 
 impl Policy {
     fn hides(&self, name: &str) -> bool {
-        (self.read_only && tools::find(name).is_some_and(|tool| !tool.read_only))
+        (name == chat_propose::NAME && !self.proposals)
+            || (self.read_only && tools::find(name).is_some_and(|tool| !tool.read_only))
             || (self.fog_of_war.is_some() && name == "server_fog_of_war_set")
             || (self.fog_of_war == Some(fog::FogOfWar::On) && RAW_ROW_TOOLS.contains(&name))
+    }
+
+    /// Whether `name` cannot be proposed: hidden by the fog rules, ignoring that this host hides
+    /// every write tool, which is why it asks for proposals in the first place.
+    fn blocks_proposal(&self, name: &str) -> bool {
+        Self {
+            read_only: false,
+            ..*self
+        }
+        .hides(name)
     }
 
     fn list(&self, protocol: WireProtocol) -> Vec<Value> {
@@ -82,6 +106,7 @@ impl Policy {
                 }
                 tool
             })
+            .chain(self.proposals.then(|| chat_propose::describe(self)))
             .collect()
     }
 
@@ -101,6 +126,9 @@ impl Policy {
         if self.read_only {
             text.push_str("\n\nThis session is read-only: write tools are not available. Describe the change and ask the user to apply it in Scoutr's Manage view.");
         }
+        if self.proposals {
+            text.push_str("\n\nWrite tools are not available; propose changes with chat_propose and the user applies them in Scoutr.");
+        }
         text
     }
 
@@ -114,12 +142,7 @@ impl Policy {
         arguments: &Value,
     ) -> Result<Value, reply::ToolError> {
         if self.hides(name) {
-            return Err(reply::ToolError::new(
-                reply::Code::PreconditionFailed,
-                reply::Backend::None,
-                format!("{name} is not available in this session"),
-                "Use a read-only tool, or ask the user to make the change in Scoutr's Manage view.",
-            ));
+            return Err(hidden_error(name));
         }
         let mut arguments = arguments.clone();
         if let Some(mode) = self.fog_of_war
@@ -365,6 +388,16 @@ fn call_tool(
         return Err(RpcError::invalid_params(
             "tools/call params.arguments must be an object",
         ));
+    }
+    if name == chat_propose::NAME {
+        if policy.hides(name) {
+            return Ok(reply::render(Err(hidden_error(name))));
+        }
+        let target = arguments.get("tool").and_then(Value::as_str);
+        if target.is_some_and(|target| policy.blocks_proposal(target)) {
+            return Ok(reply::render(Err(hidden_error(target.unwrap_or_default()))));
+        }
+        return Ok(reply::render(chat_propose::run(arguments)));
     }
     if tools::find(name).is_none() {
         return Err(RpcError::invalid_params(format!(
