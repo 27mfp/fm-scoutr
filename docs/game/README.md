@@ -1029,7 +1029,8 @@ overflow menus.
    pause the live test and continue any checks that can run without the game.
 
 `tools/live/isolated-session.sh` does all of this: it refuses while the host's Steam is running,
-starts `Hyprland` with a generated config (Xwayland on, an `exec-once` that writes the session's
+starts `Hyprland` with a generated Lua config, `hyprland.lua` (Hyprland 0.57 reads Lua and silently
+ignores a hyprlang `.conf`; Xwayland on, a `hyprland.start` hook that writes the session's
 variables to `$FM_LIVE_DIR/session/mcp-env.sh`, default `~/.local/state/fm-scoutr/live`), then
 starts Steam inside it with `FM_BRIDGE_PORT=27128`, `WINEDLLOVERRIDES="winhttp=n,b"`, and
 `FM_AGENT_SKIP_INTRO=1` (opt-in `SkipIntro` to fast-forward splash videos and skip startup pauses;

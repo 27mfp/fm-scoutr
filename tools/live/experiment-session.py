@@ -318,7 +318,7 @@ def stop_session(directory, base, app_id="4530370"):
     pid_file = directory / "session/hyprland.pid"
     if pid_file.is_file():
         pid = int(pid_file.read_text())
-        config = str(directory / "hyprland.conf").encode()
+        config = str(directory / "hyprland.lua").encode()
         try:
             if config in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0"):
                 os.kill(pid, signal.SIGTERM)
