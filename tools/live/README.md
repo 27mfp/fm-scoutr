@@ -54,12 +54,11 @@ writes the career with `game_save_as NAME`, which refuses a name already in use.
 NAME[:PRICE]` and `--loan-list NAME` invite offers first (Portuguese labels), and `--matches`
 caps the matches it plays (6).
 
-It has not yet written a fixture. Its run of 2026-12-07 22:04 reached a Sporting KC trade with
-Lawrence Ennali transfer-listed, after four matches, but an earlier version answered it. The two
-later runs ended in Advance errors (see `docs/progress.md`). Neither the decline-only answers nor
-the confirmation step has run live. Check the confirmation first on the next run: once Advance
-has read the offer, a later run stops on it only if the game is held on it, so the check may
-refuse a usable fixture.
+On 2026-12-08 it wrote "Tiago Ramos - Houston oferta pendente" from "Tiago Ramos - Houston
+ofertas (v03)" with `--transfer-list "Lawrence Ennali" --matches 8`: three matches, a few
+decisions declined or left to the physio, then the Sporting KC trade, confirmed and saved in the
+local games folder. The career smoke test passed on it in Portuguese and English. The game's
+simulation is not deterministic, so another run may stop elsewhere.
 
 ```sh
 tools/live/experiment-session.py --languages portuguese \

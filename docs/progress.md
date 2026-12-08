@@ -47,13 +47,13 @@ languages. Some flows also parse locale-formatted values.
 |---|---|---|---|---|
 | Career and navigation | 10% | 17 | 16 | 94% |
 | Tactics | 20% | 20 | 18 | 90% |
-| Recruitment | 15% | 30 | 26.5 | 88% |
+| Recruitment | 15% | 30 | 27 | 90% |
 | Squad | 15% | 24 | 23 | 96% |
 | Match day | 15% | 11 | 11 | 100% |
 | Club | 10% | 13 | 13 | 100% |
 | Staff | 5% | 6 | 6 | 100% |
 | Training | 10% | 11 | 11 | 100% |
-| **Total (weighted)** | 100% | 132 | 124.5 | **95%** |
+| **Total (weighted)** | 100% | 132 | 125 | **95%** |
 
 > **Honest scoring note (2026-12-06):** 8 of the 9 newly added tools (`game_new_career_advanced`,
 > `game_friendly_cancel`, `game_scouting_focus_manage` `action: "delete"`, `game_medical_manage`,
@@ -89,7 +89,7 @@ languages. Some flows also parse locale-formatted values.
 | Choose a friendly date | done | `game_friendly_arrange` accepts a date and verifies the calendar read-back. Verified in the isolated game on 31 March 2026 without booking a fixture. |
 | Change or cancel a friendly | done | `game_friendly_cancel` cancels a scheduled friendly on `CalendarToolFixturesTab` (`EventFmxCancelFriendly` + confirmation modal + read-back; refuses competitive fixtures; to change a friendly, cancel and call `game_friendly_arrange`). Proven live in Portuguese on 2026-12-06 (dry-run preview + confirmed cancellation of Penafiel friendly on 15 July 2026, verified in inbox). |
 | Attend or reject a club job interview | partial | `game_job_interview` routes inbox job interview offers (`propõe entrevista` / `job interview`), declines via `action: "reject"`, or attends (`Ir a Entrevista` / `Attend Interview`) and drives `BoardMeetingDynamicCard` / `TeamSpeakToDynamicCard` / `*Interview*DynamicCard` round by round with `prompts` and `list_only` ([#129](https://github.com/27mfp/fm-scoutr/issues/129); dry-run guard, routing, reject path, and `TeamSpeakToDynamicCard` multi-round flow proven; full live interview screen attendance awaits an active club interview invitation). |
-| Advance on after joining deadline day | partial | Declining "Prazo-limite para transferências é hoje" and advancing through deadline day was proven live 2026-12-02. Gaps found live 2026-12-07 with `answer: press_conference`: after "Participar" the next `game_advance` failed with "the complete inbox was not delivered by the game"; on another run an advance failed after two matches with "the game did not finish the request in time". Causes not established. |
+| Advance on after joining deadline day | partial | Declining "Prazo-limite para transferências é hoje" and advancing through deadline day was proven live 2026-12-02. On 2026-12-07, after "Participar", the next `game_advance` failed with "the complete inbox was not delivered by the game"; on another run an advance failed after two matches with "the game did not finish the request in time". Both are the plugin's inbox reader timing out while the game is busy. Since 2026-12-08 `inbox_list` and `inbox_options` are read up to four times, and if every read is late Advance stops `busy` with `inbox_error` (mock-bridge tested). Gap: the "Participar" path has not run live since, and two runs that declined it met no late inbox. |
 
 ## Tactics
 
@@ -149,7 +149,7 @@ languages. Some flows also parse locale-formatted values.
 | Scout a specific player | done | `game_player_action` on any player (found through the title bar's global search) runs "Observar jogador (qualquer olheiro - Por 1 Semana)" or "Observar totalmente", or Relatório -> Destacar Olheiro; proven live 2026-12-02 on Erling Haaland (dialog accepted, his menu then shows "Observação em curso") |
 | Offer a player to clubs, loan him out, ask for an MLS trade | partial | Offering a player to clubs, for a transfer or a loan, is `game_player_offer_to_clubs` (see "Offer players via TransferRoom", proven live 2026-12-04). `game_player_action` reaches every entry of the report's Transferência folder (Empréstimo, Oferecer a clubes fora da MLS, Pedir para trocar para outras equipas da MLS…); dry run proven live 2026-12-02. The MLS entries are not run: they exist only in an MLS career. |
 | Competition stat rankings | done | `save_competition_rankings` ranks a league's players by any decoded season stat (`expected_goals` / `xg`, `xg_per_90`, `expected_assists`, `tackles_completed`, `key_passes`, `progressive_passes`, `interceptions`, `average_rating`, etc.), filtered by position/line, age and minutes; defaults to the managed club's domestic league and lists all `club_competitions` (fog-on safe: public stats and bio only, no ability; proven on real FM27 save 2026-12-05, [#53](https://github.com/27mfp/fm-scoutr/issues/53)) |
-| Review an offer where Advance stopped | partial | `game_advance` stops on an incoming offer with a blocker naming `game_trade_offer` and the message `id`, which `game_trade_offer` takes as `message_id` (the app's **Review offer**). Gap: not proven live in either language. `tools/live/career-smoke.py` needs a save that stops on an offer. `tools/live/offer-fixture.py` builds one, and its run of 2026-12-07 22:04 did reach one (a trade from Sporting KC, with Lawrence Ennali transfer-listed, after four matches), but the generator then still answered it and the id was missing; the two later runs ended in the errors above. |
+| Review an offer where Advance stopped | done | `game_advance` stops on an incoming offer with a blocker naming `game_trade_offer` and the message `id`, which `game_trade_offer` takes as `message_id` (the app's **Review offer**). Proven live in Portuguese and English on 2026-12-08 with `tools/live/career-smoke.py` on "Tiago Ramos - Houston oferta pendente": Advance stopped on the Sporting KC trade, the offer was read by `message_id` as a trade, the card was closed by its BackButton, and the experiment save was written and read back. The fixture was built by `tools/live/offer-fixture.py` (Lawrence Ennali transfer-listed, three matches played). |
 
 ## Squad
 
