@@ -11,7 +11,7 @@ use std::path::Path;
 use fm_store::{Catalog, Snapshot};
 
 /// Commands whose arguments start `<catalog> <snapshot-id>`.
-const SNAPSHOT_COMMANDS: &[&str] = &[
+pub(super) const SNAPSHOT_COMMANDS: &[&str] = &[
     "catalog-tables",
     "catalog-table",
     "catalog-players",
@@ -42,9 +42,11 @@ fn is_snapshot_word(text: &str) -> bool {
 /// The plan for one command line. The catalog counts as left out only when the first argument
 /// is a snapshot id or keyword that names no file, so a catalog called `3` still opens.
 pub(super) fn plan(command: &str, rest: &[String], exists: impl Fn(&str) -> bool) -> Option<Plan> {
-    let first_is_snapshot = rest
-        .first()
-        .is_some_and(|first| is_snapshot_word(first) && !exists(first));
+    // A flag first means the catalog and the snapshot were both left out: the catalog defaults,
+    // and the command's own parser then reports the missing snapshot with its usage.
+    let first_is_snapshot = rest.first().is_some_and(|first| {
+        (is_snapshot_word(first) || first.starts_with("--")) && !exists(first)
+    });
     match command {
         "catalog" => Some(Plan {
             insert_catalog: rest.first().is_none_or(|first| first.starts_with("--")),
@@ -167,6 +169,11 @@ mod tests {
                 .insert_catalog
         );
         assert!(planned("catalog", &[]).unwrap().insert_catalog);
+        assert!(
+            planned("catalog-players", &["--limit", "5"])
+                .unwrap()
+                .insert_catalog
+        );
         assert!(planned("catalog", &["--text"]).unwrap().insert_catalog);
         assert!(!planned("catalog", &["c.sqlite3"]).unwrap().insert_catalog);
         // A file named like an id is a catalog.

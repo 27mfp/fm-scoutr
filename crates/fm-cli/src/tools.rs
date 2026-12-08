@@ -165,7 +165,7 @@ fn param_json(param: &ParamSpec) -> Value {
 }
 
 /// `fm tool <name> [--schema | [--args JSON] [--arg KEY=VALUE ...] [--fog on|off] [--apply]
-/// [--pretty]]`.
+/// [--yes] [--pretty]]`.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct CallRequest {
     name: String,
@@ -173,7 +173,11 @@ pub(super) struct CallRequest {
     arguments: Map<String, Value>,
     fog: Option<FogOfWar>,
     apply: bool,
+    /// `--yes`: skip the question before an `--apply` on a terminal.
+    yes: bool,
     pretty: bool,
+    /// Each `--arg` as typed, so a parameter the schema types as text can keep its text.
+    texts: Vec<(String, String)>,
 }
 
 impl CallRequest {
@@ -191,6 +195,7 @@ impl CallRequest {
             match flag.as_str() {
                 "--schema" if !request.schema => request.schema = true,
                 "--apply" if !request.apply => request.apply = true,
+                "--yes" | "-y" if !request.yes => request.yes = true,
                 "--pretty" if !request.pretty => request.pretty = true,
                 "--fog" if request.fog.is_none() => {
                     let mode = rest.next().ok_or(USAGE)?;
@@ -216,12 +221,16 @@ impl CallRequest {
                         .filter(|(key, _)| !key.is_empty())
                         .ok_or_else(|| format!("--arg takes KEY=VALUE, not {pair:?}"))?;
                     request.insert(key.to_owned(), argument_value(value))?;
+                    request.texts.push((key.to_owned(), value.to_owned()));
                 }
                 _ => return Err(USAGE.into()),
             }
         }
         if request.schema
-            && (request.apply || request.fog.is_some() || !request.arguments.is_empty())
+            && (request.apply
+                || request.yes
+                || request.fog.is_some()
+                || !request.arguments.is_empty())
         {
             return Err("--schema takes no arguments".into());
         }
@@ -240,6 +249,20 @@ impl CallRequest {
         }
         self.arguments.insert(key, value);
         Ok(())
+    }
+
+    /// Read each `--arg` again as the tool's schema types it: a parameter that takes text keeps
+    /// the text as given, so `--arg query=2024` is the string `"2024"`, not the number.
+    pub(super) fn type_by(&mut self, params: &[ParamSpec]) {
+        for (key, text) in &self.texts {
+            let takes_text = params.iter().any(|param| {
+                param.name == *key && matches!(param.kind, ParamKind::String | ParamKind::Enum(_))
+            });
+            if takes_text {
+                self.arguments
+                    .insert(key.clone(), Value::String(text.clone()));
+            }
+        }
     }
 
     /// The arguments the engine is called with: `apply` is set only by `--apply`.
@@ -283,8 +306,15 @@ fn call(args: &[String]) -> ExitCode {
         println!("{}", printed(&tool.input_schema, true));
         return ExitCode::SUCCESS;
     }
+    let mut request = request;
+    request.type_by(&tool.params);
     if let Some(mode) = request.fog {
         fog::set(mode);
+    }
+    if request.apply
+        && let Err(code) = confirm_apply(&request, tool.name)
+    {
+        return code;
     }
     let arguments = request.engine_arguments();
     let preview = !request.apply && engine::requires_apply(tool.name, &arguments);
@@ -313,6 +343,28 @@ fn call(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Before `--apply` runs a write tool on a terminal: run it as a preview, show what it reports,
+/// and ask. A tool that only reads, a run with `--yes` and a run with no terminal go straight on.
+fn confirm_apply(request: &CallRequest, name: &str) -> Result<(), ExitCode> {
+    let previewed = Value::Object(request.arguments.clone());
+    if !crate::prompt::should_ask(crate::prompt::interactive(), request.yes)
+        || !engine::requires_apply(name, &previewed)
+    {
+        return Ok(());
+    }
+    match engine::execute(name, &previewed) {
+        Ok(result) => eprintln!("{}", printed(&result, true)),
+        Err(error) => {
+            fail!("the preview failed: {error}");
+            return Err(ExitCode::FAILURE);
+        }
+    }
+    crate::prompt::confirm(&format!("Apply {name}?"), false).map_err(|message| {
+        fail!("{message}");
+        ExitCode::FAILURE
+    })
 }
 
 pub(super) fn live_json(snapshot: &LiveSnapshot) -> Value {
@@ -450,6 +502,33 @@ mod tests {
     }
 
     #[test]
+    fn an_arg_the_schema_types_as_text_keeps_its_text() {
+        let param = |name: &str, kind| ParamSpec {
+            name: name.into(),
+            kind,
+            required: false,
+            description: String::new(),
+            default: None,
+        };
+        let params = [
+            param("query", ParamKind::String),
+            param(
+                "limit",
+                ParamKind::Integer {
+                    minimum: None,
+                    maximum: None,
+                },
+            ),
+        ];
+        let mut request =
+            CallRequest::parse(&args(&["t", "--arg", "query=2024", "--arg", "limit=5"])).unwrap();
+        request.type_by(&params);
+        let arguments = request.engine_arguments();
+        assert_eq!(arguments["query"], json!("2024"));
+        assert_eq!(arguments["limit"], json!(5));
+    }
+
+    #[test]
     fn a_listing_takes_a_domain_and_json_once_each() {
         assert_eq!(ListRequest::parse(&[]), Some(ListRequest::default()));
         assert_eq!(
@@ -484,6 +563,15 @@ mod tests {
             request.engine_arguments(),
             json!({"path": "/a.fm", "limit": 5, "name": "Benfica", "quoted": "12"})
         );
+    }
+
+    #[test]
+    fn yes_is_a_flag_of_its_own_and_takes_no_value() {
+        let request = CallRequest::parse(&args(&["game_x", "--apply", "-y"])).unwrap();
+        assert!(request.apply && request.yes);
+        assert_eq!(request.engine_arguments(), json!({"apply": true}));
+        assert!(CallRequest::parse(&args(&["game_x", "--yes", "--yes"])).is_err());
+        assert!(CallRequest::parse(&args(&["game_x", "--schema", "--yes"])).is_err());
     }
 
     #[test]

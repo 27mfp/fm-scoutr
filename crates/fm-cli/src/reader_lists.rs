@@ -41,9 +41,17 @@ pub(super) enum Failure {
     Run(String),
 }
 
+/// A write's outcome. A written file carries the warning the module doc explains: the window
+/// keeps its own copy and would write it back over this change.
 fn written(result: std::io::Result<()>, path: &Path) -> Result<(), Failure> {
-    result.map_err(|error| Failure::Run(format!("could not write {}: {error}", path.display())))
+    result.map_err(|error| Failure::Run(format!("could not write {}: {error}", path.display())))?;
+    warn!("{WINDOW_COPY}");
+    Ok(())
 }
+
+/// What a change to a file the window also keeps means while the window is open.
+pub(super) const WINDOW_COPY: &str = "if the fm-scoutr window is open, restart it before its next edit to this list, or it \
+     writes its own copy back over this change";
 
 fn uids(values: &[String]) -> Result<Vec<i64>, Failure> {
     if values.is_empty() {
@@ -57,7 +65,7 @@ fn uids(values: &[String]) -> Result<Vec<i64>, Failure> {
 
 /// `fm shortlist [<career> [add|remove <uid>...]]`.
 pub(super) fn shortlist_command(path: &Path, args: &[String]) -> Result<Vec<String>, Failure> {
-    let mut list = shortlist::load_from(path);
+    let mut list = shortlist::try_load_from(path).map_err(Failure::Run)?;
     match args {
         [] => Ok(list
             .careers()
@@ -108,7 +116,7 @@ fn kind_name(kind: NoteKind) -> &'static str {
 
 /// `fm notes [<career> [player|club <uid> [--set TEXT | --clear]]]`.
 pub(super) fn notes_command(path: &Path, args: &[String]) -> Result<Vec<String>, Failure> {
-    let mut stored = notes::load_from(path);
+    let mut stored = notes::try_load_from(path).map_err(Failure::Run)?;
     match args {
         [] => Ok(stored
             .careers()
@@ -156,7 +164,7 @@ pub(super) fn notes_command(path: &Path, args: &[String]) -> Result<Vec<String>,
 
 /// `fm saved-filters [remove <name>]`.
 pub(super) fn saved_filters_command(path: &Path, args: &[String]) -> Result<Vec<String>, Failure> {
-    let mut filters = saved_filters::load_from(path);
+    let mut filters = saved_filters::try_load_from(path).map_err(Failure::Run)?;
     match args {
         [] => Ok(filters
             .filters
@@ -215,6 +223,24 @@ mod tests {
             shortlist_command(&path, &args(&["Benfica", "add", "x"])),
             Err(Failure::Usage)
         );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_list_that_does_not_parse_is_refused_and_left_alone() {
+        let path = scratch("damaged");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"{ not json").unwrap();
+        let refused = shortlist_command(&path, &args(&["Benfica", "add", "9"]));
+        assert!(
+            matches!(refused, Err(Failure::Run(message)) if message.contains("does not parse"))
+        );
+        assert!(matches!(notes_command(&path, &[]), Err(Failure::Run(_))));
+        assert!(matches!(
+            saved_filters_command(&path, &[]),
+            Err(Failure::Run(_))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), b"{ not json");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

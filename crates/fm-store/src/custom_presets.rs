@@ -203,6 +203,11 @@ pub fn load_from(path: &Path) -> CustomPresets {
         .unwrap_or_default()
 }
 
+/// The file for an edit: missing is empty, a file that does not parse is an error.
+pub fn try_load_from(path: &Path) -> Result<CustomPresets, String> {
+    crate::read_list(path)
+}
+
 pub fn save_to(path: &Path, presets: &CustomPresets) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
