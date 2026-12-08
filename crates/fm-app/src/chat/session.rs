@@ -201,6 +201,9 @@ pub struct ChatSession {
     queued: Vec<(String, AskContext)>,
     /// A notice above the conversation, such as a conversation that could not be resumed.
     pub notice: Option<String>,
+    /// The thread on screen came from the catalog and this agent could not resume it; it stays
+    /// readable until the next question starts a fresh conversation.
+    unresumed: bool,
     /// The conversations of this Career, newest first, once listed.
     pub history: Option<Vec<ConversationSummary>>,
     /// The agent's last stderr lines, shown when it fails.
@@ -233,6 +236,7 @@ impl ChatSession {
             instructions: None,
             queued: Vec::new(),
             notice: None,
+            unresumed: false,
             history: None,
             log: Vec::new(),
             #[cfg(test)]
@@ -347,6 +351,7 @@ impl ChatSession {
         self.session_id = None;
         self.agent_of_conversation = None;
         self.notice = None;
+        self.unresumed = false;
         cx.notify();
     }
 
@@ -373,6 +378,7 @@ impl ChatSession {
                         this.session_id = conversation.session_id;
                         this.agent_of_conversation = Some(conversation.agent);
                         this.notice = None;
+                        this.unresumed = false;
                         this.start(cx);
                     }
                     Ok(None) => this.notice = Some("That conversation is gone.".to_owned()),
@@ -431,9 +437,23 @@ impl ChatSession {
             return;
         }
         let question = self.expand(text);
+        if self.unresumed {
+            self.unresumed = false;
+            self.thread = Thread::new(super::SERVER_NAME);
+            self.list = new_list(0);
+            self.stored = Arc::default();
+            self.session_id = self
+                .connection
+                .as_ref()
+                .and_then(|c| c.session())
+                .map(|s| s.0.to_string());
+            self.agent_of_conversation = Some(self.settings.chat.agent.clone());
+        }
         let splice = self.thread.ask(&question);
         self.splice(splice);
         self.notice = None;
+        let waiting_resume = matches!(self.status, Status::Starting)
+            && (self.session_id.is_some() || self.agent_of_conversation.is_some());
         match self.status {
             Status::Ready => self.prompt(question, context),
             Status::Starting => self.queued.push((question, context)),
@@ -443,7 +463,9 @@ impl ChatSession {
                 self.start(cx);
             }
         }
-        self.persist(cx);
+        if !waiting_resume {
+            self.persist(cx);
+        }
         cx.notify();
     }
 
@@ -784,10 +806,25 @@ impl ChatSession {
     ) {
         self.status = Status::Ready;
         self.config = session.config_options.unwrap_or_default();
-        let wanted_resume = self.session_id.is_some() && self.has_conversation();
+        let wanted_resume = self.has_conversation()
+            && (self.session_id.is_some() || self.agent_of_conversation.is_some());
         if wanted_resume && !resumed {
-            // The agent could not load it: the old conversation stays kept and readable, and a
-            // new one starts from the questions still queued.
+            if self.queued.is_empty() {
+                // Keep the opened conversation on screen and readable; start a fresh thread only
+                // when the user asks a question.
+                self.unresumed = true;
+                self.notice = Some(
+                    "This agent couldn't resume this conversation. It stays readable here; your \
+                     next question will start a new one."
+                        .to_owned(),
+                );
+                self.instructions = (!system_prompt).then(|| self.settings.rules().instructions());
+                self.apply_remembered_choices();
+                return;
+            }
+            // The agent could not load it: the old conversation stays kept, and a new one starts
+            // from the questions still queued.
+            self.unresumed = false;
             self.notice = Some(
                 "This agent couldn't resume the conversation, so a new one started.".to_owned(),
             );
@@ -798,6 +835,8 @@ impl ChatSession {
                 let _ = self.thread.ask(&question);
             }
             self.list = new_list(self.thread.entries.len());
+        } else {
+            self.unresumed = false;
         }
         self.session_id = self
             .connection
@@ -853,7 +892,7 @@ impl ChatSession {
         let Some(save) = self.save.clone() else {
             return;
         };
-        if !self.has_conversation() {
+        if self.unresumed || !self.has_conversation() {
             return;
         }
         let Ok(entries) = serde_json::to_string(&self.thread.kept_entries()) else {
@@ -1210,5 +1249,183 @@ mod tests {
             other => panic!("expected Failed, got {other:?}"),
         }
         assert!(missing.read_with(cx, |s, _| s.last_launch.clone()).is_none());
+    }
+
+    fn temp_catalog(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "fm-scoutr-session-{name}-{}.sqlite3",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    fn ready_event(session_id: &str, system_prompt: bool, resumed: bool) -> Event {
+        Event::Ready {
+            agent: Box::new(acp::InitializeResponse::new(acp::PROTOCOL)),
+            session: Box::new(acp::NewSessionResponse::new(SessionId::new(
+                session_id.to_owned(),
+            ))),
+            system_prompt,
+            resumed,
+        }
+    }
+
+    #[gpui::test]
+    fn opening_an_unresumable_conversation_keeps_it_readable_until_the_next_question(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let catalog_path = temp_catalog("unresumed");
+        let original_entries = vec![
+            Entry::Question {
+                text: "Quem renovar?".to_owned(),
+            },
+            Entry::Answer {
+                text: "Quenda.".to_owned(),
+            },
+        ];
+        let conv_id = {
+            let catalog = Catalog::open(&catalog_path).unwrap();
+            let id = catalog
+                .create_conversation("Benfica", Some("/saves/a.fm"), "claude")
+                .unwrap();
+            catalog
+                .save_conversation(
+                    id,
+                    Some("old-claude"),
+                    "Quem renovar?",
+                    &serde_json::to_string(&original_entries).unwrap(),
+                )
+                .unwrap();
+            id
+        };
+
+        let mut s = settings("custom");
+        s.chat.custom_command = "/nonexistent/scoutr-test-agent".to_owned();
+        s.catalog = catalog_path.clone();
+        let session = cx.new(|_| ChatSession::new(s));
+        session.update(cx, |s, cx| {
+            s.set_save(
+                Some(Save {
+                    career: "Benfica".to_owned(),
+                    source: Some("/saves/a.fm".to_owned()),
+                }),
+                cx,
+            );
+            s.open_conversation(conv_id, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            session.read_with(cx, |s, _| s.thread.entries.clone()),
+            original_entries
+        );
+
+        // The agent starts a fresh session (could not resume the Claude conversation).
+        session.update(cx, |s, cx| {
+            s.feed(ready_event("fresh-1", false, false), cx);
+        });
+        cx.run_until_parked();
+
+        // The opened conversation stays on screen and readable, with a notice.
+        assert_eq!(
+            session.read_with(cx, |s, _| s.thread.entries.clone()),
+            original_entries
+        );
+        assert!(session.read_with(cx, |s, _| s.notice.is_some()));
+
+        // The stored conversation in the catalog was not overwritten.
+        let stored = Catalog::open(&catalog_path)
+            .unwrap()
+            .conversation(conv_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.agent, "claude");
+        assert_eq!(stored.session_id.as_deref(), Some("old-claude"));
+
+        // Sending a new question now starts a fresh thread and leaves the old row intact.
+        session.update(cx, |s, cx| {
+            s.send("E o meio-campo?", AskContext::default(), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            session.read_with(cx, |s, _| s.thread.entries.clone()),
+            vec![Entry::Question {
+                text: "E o meio-campo?".to_owned(),
+            }]
+        );
+        let catalog = Catalog::open(&catalog_path).unwrap();
+        let all = catalog.conversations("Benfica").unwrap();
+        assert_eq!(all.len(), 2, "{all:?}");
+        let old = catalog.conversation(conv_id).unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Vec<Entry>>(&old.entries).unwrap(),
+            original_entries
+        );
+        let _ = std::fs::remove_file(&catalog_path);
+    }
+
+    #[gpui::test]
+    fn an_unresumable_conversation_with_a_queued_question_starts_a_new_thread(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let catalog_path = temp_catalog("unresumed-queued");
+        let original_entries = vec![Entry::Question {
+            text: "Antiga".to_owned(),
+        }];
+        let conv_id = {
+            let catalog = Catalog::open(&catalog_path).unwrap();
+            let id = catalog
+                .create_conversation("Benfica", Some("/saves/a.fm"), "claude")
+                .unwrap();
+            catalog
+                .save_conversation(
+                    id,
+                    Some("old-claude"),
+                    "Antiga",
+                    &serde_json::to_string(&original_entries).unwrap(),
+                )
+                .unwrap();
+            id
+        };
+
+        let mut s = settings("custom");
+        s.chat.custom_command = "/nonexistent/scoutr-test-agent".to_owned();
+        s.catalog = catalog_path.clone();
+        let session = cx.new(|_| ChatSession::new(s));
+        session.update(cx, |s, cx| {
+            s.set_save(
+                Some(Save {
+                    career: "Benfica".to_owned(),
+                    source: Some("/saves/a.fm".to_owned()),
+                }),
+                cx,
+            );
+            s.open_conversation(conv_id, cx);
+        });
+        cx.run_until_parked();
+
+        // Simulate the agent still starting when the user queues a question, then arriving fresh.
+        session.update(cx, |s, cx| {
+            s.status = Status::Starting;
+            s.send("Nova", AskContext::default(), cx);
+            s.feed(ready_event("fresh-2", false, false), cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            session.read_with(cx, |s, _| s.thread.entries.clone()),
+            vec![Entry::Question {
+                text: "Nova".to_owned(),
+            }]
+        );
+        assert!(session.read_with(cx, |s, _| s.notice.is_some()));
+        let catalog = Catalog::open(&catalog_path).unwrap();
+        assert_eq!(catalog.conversations("Benfica").unwrap().len(), 2);
+        let old = catalog.conversation(conv_id).unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Vec<Entry>>(&old.entries).unwrap(),
+            original_entries
+        );
+        let _ = std::fs::remove_file(&catalog_path);
     }
 }
