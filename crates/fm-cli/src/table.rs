@@ -1,7 +1,38 @@
-//! Aligned text tables for `--text`: for reading in a terminal, where JSON lines and CSV are
-//! for other programs.
+//! Aligned text tables for `--text` and for listings printed to a terminal: for reading, where
+//! tab-separated lines, JSON lines and CSV are for other programs.
 
 use std::borrow::Cow;
+use std::io::IsTerminal;
+
+/// Whether stdout is a terminal, where a listing prints as an aligned table rather than as
+/// tab-separated lines.
+pub(super) fn stdout_is_terminal() -> bool {
+    std::io::stdout().is_terminal()
+}
+
+/// A listing's lines: an aligned table when `aligned`, otherwise one tab-separated line per row
+/// with no header, a missing value `-`, the form scripts read.
+pub(super) fn emit(columns: &[Column], rows: &[Vec<Option<String>>], aligned: bool) -> Vec<String> {
+    if aligned {
+        return render(columns, rows);
+    }
+    rows.iter()
+        .map(|row| {
+            row.iter()
+                .map(|cell| cell.as_deref().unwrap_or("-"))
+                .collect::<Vec<_>>()
+                .join("\t")
+        })
+        .collect()
+}
+
+/// The last component of a path, which is what a terminal table shows of a long one.
+pub(super) fn file_name(path: &std::path::Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
 
 /// One column: its header, the most characters a cell keeps, and whether it holds numbers,
 /// which align right.
@@ -118,6 +149,14 @@ mod tests {
             render(&columns, &rows),
             ["Name     CA", "------  ---", "Ana     150", "Berna…    -"]
         );
+    }
+
+    #[test]
+    fn piped_rows_stay_tab_separated_with_no_header() {
+        let columns = [Column::text("Name", 6), Column::number("CA")];
+        let rows = vec![vec![Some("Bernardo Silva".to_owned()), None]];
+        assert_eq!(emit(&columns, &rows, false), ["Bernardo Silva\t-"]);
+        assert_eq!(emit(&columns, &rows, true).len(), 3);
     }
 
     #[test]

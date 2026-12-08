@@ -75,30 +75,47 @@ fn list(args: &[String]) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    for tool in tools.iter().filter(|tool| {
+    let listed = tools.iter().filter(|tool| {
         request
             .domain
             .as_deref()
             .is_none_or(|d| tool.domain.slug() == d)
-    }) {
-        if request.json {
+    });
+    if request.json {
+        for tool in listed {
             println!("{}", tool_json(tool));
-        } else {
-            println!("{}", tool_text(tool));
         }
+        return ExitCode::SUCCESS;
+    }
+    let rows: Vec<Vec<Option<String>>> = listed.map(tool_cells).collect();
+    for line in super::table::emit(&TOOL_COLUMNS, &rows, super::table::stdout_is_terminal()) {
+        println!("{line}");
     }
     ExitCode::SUCCESS
 }
 
-pub(super) fn tool_text(tool: &ActionSpec) -> String {
+const TOOL_COLUMNS: [super::table::Column; 5] = [
+    super::table::Column::text("Tool", 40),
+    super::table::Column::text("Domain", 16),
+    super::table::Column::text("Backend", 16),
+    super::table::Column::text("Mode", 5),
+    super::table::Column::text("Title", 60),
+];
+
+pub(super) fn tool_cells(tool: &ActionSpec) -> Vec<Option<String>> {
     let mode = if tool.read_only { "read" } else { "write" };
-    format!(
-        "{}\t{}\t{}\t{mode}\t{}",
-        tool.name,
-        tool.domain.slug(),
-        backend_name(tool.backend),
-        tool.title
-    )
+    vec![
+        Some(tool.name.to_owned()),
+        Some(tool.domain.slug().to_owned()),
+        Some(backend_name(tool.backend).to_owned()),
+        Some(mode.to_owned()),
+        Some(tool.title.to_owned()),
+    ]
+}
+
+#[cfg(test)]
+fn tool_text(tool: &ActionSpec) -> String {
+    super::table::emit(&TOOL_COLUMNS, &[tool_cells(tool)], false).remove(0)
 }
 
 pub(super) fn tool_json(tool: &ActionSpec) -> Value {
