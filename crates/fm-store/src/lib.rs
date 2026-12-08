@@ -7,17 +7,22 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 mod compare;
+pub mod custom_presets;
+pub mod filters;
 mod ingest;
+pub mod notes;
 mod players;
 mod prune;
+pub mod saved_filters;
 mod schema;
+pub mod shortlist;
 mod table_writer;
 mod views;
 
 pub use compare::{ABSENT, Change, FieldChange, RowDiff, SnapshotDiff, TableDiff};
 pub use ingest::Progress;
 pub use players::{PlayerProgressionPoint, PlayerRow};
-pub use views::{CatalogRow, CatalogTable, View};
+pub use views::{CLUB_HEADERS, CatalogRow, CatalogTable, STAFF_HEADERS, View};
 
 const MAX_ROW_BYTES: usize = 64 * 1024 * 1024;
 const DICTIONARY_BYTES: usize = 32 * 1024;
@@ -211,6 +216,27 @@ impl Catalog {
         )?;
         let rows = statement.query_map([save_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The club the human manager runs in one snapshot, as `(uid, name)`, or `None` when the
+    /// snapshot was imported without `managed-clubs` or records no managed club. A save with
+    /// more than one human manager answers with the first the reader emitted.
+    pub fn managed_club(&self, save_id: i64) -> Result<Option<(i64, String)>> {
+        self.require_snapshot(save_id)?;
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT club_uid, club_name FROM managed_clubs
+                 WHERE save_id = ?1 AND club_uid IS NOT NULL ORDER BY ordinal LIMIT 1",
+                [save_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    ))
+                },
+            )
+            .optional()?)
     }
 
     /// Page through a native table in its original reader order.

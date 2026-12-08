@@ -37,7 +37,8 @@
   their Python source, down to the exact 64-bit float pattern. Byte offsets are data, not
   logic, so transcribing them by hand would be a slow way to introduce silent drift.
 
-`crates/fm-cli` — `fm`, which needs no game install and no Python:
+`crates/fm-cli` — `fm`, which needs no game install and no Python for anything but the
+`game_*` and `desktop_*` tools `fm tool` runs:
 
 ```
 fm info <save.fm> [--json]
@@ -89,22 +90,76 @@ the column empty, and a comparison reports that snapshot as not comparable rathe
 
 ```sh
 fm import <save.fm> <catalog.sqlite> [--names NAMES.csv]
-fm catalog <catalog.sqlite>
-fm catalog-tables <catalog.sqlite> <save-id>
-fm catalog-table <catalog.sqlite> <save-id> players --limit 50 --offset 0
-fm search <catalog.sqlite> <save-id> "Benfica"
-fm compare <catalog.sqlite> <old-id> <new-id> [--table NAME] [--limit N]
+fm catalog [<catalog.sqlite>]
+fm catalog-tables [<catalog.sqlite>] <save-id>
+fm catalog-table [<catalog.sqlite>] <save-id> players --limit 50 --offset 0
+fm search [<catalog.sqlite>] <save-id> "Benfica"
+fm catalog-players [<catalog.sqlite>] <save-id> --club Benfica --position DC --min-pa 150
+fm catalog-players [<catalog.sqlite>] <save-id> --position ST --max-age 21 --sort pa --limit 20 --csv
+fm catalog-player [<catalog.sqlite>] <save-id> <uid>
+fm catalog-player-compare [<catalog.sqlite>] <save-id> <uid> <uid> [--json]
+fm catalog-player-history [<catalog.sqlite>] <save-id> <uid>
+fm catalog-progression [<catalog.sqlite>] <save-id> <uid>
+fm catalog-clubs [<catalog.sqlite>] <save-id> [--name TEXT] [--limit N] [--text]
+fm catalog-club [<catalog.sqlite>] <save-id> <uid>
+fm catalog-staff [<catalog.sqlite>] <save-id> [--name TEXT] [--limit N] [--text]
+fm catalog-staff-member [<catalog.sqlite>] <save-id> <uid>
+fm compare [<catalog.sqlite>] <old-id> <new-id> [--table NAME] [--limit N]
 fm catalog-prune <catalog.sqlite> [--keep N] [--source SAVE] [--dry-run]
+fm saves [--json] [--root DIR ...]
+fm shortlist [<career> [add|remove <uid> ...]]
+fm notes [<career> [player|club <uid> [--set TEXT | --clear]]]
+fm saved-filters [remove <name>]
 fm backup <save.fm> [--keep N]
 fm backups [<save.fm>]
 fm restore <backup.fm> <save.fm> [--force]
 fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...] [--dry-run] [--force]
          [--journal <journal.jsonl>] [--allow-borrowed-layout]
 fm undo <journal.jsonl> --out <new.fm> [--force]
-fm presets
+fm presets [save <name> FIELD=N ... | remove <name>]
 fm bulk <save.fm> --out <new.fm> --preset NAME --uid UID [--uid ...] [--force]
         [--journal <journal.jsonl>] [--allow-borrowed-layout]
+fm tools [--domain SLUG] [--json]
+fm tool <name> --schema
+fm tool save_squad_list --fog off --arg limit=10
+fm tool save_patch --args '{"save": "a.fm", "output": "b.fm", "journal": "b.jsonl",
+        "edits": [{"uid": 7458280, "field": "condition", "value": 9000}]}' [--apply]
+fm live
+fm doctor [--game-dir DIR] [--json]
+fm help [<command>]
+fm --version
+fm completions bash|zsh|fish
 ```
+
+`fm presets` lists the built-in presets and the ones saved in the window's Bulk panel, each with
+the fields it writes, and `fm bulk --preset` takes either; a built-in name wins. `fm presets save`
+writes a custom preset into the window's `custom-presets.json`, through the same
+`fm_store::custom_presets` code, with each field as `FIELD=N`, `FIELD>=N`, `FIELD+N` or `FIELD-N`. As with the shortlist, a window that is open keeps its own copy and writes
+it back on its next preset edit, so a preset saved here while it runs is lost then.
+
+`fm` alone prints each section of the usage text with its command names, and `fm help` the whole
+text. A mistyped command is answered with the nearest command or table name.
+`fm help <command>` and `fm <command> --help` print that command's part of the usage text, and
+`fm completions` writes a shell script to source (`source <(fm completions bash)`) that completes
+the command names it lists, so a command documented there is also one the shell offers.
+
+`fm tools` lists the MCP server's tool registry and `fm tool` runs one tool through
+`fm_mcp::engine`, in process, as the window runs it: the input schema is checked, the fog of
+war is enforced and a write tool previews unless `--apply` is passed, which is the only way
+`apply` is set. Arguments come from `--args JSON` and `--arg KEY=VALUE`, where a value that
+parses as JSON is JSON and anything else is text (`--arg 'name="12"'` keeps a number-like
+string). A process starts with the fog of war unset, so a save tool that reveals ability or
+another club's data needs `--fog on` or `--fog off`. A result is printed as JSON on stdout; a
+failure is the tool error's JSON on stderr, with exit 1. `fm live` is one `game_state` probe and
+exits 1 when the bridge does not answer; `fm doctor` runs `fm-mcp doctor`'s checks.
+
+A command that reads a catalog may leave it out: it then reads the window's,
+`fm_core::paths::catalog_path` (`$XDG_DATA_HOME/fm-scoutr/catalog.sqlite3`, or
+`FM_SCOUTR_CATALOG`). The catalog counts as left out only when the first argument is a snapshot id
+or keyword that names no file. A snapshot id may be `latest`, the newest snapshot, or `previous`,
+the one before it in the same career, and the snapshot a keyword picks is named on stderr:
+`fm catalog-players latest --club Benfica`, `fm compare previous latest`. `fm import` and
+`fm catalog-prune`, which write a catalog, always name it.
 
 `fm compare` reads two committed snapshots of one catalog and reports, per table, how many
 rows are unchanged, added and removed, and how many keys appeared, went or changed. `--table`
@@ -115,8 +170,55 @@ A table whose rows have no identity of their own is compared by row content alon
 It never reads a save: both sides are what the catalog already holds, so a comparison costs a
 few seconds rather than two imports.
 
+`fm catalog-players` lists the players of one snapshot as the window's Players tab reads them:
+club name, natural positions, contract end, wage and transfer value (both in the raw units the
+catalog stores), one JSON object per line, or with `--csv` the tab's own CSV export. It filters
+with the tab's own rules, `fm_store::filters`, so the two cannot drift apart. `--name` goes
+through the catalog's name search. `--club` matches part of the club name and `--position` the
+start of a natural position, both ignoring case and accents, and `--min-familiarity` narrows
+the position to players rated at least that well there. Every bound is inclusive. A player with
+no value recorded for a bound (PA, age, wage, value, contract end) fails it. `--gender` keeps
+free agents, and `--my-club` reads the human manager's club from the snapshot's
+`managed-clubs` rows. `--sort` puts the largest numbers and the earliest name or contract end
+first, `--reverse` flips that, and rows without the key always sort last. `--text`, here and on
+`catalog-clubs` and `catalog-staff`, prints an aligned table to read rather than to parse: long
+text is cut with an ellipsis, a missing value is `-`, and wages, values and their differences have
+their thousands grouped (`60,784,545`). `fm saves`, `fm catalog` and `fm tools` print that table
+on their own when stdout is a terminal (as do `catalog-players`, `catalog-clubs` and
+`catalog-staff`, which print JSON lines otherwise), with whole paths and the home folder written
+`~`; piped, they keep the tab-separated lines with the full path. `--text` forces the table and
+`--json` the JSON lines wherever stdout goes. On a terminal the tables, `fm doctor` and the `fm:`
+messages on stderr are coloured; `NO_COLOR` turns that off and `FORCE_COLOR` on, and each stream
+is judged on its own. Each JSON line carries its `ordinal`, the row's place in the snapshot, which
+is the key a player's archived profile is read back by.
+
+`--shortlist` keeps the players starred in the snapshot's career, and `--saved-filter NAME`
+applies a filter saved in the window: its fields fill the ones the flags leave empty, its My
+club and Shortlist toggles add to the flags', and its Men only / Women only toggle keeps the
+managed club's gender unless `--gender` names one. The shortlist, the notes and the saved filters
+are the window's own files, read and written through the same `fm-store` code by
+`fm shortlist`, `fm notes` and `fm saved-filters`.
+
+The other `catalog-*` readers are the window's profile drawers and browsable views on the
+command line. `catalog-player`, `catalog-club` and `catalog-staff-member` print one record as a
+single JSON object: a player or staff member's whole archived row, and a club with its
+finances, facilities, sponsorships, staff, stadiums and affiliates, where a table the snapshot
+was imported without is `null`. `catalog-player-history` prints that player's
+`player-season-history` rows. `catalog-player-compare` puts two players of one snapshot side by side, from the same archived
+profiles: identity, ability, contract, then every attribute in the groups the window's preset
+editor uses, with how far the second player is above the first for every amount (not for an id); `--json` prints one line per
+field. `catalog-progression` follows one uid through every snapshot of the
+same career, oldest in-game date first; a uid is the save's own, so a different career knows
+the same player by another one. `catalog-clubs` and `catalog-staff` list the views in name
+order, keyed by the view's headers in snake case. A uid the snapshot does not hold exits 1 and
+names it.
+
 `saves.rs` finds saves in the platform's Documents folders, every Wine/Proton prefix, and
-`FM_SCOUTR_SAVES` for anything else.
+`FM_SCOUTR_SAVES` for anything else. `fm_core::saves::find` walks those folders, four deep with
+dot-folders skipped and each file listed once, for both the window and `fm saves`. `fm saves`
+lists every save it finds newest first, with the in-game date, game, name, size and path, or the
+reason a file would not open; `--json` prints one object per save, and `--root DIR` searches
+the named folders instead.
 
 `tools/harness/save_search.py` — the one walk both harnesses and the window use: the three save roots,
 four folders deep, dot-folders skipped, each save listed once. It replaced a top-of-folder

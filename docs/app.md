@@ -363,7 +363,9 @@ distinctly in the game keeps its shortlist apart. It is written to
 rename, so an interrupted write leaves the previous list; a failed write is said above the table.
 Nothing about it is written into a save or the catalog. When the live **game bridge** is connected,
 **Sync from Live Game** pulls the live in-game shortlist into the career's local shortlist, and
-player actions can push starred targets back to the live game's shortlist.
+player actions can push starred targets back to the live game's shortlist. `fm shortlist`, `fm notes` and
+`fm saved-filters` read and write the same files from a terminal; the window loads them when it
+starts, so a change made there while it is open lasts until the window's next edit.
 
 **Manager Notes and Club Notes.** Per-career reader notes attach to any player (in the Players
 **profile drawer**) or club (in the Clubs **profile drawer**). Like the shortlist, notes are keyed
@@ -408,7 +410,10 @@ direct **Edit stats** button on any selected squad player and a full 63-field **
 builder (ability, match readiness, club/physical metadata, reputation, both feet, and all 52
 attributes). Custom edits support multi-field drafts (`Set`, `At least`, or `Add` per field) and
 reusable saved custom **presets** persisted atomically in
-`~/.config/fm-scoutr/custom-presets.json` (or under `$XDG_CONFIG_HOME`). The
+`~/.config/fm-scoutr/custom-presets.json` (or under `$XDG_CONFIG_HOME`), which `fm presets`
+also lists, saves to and removes from and `fm bulk --preset` applies; the window rewrites the
+file from its own copy on its next preset edit, so a change made there while it is open is lost
+then. The
 scope is first team only by default; the toggle includes every team the club runs. The card says
 which players that is — `Applies to 26 first-team players of the 105 in the squad` — so its count
 and the squad's never read as two answers to one question. A preset is
