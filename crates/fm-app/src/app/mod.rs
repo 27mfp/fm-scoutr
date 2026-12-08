@@ -31,6 +31,7 @@ macro_rules! make_scoutr {
     };
 }
 
+mod chat;
 mod edit;
 #[cfg(test)]
 mod edit_tests;
@@ -316,6 +317,10 @@ pub struct FmScoutr {
     sender: Sender<Worker>,
     _subscriptions: Vec<Subscription>,
     table_fit: Rc<table_fit::TableFit>,
+    chat: Entity<crate::chat::session::ChatSession>,
+    chat_input: Inp,
+    chat_command_input: Inp,
+    chat_ui: chat::ChatUi,
 }
 
 impl FmScoutr {
@@ -334,6 +339,8 @@ impl FmScoutr {
         let (custom_presets_path, custom_presets) =
             ld(&cat, "custom-presets.json", cp::config_path, cp::load_from);
         let (notes_path, notes) = ld(&cat, "notes.json", notes::data_path, notes::load_from);
+        let (chat, chat_input, chat_command_input, chat_subs) = Self::new_chat(&cat, &dp, w, cx);
+        subs.extend(chat_subs);
         let mut inp = |ph, v| new_input(ph, v, w, cx);
         let saved_filter_name = inp("Name this filter", None);
         let manage_search_input = inp("Search all actions (name, domain, description)…", None);
@@ -384,7 +391,7 @@ impl FmScoutr {
             fixtures: fixtures_view::FixturesView::new(), manage: manage_view::ManageView::new(),
             manage_search_input, bridge_addr_input, notes, notes_path, note_input, palette_input, inputs,
             same_gender_filter: true, shortlist, shortlist_path, saved_filters, saved_filters_path,
-            saved_filter_name, events, sender, _subscriptions: subs;
+            saved_filter_name, events, sender, _subscriptions: subs, chat, chat_input, chat_command_input;
             catalog_error, saves, save_folder_pending, save_folder_error, expanded_careers, expanded_save_lists,
             snapshots, selected, remove_pending, remove_running, remove_message, sidebar_collapsed, sidebar_scroll,
             sidebar_layout, sidebar_follow, sidebar_animation, show_settings, show_advanced_settings,
@@ -401,7 +408,7 @@ impl FmScoutr {
             shortlist_sync_running, shortlist_sync_status, palette_open, palette_selected, palette_cache,
             profile_json_cache, live_poll_ticks, show_ability_filters, show_more_filters,
             my_club_filter, shortlist_error, shortlist_filter, saved_filters_error, show_saved_filters, filter,
-            filter_error, search_error, name_search, name_request, export, table_fit
+            filter_error, search_error, name_search, name_request, export, table_fit, chat_ui
         );
         manage::apply_initial_engine_preferences(&this.display_preferences);
         this.rebuild_manage_param_inputs(w, cx);
@@ -490,7 +497,9 @@ impl Render for FmScoutr {
         let pal = self
             .palette_open
             .then(|| self.render_command_palette(w, cx));
-        let (sb, mn) = (self.render_sidebar(w, cx), self.render_main(w, cx));
+        let sb = self.render_sidebar(w, cx);
+        let mn = self.render_main(w, cx).into_any_element();
+        let mn = self.with_chat(mn, w, cx);
         let main = h_flex().size_full().items_start().child(sb).child(mn);
         let (bg, fg) = (cx.theme().background, cx.theme().foreground);
         let root = div().relative().size_full().bg(bg).text_color(fg);

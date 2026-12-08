@@ -88,6 +88,39 @@ translations! {
     "Facilities & Stadium" => "Instalações e Estádio", "Affiliates & Sponsors" => "Afiliados e Patrocínios",
     "Not listed" => "Sem valor", "Reputation" => "Reputação", "Condition" => "Condição",
     "Match sharpness" => "Ritmo de jogo", "Position familiarity" => "Familiaridade posicional",
+    // The Chat panel.
+    "Signals" => "Sinais", "Off" => "Desligadas", "On" => "Ligadas", "Agent" => "Agente", "Command" => "Comando", "Use this command" => "Usar este comando", "Custom" => "Personalizado",
+    "Subscription" => "Subscrição", "API key" => "Chave de API",
+    "Claude uses the login of your own Claude Code." => "O Claude usa a sessão do teu próprio Claude Code.",
+    "It isn't set where Scoutr started." => "Não está definida onde o Scoutr arrancou.", "It is set." => "Está definida.",
+    "Scoutr never stores the key: Claude reads it from" => "O Scoutr nunca guarda a chave: o Claude lê-a de",
+    "Claude: subscription or API key" => "Claude: subscrição ou chave de API",
+    "The agent may propose a write; you open it in Manage and save it yourself." =>
+        "O agente pode propor uma escrita; tu abre-la em Gerir e gravas tu.",
+    "Write proposals" => "Propostas de escrita", "Ask the Chat" => "Perguntar ao Chat", "Type a question after ?" => "Escreve uma pergunta depois de ?", "Ask about your save…" => "Pergunta sobre a tua gravação…",
+    "Conversations" => "Conversas", "New conversation" => "Nova conversa",
+    "Close the Chat (Ctrl+J)" => "Fechar o Chat (Ctrl+J)",
+    "This custom agent has no fence of its own: only Scoutr's refusal keeps it to Scoutr's tools." =>
+        "Este agente personalizado não tem vedação própria: só a recusa do Scoutr o limita às ferramentas do Scoutr.",
+    "Try again" => "Tentar de novo", "fog of war on" => "nevoeiro de guerra ligado",
+    "fog of war off" => "nevoeiro de guerra desligado", "read-only" => "só leitura",
+    "Ask about your squad, a player or the next match. Each question carries what the window shows: the save, the club, the date, the view and the selection." =>
+        "Pergunta sobre o plantel, um jogador ou o próximo jogo. Cada pergunta leva o que a janela mostra: a gravação, o clube, a data, a vista e a seleção.",
+    "Starting the agent…" => "A iniciar o agente…", "Answering…" => "A responder…", "Loading…" => "A carregar…",
+    "I've signed in, try again" => "Já iniciei sessão, tentar de novo", "Choose another agent" => "Escolher outro agente",
+    "Sign-in needed" => "É preciso iniciar sessão", "The agent couldn't start" => "O agente não conseguiu arrancar",
+    "No conversations in this career yet." => "Ainda não há conversas nesta carreira.", "Delete" => "Apagar",
+    "From the agent" => "Do agente", "Stop" => "Parar", "Send" => "Enviar",
+    "Enter sends · Shift+Enter new line · @ · /" => "Enter envia · Shift+Enter nova linha · @ · /",
+    "Thought" => "Raciocínio", "Consulted Scoutr" => "Consultou o Scoutr",
+    "Blocked: the agent tried to use" => "Bloqueado: o agente tentou usar",
+    "The agent ran a tool outside Scoutr" => "O agente usou uma ferramenta fora do Scoutr",
+    "Copy" => "Copiar", "Plan" => "Plano", "Open in Manage" => "Abrir em Gerir", "Proposal" => "Proposta",
+    "The agent wants to use" => "O agente quer usar", "Allowed" => "Permitido", "Refused" => "Recusado",
+    "Cancelled" => "Cancelado", "You stopped the answer." => "Paraste a resposta.",
+    "The agent refused to answer." => "O agente recusou responder.",
+    "The answer reached the agent's token limit." => "A resposta chegou ao limite de tokens do agente.",
+    "The agent stopped after too many steps." => "O agente parou após demasiados passos.",
 }
 
 #[cfg(test)]

@@ -91,7 +91,13 @@ impl FmScoutr {
         _w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let q = self.palette_input.read(cx).value().trim().to_lowercase();
+        let raw = self.palette_input.read(cx).value().trim().to_owned();
+        // `?` turns the palette into a question for the Chat.
+        if let Some(question) = raw.strip_prefix('?').map(str::trim) {
+            let res = self.palette_question(question, cx);
+            return self.palette_frame(res, cx);
+        }
+        let q = raw.to_lowercase();
         let mut tabs = Vec::new();
         for (i, v) in View::ALL.into_iter().enumerate() {
             let (lbl, hint) = (self.tr(v.label()), v.shortcut_hint());
@@ -178,8 +184,7 @@ impl FmScoutr {
         }
         let mut res = v_flex().id("command-palette-results").flex_1();
         res = res.min_h(px(0.)).overflow_y_scroll().gap_3().p_3();
-        let t = cx.theme();
-        let (mf, bg_c, bdr, ov) = (t.muted_foreground, t.background, t.border, t.overlay);
+        let mf = cx.theme().muted_foreground;
         if secs.iter().all(|(_, xs)| xs.is_empty()) {
             let m = muted_sm(self.tr("No matching commands"), cx);
             res = res.child(div().p_4().child(m));
@@ -190,6 +195,41 @@ impl FmScoutr {
                 res = res.child(v_flex().gap_1().child(hd).children(items));
             }
         }
+        self.palette_frame(res.into_any_element(), cx)
+    }
+
+    /// The single row a `?` query shows: the question, asked in the Chat.
+    fn palette_question(&mut self, question: &str, cx: &mut Context<Self>) -> AnyElement {
+        let mut res = v_flex().id("command-palette-results").flex_1();
+        res = res.min_h(px(0.)).overflow_y_scroll().gap_3().p_3();
+        let mf = cx.theme().muted_foreground;
+        let hd = bold_xs(self.tr("Chat").to_uppercase())
+            .px_2()
+            .text_color(mf);
+        if question.is_empty() {
+            let m = muted_sm(self.tr("Type a question after ?"), cx);
+            return res.child(hd).child(div().p_2().child(m)).into_any_element();
+        }
+        let label = format!("{}: \u{201c}{question}\u{201d}", self.tr("Ask the Chat"));
+        let q = question.to_owned();
+        let f = on_w!(cx, move |t, w, cx| {
+            t.pal_close(false, cx);
+            t.ask_chat(&q, w, cx);
+        });
+        let row = hit(
+            "palette-ask-chat",
+            (label.into(), None),
+            Some(("Ctrl+J".into(), true)),
+            f,
+            cx,
+        );
+        res.child(v_flex().gap_1().child(hd).child(row))
+            .into_any_element()
+    }
+
+    fn palette_frame(&mut self, res: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.theme();
+        let (mf, bg_c, bdr, ov) = (t.muted_foreground, t.background, t.border, t.overlay);
         let fc = on!(cx, |t, cx| t.pal_close(false, cx));
         let close = btn("palette-close", self.tr("Close"), CGhost, fc);
         let right = h_flex().gap_2().items_center().child(muted_xs("Esc", cx));

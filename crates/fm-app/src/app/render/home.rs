@@ -135,6 +135,7 @@ impl FmScoutr {
 
         pane = pane
             .child(self.render_home_club_header(&data, cx))
+            .children(self.render_home_signals(&data, cx))
             .child(
                 h_flex()
                     .w_full()

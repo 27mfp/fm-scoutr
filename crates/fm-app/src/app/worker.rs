@@ -214,7 +214,9 @@ impl FmScoutr {
                 (self.remove_running, self.remove_pending) = (None, None);
                 let sel = self.selected_entry().map(|e| e.path.clone());
                 let n = path.file_name().unwrap_or_default().to_string_lossy();
-                let m = format!("{n} moved to Trash. Imported snapshots and backups were kept.");
+                let m = format!(
+                    "{n} moved to Trash. Imported snapshots and backups were kept; its Chat conversations were deleted."
+                );
                 self.remove_message = Some(Ok(m));
                 self.saves.retain(|e| e.path != path);
                 if sel.as_ref() == Some(&path) || sel.is_none() {

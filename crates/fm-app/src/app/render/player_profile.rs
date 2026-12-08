@@ -121,7 +121,26 @@ impl FmScoutr {
         let left = h_flex().flex_1().min_w(px(150.)).gap_1p5();
         let left = left.items_center().children([back.flex_shrink_0(), t_nm]);
         let right = h_flex().gap_1().items_center().flex_shrink_0();
-        let right = right.child(star_act).children(cmp_act).children(edit_act);
+        let ask_name = pl.name.clone();
+        let f_ask = on_w!(cx, move |t, w, cx| t
+            .ask_chat_about_player(&ask_name, uid, w, cx));
+        let ask_b = ibtn(
+            "player-ask-chat",
+            G::Sparkles,
+            self.tr("Ask the Chat"),
+            CGhost,
+            f_ask,
+        );
+        let ask_act = tip_b(
+            "player-ask-chat-tip",
+            ask_b,
+            "Open the Chat with this player named",
+        );
+        let right = right
+            .child(star_act)
+            .children(cmp_act)
+            .children(edit_act)
+            .child(ask_act);
         let top = h_flex().gap_2().items_center().justify_between();
         let top = top.flex_wrap().children([left, right]);
         let fixed_tabs = (!editing && edit_ready).then(|| self.render_profile_tabs(cx));
