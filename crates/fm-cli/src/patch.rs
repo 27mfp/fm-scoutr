@@ -15,9 +15,10 @@ use std::time::Instant;
 use fm_core::Container;
 use fm_core::SaveInfo;
 use fm_core::patch::{
-    Edit, Field, GameDb, PresetOp, SECTION, apply_preset, builtin_preset, builtin_presets,
-    undo as core_undo,
+    Edit, Field, GameDb, Preset, PresetField, PresetOp, SECTION, apply_preset, builtin_preset,
+    builtin_presets, undo as core_undo,
 };
+use fm_store::custom_presets::{self, CustomOp, SavedPreset, SavedPresetField};
 
 /// One `--set` on the command line, parsed.
 struct Set {
@@ -35,6 +36,7 @@ struct Request {
     force: bool,
     journal: Option<String>,
     allow_borrowed_layout: bool,
+    yes: bool,
 }
 
 /// What one `fm undo` invocation asks for.
@@ -42,6 +44,7 @@ struct UndoRequest {
     journal: String,
     out: String,
     force: bool,
+    yes: bool,
 }
 
 /// What one `fm bulk` invocation asks for.
@@ -53,20 +56,13 @@ struct BulkRequest {
     force: bool,
     journal: Option<String>,
     allow_borrowed_layout: bool,
+    yes: bool,
 }
 
 pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
     let result = match command {
         "patch" => match parse(args) {
-            Ok(request) => patch(
-                Path::new(&request.save),
-                Path::new(&request.out),
-                &request.sets,
-                request.dry_run,
-                request.force,
-                request.journal.as_deref(),
-                request.allow_borrowed_layout,
-            ),
+            Ok(request) => patch(&request),
             Err(message) => Err(message),
         },
         "undo" => match parse_undo(args) {
@@ -74,6 +70,7 @@ pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
                 Path::new(&request.journal),
                 Path::new(&request.out),
                 request.force,
+                request.yes,
             ),
             Err(message) => Err(message),
         },
@@ -87,14 +84,14 @@ pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
     Some(match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("fm: {message}");
+            fail!("{message}");
             ExitCode::FAILURE
         }
     })
 }
 
 /// `fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...] [--dry-run] [--force]
-/// [--journal <path>] [--allow-borrowed-layout]`.
+/// [--journal <path>] [--allow-borrowed-layout] [--yes]`.
 ///
 /// The output is required and may not be the save itself: nothing here writes in place, because
 /// the only copy of a career is the one a reader would be modifying. An output that already
@@ -107,12 +104,14 @@ fn parse(args: &[String]) -> Result<Request, String> {
     let mut force = false;
     let mut journal = None;
     let mut allow_borrowed_layout = false;
+    let mut yes = false;
     let mut rest = args.iter();
     while let Some(argument) = rest.next() {
         match argument.as_str() {
             "--out" if out.is_none() => {
                 out = Some(rest.next().ok_or("--out needs a path")?.clone())
             }
+            "--yes" | "-y" if !yes => yes = true,
             "--set" => sets.push(parse_set(
                 rest.next().ok_or("--set needs UID.FIELD=VALUE")?,
             )?),
@@ -151,6 +150,7 @@ fn parse(args: &[String]) -> Result<Request, String> {
         force,
         journal,
         allow_borrowed_layout,
+        yes,
     })
 }
 
@@ -159,6 +159,7 @@ fn parse_undo(args: &[String]) -> Result<UndoRequest, String> {
     let mut journal = None;
     let mut out = None;
     let mut force = false;
+    let mut yes = false;
     let mut rest = args.iter();
     while let Some(argument) = rest.next() {
         match argument.as_str() {
@@ -166,6 +167,7 @@ fn parse_undo(args: &[String]) -> Result<UndoRequest, String> {
                 out = Some(rest.next().ok_or("--out needs a path")?.clone())
             }
             "--force" if !force => force = true,
+            "--yes" | "-y" if !yes => yes = true,
             flag if flag.starts_with("--") => return Err(format!("{flag} is not an option here")),
             path if journal.is_none() => journal = Some(path.to_owned()),
             extra => {
@@ -179,6 +181,7 @@ fn parse_undo(args: &[String]) -> Result<UndoRequest, String> {
         journal: journal.ok_or("undo needs a journal to read")?,
         out: out.ok_or("undo needs --out: it never writes over the journaled output")?,
         force,
+        yes,
     })
 }
 
@@ -192,12 +195,14 @@ fn parse_bulk(args: &[String]) -> Result<BulkRequest, String> {
     let mut force = false;
     let mut journal = None;
     let mut allow_borrowed_layout = false;
+    let mut yes = false;
     let mut rest = args.iter();
     while let Some(argument) = rest.next() {
         match argument.as_str() {
             "--out" if out.is_none() => {
                 out = Some(rest.next().ok_or("--out needs a path")?.clone())
             }
+            "--yes" | "-y" if !yes => yes = true,
             "--preset" if preset.is_none() => {
                 preset = Some(rest.next().ok_or("--preset needs a name")?.clone())
             }
@@ -218,7 +223,7 @@ fn parse_bulk(args: &[String]) -> Result<BulkRequest, String> {
     }
     let save = save.ok_or("bulk needs a save to read")?;
     let out = out.ok_or("bulk needs --out: it never writes over its own source")?;
-    let preset = preset.ok_or("bulk needs --preset; fm presets lists the built-in names")?;
+    let preset = preset.ok_or("bulk needs --preset; fm presets lists the names")?;
     if uids.is_empty() {
         return Err("bulk needs at least one --uid".into());
     }
@@ -230,6 +235,7 @@ fn parse_bulk(args: &[String]) -> Result<BulkRequest, String> {
         force,
         journal,
         allow_borrowed_layout,
+        yes,
     })
 }
 
@@ -238,43 +244,155 @@ fn parse_uid(text: &str) -> Result<u32, String> {
         .map_err(|_| format!("{text:?} is not a player uid"))
 }
 
-/// `fm presets`: the built-in names and the fields each one writes.
+/// One preset field as `fm presets` prints and `fm presets save` reads it: `condition=10000`,
+/// `ability.current>=150`, `attribute.pace+2`, `attribute.flair-1`.
+fn field_text(field: &PresetField) -> String {
+    let op = match field.op {
+        PresetOp::Set(value) => format!("={value}"),
+        PresetOp::AtLeast(value) => format!(">={value}"),
+        PresetOp::Add(delta) if delta >= 0 => format!("+{delta}"),
+        PresetOp::Add(delta) => format!("{delta}"),
+    };
+    format!("{}{op}", field.field.name())
+}
+
+/// Read one `FIELD=N`, `FIELD>=N`, `FIELD+N` or `FIELD-N`. The field name is checked when the
+/// whole preset is, so every unknown name is reported the same way.
+pub(super) fn parse_preset_field(text: &str) -> Result<SavedPresetField, String> {
+    let wrong = || format!("{text:?} is not FIELD=N, FIELD>=N, FIELD+N or FIELD-N");
+    let at = text.find(['=', '>', '+', '-']).ok_or_else(wrong)?;
+    let (field, op) = text.split_at(at);
+    if field.is_empty() {
+        return Err(wrong());
+    }
+    let op = if let Some(value) = op.strip_prefix(">=") {
+        CustomOp::AtLeast(value.parse().map_err(|_| wrong())?)
+    } else if let Some(value) = op.strip_prefix('=') {
+        CustomOp::Set(value.parse().map_err(|_| wrong())?)
+    } else if let Some(value) = op.strip_prefix('+') {
+        CustomOp::Add(value.parse().map_err(|_| wrong())?)
+    } else if op.starts_with('-') {
+        CustomOp::Add(op.parse().map_err(|_| wrong())?)
+    } else {
+        return Err(wrong());
+    };
+    Ok(SavedPresetField {
+        field: field.to_owned(),
+        op,
+    })
+}
+
+/// `fm presets [save <name> FIELD=N ... | remove <name>]`: the built-in presets and the window's
+/// own, or save and remove one of the window's.
 fn presets(args: &[String]) -> Result<(), String> {
-    if let Some(flag) = args.iter().find(|argument| argument.starts_with("--")) {
-        return Err(format!("{flag} is not an option here"));
-    }
-    if let Some(extra) = args.first() {
-        return Err(format!(
-            "{extra} is an argument; presets takes no arguments"
-        ));
-    }
-    for preset in builtin_presets() {
-        let fields: Vec<String> = preset
-            .fields
-            .iter()
-            .map(|field| {
-                let op = match field.op {
-                    PresetOp::Set(value) => format!("={value}"),
-                    PresetOp::AtLeast(value) => format!(">={value}"),
-                    PresetOp::Add(delta) if delta >= 0 => format!("+{delta}"),
-                    PresetOp::Add(delta) => format!("{delta}"),
-                };
-                format!("{}{op}", field.field.name())
-            })
-            .collect();
-        println!("{}\t{}", preset.name, fields.join(", "));
+    for line in presets_command(&custom_presets::config_path(), args)? {
+        println!("{line}");
     }
     Ok(())
 }
 
-/// `fm bulk`: apply one built-in preset to several players in a verified copy.
+pub(super) fn presets_command(path: &Path, args: &[String]) -> Result<Vec<String>, String> {
+    let mut custom = custom_presets::try_load_from(path)?;
+    match args {
+        [] => {
+            let mut lines: Vec<String> = builtin_presets()
+                .iter()
+                .map(|preset| {
+                    let fields: Vec<String> = preset.fields.iter().map(field_text).collect();
+                    format!("{}\tbuilt-in\t{}", preset.name, fields.join(", "))
+                })
+                .collect();
+            for saved in &custom.presets {
+                lines.push(match saved.to_core_preset() {
+                    Ok(preset) => {
+                        let fields: Vec<String> = preset.fields.iter().map(field_text).collect();
+                        format!("{}\tcustom\t{}", preset.name, fields.join(", "))
+                    }
+                    Err(error) => format!("{}\tcustom\tunusable: {error}", saved.name),
+                });
+            }
+            Ok(lines)
+        }
+        [action, name, fields @ ..] if action == "save" => {
+            let name = name.trim();
+            if builtin_preset(name).is_some() {
+                return Err(format!(
+                    "{name:?} is a built-in preset; choose another name"
+                ));
+            }
+            if fields.is_empty() {
+                return Err("presets save needs at least one FIELD=N".into());
+            }
+            let writable = custom_presets::all_writable_fields();
+            let fields = fields
+                .iter()
+                .map(|text| {
+                    let mut entry = parse_preset_field(text)?;
+                    // Stored under its canonical name, and only a field the window's preset
+                    // editor offers: an attribute name is otherwise checked only when a save is
+                    // patched.
+                    let field = Field::named(&entry.field)
+                        .map(|field| field.name())
+                        .filter(|name| writable.iter().any(|spec| spec.key == name.as_str()))
+                        .ok_or_else(|| format!("{:?} is not a writable field", entry.field))?;
+                    entry.field = field;
+                    Ok(entry)
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let saved = SavedPreset {
+                name: name.to_owned(),
+                fields,
+            };
+            saved.to_core_preset()?;
+            let replaced = custom.find(name).is_some();
+            custom.upsert(saved);
+            custom_presets::save_to(path, &custom)
+                .map_err(|error| format!("could not write {}: {error}", path.display()))?;
+            warn!("{}", super::reader_lists::WINDOW_COPY);
+            Ok(vec![format!(
+                "{}\t{name}",
+                if replaced { "replaced" } else { "saved" }
+            )])
+        }
+        [action, name] if action == "remove" => {
+            if !custom.remove(name) {
+                return Err(format!("no custom preset is named {name:?}"));
+            }
+            custom_presets::save_to(path, &custom)
+                .map_err(|error| format!("could not write {}: {error}", path.display()))?;
+            warn!("{}", super::reader_lists::WINDOW_COPY);
+            Ok(vec![format!("removed\t{name}")])
+        }
+        [flag, ..] if flag.starts_with("--") => Err(format!("{flag} is not an option here")),
+        _ => Err("presets takes nothing, save <name> FIELD=N ..., or remove <name>".into()),
+    }
+}
+
+/// A preset by name: a built-in one, or else one saved in the window.
+fn find_preset(name: &str, path: &Path) -> Result<Preset, String> {
+    if let Some(preset) = builtin_preset(name) {
+        return Ok(preset);
+    }
+    custom_presets::try_load_from(path)?
+        .find(name)
+        .ok_or_else(|| format!("{name:?} is not a preset; fm presets lists the names"))?
+        .to_core_preset()
+}
+
+/// `fm bulk`: apply one preset, built-in or the window's, to several players in a verified copy.
 fn bulk(request: &BulkRequest) -> Result<(), String> {
-    let preset = builtin_preset(&request.preset).ok_or_else(|| {
-        format!(
-            "{:?} is not a built-in preset; fm presets lists the names",
-            request.preset
-        )
-    })?;
+    let preset = find_preset(&request.preset, &custom_presets::config_path())?;
+    crate::prompt::refuse_before_asking(
+        Path::new(&request.out),
+        Some(Path::new(&request.save)),
+        request.force,
+    )?;
+    if crate::prompt::should_ask(crate::prompt::interactive(), request.yes) {
+        for line in bulk_plan(&preset, &request.uids, &request.save) {
+            eprintln!("{line}");
+        }
+    }
+    crate::prompt::confirm_write(Path::new(&request.out), request.yes)?;
     let started = Instant::now();
     let report = apply_preset(
         Path::new(&request.save),
@@ -307,6 +425,28 @@ fn bulk(request: &BulkRequest) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// What a bulk run is about to do, before it reads the save: the preset's operations and the
+/// players they apply to. The edits themselves, with each value before and after, are known only
+/// once the save is read, and are printed when the copy is written.
+fn bulk_plan(preset: &Preset, uids: &[u32], save: &str) -> Vec<String> {
+    let fields: Vec<String> = preset.fields.iter().map(field_text).collect();
+    let shown: Vec<String> = uids.iter().take(12).map(u32::to_string).collect();
+    let more = uids.len().saturating_sub(shown.len());
+    vec![
+        format!("preset {:?}: {}", preset.name, fields.join(", ")),
+        format!(
+            "on {} player(s) of {save}: {}{}",
+            uids.len(),
+            shown.join(", "),
+            if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            }
+        ),
+    ]
 }
 
 /// `12306.ability.current=180`, and every other field name this build writes.
@@ -357,15 +497,21 @@ fn major(game: &str) -> u16 {
         .unwrap_or(27)
 }
 
-fn patch(
-    save: &Path,
-    out: &Path,
-    sets: &[Set],
-    dry_run: bool,
-    force: bool,
-    journal: Option<&str>,
-    allow_borrowed_layout: bool,
-) -> Result<(), String> {
+fn patch(request: &Request) -> Result<(), String> {
+    let Request {
+        save,
+        out,
+        sets,
+        dry_run,
+        force,
+        journal,
+        allow_borrowed_layout,
+        yes,
+    } = request;
+    let (save, out) = (Path::new(save), Path::new(out));
+    let (dry_run, force, allow_borrowed_layout, yes) =
+        (*dry_run, *force, *allow_borrowed_layout, *yes);
+    let journal = journal.as_deref();
     let started = Instant::now();
     if dry_run {
         return preview(save, sets, journal, allow_borrowed_layout, started);
@@ -378,6 +524,15 @@ fn patch(
     if gate(&info, allow_borrowed_layout, false)?.is_none() {
         crate::warn_unregistered_build(&info);
     }
+
+    crate::prompt::refuse_before_asking(out, Some(save), force)?;
+    if crate::prompt::should_ask(crate::prompt::interactive(), yes) {
+        let described = describe(&container, &info, sets)?;
+        for line in &described.lines {
+            eprintln!("{line}");
+        }
+    }
+    crate::prompt::confirm_write(out, yes)?;
 
     let edits: Vec<(u32, Field, u32)> = sets
         .iter()
@@ -448,44 +603,18 @@ fn preview(
     if gate.is_none() {
         crate::warn_unregistered_build(&info);
     }
-    let mut db = GameDb::read(&container, &info).map_err(|error| error.to_string())?;
+    let described = describe(&container, &info, sets)?;
     let located = started.elapsed();
-
-    let mut edits = Vec::with_capacity(sets.len());
-    let mut unchanged = 0;
-    for set in sets {
-        let edit = set
-            .field
-            .write(&mut db, set.uid, set.value)
-            .map_err(|error| error.to_string())?;
-        if edit.before == edit.after {
-            unchanged += 1;
-            println!(
-                "uid {}\t{}\talready {}",
-                set.uid,
-                set.field.name(),
-                render(&set.field, &edit)
-            );
-        } else {
-            println!(
-                "uid {}\t{}\t{}",
-                set.uid,
-                set.field.name(),
-                render(&set.field, &edit)
-            );
-            println!(
-                "\t{} offset {}: {:02x?} -> {:02x?}",
-                SECTION, edit.offset, edit.before, edit.after
-            );
-        }
-        edits.push(edit);
+    for line in &described.lines {
+        println!("{line}");
     }
+    let (unchanged, edits) = (described.unchanged, sets.len());
     if unchanged == sets.len() {
         println!("dry run: nothing to write; every field already holds the value asked for");
     } else {
         println!(
             "dry run: {} edit(s) in {SECTION} after {:.2} s of reading; nothing written",
-            edits.len(),
+            edits,
             located.as_secs_f64()
         );
     }
@@ -496,6 +625,46 @@ fn preview(
         println!("dry run: no journal was written");
     }
     Ok(())
+}
+
+/// What a patch would change, one block of lines per edit, as the dry run prints them.
+struct Described {
+    lines: Vec<String>,
+    /// How many edits already hold the value asked for.
+    unchanged: usize,
+}
+
+/// Apply `sets` to an in-memory copy of the save and say what each one does. Nothing is written.
+fn describe(container: &Container, info: &SaveInfo, sets: &[Set]) -> Result<Described, String> {
+    let mut db = GameDb::read(container, info).map_err(|error| error.to_string())?;
+    let mut described = Described {
+        lines: Vec::new(),
+        unchanged: 0,
+    };
+    for set in sets {
+        let edit = set
+            .field
+            .write(&mut db, set.uid, set.value)
+            .map_err(|error| error.to_string())?;
+        let shown = render(&set.field, &edit);
+        if edit.before == edit.after {
+            described.unchanged += 1;
+            described.lines.push(format!(
+                "uid {}\t{}\talready {shown}",
+                set.uid,
+                set.field.name()
+            ));
+        } else {
+            described
+                .lines
+                .push(format!("uid {}\t{}\t{shown}", set.uid, set.field.name()));
+            described.lines.push(format!(
+                "\t{} offset {}: {:02x?} -> {:02x?}",
+                SECTION, edit.offset, edit.before, edit.after
+            ));
+        }
+    }
+    Ok(described)
 }
 
 /// The value as the reader would read it: an ability is the number itself, an attribute and a
@@ -510,8 +679,32 @@ fn render(field: &Field, edit: &Edit) -> String {
     format!("{before} -> {after}")
 }
 
+/// What an undo would put back: each journaled edit's field and the bytes it returns to.
+fn undo_plan(journal: &Path) -> Result<Vec<String>, String> {
+    let journal = fm_core::patch::Journal::read(journal).map_err(|error| error.to_string())?;
+    let mut lines = vec![format!(
+        "undo {} edit(s) in {}",
+        journal.edits.len(),
+        journal.header.output
+    )];
+    for edit in &journal.edits {
+        lines.push(format!(
+            "uid {}\t{}\t{:02x?} -> {:02x?}",
+            edit.uid, edit.field, edit.after, edit.before
+        ));
+    }
+    Ok(lines)
+}
+
 /// `fm undo`: put a journal's before bytes back into a copy of its output.
-fn undo(journal: &Path, out: &Path, force: bool) -> Result<(), String> {
+fn undo(journal: &Path, out: &Path, force: bool, yes: bool) -> Result<(), String> {
+    crate::prompt::refuse_before_asking(out, None, force)?;
+    if crate::prompt::should_ask(crate::prompt::interactive(), yes) {
+        for line in undo_plan(journal)? {
+            eprintln!("{line}");
+        }
+    }
+    crate::prompt::confirm_write(out, yes)?;
     let started = Instant::now();
     let report = core_undo(journal, out, force).map_err(|error| error.to_string())?;
     println!(
@@ -737,15 +930,85 @@ mod tests {
             force: false,
             journal: None,
             allow_borrowed_layout: false,
+            yes: true,
         };
         let error = bulk(&request).unwrap_err();
-        assert!(error.contains("not a built-in preset"), "{error}");
+        assert!(error.contains("is not a preset"), "{error}");
     }
 
     #[test]
-    fn presets_takes_no_arguments_and_writes_nothing() {
-        assert!(presets(&[]).is_ok());
-        assert!(presets(&args(&["extra"])).is_err());
-        assert!(presets(&args(&["--json"])).is_err());
+    fn presets_refuses_what_it_does_not_take() {
+        let path = std::env::temp_dir().join(format!(
+            "fm-cli-presets-refused-{}.json",
+            std::process::id()
+        ));
+        assert!(presets_command(&path, &args(&["extra"])).is_err());
+        assert!(presets_command(&path, &args(&["--json"])).is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_preset_field_reads_each_operation() {
+        let field = |text| parse_preset_field(text).map(|field| (field.field, field.op));
+        assert_eq!(
+            field("condition=10000"),
+            Ok(("condition".into(), CustomOp::Set(10000)))
+        );
+        assert_eq!(
+            field("ability.current>=150"),
+            Ok(("ability.current".into(), CustomOp::AtLeast(150)))
+        );
+        assert_eq!(
+            field("attribute.pace+2"),
+            Ok(("attribute.pace".into(), CustomOp::Add(2)))
+        );
+        assert_eq!(
+            field("attribute.flair-1"),
+            Ok(("attribute.flair".into(), CustomOp::Add(-1)))
+        );
+        for wrong in [
+            "condition",
+            "=5",
+            "condition>5",
+            "condition=x",
+            "condition=-5",
+        ] {
+            assert!(parse_preset_field(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_custom_preset_is_saved_listed_used_and_removed() {
+        let folder = std::env::temp_dir().join(format!("fm-cli-presets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let path = folder.join("custom-presets.json");
+        assert_eq!(
+            presets_command(
+                &path,
+                &args(&["save", "Fit", "condition=10000", "match_sharpness>=8000"])
+            ),
+            Ok(args(&["saved\tFit"]))
+        );
+        assert_eq!(
+            presets_command(&path, &args(&["save", "Fit", "condition=9000"])),
+            Ok(args(&["replaced\tFit"]))
+        );
+        let listed = presets_command(&path, &[]).unwrap();
+        assert_eq!(listed.last().unwrap(), "Fit\tcustom\tcondition=9000");
+        assert!(listed.iter().any(|line| line.contains("\tbuilt-in\t")));
+        assert_eq!(find_preset("Fit", &path).unwrap().fields.len(), 1);
+
+        let builtin = builtin_presets()[0].name.clone();
+        assert!(presets_command(&path, &args(&["save", &builtin, "condition=1"])).is_err());
+        assert!(presets_command(&path, &args(&["save", "Bad", "attribute.nope=3"])).is_err());
+        assert!(presets_command(&path, &args(&["save", "Empty"])).is_err());
+
+        assert_eq!(
+            presets_command(&path, &args(&["remove", "Fit"])),
+            Ok(args(&["removed\tFit"]))
+        );
+        assert!(presets_command(&path, &args(&["remove", "Fit"])).is_err());
+        assert!(find_preset("Fit", &path).is_err());
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

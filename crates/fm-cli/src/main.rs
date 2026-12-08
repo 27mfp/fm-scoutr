@@ -5,17 +5,78 @@ use std::time::Instant;
 
 use fm_core::{Container, SaveInfo, json_string};
 
+#[macro_use]
+mod style;
 mod args;
 mod backups;
 mod catalog;
+mod catalog_players;
+mod catalog_views;
+mod defaults;
+mod help;
 mod patch;
+mod player_compare;
+mod progress;
+mod prompt;
+mod reader_lists;
+mod saves;
+mod table;
+mod tools;
+mod tui;
 
 use args::{expand_option_values, options, positionals};
 
 const USAGE: &str = "\
 fm inspects Football Manager saves.
 
-Usage:
+Help:
+  fm help [<command>]             this text, or one command's part of it; `fm <command>
+                                  --help` is the same
+  fm --version                    the version of this build
+  fm completions bash|zsh|fish    a script that completes command names, then paths;
+                                  source it, e.g. source <(fm completions bash)
+
+Game and tools:
+  fm tools [--domain SLUG] [--json | --text]
+                                  the MCP server's tool registry: name, domain, backend,
+                                  read or write, and title; --json adds each tool's
+                                  description and parameters
+  fm tool <name> --schema         one tool's input schema
+  fm tool <name> [--args JSON] [--arg KEY=VALUE ...] [--fog on|off] [--apply] [--yes]
+          [--pretty]
+                                  run one tool in process, as the window does: the same
+                                  schema check, fog of war and write guard; a VALUE that
+                                  parses as JSON is JSON, otherwise text; a write tool
+                                  only previews unless --apply is passed, and on a terminal
+                                  --apply shows that preview and asks first, unless --yes
+                                  (-y) is given; --fog sets the
+                                  fog of war, which save tools that reveal ability need;
+                                  game_* tools need the game and its bridge plugin, and
+                                  desktop_* tools click on this desktop
+  fm live                         what the game bridge reports the game is doing, as
+                                  JSON; exits 1 when the bridge does not answer
+  fm doctor [--game-dir DIR] [--json]
+                                  check the chain the bridge needs, from the game files
+                                  to the plugin answering, as fm-mcp doctor does
+
+Saves and lists:
+  fm saves [--json | --text] [--root DIR ...]
+                                  every save on this machine, newest first, found by the
+                                  window's own walk: in-game date, game, name, size and
+                                  path, or why a file would not open; --root searches
+                                  the named folders instead
+  fm shortlist [<career> [add|remove <uid> ...]]
+                                  the window's shortlist: the careers that have one, a
+                                  career's starred player uids, or star and unstar them
+  fm notes [<career> [player|club <uid> [--set TEXT | --clear]]]
+                                  the window's notes: the careers that have them, a
+                                  career's notes as JSON lines, or one note to read,
+                                  set or clear
+  fm saved-filters [remove <name>]
+                                  the window's saved Players filters as JSON lines, or
+                                  delete one; catalog-players --saved-filter applies one
+
+Reading a save:
   fm info <save.fm> [--json]      game, build, database version, in-game date
   fm sections <save.fm> [--json] [--all]
                                   every section in the save, with sizes; --all adds the
@@ -29,32 +90,83 @@ Usage:
   fm players <save.fm> --json [--limit N]
                                   every player, one JSON object per line
   fm perf <save.fm>               how long each stage of a read takes
+
+Catalog:
   fm import <save.fm> <catalog.sqlite> [--names NAMES.csv]
                                   import one snapshot and print its id
-  fm catalog <catalog.sqlite>    list imported snapshots
-  fm catalog-tables <catalog.sqlite> <save-id>
+  fm catalog [<catalog.sqlite>] [--text]
+                                  list imported snapshots
+  fm catalog-tables [<catalog.sqlite>] <save-id>
                                   list imported tables and their row counts
-  fm catalog-table <catalog.sqlite> <save-id> <name> [--limit N] [--offset N]
+  fm catalog-table [<catalog.sqlite>] <save-id> <name> [--limit N] [--offset N]
                                   one JSON object per line, in table order
-  fm search <catalog.sqlite> <save-id> <name> [--limit N]
+  fm search [<catalog.sqlite>] <save-id> <name> [--limit N]
                                   search player, staff, club and stadium names
+  fm catalog-players [<catalog.sqlite>] <save-id> [--name TEXT] [--club TEXT]
+          [--position CODE] [--min-familiarity N] [--min-ca N] [--max-ca N]
+          [--min-pa N] [--max-pa N] [--min-age N] [--max-age N] [--max-wage N]
+          [--max-value N] [--contract-before YYYY-MM-DD] [--gender men|women]
+          [--my-club] [--sort name|age|ca|pa|value|wage|contract [--reverse]]
+          [--shortlist] [--saved-filter NAME] [--limit N] [--csv | --text | --json]
+                                  one snapshot's players filtered as the Players tab
+                                  filters them: an aligned table on a terminal, else one
+                                  JSON object per line, or the tab's CSV; --name searches names, --club matches part of the
+                                  club name and --position the start of a natural
+                                  position, both ignoring case and accents; bounds are
+                                  inclusive and a player with no value for one fails it;
+                                  --gender keeps free agents; --my-club is the human
+                                  manager's club; --shortlist keeps the career's
+                                  starred players; --saved-filter fills the flags left
+                                  empty from a filter saved in the window; --sort puts
+                                  the largest numbers and the earliest name or contract
+                                  first; --text and --json force the table or JSON
+  fm tui [<catalog.sqlite>] [<save-id>]
+                                  browse one snapshot's players full screen, in a terminal:
+                                  search, filter and sort them as the Players tab does,
+                                  open a profile, compare two players and star them; with
+                                  no snapshot it opens a list of them; ? lists the keys
+  fm catalog-player [<catalog.sqlite>] <save-id> <uid>
+                                  one player's whole archived record as JSON
+  fm catalog-player-compare [<catalog.sqlite>] <save-id> <uid> <uid> [--json]
+                                  two players side by side: identity, ability, contract
+                                  and every attribute by group, with how far the second
+                                  is above the first; --json prints one line per field
+  fm catalog-player-history [<catalog.sqlite>] <save-id> <uid>
+                                  that player's season-by-season history, one JSON
+                                  object per season and competition
+  fm catalog-progression [<catalog.sqlite>] <save-id> <uid>
+                                  that player's CA, PA, value, wage and attributes in
+                                  every snapshot of the same career, oldest first
+  fm catalog-clubs [<catalog.sqlite>] <save-id> [--name TEXT] [--limit N] [--text | --json]
+  fm catalog-staff [<catalog.sqlite>] <save-id> [--name TEXT] [--limit N] [--text | --json]
+                                  the club or staff list in name order: an aligned table
+                                  on a terminal, else one JSON object per line; --text and
+                                  --json force either; --name searches names
+  fm catalog-club [<catalog.sqlite>] <save-id> <uid>
+                                  one club with its finances, facilities, sponsorships,
+                                  staff, stadiums and affiliates as one JSON object
+  fm catalog-staff-member [<catalog.sqlite>] <save-id> <uid>
+                                  one staff member's whole archived record as JSON
   fm catalog-prune <catalog.sqlite> [--keep N] [--source SAVE] [--dry-run]
                                   keep the newest N snapshots (3 by default) of each
                                   imported save and delete the rest, then reclaim the
                                   file's pages; a snapshot is ~400 MB
-  fm compare <catalog.sqlite> <old-id> <new-id> [--table NAME] [--limit N]
+  fm compare [<catalog.sqlite>] <old-id> <new-id> [--table NAME] [--limit N]
                                   what changed between two imported snapshots: per
                                   table, rows and keys added, removed and changed;
                                   --table adds the keys, and the fields that moved
+
+Backups and edits:
   fm backup <save.fm> [--keep N]  copy the save into its own backup folder; --keep N
                                   (5 by default) is how many copies to keep
   fm backups [<save.fm>]          the backups taken, newest first
-  fm restore <backup.fm> <save.fm> [--force]
+  fm restore <backup.fm> <save.fm> [--force] [--yes]
                                   put a backup back over a save; a save the game has
-                                  played past is only replaced with --force
+                                  played past is only replaced with --force; on a
+                                  terminal it asks before writing, unless --yes (-y)
   fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...]
            [--dry-run] [--force] [--journal <journal.jsonl>]
-           [--allow-borrowed-layout]
+           [--allow-borrowed-layout] [--yes]
                                   write a player's numbers into a copy: FIELD is
                                   ability.current, ability.potential, attribute.<name>,
                                   condition, match_sharpness, transfer_value, height,
@@ -64,27 +176,52 @@ Usage:
                                   --force is passed; --journal records every edit and both
                                   files' SHA-256 digests as JSONL; a save whose build has
                                   no registered layout is refused unless
-                                  --allow-borrowed-layout is passed
-  fm undo <journal.jsonl> --out <new.fm> [--force]
+                                  --allow-borrowed-layout is passed; on a terminal it
+                                  shows the edits and asks before writing, unless --yes
+                                  (-y) is given; --dry-run never asks
+  fm undo <journal.jsonl> --out <new.fm> [--force] [--yes]
                                   put a patch's before bytes back into a copy of the save
                                   it wrote; the journaled output's SHA-256 must still
                                   match the journal, and --out must not already exist
-                                  unless --force is passed
-  fm presets                      list the built-in preset names and the fields each
-                                  one writes
+                                  unless --force is passed; on a terminal it asks before
+                                  writing, unless --yes (-y)
+  fm presets [save <name> FIELD=N ... | remove <name>]
+                                  the built-in presets and the window's own, with the
+                                  fields each writes; save or remove one of the window's,
+                                  where each field is FIELD=N, FIELD>=N, FIELD+N or
+                                  FIELD-N
   fm bulk <save.fm> --out <new.fm> --preset <name> --uid <uid> [--uid ...]
-          [--force] [--journal <journal.jsonl>] [--allow-borrowed-layout]
-                                  apply a built-in preset to several players in a copy:
-                                  the copy is verified against the source and read back
-                                  before fm exits, exactly as fm patch proves one edit;
-                                  --out, --force, --journal and --allow-borrowed-layout
-                                  mean what they mean for fm patch
+          [--force] [--journal <journal.jsonl>] [--allow-borrowed-layout] [--yes]
+                                  apply a preset, built-in or the window's, to several
+                                  players in a copy: the copy is verified against the
+                                  source and read back before fm exits, exactly as
+                                  fm patch proves one edit;
+                                  --out, --force, --journal, --allow-borrowed-layout and
+                                  --yes mean what they mean for fm patch
+
+A catalog command given no catalog reads the window's ($XDG_DATA_HOME/fm-scoutr/
+catalog.sqlite3, or FM_SCOUTR_CATALOG), and a <save-id> may be `latest`, the newest
+snapshot, or `previous`, the one before it in the same career:
+`fm catalog-players latest --club Benfica`, `fm compare previous latest`.
+
+On a terminal, a catalog command left without its snapshot asks which one, and
+catalog-player, -history, -progression, -compare, catalog-club and catalog-staff-member
+left without a uid ask for the record, narrowing as you type; Esc or Ctrl-C leaves with
+status 130. fm patch, undo, bulk, restore and tool --apply show what they will write and
+ask first, answering no by default; --yes (-y) skips the question. Piped, nothing asks:
+a missing argument is a usage error and a write needs no answer.
+
+On a terminal, fm saves, fm catalog, fm tools and the catalog listings print an aligned
+table, with ~ for the home folder, and tables, fm doctor and fm: messages are coloured;
+piped, they print the tab-separated or JSON lines scripts read, with full paths. --text
+forces the table, --json the JSON. NO_COLOR turns colour off and FORCE_COLOR on.
 
 Any ported table name also works as a command, so `fm clubs <save.fm> --json` is
 `fm table <save.fm> clubs --json`.
 
 fm writes a save only with `fm restore`, `fm patch`, `fm undo` and `fm bulk`, and each
-writes to a file you name: no command here edits a save in place.";
+writes to a file you name: no command here edits a save in place. `fm tool --apply` runs
+a write tool, which changes what that tool changes: the running game, or the files it names.";
 
 fn main() -> ExitCode {
     // A piped reader that exits early must not turn into a panic.
@@ -100,10 +237,25 @@ fn main() -> ExitCode {
 
     let args: Vec<String> = expand_option_values(std::env::args().skip(1).collect());
     let Some(command) = args.first() else {
-        eprintln!("{USAGE}");
-        return ExitCode::from(2);
+        println!("{}", help::overview(USAGE, style::out()));
+        return ExitCode::SUCCESS;
     };
-    let rest = &args[1..];
+    let _ = COMMAND.set(command.clone());
+    if let Some(result) = help::run(USAGE, command, &args[1..]) {
+        return result;
+    }
+    let rest = match defaults::fill(command, args[1..].to_vec()) {
+        Ok(rest) => rest,
+        Err(message) => {
+            fail!("{message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let rest = match prompt::fill(command, rest, prompt::interactive()) {
+        Ok(rest) => rest,
+        Err(stop) => return stop.exit(),
+    };
+    let rest = rest.as_slice();
     // A name map is read once, before any table: a file that does not read is a failure of the
     // run, never a table that quietly comes out without names.
     let names_path = rest
@@ -114,13 +266,31 @@ fn main() -> ExitCode {
         Some(names_path) => match fm_core::names::CompetitionNames::read(names_path) {
             Ok(names) => Some(names),
             Err(error) => {
-                eprintln!("fm: {error}");
+                fail!("{error}");
                 return ExitCode::FAILURE;
             }
         },
         None => None,
     };
     let names = names.as_ref();
+    if let Some(result) = tools::run(command, rest) {
+        return result;
+    }
+    if let Some(result) = reader_lists::run(command, rest) {
+        return result;
+    }
+    if command == "saves" {
+        return saves::run(rest);
+    }
+    if command == "catalog-player-compare" {
+        return player_compare::run(rest);
+    }
+    if command == "tui" {
+        return tui::run(rest);
+    }
+    if let Some(result) = catalog_views::run(command, rest) {
+        return result;
+    }
     if let Some(result) = catalog::run(command, rest, names) {
         return result;
     }
@@ -135,7 +305,7 @@ fn main() -> ExitCode {
     let parsed = match options(command, rest) {
         Ok(parsed) => parsed,
         Err(wrong) => {
-            eprintln!("fm: {wrong}");
+            fail!("{wrong}");
             return usage_error();
         }
     };
@@ -182,14 +352,21 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("fm: {error}");
+            fail!("{error}");
             ExitCode::FAILURE
         }
     }
 }
 
+/// The command this run was asked for, so a usage error can show that command's usage alone.
+static COMMAND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 fn usage_error() -> ExitCode {
-    eprintln!("{USAGE}");
+    let command = COMMAND.get().map_or("", String::as_str);
+    match help::topic_help(USAGE, command) {
+        Some(own) => eprintln!("Usage:\n{own}\n\n`fm help` lists every command."),
+        None => help::unknown(USAGE, command),
+    }
     ExitCode::from(2)
 }
 
@@ -215,8 +392,8 @@ fn info(path: &str, json: bool) -> fm_core::Result<()> {
         .map(|entry| entry.name.as_str())
         .collect();
     if !unreadable.is_empty() {
-        eprintln!(
-            "fm: {} section(s) could not be read in full: {}",
+        warn!(
+            "{} section(s) could not be read in full: {}",
             unreadable.len(),
             unreadable.join(", ")
         );
@@ -352,8 +529,8 @@ fn warn_unregistered_build(info: &SaveInfo) {
         .strip_prefix("FM")
         .and_then(|major| major.parse::<u16>().ok())
         .unwrap_or(27);
-    eprintln!(
-        "fm: build {} has no registered layout; borrowing the {} layout",
+    warn!(
+        "build {} has no registered layout; borrowing the {} layout",
         info.build,
         registered_build(major)
     );
@@ -387,7 +564,7 @@ fn players(
             player.name.as_deref().unwrap_or("-")
         );
     }
-    eprintln!("fm: {}", table.summary());
+    fail!("{}", table.summary());
     Ok(())
 }
 
@@ -438,7 +615,7 @@ fn table(
     for row in &read.rows[..count] {
         println!("{row}");
     }
-    eprintln!("fm: {}", read.summary);
+    fail!("{}", read.summary);
     Ok(())
 }
 

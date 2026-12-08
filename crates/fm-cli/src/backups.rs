@@ -13,8 +13,8 @@ pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
         },
         ("backups", []) => listed(None),
         ("backups", [save]) => listed(Some(save)),
-        ("restore", [backup, save, options @ ..]) => match force(options) {
-            Some(force) => restored(backup, save, force),
+        ("restore", [backup, save, options @ ..]) => match restore_flags(options) {
+            Some((force, yes)) => restored(backup, save, force, yes),
             None => return Some(super::usage_error()),
         },
         ("backup" | "backups" | "restore", _) => return Some(super::usage_error()),
@@ -23,7 +23,7 @@ pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
     Some(match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("fm: {error}");
+            fail!("{error}");
             ExitCode::FAILURE
         }
     })
@@ -65,9 +65,14 @@ fn line(backup: &Backup) -> String {
     )
 }
 
-fn restored(backup: &str, save: &str, force: bool) -> fm_core::Result<()> {
+fn restored(backup: &str, save: &str, force: bool, yes: bool) -> fm_core::Result<()> {
     // What is about to be replaced is read first, while it is still there to read.
     let replaced = replaced(save);
+    refuse_before_asking(Path::new(backup), Path::new(save), force)?;
+    if crate::prompt::should_ask(crate::prompt::interactive(), yes) {
+        eprintln!("restore {backup}\nover    {save}: {replaced}");
+    }
+    crate::prompt::confirm_write(Path::new(save), yes).map_err(fm_core::Error::Patch)?;
     let report = backup::restore(Path::new(backup), Path::new(save), &backup::root(), force)?;
     println!("restored {backup} into {save}");
     println!("replaced {replaced}");
@@ -76,6 +81,46 @@ fn restored(backup: &str, save: &str, force: bool) -> fm_core::Result<()> {
     }
     for path in &report.evicted {
         println!("evicted {}", path.display());
+    }
+    Ok(())
+}
+
+/// The refusals `backup::restore` makes, made first so the question is never asked for a
+/// restore that would then be refused: a backup of another career, a save already further on
+/// than the backup, or a file that is not a save, the last two unless `force`. The restore
+/// itself still makes every check.
+fn refuse_before_asking(backup: &Path, target: &Path, force: bool) -> fm_core::Result<()> {
+    let source = fm_core::Container::open(backup)?;
+    let date = |container: &fm_core::Container| {
+        fm_core::SaveInfo::read(container)
+            .ok()
+            .and_then(|info| info.game_date)
+    };
+    match fm_core::Container::open(target) {
+        Ok(existing) => {
+            if existing.save_name != source.save_name {
+                return Err(fm_core::Error::SaveNameMismatch {
+                    backup: source.save_name,
+                    target: existing.save_name,
+                });
+            }
+            if let (Some(target_date), Some(backup_date)) = (date(&existing), date(&source))
+                && target_date > backup_date
+                && !force
+            {
+                return Err(fm_core::Error::TargetIsNewer {
+                    target: target_date.to_string(),
+                    backup: backup_date.to_string(),
+                });
+            }
+        }
+        Err(_) if target.exists() && !force => {
+            return Err(fm_core::Error::Backup(format!(
+                "{} is not a save, so restoring onto it would replace an existing file",
+                target.display()
+            )));
+        }
+        Err(_) => {}
     }
     Ok(())
 }
@@ -120,15 +165,17 @@ fn keep(options: &[String]) -> Option<usize> {
     Some(keep.unwrap_or(backup::DEFAULT_KEEP))
 }
 
-fn force(options: &[String]) -> Option<bool> {
-    let mut force = false;
+/// `[--force] [--yes]`, each at most once, as `(force, yes)`.
+fn restore_flags(options: &[String]) -> Option<(bool, bool)> {
+    let (mut force, mut yes) = (false, false);
     for option in options {
         match option.as_str() {
             "--force" if !force => force = true,
+            "--yes" | "-y" if !yes => yes = true,
             _ => return None,
         }
     }
-    Some(force)
+    Some((force, yes))
 }
 
 #[cfg(test)]
@@ -161,6 +208,16 @@ mod tests {
 
     #[test]
     fn force_is_refused_twice() {
-        assert_eq!(force(&options(&["--force", "--force"])), None);
+        assert_eq!(restore_flags(&options(&["--force", "--force"])), None);
+    }
+
+    #[test]
+    fn restore_takes_force_and_yes_in_either_order() {
+        assert_eq!(restore_flags(&options(&[])), Some((false, false)));
+        assert_eq!(
+            restore_flags(&options(&["-y", "--force"])),
+            Some((true, true))
+        );
+        assert_eq!(restore_flags(&options(&["--yes", "--yes"])), None);
     }
 }

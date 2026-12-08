@@ -307,7 +307,9 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   plugin's inbox reader timing out: it waits on the game's frames and data channels, which a busy
   game holds back. `inbox_list` and `inbox_options` are now read up to four times (a response is
   never repeated), and if every read is late Advance stops `busy` with `inbox_error`; a blocker
-  already found survives a late re-read.
+  already found survives a late re-read. Live (2026-12-08), after "Participar" on the same
+  decision, six advances in a row went on with no error (the first took 127 s) and the game opened
+  `NewsTransfersHubSite`.
 - With the instant result, the team selection stays open beneath the game's processing overlay
   until the result is in, so `game_match_play` waits up to `SIMULATE_TRIES` for the stage to move
   past the start dialog instead of `WAIT_TRIES` (six simulated matches over two runs live on

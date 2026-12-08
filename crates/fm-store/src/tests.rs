@@ -1176,3 +1176,42 @@ fn a_source_is_matched_by_its_path_rather_than_its_spelling() {
 
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn a_player_profile_is_found_by_uid_alone() {
+    let mut catalog = catalog();
+    let save = imported(
+        &mut catalog,
+        "players",
+        &[player(11, "First", 100), player(22, "Second", 120)],
+    );
+    let profile = catalog
+        .player_profile_by_uid(save, 22)
+        .unwrap()
+        .expect("uid 22 is the second row");
+    assert!(profile.contains("\"name\":\"Second\""));
+    assert_eq!(catalog.player_profile_by_uid(save, 33).unwrap(), None);
+    assert!(matches!(
+        catalog.player_profile_by_uid(save + 1, 22),
+        Err(Error::MissingSnapshot(_))
+    ));
+}
+
+#[test]
+fn the_managed_club_is_the_first_one_recorded() {
+    let mut catalog = catalog();
+    let save = imported(
+        &mut catalog,
+        "managed-clubs",
+        &[
+            r#"{"club_uid":1487,"club_name":"SL Benfica","manager_staff_uid":9}"#.to_owned(),
+            r#"{"club_uid":7,"club_name":"Other","manager_staff_uid":10}"#.to_owned(),
+        ],
+    );
+    assert_eq!(
+        catalog.managed_club(save).unwrap(),
+        Some((1487, "SL Benfica".to_owned()))
+    );
+    let empty = imported(&mut catalog, "players", &[player(1, "A", 50)]);
+    assert_eq!(catalog.managed_club(empty).unwrap(), None);
+}
