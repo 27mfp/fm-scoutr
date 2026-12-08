@@ -195,9 +195,7 @@ fn enter_sends_and_shift_enter_keeps_the_line_break(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     match entries(&view, cx).first() {
-        Some(Entry::Question { text }) => {
-            assert!(text.starts_with("linha um\n  indentada"), "{text:?}")
-        }
+        Some(Entry::Question { text }) => assert_eq!(text, "linha um\n  indentada"),
         other => panic!("expected the question, got {other:?}"),
     }
     let left = cx.update(|_, app| view.read(app).chat_input.read(app).value().to_string());

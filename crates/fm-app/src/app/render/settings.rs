@@ -264,7 +264,11 @@ impl FmScoutr {
                 row = row.child(b);
             }
             let note = match c.claude_login {
-                ClaudeLogin::Subscription => self.tr("Claude uses the login of your own Claude Code.").to_owned(),
+                ClaudeLogin::Subscription => format!(
+                    "{} {} {CLAUDE_API_KEY_ENV}.",
+                    self.tr("Claude uses the login of your own Claude Code."),
+                    self.tr("Scoutr hides this variable from it, so an exported key is not billed:")
+                ),
                 ClaudeLogin::ApiKey => {
                     let set = std::env::var_os(CLAUDE_API_KEY_ENV).is_some_and(|v| !v.is_empty());
                     let state = self.tr(["It isn't set where Scoutr started.", "It is set."][usize::from(set)]);

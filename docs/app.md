@@ -593,13 +593,16 @@ reports one.
 without the agent: contracts ending within six months, injuries, suspensions and the next match.
 **Ask the Chat** opens the Chat with a question already written; the next match also has
 **Briefing**, which asks at once. Morale is not a signal yet: the dashboard does not read it. In the
-Command Palette (`Ctrl+K`), starting with `?` turns the text into a question to the Chat. A player's
+Command Palette (`Ctrl+K`), starting with `?` turns the text into a question to the Chat, asked on
+`Enter` or by clicking its row. A player's
 profile has **Ask the Chat**, which opens the Chat with the player named as an `@` mention.
 
 **Settings → Chat.** The agent (Claude, Codex, Gemini or custom), the command it runs, the Claude
 account (subscription or API key), and whether write proposals are on. With an API key, Claude reads
 `ANTHROPIC_API_KEY` from the environment Scoutr starts from; Scoutr never stores the key, and the
-setting only says whether it is set. A custom command has no
+setting only says whether it is set. With the subscription, Scoutr removes `ANTHROPIC_API_KEY` from
+the environment Claude starts with, so a key exported for something else is not billed instead of
+the login. A custom command has no
 startup fence, only the client's refusal, and the panel warns about it. The preferences keep the
 agent, the custom command, the panel width and whether it is open, proposals on or off, and the
 last model and effort chosen for each agent.

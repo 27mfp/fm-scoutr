@@ -946,6 +946,21 @@ fn agent_auth_methods(methods: &[AuthMethod]) -> Vec<AuthMethodAgent> {
         .collect()
 }
 
+impl Launch {
+    /// The program with its arguments and environment: what it inherits from Scoutr, without
+    /// the variables in `unset`, then with `env`.
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.program);
+        for key in &self.unset {
+            command.env_remove(key);
+        }
+        command
+            .args(&self.args)
+            .envs(self.env.iter().map(|(key, value)| (key, value)));
+        command
+    }
+}
+
 /// A running chat agent and its one session.
 pub struct Connection {
     shared: Arc<Shared>,
@@ -962,13 +977,8 @@ impl Connection {
         setup: SessionSetup,
         sink: impl Fn(Event) + Send + Sync + 'static,
     ) -> io::Result<Self> {
-        let mut command = Command::new(&launch.program);
-        for key in &launch.unset {
-            command.env_remove(key);
-        }
+        let mut command = launch.command();
         command
-            .args(&launch.args)
-            .envs(launch.env.iter().map(|(key, value)| (key, value)))
             .current_dir(&setup.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1219,6 +1229,33 @@ mod describe_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_launch_removes_the_variables_it_unsets_from_what_the_agent_inherits() {
+        let launch = Launch {
+            program: "agent".into(),
+            args: vec!["--acp".into()],
+            env: vec![("SCOUTR_SET".into(), "1".into())],
+            unset: vec!["ANTHROPIC_API_KEY".into()],
+        };
+        let command = launch.command();
+        let envs: Vec<(String, Option<String>)> = command
+            .get_envs()
+            .map(|(k, v)| {
+                let text = |s: &std::ffi::OsStr| s.to_string_lossy().into_owned();
+                (text(k), v.map(text))
+            })
+            .collect();
+        assert!(
+            envs.contains(&("ANTHROPIC_API_KEY".into(), None)),
+            "{envs:?}"
+        );
+        assert!(
+            envs.contains(&("SCOUTR_SET".into(), Some("1".into()))),
+            "{envs:?}"
+        );
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["--acp"]);
+    }
 
     /// Everything the client writes to the agent.
     #[derive(Clone, Default)]

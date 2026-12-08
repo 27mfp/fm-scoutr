@@ -92,6 +92,7 @@ translations! {
     "Signals" => "Sinais", "Off" => "Desligadas", "On" => "Ligadas", "Agent" => "Agente", "Command" => "Comando", "Use this command" => "Usar este comando", "Custom" => "Personalizado",
     "Subscription" => "Subscrição", "API key" => "Chave de API",
     "Claude uses the login of your own Claude Code." => "O Claude usa a sessão do teu próprio Claude Code.",
+    "Scoutr hides this variable from it, so an exported key is not billed:" => "O Scoutr esconde-lhe esta variável, para que uma chave exportada não seja cobrada:",
     "It isn't set where Scoutr started." => "Não está definida onde o Scoutr arrancou.", "It is set." => "Está definida.",
     "Scoutr never stores the key: Claude reads it from" => "O Scoutr nunca guarda a chave: o Claude lê-a de",
     "Claude: subscription or API key" => "Claude: subscrição ou chave de API",
