@@ -1054,3 +1054,50 @@ mod tests {
         );
     }
 }
+
+/// A fake `ui_find` for tests that script a small screen: elements as the bridge reports them,
+/// filtered by `name`, `type`, `under` and `limit`.
+#[cfg(test)]
+pub(crate) mod fake {
+    use serde_json::{Value, json};
+
+    /// One shown, enabled element. `ancestors` run nearest first, as `ui_find` reports them.
+    pub(crate) fn element(
+        path: &str,
+        name: Option<&str>,
+        kind: &str,
+        text: Option<&str>,
+        ancestors: &[&str],
+    ) -> Value {
+        json!({
+            "path": path,
+            "name": name,
+            "type": kind,
+            "text": text,
+            "shown": true,
+            "enabled": true,
+            "children": 0,
+            "ancestors": ancestors,
+            "classes": [],
+        })
+    }
+
+    /// The reply to a `ui_find` request over `elements`.
+    pub(crate) fn find(elements: &[Value], request: &Value) -> Value {
+        let limit = request["limit"].as_u64().unwrap_or(50) as usize;
+        let matches: Vec<&Value> = elements
+            .iter()
+            .filter(|el| request["name"].is_null() || el["name"] == request["name"])
+            .filter(|el| request["type"].is_null() || el["type"] == request["type"])
+            .filter(|el| {
+                request["under"].as_str().is_none_or(|under| {
+                    el["path"]
+                        .as_str()
+                        .is_some_and(|p| p.starts_with(&format!("{under}/")))
+                })
+            })
+            .take(limit)
+            .collect();
+        json!({ "matches": matches, "complete": true })
+    }
+}

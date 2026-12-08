@@ -4,6 +4,12 @@
 //! Each slot's instruction is a dropdown in its category; the defensive recoverers carry a second
 //! dropdown, the instruction they fall back to. The rows sit some 70 levels deep, past `ui_find`'s
 //! depth from the root, so they are searched under `SetPieceInstructions`.
+//!
+//! Two paths here use synthetic pointer events (`ui_pointer`, ADR 0011) and are **unproven live**:
+//! `routine` selects another routine by a click on its numbered toggle (a bare `VisualElement`
+//! with no bound events, which answers only the pointer), and `action: "drag"` drags a slot's
+//! `DragObject` row onto another slot's. Both are read back and refuse with `NotConfirmed` when
+//! the screen shows no change; neither is scored in `docs/progress.md` until a live run proves it.
 
 use serde_json::{Value, json};
 
@@ -23,6 +29,8 @@ const ROUTINES: &str = "SetPieceRoutine";
 const MENU: &str = "FloatingElement";
 const SIDE_HOST: &str = "Left-Right";
 const STEP: &str = "set-piece routine";
+/// The draggable rows (`FMDraggableObject`) of the set-piece screen.
+const DRAGGABLE: &str = "DragObject";
 /// The "+" next to the routines: create or duplicate a routine.
 const ADD_MENU: &str = "SIDropdown_AddPlan";
 /// The routine picker's menu: remove, reset, save and load routines.
@@ -521,6 +529,158 @@ fn create_from_template(tool: &str, template: &str) -> Result<(), ToolError> {
     Ok(())
 }
 
+/// The digits of a routine's label ("Jogada 2" is "2"), the number its toggle shows.
+fn routine_number(label: &str) -> Option<String> {
+    let digits: String = label.chars().filter(char::is_ascii_digit).collect();
+    (!digits.is_empty()).then_some(digits)
+}
+
+/// Make routine `want` (the number on its toggle) the current one by a synthetic pointer click on
+/// the toggle, and read the routine's label back. The toggles are bare `VisualElement`s with no
+/// bound events, so `ui_press` cannot reach them. Unproven live: a missing `ui_pointer` op or a
+/// label that does not change is refused, not guessed at.
+fn switch_routine(tool: &str, want: &str) -> Result<Value, ToolError> {
+    let want = want.trim();
+    let (toggles, current) = routine_bar(tool)?;
+    let now = current.as_deref().and_then(routine_number);
+    let numbers: Vec<&String> = toggles.iter().map(|(n, _)| n).collect();
+    if now.as_deref() == Some(want) {
+        return Ok(json!({ "switched": false, "current_routine": current }));
+    }
+    let Some((_, toggle)) = toggles.iter().find(|(n, _)| n == want) else {
+        return Err(ToolError::invalid(
+            format!("no routine {want:?}"),
+            "Pass routine as one of the listed routine numbers.",
+        )
+        .with_details(json!({ "routines": numbers })));
+    };
+    let sent = bridge::ui_pointer_required(&toggle.path, Some(want), "click", None, None, false)?;
+    let (confirmed, after) = read_until(
+        READ_BACK_TRIES,
+        || Ok(routine_bar(tool)?.1),
+        |label: &Option<String>| label.as_deref().and_then(routine_number).as_deref() == Some(want),
+    )?;
+    if !confirmed {
+        return Err(not_confirmed(
+            STEP,
+            format!(
+                "clicked the toggle of routine {want} but the routine label read {after:?}, not routine {want}"
+            ),
+        )
+        .with_details(json!({ "pointer": sent, "routine_before": current })));
+    }
+    Ok(json!({
+        "switched": true,
+        "routine_before": current,
+        "current_routine": after,
+        "pointer": sent,
+    }))
+}
+
+/// The innermost draggable row around `path`.
+fn draggable_around<'a>(rows: &'a [Element], path: &str) -> Option<&'a Element> {
+    rows.iter()
+        .filter(|row| path.starts_with(&format!("{}/", row.path)))
+        .max_by_key(|row| row.path.len())
+}
+
+/// Drag slot `from`'s row onto slot `to`'s by synthetic pointer events and read the slots back.
+/// The screen moves an instruction between categories only by dragging (live 2026-12-05); what a
+/// drop does to the two rows is not known, so the reply reports both reads and whether the row
+/// that was dragged now holds the instruction it started with. Unproven live: no change in the
+/// slots is `NotConfirmed`.
+fn drag_slot(
+    root: &str,
+    before: &[Slot],
+    from: &str,
+    to: &str,
+    steps: Option<u64>,
+) -> Result<Value, ToolError> {
+    let slot = |code: &str| {
+        before
+            .iter()
+            .find(|s| s.code.eq_ignore_ascii_case(code))
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    format!("no slot {code:?} in this routine"),
+                    "Pass slot and to_slot as listed codes (A1, C1, D1…).",
+                )
+                .with_details(
+                    json!({ "slots": before.iter().map(|s| &s.code).collect::<Vec<_>>() }),
+                )
+            })
+    };
+    let (source, target) = (slot(from)?, slot(to)?);
+    if source.code == target.code {
+        return Err(ToolError::invalid(
+            "slot and to_slot are the same slot",
+            "Pass two different slots.",
+        ));
+    }
+    let rows = find(json!({ "name": DRAGGABLE, "under": root, "limit": 200 }))?
+        .into_iter()
+        .filter(|el| el.shown)
+        .collect::<Vec<_>>();
+    let missing = |slot: &Slot| {
+        ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("no {DRAGGABLE} row wraps slot {}'s instruction", slot.code),
+            "The screen's draggable rows were not found around this slot; nothing was dragged.",
+        )
+        .with_details(json!({ "draggables": rows.iter().map(|r| &r.path).collect::<Vec<_>>() }))
+    };
+    let from_row =
+        draggable_around(&rows, &source.instruction_path).ok_or_else(|| missing(source))?;
+    let to_row =
+        draggable_around(&rows, &target.instruction_path).ok_or_else(|| missing(target))?;
+    if from_row.path == to_row.path {
+        return Err(not_confirmed(
+            STEP,
+            format!(
+                "slots {} and {} sit in one {DRAGGABLE} row ({}); nothing was dragged",
+                source.code, target.code, from_row.path
+            ),
+        ));
+    }
+    let sent = bridge::ui_pointer_required(
+        &from_row.path,
+        None,
+        "drag",
+        Some(&to_row.path),
+        steps,
+        false,
+    )?;
+    let was: Vec<Value> = before.iter().map(slot_json).collect();
+    let (confirmed, after) = read_until(
+        READ_BACK_TRIES,
+        || read_slots(root),
+        |slots: &Vec<Slot>| slots.iter().map(slot_json).collect::<Vec<_>>() != was,
+    )?;
+    if !confirmed {
+        return Err(not_confirmed(
+            STEP,
+            format!(
+                "dragged slot {} onto slot {} but no slot's instruction changed",
+                source.code, target.code
+            ),
+        )
+        .with_details(json!({ "pointer": sent })));
+    }
+    let landed = after
+        .iter()
+        .find(|s| s.code == target.code)
+        .is_some_and(|s| s.instruction == source.instruction);
+    Ok(json!({
+        "slot": source.code,
+        "to_slot": target.code,
+        "instruction_moved_to_target": landed,
+        "before": was,
+        "after": after.iter().map(slot_json).collect::<Vec<_>>(),
+        "pointer": sent,
+    }))
+}
+
 fn open_menu() -> Result<Option<Element>, ToolError> {
     Ok(find(json!({ "name": MENU, "limit": 3 }))?
         .into_iter()
@@ -553,9 +713,25 @@ pub fn set_piece_routine(arguments: &Value) -> ToolResult {
     if let Some(side) = want_side {
         set_preview_side(&tool, side)?;
     }
+    // Choose the routine to edit by clicking its toggle (unproven live), before anything edits it.
+    let routine_arg = match arguments.get("routine") {
+        Some(Value::String(label)) => Some(label.trim().to_string()),
+        Some(Value::Number(number)) => Some(number.to_string()),
+        _ => None,
+    }
+    .filter(|label| !label.is_empty());
+    let routine_switch = routine_arg
+        .as_deref()
+        .map(|want| switch_routine(&tool, want))
+        .transpose()?;
 
+    let drag = arguments.get("action").and_then(Value::as_str) == Some("drag");
     let mut action_done = None;
-    if let Some(action) = arguments.get("action").and_then(Value::as_str) {
+    if let Some(action) = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .filter(|_| !drag)
+    {
         let before = routine_bar(&tool)?.0.len();
         match action {
             "create" => {
@@ -577,7 +753,7 @@ pub fn set_piece_routine(arguments: &Value) -> ToolResult {
             other => {
                 return Err(ToolError::invalid(
                     format!("unknown action {other:?}"),
-                    "Pass action as create, duplicate or remove.",
+                    "Pass action as create, duplicate, remove or drag.",
                 ));
             }
         }
@@ -601,9 +777,9 @@ pub fn set_piece_routine(arguments: &Value) -> ToolResult {
             Some(json!({ "action": action, "routines_before": before, "routines_after": after }));
     }
 
-    // Routines are chosen by the numbered toggles beside the routine's label, which answer
-    // only a pointer click; the plugin sends none (a synthetic click crashed the game), so the
-    // current routine is the one edited: creating or duplicating makes the new one current.
+    // Routines are chosen by the numbered toggles beside the routine's label, which answer only
+    // a pointer click: `routine` sends one through `ui_pointer` (unproven live). Without it the
+    // current routine is the one edited, and creating or duplicating makes the new one current.
     let root = instructions_root()?;
     let before = read_slots(&root)?;
     let slot_arg = arguments.get("slot").and_then(Value::as_str).map(str::trim);
@@ -617,8 +793,25 @@ pub fn set_piece_routine(arguments: &Value) -> ToolResult {
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
+    let mut dragged = None;
+    if drag {
+        let to_slot = arguments
+            .get("to_slot")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let (Some(from), Some(to)) = (slot_arg.filter(|s| !s.is_empty()), to_slot) else {
+            return Err(ToolError::invalid(
+                "slot and to_slot are required with action drag",
+                "Pass slot (the row to drag) and to_slot (the row to drop it on), e.g. A1 and C1.",
+            ));
+        };
+        let steps = arguments.get("steps").and_then(Value::as_u64);
+        dragged = Some(drag_slot(&root, &before, from, to, steps)?);
+    }
+
     let mut changed = None;
-    if let Some(code) = slot_arg {
+    if let Some(code) = slot_arg.filter(|_| !drag) {
         let Some(slot) = before
             .iter()
             .find(|s| s.code.eq_ignore_ascii_case(code))
@@ -739,6 +932,8 @@ pub fn set_piece_routine(arguments: &Value) -> ToolResult {
         "slots": slots.iter().map(slot_json).collect::<Vec<_>>(),
         "changed": changed,
         "action": action_done,
+        "routine_switch": routine_switch,
+        "dragged": dragged,
     }))
 }
 
@@ -918,5 +1113,230 @@ mod tests {
         );
         // D3 itself is excluded when checking D3.
         assert!(disabled_holders(&slots, "D3", "Lurk Outside Area (Centre)").is_empty());
+    }
+
+    use std::sync::{Arc, Mutex};
+
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use crate::game::ui::fake;
+
+    /// The routine bar and the instruction rows of a screen with two routines. A pointer click
+    /// on the toggle of routine 2 makes it current when `works`; a drag swaps the first two
+    /// slots' instructions when `drags`.
+    struct Screen {
+        current: u32,
+        works: bool,
+        drags: bool,
+        instructions: [&'static str; 2],
+        pointer: Vec<Value>,
+    }
+
+    impl Screen {
+        fn new(works: bool) -> Self {
+            Self {
+                current: 1,
+                works,
+                drags: works,
+                instructions: ["Atacar 1º Poste", "Marcar GR"],
+                pointer: Vec::new(),
+            }
+        }
+
+        fn elements(&self) -> Vec<Value> {
+            let label = format!("Jogada {}", self.current);
+            let toggle = ["buttons-hero-toggle-buttons-0", "SetPieceRoutine"];
+            let mut elements = vec![
+                fake::element("0/1", Some(ROUTINES), "VisualElement", None, &[]),
+                fake::element("0/1/a", None, "SIText", Some("1"), &toggle),
+                fake::element("0/1/b", None, "SIText", Some("2"), &toggle),
+                fake::element("0/1/f", None, "SIText", Some(&label), &["frame"]),
+                fake::element("0/2", Some(INSTRUCTIONS), "VisualElement", None, &[]),
+            ];
+            for (i, instruction) in self.instructions.iter().enumerate() {
+                let row = format!("0/2/r{i}");
+                elements.push(fake::element(
+                    &row,
+                    Some(DRAGGABLE),
+                    "FMDraggableObject",
+                    None,
+                    &[],
+                ));
+                elements.push(fake::element(
+                    &format!("{row}/d/label"),
+                    Some("label"),
+                    "SIText",
+                    Some(instruction),
+                    &["dropdown-base-regular-label", DRAGGABLE],
+                ));
+                elements.push(fake::element(
+                    &format!("{row}/code"),
+                    Some("tk-txt"),
+                    "SIText",
+                    Some(["A1", "C1"][i]),
+                    &[DRAGGABLE],
+                ));
+            }
+            elements
+        }
+
+        fn answer(&mut self, line: &str) -> String {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let result = match request["op"].as_str().unwrap() {
+                "ui_find" => fake::find(&self.elements(), &request),
+                "ui_pointer" => {
+                    self.pointer.push(request.clone());
+                    match request["action"].as_str().unwrap() {
+                        "click" if self.works && request["path"] == json!("0/1/b") => {
+                            self.current = 2;
+                        }
+                        "drag" if self.drags => self.instructions.swap(0, 1),
+                        _ => {}
+                    }
+                    json!({ "sent": ["PointerDownEvent", "PointerUpEvent"], "failed": [] })
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        }
+    }
+
+    fn serve(screen: Screen) -> (ScriptedServer, Arc<Mutex<Screen>>) {
+        let screen = Arc::new(Mutex::new(screen));
+        let shared = Arc::clone(&screen);
+        let server = ScriptedServer::start(move |line| shared.lock().unwrap().answer(line));
+        (server, screen)
+    }
+
+    fn pointer_requests(server: &ScriptedServer) -> Vec<Value> {
+        server
+            .requests()
+            .into_iter()
+            .filter(|request| request["op"] == json!("ui_pointer"))
+            .collect()
+    }
+
+    #[test]
+    fn a_routine_is_switched_by_a_toggle_click_and_read_back() {
+        let (server, _screen) = serve(Screen::new(true));
+        let _env = BridgeEnv::set(server.addr());
+        let reply = switch_routine("0", "2").expect("routine 2 becomes current");
+        assert_eq!(reply["switched"], json!(true));
+        assert_eq!(reply["current_routine"], json!("Jogada 2"));
+        let clicks = pointer_requests(&server);
+        assert_eq!(clicks.len(), 1);
+        assert_eq!(clicks[0]["path"], json!("0/1/b"));
+        assert_eq!(clicks[0]["action"], json!("click"));
+        assert!(clicks[0].get("click_event").is_none());
+    }
+
+    #[test]
+    fn the_current_routine_is_not_clicked_again() {
+        let (server, _screen) = serve(Screen::new(true));
+        let _env = BridgeEnv::set(server.addr());
+        let reply = switch_routine("0", "1").expect("already current");
+        assert_eq!(reply["switched"], json!(false));
+        assert!(pointer_requests(&server).is_empty());
+    }
+
+    #[test]
+    fn an_unknown_routine_lists_the_toggles_and_clicks_nothing() {
+        let (server, _screen) = serve(Screen::new(true));
+        let _env = BridgeEnv::set(server.addr());
+        let error = switch_routine("0", "7").unwrap_err();
+        assert_eq!(error.code, Code::InvalidArgument);
+        assert_eq!(
+            error.details.as_deref().unwrap()["routines"],
+            json!(["1", "2"])
+        );
+        assert!(pointer_requests(&server).is_empty());
+    }
+
+    #[test]
+    fn a_click_that_does_not_change_the_routine_is_not_confirmed() {
+        let (server, _screen) = serve(Screen::new(false));
+        let _env = BridgeEnv::set(server.addr());
+        let error = switch_routine("0", "2").unwrap_err();
+        assert_eq!(error.code, Code::NotConfirmed);
+        assert!(error.message.contains("Jogada 1"), "{}", error.message);
+        assert_eq!(pointer_requests(&server).len(), 1);
+    }
+
+    #[test]
+    fn an_older_plugin_without_ui_pointer_refuses_the_switch_precisely() {
+        let server = ScriptedServer::start(|line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let screen = Screen::new(true);
+            if request["op"] == json!("ui_pointer") {
+                return json!({"id": id_of(line), "ok": false,
+                    "error": "NotSupportedException: unknown op 'ui_pointer'"})
+                .to_string();
+            }
+            let result = fake::find(&screen.elements(), &request);
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let error = switch_routine("0", "2").unwrap_err();
+        assert_eq!(error.code, Code::PreconditionFailed);
+        assert!(error.message.contains("ui_pointer"), "{}", error.message);
+    }
+
+    #[test]
+    fn routine_numbers_come_from_the_label() {
+        assert_eq!(routine_number("Jogada 12").as_deref(), Some("12"));
+        assert_eq!(routine_number("Routine"), None);
+    }
+
+    #[test]
+    fn a_slot_is_dragged_on_its_innermost_row_and_the_slots_read_back() {
+        let (server, _screen) = serve(Screen::new(true));
+        let _env = BridgeEnv::set(server.addr());
+        let before = read_slots("0/2").unwrap();
+        assert_eq!(before.len(), 2, "{before:?}");
+        let reply = drag_slot("0/2", &before, "a1", "C1", Some(3)).expect("the slots changed");
+        assert_eq!(reply["instruction_moved_to_target"], json!(true));
+        assert_eq!(reply["after"][0]["instruction"], json!("Marcar GR"));
+        let drags = pointer_requests(&server);
+        assert_eq!(drags.len(), 1);
+        assert_eq!(drags[0]["action"], json!("drag"));
+        assert_eq!(drags[0]["path"], json!("0/2/r0"));
+        assert_eq!(drags[0]["to_path"], json!("0/2/r1"));
+        assert_eq!(drags[0]["steps"], json!(3));
+    }
+
+    #[test]
+    fn a_drag_that_changes_no_slot_is_not_confirmed() {
+        let mut screen = Screen::new(true);
+        screen.drags = false;
+        let (server, _screen) = serve(screen);
+        let _env = BridgeEnv::set(server.addr());
+        let before = read_slots("0/2").unwrap();
+        let error = drag_slot("0/2", &before, "A1", "C1", None).unwrap_err();
+        assert_eq!(error.code, Code::NotConfirmed);
+        assert_eq!(pointer_requests(&server).len(), 1);
+    }
+
+    #[test]
+    fn a_drag_between_unknown_or_equal_slots_sends_nothing() {
+        let (server, _screen) = serve(Screen::new(true));
+        let _env = BridgeEnv::set(server.addr());
+        let before = read_slots("0/2").unwrap();
+        for (from, to) in [("A1", "Z9"), ("A1", "a1")] {
+            let error = drag_slot("0/2", &before, from, to, None).unwrap_err();
+            assert_eq!(error.code, Code::InvalidArgument, "{from} {to}");
+        }
+        assert!(pointer_requests(&server).is_empty());
+    }
+
+    #[test]
+    fn the_innermost_draggable_row_around_a_path_is_chosen() {
+        let outer = text("0/2", Some(DRAGGABLE), "", &[]);
+        let inner = text("0/2/1", Some(DRAGGABLE), "", &[]);
+        let rows = [outer, inner];
+        assert_eq!(
+            draggable_around(&rows, "0/2/1/5/label").unwrap().path,
+            "0/2/1"
+        );
+        assert_eq!(draggable_around(&rows, "0/2/9/label").unwrap().path, "0/2");
+        assert!(draggable_around(&rows, "0/3/label").is_none());
     }
 }

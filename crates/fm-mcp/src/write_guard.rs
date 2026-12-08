@@ -109,7 +109,7 @@ pub fn is_read_only_call(name: &str, arguments: &Value) -> bool {
         }
         "game_set_piece_routine" => {
             matches!(str_arg(arguments, "action"), None | Some("read"))
-                && !has_any_non_null(arguments, &["slot", "instruction"])
+                && !has_any_non_null(arguments, &["slot", "instruction", "routine"])
         }
         "game_match_sub" => !has_any_non_null(arguments, &["out", "in"]),
         "game_match_tactics" => !has_any_non_null(arguments, &["mentality", "tactic_slot"]),
@@ -290,6 +290,7 @@ pub fn is_live_match_exempt(name: &str) -> bool {
             | "game_open_panel"
             | "game_ui_press"
             | "game_ui_hover"
+            | "game_ui_pointer"
             | "game_ui_set_value"
     )
 }

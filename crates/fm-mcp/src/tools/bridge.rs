@@ -401,6 +401,35 @@ pub fn ui_hover(arguments: &Value) -> ToolResult {
     .map_err(refused("Call game_ui_find again for a fresh path."))
 }
 
+/// The `game_ui_pointer` tool: a synthetic pointer click or drag. Unproven live.
+pub fn ui_pointer(arguments: &Value) -> ToolResult {
+    let action = text(arguments, "action").unwrap_or_default();
+    let to_path = text(arguments, "to_path");
+    if !matches!(action, "click" | "drag") {
+        return Err(ToolError::invalid(
+            format!("unknown action {action:?}"),
+            "Pass action as click or drag.",
+        ));
+    }
+    if (action == "drag") != to_path.is_some() {
+        return Err(ToolError::invalid(
+            "to_path goes with action drag, and only with it",
+            "Pass to_path (the drop target's path) for drag; leave it out for click.",
+        ));
+    }
+    bridge::ui_pointer_required(
+        text(arguments, "path").unwrap_or_default(),
+        text(arguments, "expect"),
+        action,
+        to_path,
+        arguments.get("steps").and_then(Value::as_u64),
+        flag(arguments, "click_event", false),
+    )
+    .map_err(refused(
+        "Call game_ui_find again for a fresh path; read the effect back with game_ui_find.",
+    ))
+}
+
 /// The `game_ui_set_value` tool: set a field's value, or scroll a scroll view.
 pub fn ui_set_value(arguments: &Value) -> ToolResult {
     bridge::ui_set_value(
