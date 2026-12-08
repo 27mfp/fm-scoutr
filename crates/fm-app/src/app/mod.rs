@@ -367,6 +367,13 @@ impl FmScoutr {
                 _ => {}
             },
         );
+        // Enter on a `?` question asks the Chat, as clicking its row does.
+        let s_pal = cx.subscribe_in(&palette_input, w, |t, _, ev: &InputEvent, w, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                t.palette_enter(w, cx);
+            }
+        });
+        subs.push(s_pal);
         subs.extend([
             on_input_change(&custom_field_filter, cx, |_, _, cx| cx.notify()),
             on_input_change(&palette_input, cx, |t, _, cx| {

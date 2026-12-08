@@ -192,8 +192,8 @@ impl FmScoutr {
                     .to_string();
                 let gone =
                     Catalog::open(&cat).and_then(|c| c.delete_conversations_for_source(&source));
-                let _ = gone.inspect_err(|e| eprintln!("[chat] conversations of {source}: {e}"));
-                W::SaveRemoved { path }
+                let chat_error = gone.err().map(|e| e.to_string());
+                W::SaveRemoved { path, chat_error }
             }
             Err(error) => W::SaveRemoveFailed { path, error },
         });

@@ -42,6 +42,8 @@ pub struct Launch {
     pub args: Vec<String>,
     /// Added to the environment the agent inherits.
     pub env: Vec<(String, String)>,
+    /// Taken out of the environment the agent inherits.
+    pub unset: Vec<String>,
 }
 
 /// What `session/new` asks for.
@@ -961,6 +963,9 @@ impl Connection {
         sink: impl Fn(Event) + Send + Sync + 'static,
     ) -> io::Result<Self> {
         let mut command = Command::new(&launch.program);
+        for key in &launch.unset {
+            command.env_remove(key);
+        }
         command
             .args(&launch.args)
             .envs(launch.env.iter().map(|(key, value)| (key, value)))

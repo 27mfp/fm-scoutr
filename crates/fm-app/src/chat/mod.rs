@@ -231,6 +231,7 @@ impl Preset {
             program: program_name(self.program),
             args: self.args.iter().map(|arg| (*arg).to_owned()).collect(),
             env,
+            unset: Vec::new(),
         }
     }
 
@@ -398,6 +399,7 @@ pub fn custom_launch(command: &str) -> Result<acp::Launch, String> {
         program: program_name(&program),
         args: words.collect(),
         env: Vec::new(),
+        unset: Vec::new(),
     })
 }
 
