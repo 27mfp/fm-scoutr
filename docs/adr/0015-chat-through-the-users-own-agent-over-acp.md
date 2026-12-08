@@ -42,7 +42,8 @@ The agent is kept to that server's tools in two layers:
   holds for every agent; the instructions the agent gets are a hint, not a fence.
 - **Each preset switches off what its adapter lets a client switch off.** Claude
   (`claude-agent-acp`) gets `_meta.claudeCode.options.tools: []`, which removes its built-in tools,
-  and `allowedTools` for Scoutr's read-only tools only, so a write still asks. Codex
+  and `allowedTools` for Scoutr's read-only tools only, and switches to the `default` mode, so a
+  write still asks the user even when their settings start Claude in `auto`. Codex
   (`codex-acp`) has no such option and starts in its `read-only` mode. Gemini starts with
   `--approval-mode default`, so its non-read-only tools ask and meet the refusal.
 
