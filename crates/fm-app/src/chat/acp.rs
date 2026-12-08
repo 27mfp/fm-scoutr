@@ -304,7 +304,7 @@ impl Shared {
             .cloned()
             .unwrap_or_default();
         seen.merge(&params.tool_call);
-        if let Some(tool) = seen.tool_on(&self.setup.allowed_server) {
+        if let Some(tool) = seen.registered_tool_on(&self.setup.allowed_server) {
             lock(&self.permissions).insert(id.clone());
             self.emit(Event::Permission {
                 request: id,
