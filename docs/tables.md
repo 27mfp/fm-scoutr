@@ -97,6 +97,7 @@ fm search <catalog.sqlite> <save-id> "Benfica"
 fm catalog-players <catalog.sqlite> <save-id> --club Benfica --position DC --min-pa 150
 fm catalog-players <catalog.sqlite> <save-id> --position ST --max-age 21 --sort pa --limit 20 --csv
 fm catalog-player <catalog.sqlite> <save-id> <uid>
+fm catalog-player-compare <catalog.sqlite> <save-id> <uid> <uid> [--json]
 fm catalog-player-history <catalog.sqlite> <save-id> <uid>
 fm catalog-progression <catalog.sqlite> <save-id> <uid>
 fm catalog-clubs <catalog.sqlite> <save-id> [--name TEXT] [--limit N] [--table]
@@ -186,7 +187,10 @@ command line. `catalog-player`, `catalog-club` and `catalog-staff-member` print 
 single JSON object: a player or staff member's whole archived row, and a club with its
 finances, facilities, sponsorships, staff, stadiums and affiliates, where a table the snapshot
 was imported without is `null`. `catalog-player-history` prints that player's
-`player-season-history` rows. `catalog-progression` follows one uid through every snapshot of the
+`player-season-history` rows. `catalog-player-compare` puts two players of one snapshot side by side, from the same archived
+profiles: identity, ability, contract, then every attribute in the groups the window's preset
+editor uses, with how far the second player is above the first; `--json` prints one line per
+field. `catalog-progression` follows one uid through every snapshot of the
 same career, oldest in-game date first; a uid is the save's own, so a different career knows
 the same player by another one. `catalog-clubs` and `catalog-staff` list the views in name
 order, keyed by the view's headers in snake case. A uid the snapshot does not hold exits 1 and
