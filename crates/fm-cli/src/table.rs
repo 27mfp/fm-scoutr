@@ -1,10 +1,12 @@
 //! Aligned text tables for `--table`: for reading in a terminal, where JSON lines and CSV are
 //! for other programs.
 
+use std::borrow::Cow;
+
 /// One column: its header, the most characters a cell keeps, and whether it holds numbers,
 /// which align right.
 pub(super) struct Column {
-    pub(super) header: &'static str,
+    pub(super) header: Cow<'static, str>,
     pub(super) max: usize,
     pub(super) numeric: bool,
 }
@@ -12,7 +14,16 @@ pub(super) struct Column {
 impl Column {
     pub(super) const fn text(header: &'static str, max: usize) -> Self {
         Self {
-            header,
+            header: Cow::Borrowed(header),
+            max,
+            numeric: false,
+        }
+    }
+
+    /// A text column whose header is only known at run time.
+    pub(super) fn text_named(header: String, max: usize) -> Self {
+        Self {
+            header: Cow::Owned(header),
             max,
             numeric: false,
         }
@@ -20,7 +31,7 @@ impl Column {
 
     pub(super) const fn number(header: &'static str) -> Self {
         Self {
-            header,
+            header: Cow::Borrowed(header),
             max: usize::MAX,
             numeric: true,
         }
@@ -79,11 +90,12 @@ pub(super) fn render(columns: &[Column], rows: &[Vec<Option<String>>]) -> Vec<St
                 }
             }
         }
+        out.truncate(out.trim_end().len());
         out
     };
     let headers: Vec<String> = columns
         .iter()
-        .map(|column| column.header.to_owned())
+        .map(|column| column.header.to_string())
         .collect();
     let rule: Vec<String> = widths.iter().map(|width| "-".repeat(*width)).collect();
     let mut lines = vec![line(&headers), line(&rule)];

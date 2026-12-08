@@ -1,0 +1,254 @@
+//! `fm catalog-player-compare`: two players of one snapshot side by side, from the archived
+//! profiles the window's comparison reads: identity, ability, contract, then every attribute in
+//! the groups the window's preset editor uses.
+
+use std::process::ExitCode;
+
+use fm_store::Catalog;
+use fm_store::custom_presets::all_writable_fields;
+use serde_json::{Value, json};
+
+/// One compared line: its group, its label, each side's value, and for a number how far the
+/// right side is above the left.
+#[derive(Debug, PartialEq)]
+pub(super) struct Line {
+    group: &'static str,
+    label: String,
+    left: Option<Value>,
+    right: Option<Value>,
+}
+
+impl Line {
+    fn difference(&self) -> Option<i64> {
+        Some(self.right.as_ref()?.as_i64()? - self.left.as_ref()?.as_i64()?)
+    }
+}
+
+fn at<'a>(profile: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    let found = path.iter().try_fold(profile, |value, key| value.get(key))?;
+    (!found.is_null()).then_some(found)
+}
+
+/// The compared lines for two archived player profiles.
+pub(super) fn lines(left: &Value, right: &Value) -> Vec<Line> {
+    const FACTS: &[(&str, &str, &[&str])] = &[
+        ("Player", "Name", &["name"]),
+        ("Player", "Club", &["club_name"]),
+        ("Player", "Age", &["age"]),
+        ("Player", "Nation id", &["nation_id"]),
+        ("Player", "Height (cm)", &["height_cm"]),
+        ("Player", "Left foot", &["left_foot"]),
+        ("Player", "Right foot", &["right_foot"]),
+        ("Ability", "Current ability", &["ability", "current"]),
+        ("Ability", "Potential ability", &["ability", "potential"]),
+        ("Contract", "Transfer value", &["transfer_value"]),
+        ("Contract", "Wage", &["contract", "wage"]),
+        ("Contract", "Contract end", &["contract", "end"]),
+        ("Contract", "Squad status", &["contract", "squad_status"]),
+    ];
+    let mut lines: Vec<Line> = FACTS
+        .iter()
+        .map(|(group, label, path)| Line {
+            group,
+            label: (*label).to_owned(),
+            left: at(left, path).cloned(),
+            right: at(right, path).cloned(),
+        })
+        .collect();
+    let positions = |profile: &Value| {
+        at(profile, &["natural_positions"])
+            .and_then(Value::as_array)
+            .map(|codes| {
+                json!(
+                    codes
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )
+            })
+    };
+    lines.insert(
+        3,
+        Line {
+            group: "Player",
+            label: "Positions".into(),
+            left: positions(left),
+            right: positions(right),
+        },
+    );
+    for spec in all_writable_fields() {
+        let Some(key) = spec.key.strip_prefix("attribute.") else {
+            continue;
+        };
+        lines.push(Line {
+            group: spec.group,
+            label: spec.label.to_owned(),
+            left: at(left, &["attributes", key]).cloned(),
+            right: at(right, &["attributes", key]).cloned(),
+        });
+    }
+    lines
+}
+
+fn cell(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::String(text) => Some(text.clone()),
+        other => Some(other.to_string()),
+    }
+}
+
+/// The lines as an aligned table, each group under its own heading row.
+pub(super) fn table(lines: &[Line]) -> Vec<String> {
+    use super::table::{Column, render};
+    let left = lines
+        .first()
+        .and_then(|line| cell(line.left.as_ref()))
+        .unwrap_or_else(|| "Left".into());
+    let right = lines
+        .first()
+        .and_then(|line| cell(line.right.as_ref()))
+        .unwrap_or_else(|| "Right".into());
+    let columns = [
+        Column::text("Field", 22),
+        Column::text_named(left, 26),
+        Column::text_named(right, 26),
+        Column::number("Diff"),
+    ];
+    let mut rows = Vec::new();
+    let mut group = "";
+    for line in lines.iter().skip(1) {
+        if line.group != group {
+            group = line.group;
+            rows.push(vec![
+                Some(format!("[{group}]")),
+                Some(String::new()),
+                Some(String::new()),
+                Some(String::new()),
+            ]);
+        }
+        rows.push(vec![
+            Some(line.label.clone()),
+            cell(line.left.as_ref()),
+            cell(line.right.as_ref()),
+            Some(
+                line.difference()
+                    .filter(|difference| *difference != 0)
+                    .map_or_else(String::new, |difference| format!("{difference:+}")),
+            ),
+        ]);
+    }
+    render(&columns, &rows)
+}
+
+pub(super) fn line_json(line: &Line) -> String {
+    json!({
+        "group": line.group,
+        "field": line.label,
+        "left": line.left,
+        "right": line.right,
+        "difference": line.difference(),
+    })
+    .to_string()
+}
+
+/// `fm catalog-player-compare <catalog.sqlite> <save-id> <uid> <uid> [--json]`.
+pub(super) fn run(args: &[String]) -> ExitCode {
+    let (database, id, left, right, as_json) = match args {
+        [database, id, left, right] => (database, id, left, right, false),
+        [database, id, left, right, flag] if flag == "--json" => (database, id, left, right, true),
+        _ => return super::usage_error(),
+    };
+    let (Ok(id), Ok(left), Ok(right)) =
+        (id.parse::<i64>(), left.parse::<i64>(), right.parse::<i64>())
+    else {
+        return super::usage_error();
+    };
+    match compare(database, id, left, right) {
+        Ok(lines) => {
+            if as_json {
+                for line in &lines {
+                    println!("{}", line_json(line));
+                }
+            } else {
+                for line in table(&lines) {
+                    println!("{line}");
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("fm: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn compare(database: &str, id: i64, left: i64, right: i64) -> Result<Vec<Line>, String> {
+    let catalog = Catalog::open_read_only(database).map_err(|error| error.to_string())?;
+    let profile = |uid: i64| -> Result<Value, String> {
+        let text = catalog
+            .player_profile_by_uid(id, uid)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("snapshot {id} holds no player with uid {uid}"))?;
+        serde_json::from_str(&text).map_err(|error| format!("player {uid}: {error}"))
+    };
+    Ok(lines(&profile(left)?, &profile(right)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn player(name: &str, current: i64, pace: i64) -> Value {
+        json!({
+            "name": name,
+            "club_name": "SL Benfica",
+            "age": 21,
+            "ability": {"current": current, "potential": 170},
+            "natural_positions": ["DC", "DM"],
+            "contract": {"wage": 900, "end": "2030-06-30"},
+            "attributes": {"pace": pace, "passing": 12},
+        })
+    }
+
+    #[test]
+    fn numbers_carry_the_right_sides_lead() {
+        let lines = lines(&player("Ana", 140, 15), &player("Bia", 150, 12));
+        let find = |label: &str| lines.iter().find(|line| line.label == label).unwrap();
+        assert_eq!(find("Current ability").difference(), Some(10));
+        assert_eq!(find("Pace").difference(), Some(-3));
+        assert_eq!(find("Pace").group, "Physical");
+        assert_eq!(find("Name").difference(), None);
+        assert_eq!(find("Positions").left, Some(json!("DC,DM")));
+        assert_eq!(find("Height (cm)").left, None);
+    }
+
+    #[test]
+    fn the_table_is_headed_by_the_two_names_and_skips_equal_differences() {
+        let lines = lines(&player("Ana", 140, 15), &player("Bia", 140, 12));
+        let table = table(&lines);
+        assert!(table[0].contains("Ana") && table[0].contains("Bia"));
+        let current = table
+            .iter()
+            .find(|line| line.starts_with("Current ability"))
+            .unwrap();
+        assert!(current.trim_end().ends_with("140"));
+        let pace = table.iter().find(|line| line.starts_with("Pace")).unwrap();
+        assert!(pace.trim_end().ends_with("-3"));
+        assert!(table.iter().any(|line| line.starts_with("[Technical]")));
+    }
+
+    #[test]
+    fn a_json_line_names_its_group_and_field() {
+        let lines = lines(&player("Ana", 140, 15), &player("Bia", 150, 12));
+        let current = lines
+            .iter()
+            .find(|line| line.label == "Current ability")
+            .unwrap();
+        let line: Value = serde_json::from_str(&line_json(current)).unwrap();
+        assert_eq!(line["group"], "Ability");
+        assert_eq!(line["field"], "Current ability");
+        assert_eq!(line["difference"], 10);
+    }
+}

@@ -12,6 +12,7 @@ mod catalog_players;
 mod catalog_views;
 mod help;
 mod patch;
+mod player_compare;
 mod reader_lists;
 mod saves;
 mod table;
@@ -103,6 +104,10 @@ Usage:
                                   first; --table prints an aligned table to read
   fm catalog-player <catalog.sqlite> <save-id> <uid>
                                   one player's whole archived record as JSON
+  fm catalog-player-compare <catalog.sqlite> <save-id> <uid> <uid> [--json]
+                                  two players side by side: identity, ability, contract
+                                  and every attribute by group, with how far the second
+                                  is above the first; --json prints one line per field
   fm catalog-player-history <catalog.sqlite> <save-id> <uid>
                                   that player's season-by-season history, one JSON
                                   object per season and competition
@@ -218,6 +223,9 @@ fn main() -> ExitCode {
     }
     if command == "saves" {
         return saves::run(rest);
+    }
+    if command == "catalog-player-compare" {
+        return player_compare::run(rest);
     }
     if let Some(result) = catalog_views::run(command, rest) {
         return result;
