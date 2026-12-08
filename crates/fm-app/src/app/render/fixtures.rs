@@ -44,7 +44,7 @@ impl FmScoutr {
             chips = chips.child(div().debug_selector(move || sel.clone()).child(b));
         }
         let mk_ref = || on!(cx, |t, cx| (t.fixtures.clear(), t.start_fixtures(cx)));
-        let rlbl = self.tr("Refresh data");
+        let rlbl = self.tr("Reload");
         let ref_b = ibtn("fixtures-refresh", G::Refresh, rlbl, Outline, mk_ref());
         let club_el = self.fixtures.club_name.clone().map(|c| muted_xs(c, cx));
         let ic = small_icon(G::CalendarClock, cx.theme().primary);

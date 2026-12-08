@@ -92,7 +92,8 @@ impl FmScoutr {
                                     .small()
                                     .outline()
                                     .icon(Glyph::Refresh)
-                                    .label(self.tr("Refresh data"))
+                                    .label(self.tr("Reload"))
+                                    .tooltip(self.tr("Read this dashboard from the save again"))
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.dashboard.reset();
                                         this.start_dashboard(cx);
@@ -152,7 +153,7 @@ impl FmScoutr {
         pane.into_any_element()
     }
 
-    /// Top live bridge connection bar with quick Check State, Manage and Command Palette triggers.
+    /// Top live bridge connection bar with quick Check State and Manage triggers.
     fn render_home_live_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let (status_text, connected) = self.manage.connection_summary();
         let probing = self.manage.probing_live;
@@ -221,18 +222,6 @@ impl FmScoutr {
                             .label(self.tr("Manage"))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.open_manage_view(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("home-open-palette")
-                            .small()
-                            .ghost()
-                            .icon(Glyph::FolderSearch)
-                            .label(format!("{} (Ctrl+K)", self.tr("Command Palette")))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.palette_open = true;
-                                this.palette_selected = 0;
-                                cx.notify();
                             })),
                     ),
             )
@@ -459,7 +448,8 @@ impl FmScoutr {
                                 .small()
                                 .outline()
                                 .icon(Glyph::Refresh)
-                                .label(self.tr("Refresh data"))
+                                .label(self.tr("Reload"))
+.tooltip(self.tr("Read this dashboard from the save again"))
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.dashboard.reset();
                                     this.start_dashboard(cx);
@@ -590,7 +580,8 @@ impl FmScoutr {
                             .small()
                             .outline()
                             .icon(Glyph::Refresh)
-                            .label(self.tr("Refresh data"))
+                            .label(self.tr("Reload"))
+                            .tooltip(self.tr("Read this dashboard from the save again"))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.dashboard.reset();
                                 this.start_dashboard(cx);
@@ -1248,7 +1239,7 @@ impl FmScoutr {
                     .child(
                         Button::new("home-nav-palette")
                             .small()
-                            .primary()
+                            .outline()
                             .icon(Glyph::FolderSearch)
                             .label(format!("{} (Ctrl+K)", self.tr("Command Palette")))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {

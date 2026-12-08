@@ -162,17 +162,17 @@ impl FmScoutr {
         let sc = div().text_xl().font_weight(FW::BOLD).child("Scoutr");
         let bt = v_flex().gap_0p5().min_w(px(0.)).child(sc);
         let brand = h2().min_w(px(0.)).children([logo, bt]);
-        let p_cb = upd(cx, |t| (t.palette_open, t.palette_selected) = (true, 0));
-        let tip = "Command Palette (Ctrl+K)";
-        let pb = gic("sidebar-palette-button", Glyph::Search, tip).on_click(p_cb);
         let r_cb = on!(cx, |t, cx| t.refresh_saves(cx));
         let rb = gic("refresh-saves", Glyph::Refresh, "Refresh saves").on_click(r_cb);
-        let pal = tg("sidebar-palette-button", pb);
         let rfr = tg("refresh-saves", rb);
         let acts = h_flex().gap_1().items_center();
-        let acts = acts.children([pal, rfr, self.sidebar_toggle_btn("collapse-sidebar", cx)]);
+        let acts = acts.children([rfr, self.sidebar_toggle_btn("collapse-sidebar", cx)]);
         let hdr = h2().w_full().justify_between().pb_3().border_b_1();
         let hdr = hdr.border_color(sb_b).children([brand, acts]);
+        let hdr = v_flex()
+            .gap_3()
+            .child(hdr)
+            .child(self.render_sidebar_search(cx));
         let cnt = saves_list::careers_count(groups.len(), self.saves.len());
         let cnt = cnt.map(|c| ui::muted_xs(c, cx).debug_selector(|| "careers-count".into()));
         let ch = ui::bold_xs("Careers").text_color(mf);
@@ -202,6 +202,31 @@ impl FmScoutr {
         let root = v_flex().w(px(sw)).h_full().flex_shrink_0().gap_3().p_3();
         let root = root.bg(sb_bg).children([hdr, c_hdr.children(cnt)]);
         root.child(saves).children([m, s]).into_any_element()
+    }
+    /// The palette's way in, shown as a search field with its shortcut so `Ctrl K` is discoverable.
+    fn render_sidebar_search(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p_cb = upd(cx, |t| (t.palette_open, t.palette_selected) = (true, 0));
+        let t = cx.theme();
+        let (mf, bg, hv) = (t.muted_foreground, t.secondary, t.secondary_hover);
+        let kbd = gpui::Keystroke::parse("ctrl-k")
+            .ok()
+            .map(gpui_component::kbd::Kbd::new);
+        let row = h_flex()
+            .id("sidebar-palette-button")
+            .w_full()
+            .gap_2()
+            .items_center();
+        let row = row
+            .px_2p5()
+            .py_1p5()
+            .rounded_md()
+            .bg(bg)
+            .hover(move |s| s.bg(hv));
+        let row = row.cursor_pointer().text_sm().text_color(mf);
+        let row = row.child(ui::small_icon(Glyph::Search, mf));
+        let row = row.child(div().flex_1().child(self.tr("Search")));
+        let row = row.children(kbd).on_click(p_cb);
+        tg("sidebar-palette-button", row).into_any_element()
     }
     pub(crate) fn render_group_header(
         &self,
