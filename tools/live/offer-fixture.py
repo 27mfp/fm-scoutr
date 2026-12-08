@@ -3,10 +3,11 @@
 
 Advance sends the assistant to press conferences and match days are played with the game's
 instant result. On the disposable copy, a decision no game tool handles (a player asking to
-talk, deadline day) gets a silent answer that postpones or declines it, and each choice is
-printed. A decision with a tool, an offer above all, is never answered. Before writing, the
-fixture is checked to stop on the same offer with no answers sent, as the career smoke test
-advances. It is written with game_save_as, which refuses a name already on this machine.
+talk, deadline day, an injury) gets a silent answer that postpones it, declines it or costs
+nothing, and each choice is printed. A decision with a tool, an offer above all, is never
+answered. Before writing, the fixture is checked to stop on the same offer with no answers
+sent, as the career smoke test advances. It is written with game_save_as, which refuses a name
+already on this machine.
 """
 
 import argparse
@@ -26,6 +27,9 @@ NEUTRAL = ("mais tarde", "adiar", "later", "postpone", "delay")
 # Accepting can open a flow Advance does not drive: "Participar" on deadline day left the inbox
 # undelivered (live 2026-12-07).
 DECLINE = ("rejeitar", "recusar", "reject", "decline", "ignore", "ignorar")
+# A decision with neither, such as an injury ("Deixar para fisioterapeuta (gratuito)" or an
+# injection that costs money), takes the free option.
+FREE = ("gratuito", "free of charge", "(free)")
 
 
 def label_has(option, words):
@@ -33,7 +37,7 @@ def label_has(option, words):
 
 
 def answer_other(mcp, blocker):
-    """Answer a decision no game tool handles by postponing it, or else declining it.
+    """Answer a decision no game tool handles by postponing it, else declining it, else for free.
 
     Only for building a fixture from a disposable copy: the choice shapes that career, so each
     one is printed for the record. A blocker naming a tool (game_trade_offer and the rest) is
@@ -46,7 +50,10 @@ def answer_other(mcp, blocker):
     print(f"Decision: {json.dumps(blocker, ensure_ascii=False)}", flush=True)
     if blocker.get("tool") or blocker.get("index") is None or not options:
         return False
-    chosen = [o for o in options if label_has(o, NEUTRAL)] or [o for o in options if label_has(o, DECLINE)]
+    chosen = next(
+        (match for words in (NEUTRAL, DECLINE, FREE) if (match := [o for o in options if label_has(o, words)])),
+        [],
+    )
     if not chosen:
         return False
     option = chosen[0]

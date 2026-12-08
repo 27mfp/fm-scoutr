@@ -47,8 +47,8 @@ Set `FM_MCP` to an absolute path when using a binary built outside the checkout.
 When no save has a pending offer, `offer-fixture.py NAME` builds one from a disposable copy. Run
 it as the command passed to `experiment-session.py` with a single language. It advances with
 press conferences sent to the assistant, plays match days with the instant result, and answers
-any decision no game tool handles with a silent option that postpones it or, failing that,
-declines it; it never accepts one. Each choice is printed. It stops on the first
+any decision no game tool handles with a silent option that postpones it, declines it or,
+failing both, costs nothing (an injury left to the physio); it never accepts one. Each choice is printed. It stops on the first
 `game_trade_offer` blocker, checks that Advance with no answers stops on the same offer, and
 writes the career with `game_save_as NAME`, which refuses a name already in use. `--transfer-list
 NAME[:PRICE]` and `--loan-list NAME` invite offers first (Portuguese labels), and `--matches`
