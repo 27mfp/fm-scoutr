@@ -17,6 +17,7 @@ gpui::actions!(
         ShowFixtures,
         ToggleSidebar,
         ToggleCommandPalette,
+        ToggleChat,
         CloseOverlay
     ]
 );
@@ -38,6 +39,13 @@ pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScoutr>) {
         KeyBinding::new("alt-0", ShowFixtures, None),
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
         KeyBinding::new("ctrl-k", ToggleCommandPalette, None),
+        KeyBinding::new("ctrl-j", ToggleChat, None),
+        // The Chat's box sends on Enter; Shift+Enter is the multi-line input's own new line.
+        KeyBinding::new(
+            "shift-enter",
+            gpui_component::input::Enter { secondary: true },
+            Some("Input"),
+        ),
         KeyBinding::new("escape", CloseOverlay, None),
     ]);
     let sidebar = view.clone();
@@ -53,6 +61,16 @@ pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScoutr>) {
             this.palette_open = !this.palette_open;
             this.palette_selected = 0;
             cx.notify();
+        });
+    });
+    let chat = view.clone();
+    cx.on_action(move |_: &ToggleChat, cx| {
+        // Opening focuses the box, which needs the window.
+        let Some(window) = cx.active_window() else {
+            return;
+        };
+        let _ = window.update(cx, |_, w, cx| {
+            chat.update(cx, |this, cx| this.toggle_chat(w, cx))
         });
     });
     let esc = view.clone();

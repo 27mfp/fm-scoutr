@@ -210,10 +210,84 @@ impl FmScoutr {
         let body = body.child(self.render_money_settings(cx));
         let body = body.child(self.render_language_settings(cx));
         let body = body.child(self.render_live_bridge_settings(cx));
+        let body = body.child(self.render_chat_settings(cx));
         let body = body.children([gfx, stg, foot]);
         let root = ds("settings-panel", v_flex()).id("settings-scroll");
         let root = root.w_full().h_full().overflow_y_scroll().gap_4();
         root.children([hdr, body]).into_any_element()
+    }
+    /// The Chat: which agent, how Claude logs in, and whether it may propose writes. Never a key.
+    pub(crate) fn render_chat_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::chat::{self as agent_chat, session::CLAUDE_API_KEY_ENV};
+        let c = self.display_preferences.chat.clone();
+        let custom = c.agent == agent_chat::CUSTOM.id;
+        let agents = agent_chat::PRESETS.iter().chain([&agent_chat::CUSTOM]);
+        let mut row = hw();
+        for (i, p) in agents.enumerate() {
+            let (id, on) = (p.id, c.agent == p.id);
+            let b = act!(cx; ("chat-agent", i); self.tr(p.label); Btn::toggle(on); |t, cx| t.set_chat_preferences(cx, |c| c.agent = id.to_owned()));
+            row = row.child(
+                div()
+                    .debug_selector(move || format!("settings-chat-agent-{id}"))
+                    .child(b),
+            );
+        }
+        let agent = blk!(self.tr("Agent"); row);
+        let command = if custom {
+            let save = act!(cx; "chat-command-save"; self.tr("Use this command"); Outline; |t, cx| {
+                let v = t.chat_command_input.read(cx).value().trim().to_owned();
+                t.set_chat_preferences(cx, |c| c.custom_command = v);
+            });
+            let inp = div()
+                .w(px(420.))
+                .child(gpui_component::input::Input::new(&self.chat_command_input));
+            let warn = danger_xs(self.tr("This custom agent has no fence of its own: only Scoutr's refusal keeps it to Scoutr's tools."), cx);
+            blk!(self.tr("Command"); v_flex().gap_2().child(hw().child(inp).child(save)).child(warn))
+        } else {
+            let p = agent_chat::preset(&c.agent).unwrap_or(&agent_chat::PRESETS[0]);
+            let line = std::iter::once(p.program)
+                .chain(p.args.iter().copied())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let code = div()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .bg(cx.theme().group_box)
+                .text_xs();
+            blk!(self.tr("Command"); hw().child(code.font_family(cx.theme().mono_font_family.clone()).child(line)))
+        };
+        let login = (c.agent == "claude").then(|| {
+            let mut row = hw();
+            for (i, l) in ClaudeLogin::ALL.into_iter().enumerate() {
+                let b = act!(cx; ("chat-claude-login", i); self.tr(l.label()); Btn::toggle(c.claude_login == l); |t, cx| t.set_chat_preferences(cx, move |c| c.claude_login = l));
+                row = row.child(b);
+            }
+            let note = match c.claude_login {
+                ClaudeLogin::Subscription => self.tr("Claude uses the login of your own Claude Code.").to_owned(),
+                ClaudeLogin::ApiKey => {
+                    let set = std::env::var_os(CLAUDE_API_KEY_ENV).is_some_and(|v| !v.is_empty());
+                    let state = self.tr(["It isn't set where Scoutr started.", "It is set."][usize::from(set)]);
+                    format!("{} {CLAUDE_API_KEY_ENV}. {state}", self.tr("Scoutr never stores the key: Claude reads it from"))
+                }
+            };
+            blk!(self.tr("Claude: subscription or API key"); v_flex().gap_1().child(row).child(muted_xs(note, cx)))
+        });
+        let pr = c.proposals;
+        let p0 = act!(cx; "chat-proposals-off"; self.tr("Off"); Btn::toggle(!pr); |t, cx| t.set_chat_preferences(cx, |c| c.proposals = false));
+        let p1 = act!(cx; "chat-proposals-on"; self.tr("On"); Btn::toggle(pr); |t, cx| t.set_chat_preferences(cx, |c| c.proposals = true));
+        let pnote = muted_xs(
+            self.tr("The agent may propose a write; you open it in Manage and save it yourself."),
+            cx,
+        );
+        let proposals = blk!(self.tr("Write proposals"); hw().children([p0, p1]).child(pnote));
+        let sub = "Ask your own agent about this save. It reaches Scoutr's tools only, and reads them as Manage does.";
+        let card = scard_r(G::Info, self.tr("Chat"), sub, None, cx);
+        let card = ds("settings-chat", card)
+            .gap_4()
+            .child(agent)
+            .child(command);
+        card.children(login).child(proposals).into_any_element()
     }
     pub(crate) fn render_live_bridge_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let (dp, m, t) = (&self.display_preferences, &self.manage, cx.theme());
