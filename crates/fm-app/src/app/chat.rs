@@ -61,6 +61,9 @@ impl FmScoutr {
             exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("fm-scoutr")),
         };
         let chat = cx.new(|_| ChatSession::new(settings));
+        if prefs.chat.open {
+            chat.update(cx, |c, cx| c.warm_up(cx));
+        }
         let placeholder = i18n::tr(prefs.language, "Ask about your save…");
         let input = cx.new(|cx| {
             InputState::new(w, cx)
@@ -113,7 +116,13 @@ impl FmScoutr {
 
     pub(super) fn sync_chat_save(&mut self, cx: &mut Cx<'_>) {
         let save = self.chat_save();
-        self.chat.update(cx, |c, cx| c.set_save(save, cx));
+        let open = self.display_preferences.chat.open;
+        self.chat.update(cx, |c, cx| {
+            c.set_save(save, cx);
+            if open {
+                c.warm_up(cx);
+            }
+        });
     }
 
     /// Change the Chat's preferences, save them, and let the session restart if it must.
@@ -174,6 +183,8 @@ impl FmScoutr {
             self.sync_chat_save(cx);
             self.chat.update(cx, |c, cx| c.warm_up(cx));
             self.chat_input.update(cx, |s, cx| s.focus(w, cx));
+        } else {
+            self.chat_ui.resize = None;
         }
         cx.notify();
     }
