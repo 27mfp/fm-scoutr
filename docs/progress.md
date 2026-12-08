@@ -45,7 +45,7 @@ languages. Some flows also parse locale-formatted values.
 
 | Area | Weight | Rows | Points | Coverage |
 |---|---|---|---|---|
-| Career and navigation | 10% | 17 | 16 | 94% |
+| Career and navigation | 10% | 17 | 16.5 | 97% |
 | Tactics | 20% | 20 | 18 | 90% |
 | Recruitment | 15% | 30 | 27 | 90% |
 | Squad | 15% | 24 | 23 | 96% |
@@ -53,7 +53,7 @@ languages. Some flows also parse locale-formatted values.
 | Club | 10% | 13 | 13 | 100% |
 | Staff | 5% | 6 | 6 | 100% |
 | Training | 10% | 11 | 11 | 100% |
-| **Total (weighted)** | 100% | 132 | 125 | **95%** |
+| **Total (weighted)** | 100% | 132 | 125.5 | **96%** |
 
 > **Honest scoring note (2026-12-06):** 8 of the 9 newly added tools (`game_new_career_advanced`,
 > `game_friendly_cancel`, `game_scouting_focus_manage` `action: "delete"`, `game_medical_manage`,
@@ -89,7 +89,7 @@ languages. Some flows also parse locale-formatted values.
 | Choose a friendly date | done | `game_friendly_arrange` accepts a date and verifies the calendar read-back. Verified in the isolated game on 31 March 2026 without booking a fixture. |
 | Change or cancel a friendly | done | `game_friendly_cancel` cancels a scheduled friendly on `CalendarToolFixturesTab` (`EventFmxCancelFriendly` + confirmation modal + read-back; refuses competitive fixtures; to change a friendly, cancel and call `game_friendly_arrange`). Proven live in Portuguese on 2026-12-06 (dry-run preview + confirmed cancellation of Penafiel friendly on 15 July 2026, verified in inbox). |
 | Attend or reject a club job interview | partial | `game_job_interview` routes inbox job interview offers (`propõe entrevista` / `job interview`), declines via `action: "reject"`, or attends (`Ir a Entrevista` / `Attend Interview`) and drives `BoardMeetingDynamicCard` / `TeamSpeakToDynamicCard` / `*Interview*DynamicCard` round by round with `prompts` and `list_only` ([#129](https://github.com/27mfp/fm-scoutr/issues/129); dry-run guard, routing, reject path, and `TeamSpeakToDynamicCard` multi-round flow proven; full live interview screen attendance awaits an active club interview invitation). |
-| Advance on after joining deadline day | partial | Declining "Prazo-limite para transferências é hoje" and advancing through deadline day was proven live 2026-12-02. On 2026-12-07, after "Participar", the next `game_advance` failed with "the complete inbox was not delivered by the game"; on another run an advance failed after two matches with "the game did not finish the request in time". Both are the plugin's inbox reader timing out while the game is busy. Since 2026-12-08 `inbox_list` and `inbox_options` are read up to four times, and if every read is late Advance stops `busy` with `inbox_error` (mock-bridge tested). Gap: the "Participar" path has not run live since, and two runs that declined it met no late inbox. |
+| Advance on after joining deadline day | done | Declining "Prazo-limite para transferências é hoje" and advancing through deadline day was proven live 2026-12-02. On 2026-12-07, after "Participar", the next `game_advance` failed with "the complete inbox was not delivered by the game", and on another run an advance failed after two matches with "the game did not finish the request in time": the plugin's inbox reader timing out while the game is busy. Since 2026-12-08 `inbox_list` and `inbox_options` are read up to four times, and if every read is late Advance stops `busy` with `inbox_error`. Proven live on 2026-12-08 with `tools/live/decision-probe.py` ([#147](https://github.com/27mfp/fm-scoutr/issues/147)): after four matches, "Participar" was answered (the game left `NeedAction`), and six `game_advance` calls in a row stopped on `max_continues` with no error and no `inbox_error`, the first taking 127 s; the game opened `NewsTransfersHubSite` and went on. |
 
 ## Tactics
 
