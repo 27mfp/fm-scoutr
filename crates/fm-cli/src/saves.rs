@@ -11,6 +11,8 @@ use serde_json::json;
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Request {
     pub(super) json: bool,
+    /// The aligned table even when stdout is not a terminal.
+    pub(super) text: bool,
     /// Folders to search instead of the ones this machine's environment names.
     pub(super) roots: Vec<PathBuf>,
 }
@@ -21,7 +23,8 @@ impl Request {
         let mut rest = options.iter();
         while let Some(flag) = rest.next() {
             match flag.as_str() {
-                "--json" if !request.json => request.json = true,
+                "--json" if !request.json && !request.text => request.json = true,
+                "--text" if !request.text && !request.json => request.text = true,
                 "--root" => request.roots.push(PathBuf::from(rest.next()?)),
                 _ => return None,
             }
@@ -128,7 +131,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         }
     } else {
         use super::table::{Column, print_listing, stdout_is_terminal};
-        let aligned = stdout_is_terminal();
+        let aligned = request.text || stdout_is_terminal();
         let columns = [
             Column::text("Modified", 20),
             Column::text("Game", 8),
@@ -188,10 +191,12 @@ mod tests {
             Request::parse(&options(&["--root", "/a", "--json", "--root", "/b"])),
             Some(Request {
                 json: true,
+                text: false,
                 roots: vec![PathBuf::from("/a"), PathBuf::from("/b")],
             })
         );
         assert_eq!(Request::parse(&options(&["--json", "--json"])), None);
+        assert_eq!(Request::parse(&options(&["--text", "--json"])), None);
         assert_eq!(Request::parse(&options(&["--root"])), None);
         assert_eq!(Request::parse(&options(&["--limit", "3"])), None);
     }

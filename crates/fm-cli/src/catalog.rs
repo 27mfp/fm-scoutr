@@ -27,7 +27,8 @@ pub(super) fn run(
                 _ => return Some(super::usage_error()),
             }
         }
-        ("catalog", [database]) => snapshots(database),
+        ("catalog", [database]) => snapshots(database, false),
+        ("catalog", [database, flag]) if flag == "--text" => snapshots(database, true),
         ("catalog-prune", [database, options @ ..]) => {
             let Some((keep, source, dry_run)) = prune_options(options) else {
                 return Some(super::usage_error());
@@ -104,9 +105,9 @@ fn import(save: &str, database: &str, names: Option<&CompetitionNames>) -> fm_st
     Ok(())
 }
 
-fn snapshots(database: &str) -> fm_store::Result<()> {
+fn snapshots(database: &str, text: bool) -> fm_store::Result<()> {
     use super::table::{Column, home_relative, print_listing, stdout_is_terminal};
-    let aligned = stdout_is_terminal();
+    let aligned = text || stdout_is_terminal();
     let catalog = Catalog::open_read_only(database)?;
     let rows: Vec<Vec<Option<String>>> = catalog
         .snapshots()?

@@ -34,7 +34,7 @@ Help:
                                   source it, e.g. source <(fm completions bash)
 
 Game and tools:
-  fm tools [--domain SLUG] [--json]
+  fm tools [--domain SLUG] [--json | --text]
                                   the MCP server's tool registry: name, domain, backend,
                                   read or write, and title; --json adds each tool's
                                   description and parameters
@@ -55,7 +55,7 @@ Game and tools:
                                   to the plugin answering, as fm-mcp doctor does
 
 Saves and lists:
-  fm saves [--json] [--root DIR ...]
+  fm saves [--json | --text] [--root DIR ...]
                                   every save on this machine, newest first, found by the
                                   window's own walk: in-game date, game, name, size and
                                   path, or why a file would not open; --root searches
@@ -89,7 +89,8 @@ Reading a save:
 Catalog:
   fm import <save.fm> <catalog.sqlite> [--names NAMES.csv]
                                   import one snapshot and print its id
-  fm catalog [<catalog.sqlite>]   list imported snapshots
+  fm catalog [<catalog.sqlite>] [--text]
+                                  list imported snapshots
   fm catalog-tables [<catalog.sqlite>] <save-id>
                                   list imported tables and their row counts
   fm catalog-table [<catalog.sqlite>] <save-id> <name> [--limit N] [--offset N]
@@ -101,10 +102,10 @@ Catalog:
           [--min-pa N] [--max-pa N] [--min-age N] [--max-age N] [--max-wage N]
           [--max-value N] [--contract-before YYYY-MM-DD] [--gender men|women]
           [--my-club] [--sort name|age|ca|pa|value|wage|contract [--reverse]]
-          [--shortlist] [--saved-filter NAME] [--limit N] [--csv | --text]
+          [--shortlist] [--saved-filter NAME] [--limit N] [--csv | --text | --json]
                                   one snapshot's players filtered as the Players tab
-                                  filters them, one JSON object per line or the tab's
-                                  CSV; --name searches names, --club matches part of the
+                                  filters them: an aligned table on a terminal, else one
+                                  JSON object per line, or the tab's CSV; --name searches names, --club matches part of the
                                   club name and --position the start of a natural
                                   position, both ignoring case and accents; bounds are
                                   inclusive and a player with no value for one fails it;
@@ -113,7 +114,7 @@ Catalog:
                                   starred players; --saved-filter fills the flags left
                                   empty from a filter saved in the window; --sort puts
                                   the largest numbers and the earliest name or contract
-                                  first; --text prints an aligned table to read
+                                  first; --text and --json force the table or JSON
   fm catalog-player [<catalog.sqlite>] <save-id> <uid>
                                   one player's whole archived record as JSON
   fm catalog-player-compare [<catalog.sqlite>] <save-id> <uid> <uid> [--json]
@@ -126,10 +127,11 @@ Catalog:
   fm catalog-progression [<catalog.sqlite>] <save-id> <uid>
                                   that player's CA, PA, value, wage and attributes in
                                   every snapshot of the same career, oldest first
-  fm catalog-clubs [<catalog.sqlite>] <save-id> [--name TEXT] [--limit N] [--text]
-  fm catalog-staff [<catalog.sqlite>] <save-id> [--name TEXT] [--limit N] [--text]
-                                  the club or staff list in name order, one JSON object
-                                  per line or an aligned table; --name searches names
+  fm catalog-clubs [<catalog.sqlite>] <save-id> [--name TEXT] [--limit N] [--text | --json]
+  fm catalog-staff [<catalog.sqlite>] <save-id> [--name TEXT] [--limit N] [--text | --json]
+                                  the club or staff list in name order: an aligned table
+                                  on a terminal, else one JSON object per line; --text and
+                                  --json force either; --name searches names
   fm catalog-club [<catalog.sqlite>] <save-id> <uid>
                                   one club with its finances, facilities, sponsorships,
                                   staff, stadiums and affiliates as one JSON object
@@ -188,10 +190,10 @@ catalog.sqlite3, or FM_SCOUTR_CATALOG), and a <save-id> may be `latest`, the new
 snapshot, or `previous`, the one before it in the same career:
 `fm catalog-players latest --club Benfica`, `fm compare previous latest`.
 
-On a terminal, fm saves, fm catalog and fm tools print an aligned table, with ~ for the
-home folder, and tables, fm doctor and fm: messages are coloured; piped, they print the
-tab-separated lines scripts read, with full paths. NO_COLOR turns colour off and FORCE_COLOR
-on.
+On a terminal, fm saves, fm catalog, fm tools and the catalog listings print an aligned
+table, with ~ for the home folder, and tables, fm doctor and fm: messages are coloured;
+piped, they print the tab-separated or JSON lines scripts read, with full paths. --text
+forces the table, --json the JSON. NO_COLOR turns colour off and FORCE_COLOR on.
 
 Any ported table name also works as a command, so `fm clubs <save.fm> --json` is
 `fm table <save.fm> clubs --json`.

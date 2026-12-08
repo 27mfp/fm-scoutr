@@ -39,6 +39,8 @@ fn backend_name(backend: Backend) -> &'static str {
 pub(super) struct ListRequest {
     domain: Option<String>,
     json: bool,
+    /// The aligned table even when stdout is not a terminal.
+    text: bool,
 }
 
 impl ListRequest {
@@ -47,7 +49,8 @@ impl ListRequest {
         let mut rest = options.iter();
         while let Some(flag) = rest.next() {
             match flag.as_str() {
-                "--json" if !request.json => request.json = true,
+                "--json" if !request.json && !request.text => request.json = true,
+                "--text" if !request.text && !request.json => request.text = true,
                 "--domain" if request.domain.is_none() => {
                     request.domain = Some(rest.next()?.clone());
                 }
@@ -88,7 +91,11 @@ fn list(args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let rows: Vec<Vec<Option<String>>> = listed.map(tool_cells).collect();
-    super::table::print_listing(&TOOL_COLUMNS, &rows, super::table::stdout_is_terminal());
+    super::table::print_listing(
+        &TOOL_COLUMNS,
+        &rows,
+        request.text || super::table::stdout_is_terminal(),
+    );
     ExitCode::SUCCESS
 }
 
@@ -449,10 +456,12 @@ mod tests {
             ListRequest::parse(&args(&["--domain", "squad", "--json"])),
             Some(ListRequest {
                 domain: Some("squad".into()),
-                json: true
+                json: true,
+                text: false,
             })
         );
         assert_eq!(ListRequest::parse(&args(&["--json", "--json"])), None);
+        assert_eq!(ListRequest::parse(&args(&["--json", "--text"])), None);
         assert_eq!(ListRequest::parse(&args(&["--domain"])), None);
     }
 

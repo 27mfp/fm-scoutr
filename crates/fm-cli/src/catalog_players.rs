@@ -95,6 +95,8 @@ pub(super) struct Request {
     pub(super) csv: bool,
     /// An aligned text table, for reading in a terminal.
     pub(super) text: bool,
+    /// JSON lines even on a terminal, where the table is the default.
+    pub(super) json: bool,
     /// Keep only the players starred in the snapshot's career.
     pub(super) shortlist: bool,
     /// A filter saved in the window, whose fields fill those the flags leave empty.
@@ -120,6 +122,7 @@ impl Request {
                 "--reverse" => request.reverse = true,
                 "--csv" => request.csv = true,
                 "--text" => request.text = true,
+                "--json" => request.json = true,
                 "--shortlist" => request.shortlist = true,
                 _ => {
                     let value = rest.next()?.clone();
@@ -152,7 +155,13 @@ impl Request {
                 }
             }
         }
-        if (request.reverse && request.sort.is_none()) || (request.csv && request.text) {
+        if (request.reverse && request.sort.is_none())
+            || [request.csv, request.text, request.json]
+                .iter()
+                .filter(|chosen| **chosen)
+                .count()
+                > 1
+        {
             return None;
         }
         Some(request)
@@ -305,7 +314,7 @@ fn list(
         sort(&mut shown, &players, key, request.reverse);
     }
     shown.truncate(request.limit.unwrap_or(usize::MAX));
-    if request.text {
+    if request.text || (!request.csv && !request.json && super::table::stdout_is_terminal()) {
         super::table::print(table_lines(&players, &shown));
         return Ok(());
     }
@@ -463,6 +472,8 @@ mod tests {
         assert!(Request::parse(&options(&["--reverse"])).is_none());
         assert!(Request::parse(&options(&["--csv", "--csv"])).is_none());
         assert!(Request::parse(&options(&["--csv", "--text"])).is_none());
+        assert!(Request::parse(&options(&["--json", "--text"])).is_none());
+        assert!(Request::parse(&options(&["--json"])).is_some_and(|request| request.json));
         assert!(Request::parse(&options(&["--text"])).is_some_and(|request| request.text));
     }
 

@@ -159,7 +159,7 @@ fn list(database: &str, id: i64, view: View, listing: &Listing<'_>) -> Result<()
         .filter(|row| named.as_ref().is_none_or(|uids| uids.contains(&row.uid)))
         .take(listing.limit.unwrap_or(usize::MAX))
         .collect();
-    if listing.text {
+    if listing.text || (!listing.json && super::table::stdout_is_terminal()) {
         super::table::print(view_table(&table, &shown));
         return Ok(());
     }
@@ -222,6 +222,8 @@ struct Listing<'a> {
     name: Option<&'a str>,
     limit: Option<usize>,
     text: bool,
+    /// JSON lines even on a terminal, where the table is the default.
+    json: bool,
 }
 
 impl<'a> Listing<'a> {
@@ -230,7 +232,8 @@ impl<'a> Listing<'a> {
         let mut rest = options.iter();
         while let Some(flag) = rest.next() {
             match flag.as_str() {
-                "--text" if !listing.text => listing.text = true,
+                "--text" if !listing.text && !listing.json => listing.text = true,
+                "--json" if !listing.json && !listing.text => listing.json = true,
                 "--name" if listing.name.is_none() => listing.name = Some(rest.next()?),
                 "--limit" if listing.limit.is_none() => {
                     listing.limit = Some(rest.next()?.parse().ok()?);
@@ -259,7 +262,8 @@ mod tests {
             Some(Listing {
                 name: Some("Ben"),
                 limit: Some(5),
-                text: true
+                text: true,
+                json: false
             })
         );
         for refused in [
