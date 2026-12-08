@@ -526,7 +526,7 @@ fn compare(frame: &mut Frame, area: Rect, comparison: &Comparison, theme: Theme)
         Constraint::Length(22),
         Constraint::Length(28),
         Constraint::Length(28),
-        Constraint::Length(9),
+        Constraint::Length(13),
     ];
     frame.render_widget(
         Table::new(Vec::<Row>::new(), widths)
@@ -973,6 +973,23 @@ mod tests {
         assert_eq!(last_cell_style(&buffer, "Wage").fg, Some(Color::Reset));
         assert!(row_with(&screen, "Passing").1.trim_end().ends_with("12"));
         assert_eq!(last_cell_style(&buffer, "Passing").fg, Some(Color::Reset));
+    }
+
+    #[test]
+    fn a_difference_of_tens_of_millions_is_not_cut() {
+        let mut app = browser();
+        let left = profile_json("Ana Alves", 140, 15, 1_000);
+        let mut right = profile_json("Bia Brito", 150, 12, 1_900);
+        left_value(&mut right, 209_644_832);
+        let mut left = left;
+        left_value(&mut left, 131_808_008);
+        app.show_comparison(lines(&left, &right));
+        let text = screen(&app, 110, 120).join("\n");
+        assert!(text.contains("+77,836,824"), "{text}");
+    }
+
+    fn left_value(profile: &mut Value, value: i64) {
+        profile["transfer_value"] = json!(value);
     }
 
     #[test]
