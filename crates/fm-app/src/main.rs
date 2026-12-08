@@ -4,6 +4,7 @@
 //! snapshots. Decoding a save and writing the catalog stay in `fm-core` and `fm-store`.
 
 mod app;
+mod chat;
 mod custom_presets;
 mod filters;
 mod graphics;
@@ -43,7 +44,11 @@ use gpui_component::{Root, Theme, ThemeMode};
 
 const APP_NAME: &str = "Scoutr";
 
-fn main() {
+fn main() -> std::process::ExitCode {
+    // `fm-scoutr mcp` is the Chat's tool server: stdout carries protocol, so this runs first.
+    if let Some(code) = chat::serve_if_asked() {
+        return code;
+    }
     let started = Instant::now();
     let catalog = catalog_path();
     Application::new()
@@ -76,6 +81,7 @@ fn main() {
                 started.elapsed().as_secs_f64() * 1000.0
             );
         });
+    std::process::ExitCode::SUCCESS
 }
 
 /// The catalog the app imports into and reads from: the user's data directory, the same place

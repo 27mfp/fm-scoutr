@@ -1044,3 +1044,163 @@ fn analysis_tools_are_fog_on_safe() {
     }
     fog::set(FogOfWar::Unset);
 }
+
+mod host_policy {
+    use super::*;
+    use crate::tools::TOOLS;
+
+    fn modern_line(method: &str, mut params: Value) -> String {
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
+            "io.modelcontextprotocol/clientCapabilities": {}
+        });
+        json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string()
+    }
+
+    fn respond_with(policy: Policy, line: &str) -> Value {
+        let response = handle_stdio_line(line, &mut None, &policy).expect("a response line");
+        serde_json::from_str(&response).expect("the response is JSON")
+    }
+
+    fn listed(policy: Policy) -> Vec<Value> {
+        let response = respond_with(policy, &modern_line("tools/list", json!({})));
+        response["result"]["tools"]
+            .as_array()
+            .expect("tools")
+            .clone()
+    }
+
+    #[test]
+    fn read_only_lists_and_runs_only_read_only_tools() {
+        let policy = Policy {
+            read_only: true,
+            ..Policy::default()
+        };
+        let tools = listed(policy);
+        assert!(!tools.is_empty());
+        for tool in &tools {
+            assert_eq!(
+                tool["annotations"]["readOnlyHint"], true,
+                "{}",
+                tool["name"]
+            );
+        }
+        let write = TOOLS
+            .iter()
+            .find(|tool| !tool.read_only)
+            .expect("a write tool");
+        let response = respond_with(
+            policy,
+            &modern_line("tools/call", json!({"name": write.name, "arguments": {}})),
+        );
+        assert_eq!(response["result"]["isError"], true);
+        assert_eq!(
+            response["result"]["structuredContent"]["error"]["code"],
+            "precondition_failed"
+        );
+    }
+
+    #[test]
+    fn a_pinned_fog_ignores_the_callers_choice() {
+        let policy = Policy {
+            fog_of_war: Some(fog::FogOfWar::On),
+            ..Policy::default()
+        };
+        for tool in listed(policy) {
+            assert!(
+                tool["inputSchema"]["properties"]
+                    .get("fog_of_war")
+                    .is_none(),
+                "{} still offers fog_of_war",
+                tool["name"]
+            );
+        }
+        let response = respond_with(
+            policy,
+            &modern_line(
+                "tools/call",
+                json!({"name": "save_squad_list", "arguments": {"fog_of_war": "off"}}),
+            ),
+        );
+        assert_eq!(response["result"]["isError"], true);
+        assert_eq!(
+            response["result"]["structuredContent"]["error"]["details"]["fog_of_war"],
+            "on"
+        );
+    }
+
+    #[test]
+    fn a_pinned_fog_holds_for_legacy_calls_without_changing_their_arguments() {
+        let policy = Policy {
+            fog_of_war: Some(fog::FogOfWar::Off),
+            ..Policy::default()
+        };
+        let arguments = json!({"save": "/nowhere.fm"});
+        assert_eq!(
+            policy
+                .prepare(WireProtocol::Legacy, "save_squad_list", &arguments)
+                .unwrap(),
+            arguments
+        );
+        assert_eq!(
+            policy
+                .prepare(WireProtocol::Modern, "save_squad_list", &arguments)
+                .unwrap()["fog_of_war"],
+            "off"
+        );
+    }
+
+    #[test]
+    fn fog_on_hides_raw_row_reads() {
+        let on = Policy {
+            fog_of_war: Some(fog::FogOfWar::On),
+            ..Policy::default()
+        };
+        let names: Vec<Value> = listed(on).iter().map(|tool| tool["name"].clone()).collect();
+        for name in RAW_ROW_TOOLS {
+            assert!(
+                !names.contains(&json!(name)),
+                "{name} is listed with the fog on"
+            );
+        }
+        let off = Policy {
+            fog_of_war: Some(fog::FogOfWar::Off),
+            ..Policy::default()
+        };
+        let names: Vec<Value> = listed(off)
+            .iter()
+            .map(|tool| tool["name"].clone())
+            .collect();
+        assert!(names.contains(&json!("save_table_read")));
+    }
+
+    #[test]
+    fn the_instructions_and_status_report_the_pinned_fog() {
+        let _env = BridgeEnv::set("127.0.0.1:1");
+        let policy = Policy {
+            fog_of_war: Some(fog::FogOfWar::On),
+            read_only: true,
+        };
+        let text = policy.instructions();
+        assert!(text.starts_with(instructions::INSTRUCTIONS));
+        assert!(text.contains("fog of war to \"on\""));
+        assert!(text.contains("read-only"));
+        assert_eq!(Policy::default().instructions(), instructions::INSTRUCTIONS);
+        let response = respond_with(
+            policy,
+            &modern_line(
+                "tools/call",
+                json!({"name": "server_status", "arguments": {}}),
+            ),
+        );
+        assert_eq!(response["result"]["structuredContent"]["fog_of_war"], "on");
+    }
+
+    #[test]
+    fn the_default_policy_lists_every_tool() {
+        assert_eq!(
+            listed(Policy::default()).len(),
+            tools::describe_for(WireProtocol::Modern).len()
+        );
+    }
+}

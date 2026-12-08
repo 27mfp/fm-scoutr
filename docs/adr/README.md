@@ -23,3 +23,4 @@ ADR is the decision and `design.md` is the evidence.
 | [0012](0012-locate-game-controls-by-identity.md) | Find game controls by identity, never by display text | accepted |
 | [0013](0013-labels-through-the-games-string-table.md) | Game flows match labels through the game's string table, not one language | accepted |
 | [0014](0014-simulate-matches-defer-live-match-ui.md) | Simulate matches by default and defer live match-engine UI controls | accepted |
+| [0015](0015-chat-through-the-users-own-agent-over-acp.md) | The Chat runs the user's own agent over ACP, with Scoutr's tools under a host policy | accepted |
