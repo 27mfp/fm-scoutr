@@ -43,7 +43,8 @@ pub struct Preset {
 pub enum Fence {
     /// `claude-agent-acp` passes `_meta.claudeCode.options` to the Claude Agent SDK: `tools: []`
     /// removes every built-in tool, and `allowedTools` lets read-only Scoutr tools run without a
-    /// prompt.
+    /// prompt. The session also switches to the `default` ("Manual") mode: the user's own
+    /// settings may start Claude in `auto`, where its classifier, not the user, approves a write.
     ClaudeOptions,
     /// Start the session in this mode. Codex's `read-only` sandbox has no writes and asks before
     /// anything else.
@@ -51,6 +52,9 @@ pub enum Fence {
     /// Nothing at session start; the launch arguments and the refusal do the work.
     None,
 }
+
+/// The Claude mode that asks before every tool not already allowed.
+const CLAUDE_ASKING_MODE: &str = "default";
 
 /// Claude Code's own tools, refused again by name in case an older adapter ignores `tools`.
 const CLAUDE_BUILT_IN_TOOLS: &[&str] = &[
@@ -121,7 +125,10 @@ impl Preset {
     ) -> acp::SessionSetup {
         let allowed_server = server.name.clone();
         let (meta, mode) = match self.fence {
-            Fence::ClaudeOptions => (Some(claude_options(&allowed_server)), None),
+            Fence::ClaudeOptions => (
+                Some(claude_options(&allowed_server)),
+                Some(CLAUDE_ASKING_MODE.to_owned()),
+            ),
             Fence::Mode(mode) => (None, Some(mode.to_owned())),
             Fence::None => (None, None),
         };
