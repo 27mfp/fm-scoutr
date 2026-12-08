@@ -47,7 +47,7 @@ pub(super) fn plan(command: &str, rest: &[String], exists: impl Fn(&str) -> bool
         .is_some_and(|first| is_snapshot_word(first) && !exists(first));
     match command {
         "catalog" => Some(Plan {
-            insert_catalog: rest.is_empty(),
+            insert_catalog: rest.first().is_none_or(|first| first.starts_with("--")),
             snapshot_positions: &[],
         }),
         "compare" => Some(Plan {
@@ -167,6 +167,7 @@ mod tests {
                 .insert_catalog
         );
         assert!(planned("catalog", &[]).unwrap().insert_catalog);
+        assert!(planned("catalog", &["--text"]).unwrap().insert_catalog);
         assert!(!planned("catalog", &["c.sqlite3"]).unwrap().insert_catalog);
         // A file named like an id is a catalog.
         let named_3 = plan("catalog-tables", &args(&["3", "3"]), |path| path == "3").unwrap();
