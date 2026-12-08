@@ -150,13 +150,17 @@ Usage:
                                   it wrote; the journaled output's SHA-256 must still
                                   match the journal, and --out must not already exist
                                   unless --force is passed
-  fm presets                      list the built-in preset names and the fields each
-                                  one writes
+  fm presets [save <name> FIELD=N ... | remove <name>]
+                                  the built-in presets and the window's own, with the
+                                  fields each writes; save or remove one of the window's,
+                                  where each field is FIELD=N, FIELD>=N, FIELD+N or
+                                  FIELD-N
   fm bulk <save.fm> --out <new.fm> --preset <name> --uid <uid> [--uid ...]
           [--force] [--journal <journal.jsonl>] [--allow-borrowed-layout]
-                                  apply a built-in preset to several players in a copy:
-                                  the copy is verified against the source and read back
-                                  before fm exits, exactly as fm patch proves one edit;
+                                  apply a preset, built-in or the window's, to several
+                                  players in a copy: the copy is verified against the
+                                  source and read back before fm exits, exactly as
+                                  fm patch proves one edit;
                                   --out, --force, --journal and --allow-borrowed-layout
                                   mean what they mean for fm patch
 

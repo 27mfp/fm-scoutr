@@ -115,7 +115,7 @@ fm restore <backup.fm> <save.fm> [--force]
 fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...] [--dry-run] [--force]
          [--journal <journal.jsonl>] [--allow-borrowed-layout]
 fm undo <journal.jsonl> --out <new.fm> [--force]
-fm presets
+fm presets [save <name> FIELD=N ... | remove <name>]
 fm bulk <save.fm> --out <new.fm> --preset NAME --uid UID [--uid ...] [--force]
         [--journal <journal.jsonl>] [--allow-borrowed-layout]
 fm tools [--domain SLUG] [--json]
@@ -129,6 +129,11 @@ fm help [<command>]
 fm --version
 fm completions bash|zsh|fish
 ```
+
+`fm presets` lists the built-in presets and the ones saved in the window's Bulk panel, each with
+the fields it writes, and `fm bulk --preset` takes either; a built-in name wins. `fm presets save`
+writes a custom preset into the window's `custom-presets.json`, through the same
+`fm_store::custom_presets` code, with each field as `FIELD=N`, `FIELD>=N`, `FIELD+N` or `FIELD-N`.
 
 `fm help <command>` and `fm <command> --help` print that command's part of the usage text, and
 `fm completions` writes a shell script that completes the command names it lists, so a command
