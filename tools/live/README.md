@@ -80,3 +80,15 @@ tools/live/experiment-session.py --languages portuguese \
   --games "$FM_LOCAL_GAMES" --preferences "$FM_PREFERENCES" "$FM_SOURCE_SAVE" \
   -- tools/live/offer-fixture.py "Offer fixture" --matches 8
 ```
+
+## Contract bonuses and clauses that ask a further choice
+
+`contract-choice.py PLAYER|auto [bonuses|clauses=TYPE=CHOICE[=AMOUNT]]...` opens a renewal for an
+own player (with `auto`, the squad entries named by `PROBE_INDEX`, comma-separated), signs the
+promises stage, prints `bonus_types` and `clause_types` with each type's `choices`, adds every
+given type through `game_contract_negotiate` with its `choice`, prints the rows and cancels the
+negotiation. `TYPE` may be `@choice` (the first available type with a submenu) and `CHOICE` `@N`
+(that type's Nth choice), so the same arguments run in any client language; `CONTRACT_ENTRY` names
+the player-menu entry that opens the renewal when the default is not found, and `EXPECT_ERRORS=1`
+keeps an expected refusal from failing the run. Run it through `experiment-session.py` on a
+disposable copy, as above.
