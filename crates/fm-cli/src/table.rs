@@ -46,6 +46,22 @@ pub(super) fn print(lines: Vec<String>) {
     }
 }
 
+/// A whole number with its thousands grouped, `60,784,545`, for a table read by eye.
+pub(super) fn grouped(number: i64) -> String {
+    let digits = number.unsigned_abs().to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
+    if number < 0 {
+        out.push('-');
+    }
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 /// The last component of a path, which is what a terminal table shows of a long one.
 pub(super) fn file_name(path: &std::path::Path) -> String {
     path.file_name().map_or_else(
@@ -177,6 +193,15 @@ mod tests {
         let rows = vec![vec![Some("Bernardo Silva".to_owned()), None]];
         assert_eq!(emit(&columns, &rows, false), ["Bernardo Silva\t-"]);
         assert_eq!(emit(&columns, &rows, true).len(), 3);
+    }
+
+    #[test]
+    fn thousands_are_grouped_with_the_sign_in_front() {
+        assert_eq!(grouped(0), "0");
+        assert_eq!(grouped(999), "999");
+        assert_eq!(grouped(1_000), "1,000");
+        assert_eq!(grouped(-29_869_583), "-29,869,583");
+        assert_eq!(grouped(i64::MIN), "-9,223,372,036,854,775,808");
     }
 
     #[test]

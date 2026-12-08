@@ -106,6 +106,14 @@ fn cell(value: Option<&Value>) -> Option<String> {
     }
 }
 
+/// A side's value as the table shows it: an amount with its thousands grouped.
+fn shown(line: &Line, value: Option<&Value>) -> Option<String> {
+    match value.and_then(Value::as_i64) {
+        Some(number) if line.quantity => Some(super::table::grouped(number)),
+        _ => cell(value),
+    }
+}
+
 /// The lines as an aligned table, each group under its own heading row.
 pub(super) fn table(lines: &[Line]) -> Vec<String> {
     use super::table::{Column, render};
@@ -137,12 +145,15 @@ pub(super) fn table(lines: &[Line]) -> Vec<String> {
         }
         rows.push(vec![
             Some(line.label.clone()),
-            cell(line.left.as_ref()),
-            cell(line.right.as_ref()),
+            shown(line, line.left.as_ref()),
+            shown(line, line.right.as_ref()),
             Some(
                 line.difference()
                     .filter(|difference| *difference != 0)
-                    .map_or_else(String::new, |difference| format!("{difference:+}")),
+                    .map_or_else(String::new, |difference| {
+                        let sign = if difference > 0 { "+" } else { "" };
+                        format!("{sign}{}", super::table::grouped(difference))
+                    }),
             ),
         ]);
     }
@@ -167,7 +178,9 @@ fn painted(lines: Vec<String>, on: bool) -> Vec<String> {
                 return line;
             };
             let signed = last.len() > 1
-                && last[1..].bytes().all(|byte| byte.is_ascii_digit())
+                && last[1..]
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b',')
                 && (last.starts_with('+') || last.starts_with('-'));
             match last.as_bytes().first() {
                 Some(b'+') if signed => format!("{head} {}", green(last, on)),
@@ -245,7 +258,7 @@ mod tests {
             "age": 21,
             "ability": {"current": current, "potential": 170},
             "natural_positions": ["DC", "DM"],
-            "contract": {"wage": 900, "end": "2030-06-30"},
+            "contract": {"wage": current * 10 + 500, "end": "2030-06-30"},
             "attributes": {"pace": pace, "passing": 12},
         })
     }
@@ -277,6 +290,8 @@ mod tests {
         let pace = table.iter().find(|line| line.starts_with("Pace")).unwrap();
         assert!(pace.trim_end().ends_with("-3"));
         assert!(table.iter().any(|line| line.starts_with("[Technical]")));
+        let wage = table.iter().find(|line| line.starts_with("Wage")).unwrap();
+        assert!(wage.contains("1,900"));
     }
 
     #[test]
