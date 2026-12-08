@@ -401,7 +401,8 @@ pub fn ui_hover(arguments: &Value) -> ToolResult {
     .map_err(refused("Call game_ui_find again for a fresh path."))
 }
 
-/// The `game_ui_pointer` tool: a synthetic pointer click or drag. Unproven live.
+/// The `game_ui_pointer` tool: a synthetic pointer click or drag sent in one frame (it did not
+/// move the set-piece screens, which take [`crate::game::bridge::pointer_gesture`]).
 pub fn ui_pointer(arguments: &Value) -> ToolResult {
     let action = text(arguments, "action").unwrap_or_default();
     let to_path = text(arguments, "to_path");

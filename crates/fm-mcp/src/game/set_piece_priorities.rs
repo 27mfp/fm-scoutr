@@ -9,10 +9,10 @@
 //! Each row is an `FMDraggableObject` named `DragObject`. Rows move by dragging, or by the up and
 //! down `SIButton`s inside them (under `upenabled` / `downenabled`), which answer a press.
 //!
-//! `action: "drag"` drags one row onto another by synthetic pointer events (`ui_pointer`, ADR
-//! 0011), for a player in the ranking or a category in the category order. It is **unproven
-//! live**: what a drop does is read back, a list that did not change is `NotConfirmed`, and
-//! `docs/progress.md` is not scored for it until a live run proves it.
+//! `action: "drag"` drags one row onto another by a synthetic pointer gesture spread over frames
+//! (`ui_pointer` steps, ADR 0011), for a player in the ranking or a category in the category
+//! order (proven live in Portuguese and English 2026-12-08). What a drop does is read back, and a
+//! list that did not change is `NotConfirmed`.
 
 use serde_json::{Value, json};
 
@@ -588,7 +588,7 @@ fn drag_outcome(before: &[String], after: &[String], source: &str, target: &str)
 
 /// Drag the row of `source` onto the row of `target`: two players of the ranking, or (with
 /// `categories`) two categories of the category order. Both rows must be bound at once, so the
-/// ranking is scrolled to the source row and the target has to be in that view. Unproven live.
+/// ranking is scrolled to the source row and the target has to be in that view.
 fn drag_rows(
     root: &str,
     before: &Lists,
@@ -660,7 +660,7 @@ fn drag_rows(
             "onto": to.label,
             "rank_before": from_at + 1,
             "onto_rank": to_at + 1,
-            "note": "Nothing was dragged: pass apply: true to drag the row (synthetic pointer events, unproven live).",
+            "note": "Nothing was dragged: pass apply: true to drag the row (synthetic pointer events).",
         }));
     }
     // Bind both rows in one view: scroll the ranking to the source, then read the target there.
@@ -688,14 +688,7 @@ fn drag_rows(
             "Drag between players that are close in the ranking, so one view binds both rows.",
         ));
     };
-    let sent = bridge::ui_pointer_required(
-        &from_row.path,
-        None,
-        "drag",
-        Some(&to_row.path),
-        steps,
-        false,
-    )?;
+    let sent = bridge::pointer_gesture(&from_row.path, None, "drag", Some(&to_row.path), steps)?;
     let labels = |lists: &Lists| -> Vec<String> {
         let rows = if categories {
             &lists.order
@@ -882,7 +875,7 @@ enum PriorityAction {
 
 /// The `game_set_piece_priorities` tool: read a category's ranking of the squad and the order of
 /// the categories, move a player (or, with `category` and no `player`, a category) one place
-/// up or down, drag one row onto another by synthetic pointer events (`drag`, unproven live), or
+/// up or down, drag one row onto another by synthetic pointer events (`drag`), or
 /// ask the set-piece coach to assign one or all categories (`coach_assign`).
 /// The popup is closed again on every way out.
 pub fn set_piece_priorities(arguments: &Value) -> ToolResult {
@@ -1108,7 +1101,7 @@ mod tests {
                 "ui_find" => fake::find(&self.elements(), &request),
                 "ui_pointer" => {
                     self.pointer.push(request.clone());
-                    if self.drags {
+                    if self.drags && request["action"] == json!("up") {
                         self.drag(
                             request["path"].as_str().unwrap(),
                             request["to_path"].as_str().unwrap(),
@@ -1133,7 +1126,9 @@ mod tests {
         server
             .requests()
             .into_iter()
-            .filter(|request| request["op"] == json!("ui_pointer"))
+            .filter(|request| {
+                request["op"] == json!("ui_pointer") && request["action"] == json!("up")
+            })
             .collect()
     }
 
@@ -1195,7 +1190,7 @@ mod tests {
         assert_eq!(drags.len(), 1);
         assert_eq!(drags[0]["path"], json!("0/1/p0"));
         assert_eq!(drags[0]["to_path"], json!("0/1/p2"));
-        assert_eq!(drags[0]["action"], json!("drag"));
+        assert_eq!(drags[0]["gesture"], json!("drag"));
         assert_eq!(drags[0]["steps"], json!(4));
     }
 

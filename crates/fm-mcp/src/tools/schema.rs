@@ -1324,9 +1324,11 @@ pub fn list() -> Vec<Value> {
              centre of to_path and releases there. Each goes out as the UI Toolkit pointer \
              event and its mouse twin (PointerDown/Move/Up, MouseDown/Move/Up). Prefer \
              game_ui_press for any element with a game control: a synthetic ClickEvent on an \
-             SIButton crashed the game natively, so click_event is off by default. Unproven live: \
-             the reply lists the events sent, those that threw and the world bounds used, and \
-             the effect must be read back with game_state or game_ui_find. Needs apply: true.",
+             SIButton crashed the game natively, so click_event is off by default. This one-frame \
+             form did not move the set-piece screens (live 2026-12-08); game_set_piece_routine and \
+             game_set_piece_priorities send their gestures as steps over frames instead. The reply \
+             lists the events sent, those that threw and the world bounds used, and the effect must \
+             be read back with game_state or game_ui_find. Needs apply: true.",
             json!({
                 "path": {"type": "string", "description": "The element's path from game_ui_find (the drag's source)."},
                 "action": {"type": "string", "enum": ["click", "drag"], "description": "click, or drag from path to to_path."},
@@ -2501,14 +2503,15 @@ pub fn list() -> Vec<Value> {
              another routine is clicked first by synthetic pointer events (game_ui_pointer's op: \
              the toggles are bare VisualElements with no bound events) and the routine's label \
              is read back; with action drag, slot's draggable row is dragged onto to_slot's the \
-             same way, the slots are read back, and no change is refused. Both pointer paths are \
-             unproven live, and an older plugin without ui_pointer refuses them. With preview, \
+             same way, the slots are read back, and no change is refused; a drop moves one slot into \
+             the target's category, which gives it an instruction of that category. An older \
+             plugin without ui_pointer steps refuses both. With preview, \
              also read the starting-eleven preview across attacking/defending corners and free \
              kicks: which player takes each instruction (with number and position), the active \
              side (left/right), and the taker (for attacking routines); the preview is turned off \
              again. Which player fills a slot follows from the slot's category and the squad's \
              ranking for it (game_set_piece_priorities); the game moves instructions between \
-             categories only by dragging (action drag, unproven live).",
+             categories only by dragging (action drag).",
             json!({
                 "set_piece_type": {"type": "string", "description": "Optional, chosen first: a type of the set-piece type menu: Cantos / Corners, or a type inside the Livres / Free Kicks or Lançamentos / Throw-Ins folder (Largo / Wide, Terço central / Middle Third), alone or as \"Folder / Type\". A folder alone or an unknown type returns every option."},
                 "scenario": {"type": "string", "description": "Optional: attacking or defending, chosen first."},
@@ -2544,7 +2547,7 @@ pub fn list() -> Vec<Value> {
              SIDropdown_AskSetPieceCoachToAssign; with action drag, drag a row onto another by \
              synthetic pointer events (player onto to_player in the ranking, or category onto \
              to_category in category_order), read the lists back, and refuse when they did not \
-             change (unproven live; an older plugin without ui_pointer refuses). Without apply: true only the planned change and \
+             change (an older plugin without ui_pointer steps refuses). Without apply: true only the planned change and \
              options are reported. The lists are read back, and the popup is closed again. The \
              ranking is virtualised; the whole squad is read by scrolling it, and a player \
              anywhere in it can be moved.",
@@ -4030,8 +4033,8 @@ pub fn output(name: &str) -> Value {
             "slots": {"type": "array", "items": {"type": "object"}, "description": "{slot, area, category, instruction, secondary} per slot."},
             "changed": {"type": ["object", "null"], "description": "{slot, before, after} when a slot was set."},
             "action": {"type": ["object", "null"], "description": "{action, routines_before, routines_after} when an action ran."},
-            "routine_switch": {"type": ["object", "null"], "description": "With routine: {switched, routine_before, current_routine, pointer}; pointer is the ui_pointer reply (events sent, world bound). Unproven live."},
-            "dragged": {"type": ["object", "null"], "description": "With action drag: {slot, to_slot, instruction_moved_to_target, before, after, pointer}. Unproven live."},
+            "routine_switch": {"type": ["object", "null"], "description": "With routine: {switched, routine_before, current_routine, pointer}; pointer lists the gesture's steps and the element under each."},
+            "dragged": {"type": ["object", "null"], "description": "With action drag: {slot, to_slot, instruction_moved_to_target, slots_per_category {before, after}, before, after, pointer}. The moved slot takes an instruction of its new category, so slots_per_category shows the move."},
             "preview": {"type": ["object", "null"], "description": "With preview: {set_piece_type, scenario, players: [{player, number, position, instruction}], taker}; the side shown (left or right) is not read."},
             "note": {"type": ["string", "null"], "description": "Set when no instruction rows were read, as with throw-ins."}
         }),

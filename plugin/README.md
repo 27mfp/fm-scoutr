@@ -501,7 +501,7 @@ the explicit, last-resort exception.
   Ctrl+click path (the recruitment focus editor's scout picker, live 2026-12-03). With `toggle` the
   press reaches nothing but a table row; anywhere else it fails and presses nothing.
 - `{"op":"ui_pointer","path":"…","action":"click"|"drag","to_path":"…","steps":6,"expect":"…","click_event":false}`
-  (`game_ui_pointer`, **unproven live**) is the one exception to "no pointer event": for controls
+  (`game_ui_pointer`) is the one exception to "no pointer event": for controls
   that answer only the pointer, such as the set-piece routine toggles (bare `VisualElement`s with
   no bound events) and `FMDraggableObject` rows. `click` sends a press and a release at the centre
   of the element's `worldBound` (panel coordinates); `drag` presses at the source's centre, sends
@@ -511,8 +511,17 @@ the explicit, last-resort exception.
   as a real mouse sets them. No `ClickEvent` is sent unless `click_event` is true: the panel makes
   its own from the release, and a synthetic one on an `SIButton` crashed the game. The reply lists
   `sent` and `failed` events and the `world_bound` and `point` used. A hidden, zero-size or
-  disabled element is refused. The effect must be read back by the caller (`game_set_piece_routine`
-  `routine`, `action: "drag"`; `game_set_piece_priorities` `action: "drag"`).
+  disabled element is refused. This one-frame form sends every event to the element itself and did
+  not move the set-piece screens (live 2026-12-08: the source row stayed marked `drag-over`).
+- `{"op":"ui_pointer","path":"…","action":"down"|"move"|"up","to_path":"…","fraction":F}` sends one
+  step of a gesture at the centre of `path`, or `F` of the way from it to the centre of `to_path`.
+  The pointer event has no target, so the panel sends it to the capturing element or the one under
+  the point, as for a real mouse, and the panel derives the mouse twin. Each request is answered
+  after one Update tick, so down, moves and up sent as separate requests reach the game's
+  drag-and-drop subsystem over frames. The reply names the element `under` the point. The
+  set-piece tools send their clicks and drags this way (`game_set_piece_routine` `routine` and
+  `action: "drag"`, `game_set_piece_priorities` `action: "drag"`), proven live in Portuguese and
+  English 2026-12-08.
 - `{"op":"ui_set_value","path":"…","value":V}` sets a `TextField`, `Slider`, `SliderInt`, `Toggle`
   or a `ScrollView`'s vertical offset. A scroll reply carries `max`, and moving the offset rebinds
   a virtualised list's ~32 rows, which is how a long dropdown is reached.

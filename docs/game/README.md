@@ -445,8 +445,13 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   Which player fills each slot comes from the slot's category and the squad's ranking for it
   (below); the screen moves an instruction between categories by dragging. `action: "drag"` (slot
   onto `to_slot`) and `routine` (a click on a routine's numbered toggle, which answers only the
-  pointer) try this through the `ui_pointer` bridge op (synthetic pointer events), read the screen
-  back and refuse when it did not change: **unproven live**, so none of it is scored as done. The starting-eleven preview shows the result: the switch is the `SICheckBox` `inputs-switch-toggle-default` under
+  pointer) do this through `ui_pointer` steps (a synthetic gesture spread over frames), read the
+  screen back and refuse when it did not change (proven live in Portuguese and English 2026-12-08).
+  The toggles are `SIButton`s under `buttons-hero-toggle-buttons-inactive`; the instruction rows
+  are unnamed `FMDraggableObject`s inside each category's own one. A drop moves one slot into the
+  target's category and the game gives it an instruction of that category ("Atacar 1º Poste"
+  dropped on Criadores became "Chegar Perto"), so the reply counts the slots per category.
+  Sent in one frame, the same events left the source row marked `drag-over` and dropped nothing. The starting-eleven preview shows the result: the switch is the `SICheckBox` `inputs-switch-toggle-default` under
   `Container-PreviewButton`, and each player's card holds `PlayerName`, `Number`,
   `ActualPosition` and `SetPieceInstruction` two levels below the card; the taker sits under
   `SetPieceTakerPreviewVisible`. While the preview is on, the routine's rows and the delivery,
@@ -466,7 +471,7 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   `category` without `player` with `action: "move_up" | "move_down"` reorders `category_order`
   (refusing the fixed taker entry cleanly). `action: "drag"` with `player` and `to_player` (or
   `category` and `to_category`) drags a row onto another by `ui_pointer` and reads the lists back
-  (unproven live; both rows must be bound in one view). The
+  (proven live in Portuguese and English 2026-12-08; both rows must be bound in one view). The
   ranking is a virtualised list: its `SIScrollView` (the deepest one holding a player name)
   binds only the rows near its offset (13 at the top, 24 halfway down), so the tool scrolls it
   and joins the views by name to read the whole squad (30 players), and scrolls until a player's

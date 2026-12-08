@@ -5,11 +5,12 @@
 //! dropdown, the instruction they fall back to. The rows sit some 70 levels deep, past `ui_find`'s
 //! depth from the root, so they are searched under `SetPieceInstructions`.
 //!
-//! Two paths here use synthetic pointer events (`ui_pointer`, ADR 0011) and are **unproven live**:
-//! `routine` selects another routine by a click on its numbered toggle (a bare `VisualElement`
-//! with no bound events, which answers only the pointer), and `action: "drag"` drags a slot's
-//! `DragObject` row onto another slot's. Both are read back and refuse with `NotConfirmed` when
-//! the screen shows no change; neither is scored in `docs/progress.md` until a live run proves it.
+//! Two paths here use synthetic pointer gestures (`ui_pointer` steps spread over frames,
+//! [`bridge::pointer_gesture`], ADR 0011), both proven live in Portuguese and English
+//! 2026-12-08: `routine` selects another routine by a click on its numbered toggle (an `SIButton`
+//! that answers only the pointer), and `action: "drag"` drags a slot's `FMDraggableObject` row
+//! onto another slot's, which moves one slot into the target's category. Both are read back and
+//! refuse with `NotConfirmed` when the screen shows no change.
 
 use serde_json::{Value, json};
 
@@ -30,7 +31,9 @@ const MENU: &str = "FloatingElement";
 const SIDE_HOST: &str = "Left-Right";
 const STEP: &str = "set-piece routine";
 /// The draggable rows (`FMDraggableObject`) of the set-piece screen.
+#[cfg(test)]
 const DRAGGABLE: &str = "DragObject";
+const DRAGGABLE_TYPE: &str = "FMDraggableObject";
 /// The "+" next to the routines: create or duplicate a routine.
 const ADD_MENU: &str = "SIDropdown_AddPlan";
 /// The routine picker's menu: remove, reset, save and load routines.
@@ -537,8 +540,8 @@ fn routine_number(label: &str) -> Option<String> {
 
 /// Make routine `want` (the number on its toggle) the current one by a synthetic pointer click on
 /// the toggle, and read the routine's label back. The toggles are bare `VisualElement`s with no
-/// bound events, so `ui_press` cannot reach them. Unproven live: a missing `ui_pointer` op or a
-/// label that does not change is refused, not guessed at.
+/// bound events, so `ui_press` cannot reach them (proven live 2026-12-08). A missing `ui_pointer`
+/// op or a label that does not change is refused, not guessed at.
 fn switch_routine(tool: &str, want: &str) -> Result<Value, ToolError> {
     let want = want.trim();
     let (toggles, current) = routine_bar(tool)?;
@@ -554,7 +557,7 @@ fn switch_routine(tool: &str, want: &str) -> Result<Value, ToolError> {
         )
         .with_details(json!({ "routines": numbers })));
     };
-    let sent = bridge::ui_pointer_required(&toggle.path, Some(want), "click", None, None, false)?;
+    let sent = bridge::pointer_gesture(&toggle.path, Some(want), "click", None, None)?;
     let (confirmed, after) = read_until(
         READ_BACK_TRIES,
         || Ok(routine_bar(tool)?.1),
@@ -585,10 +588,10 @@ fn draggable_around<'a>(rows: &'a [Element], path: &str) -> Option<&'a Element> 
 }
 
 /// Drag slot `from`'s row onto slot `to`'s by synthetic pointer events and read the slots back.
-/// The screen moves an instruction between categories only by dragging (live 2026-12-05); what a
-/// drop does to the two rows is not known, so the reply reports both reads and whether the row
-/// that was dragged now holds the instruction it started with. Unproven live: no change in the
-/// slots is `NotConfirmed`.
+/// The screen moves an instruction between categories only by dragging (live 2026-12-05). A drop
+/// moves one slot from the source's category to the target's and gives it an instruction of its
+/// new category (proven live 2026-12-08), so the reply reports both reads and the slots per
+/// category; no change in the slots is `NotConfirmed`.
 fn drag_slot(
     root: &str,
     before: &[Slot],
@@ -617,7 +620,9 @@ fn drag_slot(
             "Pass two different slots.",
         ));
     }
-    let rows = find(json!({ "name": DRAGGABLE, "under": root, "limit": 200 }))?
+    // The instruction rows are unnamed `FMDraggableObject`s inside each category's own one (live
+    // 2026-12-08); only the priorities popup names its rows `DragObject`.
+    let rows = find(json!({ "type": DRAGGABLE_TYPE, "under": root, "limit": 200 }))?
         .into_iter()
         .filter(|el| el.shown)
         .collect::<Vec<_>>();
@@ -625,10 +630,17 @@ fn drag_slot(
         ToolError::new(
             Code::PreconditionFailed,
             Backend::GameBridge,
-            format!("no {DRAGGABLE} row wraps slot {}'s instruction", slot.code),
+            format!(
+                "no {DRAGGABLE_TYPE} row wraps slot {}'s instruction",
+                slot.code
+            ),
             "The screen's draggable rows were not found around this slot; nothing was dragged.",
         )
-        .with_details(json!({ "draggables": rows.iter().map(|r| &r.path).collect::<Vec<_>>() }))
+        .with_details(json!({
+            "root": root,
+            "instruction_path": slot.instruction_path,
+            "draggables": rows.iter().map(|r| &r.path).collect::<Vec<_>>(),
+        }))
     };
     let from_row =
         draggable_around(&rows, &source.instruction_path).ok_or_else(|| missing(source))?;
@@ -638,19 +650,12 @@ fn drag_slot(
         return Err(not_confirmed(
             STEP,
             format!(
-                "slots {} and {} sit in one {DRAGGABLE} row ({}); nothing was dragged",
+                "slots {} and {} sit in one {DRAGGABLE_TYPE} row ({}); nothing was dragged",
                 source.code, target.code, from_row.path
             ),
         ));
     }
-    let sent = bridge::ui_pointer_required(
-        &from_row.path,
-        None,
-        "drag",
-        Some(&to_row.path),
-        steps,
-        false,
-    )?;
+    let sent = bridge::pointer_gesture(&from_row.path, None, "drag", Some(&to_row.path), steps)?;
     let was: Vec<Value> = before.iter().map(slot_json).collect();
     let (confirmed, after) = read_until(
         READ_BACK_TRIES,
@@ -671,10 +676,28 @@ fn drag_slot(
         .iter()
         .find(|s| s.code == target.code)
         .is_some_and(|s| s.instruction == source.instruction);
+    // A drop between categories moves one slot from the source's category to the target's, and
+    // the game gives the moved slot an instruction of its new category ("Atacar 1º Poste" dragged
+    // onto the creators became "Chegar Perto", live 2026-12-08), so the per-category slot counts
+    // are what shows the move.
+    let counts = |slots: &[Slot]| {
+        let mut counts = serde_json::Map::new();
+        for slot in slots {
+            let category = slot
+                .code
+                .chars()
+                .take_while(|c| c.is_alphabetic())
+                .collect::<String>();
+            let entry = counts.entry(category).or_insert(json!(0));
+            *entry = json!(entry.as_u64().unwrap_or(0) + 1);
+        }
+        Value::Object(counts)
+    };
     Ok(json!({
         "slot": source.code,
         "to_slot": target.code,
         "instruction_moved_to_target": landed,
+        "slots_per_category": { "before": counts(before), "after": counts(&after) },
         "before": was,
         "after": after.iter().map(slot_json).collect::<Vec<_>>(),
         "pointer": sent,
@@ -713,7 +736,7 @@ pub fn set_piece_routine(arguments: &Value) -> ToolResult {
     if let Some(side) = want_side {
         set_preview_side(&tool, side)?;
     }
-    // Choose the routine to edit by clicking its toggle (unproven live), before anything edits it.
+    // Choose the routine to edit by clicking its toggle, before anything edits it.
     let routine_arg = match arguments.get("routine") {
         Some(Value::String(label)) => Some(label.trim().to_string()),
         Some(Value::Number(number)) => Some(number.to_string()),
@@ -778,7 +801,7 @@ pub fn set_piece_routine(arguments: &Value) -> ToolResult {
     }
 
     // Routines are chosen by the numbered toggles beside the routine's label, which answer only
-    // a pointer click: `routine` sends one through `ui_pointer` (unproven live). Without it the
+    // a pointer click: `routine` sends one through `ui_pointer` steps. Without it the
     // current routine is the one edited, and creating or duplicating makes the new one current.
     let root = instructions_root()?;
     let before = read_slots(&root)?;
@@ -1185,11 +1208,13 @@ mod tests {
                 "ui_find" => fake::find(&self.elements(), &request),
                 "ui_pointer" => {
                     self.pointer.push(request.clone());
-                    match request["action"].as_str().unwrap() {
-                        "click" if self.works && request["path"] == json!("0/1/b") => {
+                    // A gesture takes effect on its release.
+                    let up = request["action"] == json!("up");
+                    match request["gesture"].as_str().unwrap() {
+                        "click" if up && self.works && request["path"] == json!("0/1/b") => {
                             self.current = 2;
                         }
-                        "drag" if self.drags => self.instructions.swap(0, 1),
+                        "drag" if up && self.drags => self.instructions.swap(0, 1),
                         _ => {}
                     }
                     json!({ "sent": ["PointerDownEvent", "PointerUpEvent"], "failed": [] })
@@ -1211,7 +1236,9 @@ mod tests {
         server
             .requests()
             .into_iter()
-            .filter(|request| request["op"] == json!("ui_pointer"))
+            .filter(|request| {
+                request["op"] == json!("ui_pointer") && request["action"] == json!("up")
+            })
             .collect()
     }
 
@@ -1225,7 +1252,7 @@ mod tests {
         let clicks = pointer_requests(&server);
         assert_eq!(clicks.len(), 1);
         assert_eq!(clicks[0]["path"], json!("0/1/b"));
-        assert_eq!(clicks[0]["action"], json!("click"));
+        assert_eq!(clicks[0]["gesture"], json!("click"));
         assert!(clicks[0].get("click_event").is_none());
     }
 
@@ -1294,10 +1321,14 @@ mod tests {
         assert_eq!(before.len(), 2, "{before:?}");
         let reply = drag_slot("0/2", &before, "a1", "C1", Some(3)).expect("the slots changed");
         assert_eq!(reply["instruction_moved_to_target"], json!(true));
+        assert_eq!(
+            reply["slots_per_category"]["before"],
+            json!({"A": 1, "C": 1})
+        );
         assert_eq!(reply["after"][0]["instruction"], json!("Marcar GR"));
         let drags = pointer_requests(&server);
         assert_eq!(drags.len(), 1);
-        assert_eq!(drags[0]["action"], json!("drag"));
+        assert_eq!(drags[0]["gesture"], json!("drag"));
         assert_eq!(drags[0]["path"], json!("0/2/r0"));
         assert_eq!(drags[0]["to_path"], json!("0/2/r1"));
         assert_eq!(drags[0]["steps"], json!(3));

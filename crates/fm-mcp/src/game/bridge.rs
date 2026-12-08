@@ -531,6 +531,63 @@ pub fn ui_pointer_required(
     })
 }
 
+/// A pointer click or drag spread over frames: `ui_pointer` steps (`down`, `move`… , `up`) sent
+/// as separate requests, each answered after one Update tick, with no event target so the panel
+/// routes each to the capturing element or the one under the point, as for a real mouse. The
+/// game's drag manager resolves the drop target from the element under the pointer frame by
+/// frame (live 2026-12-08: a one-frame drag left the source row marked `drag-over` and dropped
+/// nothing). A drag moves `steps` times (default 6) to `to_path`'s centre and dwells there once
+/// more before the release. Every step carries `gesture` and `steps`, ignored by the plugin, so
+/// a log of the requests reads as one gesture. The reply lists the steps' replies; an older
+/// plugin without steps is a refusal naming the plugin to install.
+pub fn pointer_gesture(
+    path: &str,
+    expect: Option<&str>,
+    gesture: &str,
+    to_path: Option<&str>,
+    steps: Option<u64>,
+) -> Result<Value, ToolError> {
+    let steps = steps.unwrap_or(6).clamp(1, 40);
+    let step = |action: &str, fraction: Option<f64>, expect: Option<&str>| {
+        let mut fields = Map::new();
+        fields.insert("path".into(), json!(path));
+        if let Some(expect) = expect {
+            fields.insert("expect".into(), json!(expect));
+        }
+        fields.insert("action".into(), json!(action));
+        fields.insert("gesture".into(), json!(gesture));
+        if let Some(to_path) = to_path {
+            fields.insert("to_path".into(), json!(to_path));
+            fields.insert("fraction".into(), json!(fraction.unwrap_or(1.0)));
+            fields.insert("steps".into(), json!(steps));
+        }
+        request("ui_pointer", fields).map_err(|error| {
+            if error.code == Code::BackendError
+                && (error.message.contains("unknown op 'ui_pointer'")
+                    || error.message.contains("action is click or drag"))
+            {
+                ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "the installed FmAgent.dll has no ui_pointer steps, so nothing was clicked or dragged",
+                    "Build and install the current plugin (docs/developing.md), restart the game, and retry.",
+                )
+            } else {
+                error
+            }
+        })
+    };
+    let mut sent = vec![step("down", Some(0.0), expect)?];
+    if to_path.is_some() {
+        for i in 1..=steps {
+            sent.push(step("move", Some(i as f64 / steps as f64), None)?);
+        }
+        sent.push(step("move", Some(1.0), None)?);
+    }
+    sent.push(step("up", Some(1.0), None)?);
+    Ok(json!({ "gesture": gesture, "path": path, "to_path": to_path, "steps": sent }))
+}
+
 /// The `ui_press` bridge primitive on a link: follow the `<link="n">` tag numbered `link` of the
 /// text at `path`, as a click on the link's characters does (a person's name in a list).
 pub fn ui_follow_link(path: &str, expect: Option<&str>, link: u64) -> Result<Value, ToolError> {
