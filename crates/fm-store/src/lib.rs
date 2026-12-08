@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
+mod chat;
 mod compare;
 mod ingest;
 mod players;
@@ -14,6 +15,7 @@ mod schema;
 mod table_writer;
 mod views;
 
+pub use chat::{Conversation, ConversationSummary};
 pub use compare::{ABSENT, Change, FieldChange, RowDiff, SnapshotDiff, TableDiff};
 pub use ingest::Progress;
 pub use players::{PlayerProgressionPoint, PlayerRow};

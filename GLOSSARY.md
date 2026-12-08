@@ -139,7 +139,8 @@ only and is never shipped, invoked or required at runtime.
 
 **Catalog**:
 The single SQLite file (`~/.local/share/fm-scoutr/catalog.sqlite3`) that holds imported
-**snapshots**, their indexed rows, their compressed payloads and the name search.
+**snapshots**, their indexed rows, their compressed payloads and the name search. It also keeps
+the **Chat**'s **conversations**.
 _Avoid_: store, database, DB, cache
 _(`Catalog`, `crates/fm-store` — the crate name is history; the thing is the catalog)_
 
@@ -344,6 +345,11 @@ The window's conversation with a **chat agent** about the open career, answered 
 tools.
 _Avoid_: assistant (the game's assistant manager), AI agent (a player's agent, `FmAgent`)
 _(`crates/fm-app/src/chat/`; ADR 0015)_
+
+**Conversation**:
+One thread of the **Chat** with a **chat agent**, kept per career in the **catalog** with the agent's session id so it can be resumed.
+_Avoid_: chat history, thread (alone), session (the agent's own id for it)
+_(`chat_conversations` table, `crates/fm-store/src/chat.rs`)_
 
 **Chat agent**:
 An AI program the user already has and has logged in to — Claude Code, Codex, Antigravity (`agy`) or any
