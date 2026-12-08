@@ -223,10 +223,7 @@ pub(super) fn run(database: &str, id: i64, mut request: Request) -> ExitCode {
     if let Some(name) = request.saved_filter.clone() {
         let path = saved_filters::config_path();
         let Some(saved) = saved_filters::load_from(&path).get(&name).cloned() else {
-            eprintln!(
-                "fm: no saved filter is named {name:?} in {}",
-                path.display()
-            );
+            fail!("no saved filter is named {name:?} in {}", path.display());
             return ExitCode::FAILURE;
         };
         request.merge_saved(&saved);
@@ -235,14 +232,14 @@ pub(super) fn run(database: &str, id: i64, mut request: Request) -> ExitCode {
     let filter = match request.filter() {
         Ok(filter) => filter,
         Err(wrong) => {
-            eprintln!("fm: {wrong}");
+            fail!("{wrong}");
             return ExitCode::from(2);
         }
     };
     match list(database, id, request, filter) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("fm: {error}");
+            fail!("{error}");
             ExitCode::FAILURE
         }
     }
@@ -309,9 +306,7 @@ fn list(
     }
     shown.truncate(request.limit.unwrap_or(usize::MAX));
     if request.text {
-        for line in table_lines(&players, &shown) {
-            println!("{line}");
-        }
+        super::table::print(table_lines(&players, &shown));
         return Ok(());
     }
     if request.csv {

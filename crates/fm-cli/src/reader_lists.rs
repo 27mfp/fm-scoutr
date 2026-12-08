@@ -29,7 +29,7 @@ pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
         }
         Err(Failure::Usage) => super::usage_error(),
         Err(Failure::Run(message)) => {
-            eprintln!("fm: {message}");
+            fail!("{message}");
             ExitCode::FAILURE
         }
     })

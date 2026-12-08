@@ -102,7 +102,7 @@ pub(super) fn run(usage: &str, command: &str, rest: &[String]) -> Option<ExitCod
             ExitCode::SUCCESS
         }
         None => {
-            eprintln!("fm: no command is named {topic:?}; `fm help` lists them");
+            fail!("no command is named {topic:?}; `fm help` lists them");
             ExitCode::from(2)
         }
     })

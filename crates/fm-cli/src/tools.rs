@@ -69,8 +69,8 @@ fn list(args: &[String]) -> ExitCode {
         let mut slugs: Vec<&str> = tools.iter().map(|tool| tool.domain.slug()).collect();
         slugs.sort_unstable();
         slugs.dedup();
-        eprintln!(
-            "fm: no tool is in domain {domain:?}; the domains are {}",
+        fail!(
+            "no tool is in domain {domain:?}; the domains are {}",
             slugs.join(", ")
         );
         return ExitCode::FAILURE;
@@ -88,9 +88,7 @@ fn list(args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let rows: Vec<Vec<Option<String>>> = listed.map(tool_cells).collect();
-    for line in super::table::emit(&TOOL_COLUMNS, &rows, super::table::stdout_is_terminal()) {
-        println!("{line}");
-    }
+    super::table::print_listing(&TOOL_COLUMNS, &rows, super::table::stdout_is_terminal());
     ExitCode::SUCCESS
 }
 
@@ -266,15 +264,12 @@ fn call(args: &[String]) -> ExitCode {
         Ok(request) => request,
         Err(message) if message == "usage" => return super::usage_error(),
         Err(message) => {
-            eprintln!("fm: {message}");
+            fail!("{message}");
             return ExitCode::from(2);
         }
     };
     let Some(tool) = engine::action(&request.name) else {
-        eprintln!(
-            "fm: no tool is named {:?}; `fm tools` lists them",
-            request.name
-        );
+        fail!("no tool is named {:?}; `fm tools` lists them", request.name);
         return ExitCode::FAILURE;
     };
     if request.schema {
@@ -290,7 +285,7 @@ fn call(args: &[String]) -> ExitCode {
         Ok(result) => {
             println!("{}", printed(&result, request.pretty));
             if preview {
-                eprintln!("fm: a preview; nothing was written. Pass --apply to run it.");
+                warn!("a preview; nothing was written. Pass --apply to run it.");
             }
             ExitCode::SUCCESS
         }
@@ -306,7 +301,7 @@ fn call(args: &[String]) -> ExitCode {
                 .as_deref()
                 .is_some_and(|details| details["fog_of_war"] == "unset")
             {
-                eprintln!("fm: pass --fog on (what the game shows) or --fog off (full save data)");
+                note!("pass --fog on (what the game shows) or --fog off (full save data)");
             }
             ExitCode::FAILURE
         }
@@ -370,9 +365,21 @@ fn doctor(args: &[String]) -> ExitCode {
         if as_json {
             println!("{}", check_json(check));
         } else {
-            println!("{:>4}  {:<15} {}", check.status, check.name, check.detail);
+            let on = super::style::out();
+            // `Status` writes with `write_str`, which ignores a width, so pad its text.
+            let status = format!("{:>4}", check.status.to_string());
+            let status = match check.status {
+                Status::Ok => super::style::green(&status, on),
+                Status::Warn => super::style::yellow(&status, on),
+                Status::Fail => super::style::alarm(&status, on),
+            };
+            println!("{status}  {:<15} {}", check.name, check.detail);
             if let Some(next) = &check.next {
-                println!("      {:<15} → {next}", "");
+                println!(
+                    "      {:<15} {}",
+                    "",
+                    super::style::dim(&format!("→ {next}"), on)
+                );
             }
         }
     }
