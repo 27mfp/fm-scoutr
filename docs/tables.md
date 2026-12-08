@@ -90,21 +90,21 @@ the column empty, and a comparison reports that snapshot as not comparable rathe
 
 ```sh
 fm import <save.fm> <catalog.sqlite> [--names NAMES.csv]
-fm catalog <catalog.sqlite>
-fm catalog-tables <catalog.sqlite> <save-id>
-fm catalog-table <catalog.sqlite> <save-id> players --limit 50 --offset 0
-fm search <catalog.sqlite> <save-id> "Benfica"
-fm catalog-players <catalog.sqlite> <save-id> --club Benfica --position DC --min-pa 150
-fm catalog-players <catalog.sqlite> <save-id> --position ST --max-age 21 --sort pa --limit 20 --csv
-fm catalog-player <catalog.sqlite> <save-id> <uid>
-fm catalog-player-compare <catalog.sqlite> <save-id> <uid> <uid> [--json]
-fm catalog-player-history <catalog.sqlite> <save-id> <uid>
-fm catalog-progression <catalog.sqlite> <save-id> <uid>
-fm catalog-clubs <catalog.sqlite> <save-id> [--name TEXT] [--limit N] [--text]
-fm catalog-club <catalog.sqlite> <save-id> <uid>
-fm catalog-staff <catalog.sqlite> <save-id> [--name TEXT] [--limit N] [--text]
-fm catalog-staff-member <catalog.sqlite> <save-id> <uid>
-fm compare <catalog.sqlite> <old-id> <new-id> [--table NAME] [--limit N]
+fm catalog [<catalog.sqlite>]
+fm catalog-tables [<catalog.sqlite>] <save-id>
+fm catalog-table [<catalog.sqlite>] <save-id> players --limit 50 --offset 0
+fm search [<catalog.sqlite>] <save-id> "Benfica"
+fm catalog-players [<catalog.sqlite>] <save-id> --club Benfica --position DC --min-pa 150
+fm catalog-players [<catalog.sqlite>] <save-id> --position ST --max-age 21 --sort pa --limit 20 --csv
+fm catalog-player [<catalog.sqlite>] <save-id> <uid>
+fm catalog-player-compare [<catalog.sqlite>] <save-id> <uid> <uid> [--json]
+fm catalog-player-history [<catalog.sqlite>] <save-id> <uid>
+fm catalog-progression [<catalog.sqlite>] <save-id> <uid>
+fm catalog-clubs [<catalog.sqlite>] <save-id> [--name TEXT] [--limit N] [--text]
+fm catalog-club [<catalog.sqlite>] <save-id> <uid>
+fm catalog-staff [<catalog.sqlite>] <save-id> [--name TEXT] [--limit N] [--text]
+fm catalog-staff-member [<catalog.sqlite>] <save-id> <uid>
+fm compare [<catalog.sqlite>] <old-id> <new-id> [--table NAME] [--limit N]
 fm catalog-prune <catalog.sqlite> [--keep N] [--source SAVE] [--dry-run]
 fm saves [--json] [--root DIR ...]
 fm shortlist [<career> [add|remove <uid> ...]]
@@ -150,6 +150,14 @@ string). A process starts with the fog of war unset, so a save tool that reveals
 another club's data needs `--fog on` or `--fog off`. A result is printed as JSON on stdout; a
 failure is the tool error's JSON on stderr, with exit 1. `fm live` is one `game_state` probe and
 exits 1 when the bridge does not answer; `fm doctor` runs `fm-mcp doctor`'s checks.
+
+A command that reads a catalog may leave it out: it then reads the window's,
+`fm_core::paths::catalog_path` (`$XDG_DATA_HOME/fm-scoutr/catalog.sqlite3`, or
+`FM_SCOUTR_CATALOG`). The catalog counts as left out only when the first argument is a snapshot id
+or keyword that names no file. A snapshot id may be `latest`, the newest snapshot, or `previous`,
+the one before it in the same career, and the snapshot a keyword picks is named on stderr:
+`fm catalog-players latest --club Benfica`, `fm compare previous latest`. `fm import` and
+`fm catalog-prune`, which write a catalog, always name it.
 
 `fm compare` reads two committed snapshots of one catalog and reports, per table, how many
 rows are unchanged, added and removed, and how many keys appeared, went or changed. `--table`

@@ -10,6 +10,7 @@ mod backups;
 mod catalog;
 mod catalog_players;
 mod catalog_views;
+mod defaults;
 mod help;
 mod patch;
 mod player_compare;
@@ -78,14 +79,14 @@ Usage:
   fm perf <save.fm>               how long each stage of a read takes
   fm import <save.fm> <catalog.sqlite> [--names NAMES.csv]
                                   import one snapshot and print its id
-  fm catalog <catalog.sqlite>    list imported snapshots
-  fm catalog-tables <catalog.sqlite> <save-id>
+  fm catalog [<catalog.sqlite>]  list imported snapshots
+  fm catalog-tables [<catalog.sqlite>] <save-id>
                                   list imported tables and their row counts
-  fm catalog-table <catalog.sqlite> <save-id> <name> [--limit N] [--offset N]
+  fm catalog-table [<catalog.sqlite>] <save-id> <name> [--limit N] [--offset N]
                                   one JSON object per line, in table order
-  fm search <catalog.sqlite> <save-id> <name> [--limit N]
+  fm search [<catalog.sqlite>] <save-id> <name> [--limit N]
                                   search player, staff, club and stadium names
-  fm catalog-players <catalog.sqlite> <save-id> [--name TEXT] [--club TEXT]
+  fm catalog-players [<catalog.sqlite>] <save-id> [--name TEXT] [--club TEXT]
           [--position CODE] [--min-familiarity N] [--min-ca N] [--max-ca N]
           [--min-pa N] [--max-pa N] [--min-age N] [--max-age N] [--max-wage N]
           [--max-value N] [--contract-before YYYY-MM-DD] [--gender men|women]
@@ -103,32 +104,32 @@ Usage:
                                   empty from a filter saved in the window; --sort puts
                                   the largest numbers and the earliest name or contract
                                   first; --text prints an aligned table to read
-  fm catalog-player <catalog.sqlite> <save-id> <uid>
+  fm catalog-player [<catalog.sqlite>] <save-id> <uid>
                                   one player's whole archived record as JSON
-  fm catalog-player-compare <catalog.sqlite> <save-id> <uid> <uid> [--json]
+  fm catalog-player-compare [<catalog.sqlite>] <save-id> <uid> <uid> [--json]
                                   two players side by side: identity, ability, contract
                                   and every attribute by group, with how far the second
                                   is above the first; --json prints one line per field
-  fm catalog-player-history <catalog.sqlite> <save-id> <uid>
+  fm catalog-player-history [<catalog.sqlite>] <save-id> <uid>
                                   that player's season-by-season history, one JSON
                                   object per season and competition
-  fm catalog-progression <catalog.sqlite> <save-id> <uid>
+  fm catalog-progression [<catalog.sqlite>] <save-id> <uid>
                                   that player's CA, PA, value, wage and attributes in
                                   every snapshot of the same career, oldest first
-  fm catalog-clubs <catalog.sqlite> <save-id> [--name TEXT] [--limit N] [--text]
-  fm catalog-staff <catalog.sqlite> <save-id> [--name TEXT] [--limit N] [--text]
+  fm catalog-clubs [<catalog.sqlite>] <save-id> [--name TEXT] [--limit N] [--text]
+  fm catalog-staff [<catalog.sqlite>] <save-id> [--name TEXT] [--limit N] [--text]
                                   the club or staff list in name order, one JSON object
                                   per line or an aligned table; --name searches names
-  fm catalog-club <catalog.sqlite> <save-id> <uid>
+  fm catalog-club [<catalog.sqlite>] <save-id> <uid>
                                   one club with its finances, facilities, sponsorships,
                                   staff, stadiums and affiliates as one JSON object
-  fm catalog-staff-member <catalog.sqlite> <save-id> <uid>
+  fm catalog-staff-member [<catalog.sqlite>] <save-id> <uid>
                                   one staff member's whole archived record as JSON
   fm catalog-prune <catalog.sqlite> [--keep N] [--source SAVE] [--dry-run]
                                   keep the newest N snapshots (3 by default) of each
                                   imported save and delete the rest, then reclaim the
                                   file's pages; a snapshot is ~400 MB
-  fm compare <catalog.sqlite> <old-id> <new-id> [--table NAME] [--limit N]
+  fm compare [<catalog.sqlite>] <old-id> <new-id> [--table NAME] [--limit N]
                                   what changed between two imported snapshots: per
                                   table, rows and keys added, removed and changed;
                                   --table adds the keys, and the fields that moved
@@ -170,6 +171,11 @@ Usage:
                                   --out, --force, --journal and --allow-borrowed-layout
                                   mean what they mean for fm patch
 
+A catalog command given no catalog reads the window's ($XDG_DATA_HOME/fm-scoutr/
+catalog.sqlite3, or FM_SCOUTR_CATALOG), and a <save-id> may be `latest`, the newest
+snapshot, or `previous`, the one before it in the same career:
+`fm catalog-players latest --club Benfica`, `fm compare previous latest`.
+
 Any ported table name also works as a command, so `fm clubs <save.fm> --json` is
 `fm table <save.fm> clubs --json`.
 
@@ -194,11 +200,18 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    let rest = &args[1..];
     let _ = COMMAND.set(command.clone());
-    if let Some(result) = help::run(USAGE, command, rest) {
+    if let Some(result) = help::run(USAGE, command, &args[1..]) {
         return result;
     }
+    let rest = match defaults::fill(command, args[1..].to_vec()) {
+        Ok(rest) => rest,
+        Err(message) => {
+            eprintln!("fm: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let rest = rest.as_slice();
     // A name map is read once, before any table: a file that does not read is a failure of the
     // run, never a table that quietly comes out without names.
     let names_path = rest
