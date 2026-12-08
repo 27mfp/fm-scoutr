@@ -16,6 +16,7 @@ mod defaults;
 mod help;
 mod patch;
 mod player_compare;
+mod progress;
 mod reader_lists;
 mod saves;
 mod table;
