@@ -2,29 +2,38 @@
 //!
 //! ACP is JSON-RPC 2.0, one compact object per line, in both directions: the window asks the
 //! chat agent to start a session and run prompts, and the agent asks the window for permission
-//! and streams `session/update` notifications back. This module speaks only the subset the Chat
-//! needs. It advertises no file system, terminal or terminal-auth capability, so the agent must
-//! not call those, and any request it does make outside the subset gets a JSON-RPC error rather
-//! than silence, which would leave it waiting.
+//! and streams `session/update` notifications back. The message types come from
+//! `agent-client-protocol-schema`, which is serde types only; the transport, the request
+//! bookkeeping and the threads are ours, so nothing here needs an async runtime.
+//!
+//! The client advertises no file system, terminal or terminal-auth capability, so the agent must
+//! not call those, and any request it does make outside what this client serves gets a JSON-RPC
+//! error rather than silence, which would leave it waiting.
 //!
 //! Nothing here knows about GPUI. Events go to a sink closure, which the window turns into
 //! worker messages.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
+pub use agent_client_protocol_schema::ProtocolVersion;
+pub use agent_client_protocol_schema::v1::*;
+use serde::Deserialize;
+use serde::Serialize;
 use serde_json::{Value, json};
 
-/// The ACP major version this client speaks.
-pub const PROTOCOL_VERSION: u64 = 1;
-/// JSON-RPC error code an agent returns from `session/new` until the user has logged in.
-pub const AUTH_REQUIRED: i64 = -32000;
-const METHOD_NOT_FOUND: i64 = -32601;
+use super::guard::{self, Seen};
+
+/// The ACP version this client speaks.
+pub const PROTOCOL: ProtocolVersion = ProtocolVersion::V1;
+
+/// Names a file that receives every ACP line in both directions, for diagnosing an agent.
+pub const TRACE_ENV: &str = "FM_SCOUTR_ACP_TRACE";
 
 /// A program that speaks ACP on its stdio, and how to start it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,162 +42,179 @@ pub struct Launch {
     pub args: Vec<String>,
 }
 
-/// One stdio MCP server the agent should connect to for this session.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct McpServer {
-    pub name: String,
-    /// An absolute path: the agent runs it without a shell.
-    pub command: PathBuf,
-    pub args: Vec<String>,
-    pub env: Vec<(String, String)>,
-}
-
-impl McpServer {
-    fn to_json(&self) -> Value {
-        json!({
-            "name": self.name,
-            "command": self.command,
-            "args": self.args,
-            "env": self.env.iter().map(|(name, value)| json!({"name": name, "value": value})).collect::<Vec<_>>(),
-        })
-    }
-}
-
-/// Which stream a piece of agent text belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TextKind {
-    Message,
-    Thought,
-}
-
-/// One choice the agent offers when it asks for permission.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PermissionOption {
-    pub id: String,
-    pub name: String,
-    /// `allow_once`, `allow_always`, `reject_once` or `reject_always`.
-    pub kind: String,
-}
-
-/// A login method the agent advertises.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AuthMethod {
-    pub id: String,
-    pub name: String,
-    pub description: Option<String>,
+/// What `session/new` asks for.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionSetup {
+    /// The agent's working directory. Chat agents are coding agents; see `super::work_dir`.
+    pub cwd: PathBuf,
+    pub servers: Vec<McpServerStdio>,
+    /// Appended to the agent's own instructions when it advertises
+    /// `sessionCapabilities.systemPrompt`. Agents that do not get it with the first prompt
+    /// instead, so the caller must not rely on it arriving here.
+    pub instructions: Option<String>,
+    /// The `_meta` of `session/new`, for options an adapter reads there.
+    pub meta: Option<Meta>,
+    /// The session mode to switch to before the first prompt, through `session/set_mode` or the
+    /// `mode` config option, whichever the agent offers it under.
+    pub mode: Option<String>,
+    /// The one MCP server whose tools the agent may call. Every permission request for another
+    /// tool is refused without asking; see [`super::guard`].
+    pub allowed_server: String,
 }
 
 /// What the agent said or did, in the order it arrived.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// The session exists; prompts can be sent.
+    /// The session exists; prompts can be sent. `system_prompt` says whether
+    /// [`SessionSetup::instructions`] went with `session/new`.
     Ready {
-        session: String,
-        agent: Option<String>,
+        agent: Box<InitializeResponse>,
+        session: Box<NewSessionResponse>,
+        system_prompt: bool,
     },
-    /// The agent wants a login first. The methods are the ones it advertised.
-    AuthRequired {
-        methods: Vec<AuthMethod>,
-    },
-    Text {
-        kind: TextKind,
-        text: String,
-    },
-    ToolCall {
-        id: String,
-        title: String,
-        status: String,
-    },
-    /// A change to a tool call. Absent fields keep their previous values.
-    ToolCallUpdate {
-        id: String,
-        title: Option<String>,
-        status: Option<String>,
-    },
-    /// The agent's plan, replaced as a whole on every update: `(content, status)`.
-    Plan(Vec<(String, String)>),
-    /// The agent waits for [`Connection::answer_permission`] with this `request`.
+    /// The agent wants a login first. The methods are the ones it advertised that the agent runs
+    /// itself; terminal logins are left to the preset's login hint.
+    AuthRequired { methods: Vec<AuthMethodAgent> },
+    /// One `session/update` for this session.
+    Update(Box<SessionUpdate>),
+    /// The agent waits for [`Connection::answer_permission`] with this `request`. Only requests
+    /// for the allowed server's tools get here; `tool` is the bare tool name.
     Permission {
-        request: Value,
-        title: String,
-        options: Vec<PermissionOption>,
+        request: RequestId,
+        params: Box<RequestPermissionRequest>,
+        tool: String,
     },
-    /// The prompt turn is over: `end_turn`, `max_tokens`, `max_turn_requests`, `refusal` or
-    /// `cancelled`.
-    TurnEnded {
-        stop_reason: String,
-    },
+    /// The client refused a call to a tool outside the allowed server without asking the user.
+    Blocked { tool_call: Box<ToolCallUpdate> },
+    /// The prompt turn is over. `None` when the request itself failed; an [`Event::Error`]
+    /// precedes it.
+    TurnEnded(Option<Box<PromptResponse>>),
     /// A request failed, or the agent sent something this client could not read.
     Error(String),
-    /// A line the agent wrote to stderr.
+    /// Diagnostics: a line the agent wrote to stderr, or a message this client skipped (an update
+    /// variant newer than the schema, for example).
     Log(String),
     /// The process ended; no more events follow.
     Exited(Option<i32>),
 }
 
 /// What a request in flight was for, so its response can be routed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Pending {
     Initialize,
-    NewSession,
+    NewSession {
+        system_prompt: bool,
+    },
+    /// The mode switch after `session/new`; [`Event::Ready`] waits for it.
+    SetMode {
+        session: Box<NewSessionResponse>,
+        system_prompt: bool,
+    },
     Prompt,
     Authenticate,
 }
 
+/// One line from the agent, before its `params` or `result` is given a type.
+#[derive(Deserialize)]
+struct Incoming {
+    #[serde(default)]
+    id: Option<RequestId>,
+    #[serde(default)]
+    method: Option<String>,
+    #[serde(default)]
+    params: Value,
+    #[serde(default)]
+    result: Value,
+    #[serde(default)]
+    error: Option<Error>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+type Writer = Box<dyn Write + Send>;
+
 struct Shared {
-    stdin: Mutex<Option<ChildStdin>>,
-    next_id: AtomicU64,
-    pending: Mutex<HashMap<u64, Pending>>,
-    permissions: Mutex<HashSet<String>>,
-    session: Mutex<Option<String>>,
-    cwd: PathBuf,
-    servers: Vec<McpServer>,
-    auth_methods: Mutex<Vec<AuthMethod>>,
-    agent_name: Mutex<Option<String>>,
+    /// The agent's stdin; `None` once it has exited or been closed.
+    stdin: Mutex<Option<Writer>>,
+    next_id: AtomicI64,
+    pending: Mutex<HashMap<i64, Pending>>,
+    permissions: Mutex<HashSet<RequestId>>,
+    setup: SessionSetup,
+    agent: Mutex<Option<InitializeResponse>>,
+    session: Mutex<Option<SessionId>>,
+    /// Every tool call of this session so far, for judging permission requests that name only
+    /// the call's id.
+    calls: Mutex<HashMap<ToolCallId, Seen>>,
     sink: Box<dyn Fn(Event) + Send + Sync>,
+    /// Every line in both directions, when [`TRACE_ENV`] names a file.
+    trace: Option<Mutex<std::fs::File>>,
 }
 
 impl Shared {
+    fn new(
+        setup: SessionSetup,
+        stdin: Option<Writer>,
+        sink: Box<dyn Fn(Event) + Send + Sync>,
+    ) -> Self {
+        Self {
+            stdin: Mutex::new(stdin),
+            next_id: AtomicI64::new(0),
+            pending: Mutex::default(),
+            permissions: Mutex::default(),
+            setup,
+            agent: Mutex::default(),
+            session: Mutex::default(),
+            calls: Mutex::default(),
+            sink,
+            trace: None,
+        }
+    }
+
     fn write(&self, message: &Value) -> io::Result<()> {
-        let mut stdin = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stdin = lock(&self.stdin);
         let stdin = stdin
             .as_mut()
             .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "the agent has exited"))?;
         let mut line = message.to_string();
+        self.trace('>', &line);
         line.push('\n');
         stdin.write_all(line.as_bytes())?;
         stdin.flush()
     }
 
-    fn request(&self, kind: Pending, method: &str, params: Value) -> io::Result<()> {
+    fn request(&self, kind: Pending, method: &str, params: impl Serialize) -> io::Result<()> {
+        let params = serde_json::to_value(params)?;
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id, kind);
+        lock(&self.pending).insert(id, kind);
         let sent =
             self.write(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
         if sent.is_err() {
-            self.pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id);
+            lock(&self.pending).remove(&id);
         }
         sent
     }
 
-    fn notify(&self, method: &str, params: Value) -> io::Result<()> {
+    fn notify(&self, method: &str, params: impl Serialize) -> io::Result<()> {
+        let params = serde_json::to_value(params)?;
         self.write(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
     }
 
-    fn reply(&self, id: &Value, result: Value) -> io::Result<()> {
+    fn reply(&self, id: &RequestId, result: impl Serialize) -> io::Result<()> {
+        let result = serde_json::to_value(result)?;
         self.write(&json!({"jsonrpc": "2.0", "id": id, "result": result}))
     }
 
-    fn reply_error(&self, id: &Value, code: i64, message: &str) -> io::Result<()> {
-        self.write(
-            &json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}),
-        )
+    fn reply_error(&self, id: &RequestId, error: Error) -> io::Result<()> {
+        self.write(&json!({"jsonrpc": "2.0", "id": id, "error": error}))
+    }
+
+    /// Record one wire line: `>` to the agent, `<` from it.
+    fn trace(&self, direction: char, line: &str) {
+        if let Some(file) = &self.trace {
+            let _ = writeln!(lock(file), "{direction} {line}");
+        }
     }
 
     fn emit(&self, event: Event) {
@@ -196,19 +222,45 @@ impl Shared {
     }
 
     fn new_session(&self) -> io::Result<()> {
+        let takes_instructions = lock(&self.agent).as_ref().is_some_and(|agent| {
+            agent
+                .agent_capabilities
+                .session_capabilities
+                .system_prompt
+                .is_some()
+        });
+        let mut request = NewSessionRequest::new(&self.setup.cwd).mcp_servers(
+            self.setup
+                .servers
+                .iter()
+                .cloned()
+                .map(McpServer::Stdio)
+                .collect(),
+        );
+        if let Some(meta) = &self.setup.meta {
+            request = request.meta(meta.clone());
+        }
+        let instructions = self
+            .setup
+            .instructions
+            .as_ref()
+            .filter(|_| takes_instructions);
+        if let Some(text) = instructions {
+            request = request.system_prompt(SystemPrompt::new(vec![text.clone().into()]));
+        }
         self.request(
-            Pending::NewSession,
+            Pending::NewSession {
+                system_prompt: instructions.is_some(),
+            },
             "session/new",
-            json!({
-                "cwd": self.cwd,
-                "mcpServers": self.servers.iter().map(McpServer::to_json).collect::<Vec<_>>(),
-            }),
+            request,
         )
     }
 
     /// Route one line from the agent's stdout.
     fn handle_line(&self, line: &str) {
-        let message: Value = match serde_json::from_str(line) {
+        self.trace('<', line);
+        let message: Incoming = match serde_json::from_str(line) {
             Ok(message) => message,
             Err(error) => {
                 self.emit(Event::Error(format!(
@@ -217,31 +269,27 @@ impl Shared {
                 return;
             }
         };
-        let method = message.get("method").and_then(Value::as_str);
-        let id = message.get("id").filter(|id| !id.is_null());
-        match (method, id) {
-            (Some(method), Some(id)) => self.handle_request(method, id, &message["params"]),
-            (Some(method), None) => self.handle_notification(method, &message["params"]),
-            (None, Some(id)) => self.handle_response(id, &message),
+        match (message.method.as_deref(), message.id) {
+            (Some(method), Some(id)) => self.handle_request(method, id, message.params),
+            (Some(method), None) => self.handle_notification(method, message.params),
+            (None, Some(id)) => self.handle_response(&id, message.result, message.error),
             (None, None) => self.emit(Event::Error("a message with no method and no id".into())),
         }
     }
 
-    fn handle_request(&self, method: &str, id: &Value, params: &Value) {
+    fn handle_request(&self, method: &str, id: RequestId, params: Value) {
         let answered = match method {
             "session/request_permission" => {
-                let key = id.to_string();
-                self.permissions
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(key);
-                self.emit(permission_event(id, params));
-                Ok(())
+                match serde_json::from_value::<RequestPermissionRequest>(params) {
+                    Ok(params) => self.ask_permission(id, params),
+                    Err(error) => {
+                        self.reply_error(&id, Error::invalid_params().data(error.to_string()))
+                    }
+                }
             }
             _ => self.reply_error(
-                id,
-                METHOD_NOT_FOUND,
-                &format!("{method} is not supported by Scoutr"),
+                &id,
+                Error::method_not_found().data(format!("{method} is not supported by Scoutr")),
             ),
         };
         if let Err(error) = answered {
@@ -249,81 +297,148 @@ impl Shared {
         }
     }
 
-    fn handle_notification(&self, method: &str, params: &Value) {
-        if method == "session/update"
-            && let Some(event) = update_event(&params["update"])
-        {
-            self.emit(event);
+    /// Pass a permission request for the allowed server's tools to the user; refuse any other.
+    fn ask_permission(&self, id: RequestId, params: RequestPermissionRequest) -> io::Result<()> {
+        let mut seen = lock(&self.calls)
+            .get(&params.tool_call.tool_call_id)
+            .cloned()
+            .unwrap_or_default();
+        seen.merge(&params.tool_call);
+        if let Some(tool) = seen.tool_on(&self.setup.allowed_server) {
+            lock(&self.permissions).insert(id.clone());
+            self.emit(Event::Permission {
+                request: id,
+                params: Box::new(params),
+                tool,
+            });
+            return Ok(());
+        }
+        let outcome = match guard::refusal(&params.options) {
+            Some(option) => {
+                RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option))
+            }
+            None => RequestPermissionOutcome::Cancelled,
+        };
+        let answered = self.reply(&id, RequestPermissionResponse::new(outcome));
+        self.emit(Event::Blocked {
+            tool_call: Box::new(params.tool_call),
+        });
+        answered
+    }
+
+    /// Remember what each tool call is, before the update goes out.
+    fn track(&self, update: &SessionUpdate) {
+        match update {
+            SessionUpdate::ToolCall(call) => {
+                lock(&self.calls).insert(call.tool_call_id.clone(), Seen::from_call(call));
+            }
+            SessionUpdate::ToolCallUpdate(change) => {
+                lock(&self.calls)
+                    .entry(change.tool_call_id.clone())
+                    .or_default()
+                    .merge(change);
+            }
+            _ => {}
         }
     }
 
-    fn handle_response(&self, id: &Value, message: &Value) {
-        let Some(kind) = id.as_u64().and_then(|id| {
-            self.pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id)
-        }) else {
+    fn handle_notification(&self, method: &str, params: Value) {
+        if method != "session/update" {
+            return;
+        }
+        // An update variant newer than the schema this client was built with must not break the
+        // chat: it is skipped and logged, never shown as an error.
+        match serde_json::from_value::<SessionNotification>(params) {
+            Ok(notification) => {
+                let current = lock(&self.session).clone();
+                if current.is_none_or(|session| session == notification.session_id) {
+                    self.track(&notification.update);
+                    self.emit(Event::Update(Box::new(notification.update)));
+                }
+            }
+            Err(error) => self.emit(Event::Log(format!("skipped a session/update: {error}"))),
+        }
+    }
+
+    fn handle_response(&self, id: &RequestId, result: Value, error: Option<Error>) {
+        let RequestId::Number(number) = id else {
             return;
         };
-        if let Some(error) = message.get("error") {
-            let code = error["code"].as_i64().unwrap_or_default();
-            let text = error["message"].as_str().unwrap_or("no message").to_owned();
-            if code == AUTH_REQUIRED && matches!(kind, Pending::NewSession | Pending::Prompt) {
-                let methods = self
-                    .auth_methods
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                self.emit(Event::AuthRequired { methods });
-            } else {
-                self.emit(Event::Error(text));
-            }
-            if kind == Pending::Prompt {
-                self.emit(Event::TurnEnded {
-                    stop_reason: "error".into(),
+        let Some(kind) = lock(&self.pending).remove(number) else {
+            return;
+        };
+        if let (
+            Some(error),
+            Pending::SetMode {
+                session,
+                system_prompt,
+            },
+        ) = (&error, &kind)
+        {
+            self.emit(Event::Log(format!(
+                "could not switch to mode {:?}: {}",
+                self.setup.mode, error.message
+            )));
+            self.ready((**session).clone(), *system_prompt);
+            return;
+        }
+        if let Some(error) = error {
+            let auth = error.code == ErrorCode::AuthRequired;
+            if auth && matches!(kind, Pending::NewSession { .. } | Pending::Prompt) {
+                self.emit(Event::AuthRequired {
+                    methods: self.agent_auth_methods(),
                 });
+            } else {
+                self.emit(Event::Error(error.message));
+            }
+            if matches!(kind, Pending::Prompt) {
+                self.emit(Event::TurnEnded(None));
             }
             return;
         }
-        let result = &message["result"];
         let next = match kind {
-            Pending::Initialize => {
-                *self.auth_methods.lock().unwrap_or_else(|e| e.into_inner()) = auth_methods(result);
-                let info = &result["agentInfo"];
-                *self.agent_name.lock().unwrap_or_else(|e| e.into_inner()) = info["title"]
-                    .as_str()
-                    .or_else(|| info["name"].as_str())
-                    .map(str::to_owned);
-                self.new_session()
-            }
-            Pending::Authenticate => self.new_session(),
-            Pending::NewSession => {
-                match result["sessionId"].as_str() {
-                    Some(session) => {
-                        *self.session.lock().unwrap_or_else(|e| e.into_inner()) =
-                            Some(session.to_owned());
-                        let agent = self
-                            .agent_name
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .clone();
-                        self.emit(Event::Ready {
-                            session: session.to_owned(),
-                            agent,
-                        });
-                    }
-                    None => self.emit(Event::Error("session/new returned no sessionId".into())),
+            Pending::Initialize => match serde_json::from_value::<InitializeResponse>(result) {
+                Ok(agent) => {
+                    *lock(&self.agent) = Some(agent);
+                    self.new_session()
                 }
+                Err(error) => {
+                    self.emit(Event::Error(format!(
+                        "unreadable initialize result: {error}"
+                    )));
+                    Ok(())
+                }
+            },
+            Pending::Authenticate => self.new_session(),
+            Pending::NewSession { system_prompt } => {
+                match serde_json::from_value::<NewSessionResponse>(result) {
+                    Ok(session) => {
+                        *lock(&self.session) = Some(session.session_id.clone());
+                        self.set_mode_then_ready(session, system_prompt)
+                    }
+                    Err(error) => {
+                        self.emit(Event::Error(format!(
+                            "unreadable session/new result: {error}"
+                        )));
+                        Ok(())
+                    }
+                }
+            }
+            Pending::SetMode {
+                session,
+                system_prompt,
+            } => {
+                self.ready(*session, system_prompt);
                 Ok(())
             }
             Pending::Prompt => {
-                self.emit(Event::TurnEnded {
-                    stop_reason: result["stopReason"]
-                        .as_str()
-                        .unwrap_or("end_turn")
-                        .to_owned(),
-                });
+                match serde_json::from_value::<PromptResponse>(result) {
+                    Ok(response) => self.emit(Event::TurnEnded(Some(Box::new(response)))),
+                    Err(error) => {
+                        self.emit(Event::Error(format!("unreadable prompt result: {error}")));
+                        self.emit(Event::TurnEnded(None));
+                    }
+                }
                 Ok(())
             }
         };
@@ -331,89 +446,132 @@ impl Shared {
             self.emit(Event::Error(error.to_string()));
         }
     }
+
+    fn ready(&self, session: NewSessionResponse, system_prompt: bool) {
+        let agent = lock(&self.agent)
+            .clone()
+            .unwrap_or_else(|| InitializeResponse::new(PROTOCOL));
+        self.emit(Event::Ready {
+            agent: Box::new(agent),
+            session: Box::new(session),
+            system_prompt,
+        });
+    }
+
+    /// Switch to [`SessionSetup::mode`] when the agent offers it and is not in it already, then
+    /// report the session ready.
+    fn set_mode_then_ready(
+        &self,
+        mut session: NewSessionResponse,
+        system_prompt: bool,
+    ) -> io::Result<()> {
+        let Some(wanted) = self.setup.mode.as_deref() else {
+            self.ready(session, system_prompt);
+            return Ok(());
+        };
+        let id = session.session_id.clone();
+        let (method, params) = match mode_switch(&mut session, wanted) {
+            ModeSwitch::Already => {
+                self.ready(session, system_prompt);
+                return Ok(());
+            }
+            ModeSwitch::NotOffered => {
+                self.emit(Event::Log(format!("the agent offers no mode {wanted:?}")));
+                self.ready(session, system_prompt);
+                return Ok(());
+            }
+            ModeSwitch::Mode => (
+                "session/set_mode",
+                serde_json::to_value(SetSessionModeRequest::new(id, wanted.to_owned()))?,
+            ),
+            ModeSwitch::Config => (
+                "session/set_config_option",
+                serde_json::to_value(SetSessionConfigOptionRequest::new(
+                    id,
+                    "mode",
+                    SessionConfigOptionValue::value_id(wanted.to_owned()),
+                ))?,
+            ),
+        };
+        self.request(
+            Pending::SetMode {
+                session: Box::new(session),
+                system_prompt,
+            },
+            method,
+            params,
+        )
+    }
+
+    fn agent_auth_methods(&self) -> Vec<AuthMethodAgent> {
+        lock(&self.agent)
+            .as_ref()
+            .map(|agent| agent_auth_methods(&agent.auth_methods))
+            .unwrap_or_default()
+    }
 }
 
-fn auth_methods(initialize: &Value) -> Vec<AuthMethod> {
-    initialize["authMethods"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|method| method["type"].as_str().is_none_or(|kind| kind == "agent"))
-        .filter_map(|method| {
-            Some(AuthMethod {
-                id: method["id"].as_str()?.to_owned(),
-                name: method["name"].as_str().unwrap_or("Log in").to_owned(),
-                description: method["description"].as_str().map(str::to_owned),
-            })
+enum ModeSwitch {
+    Already,
+    NotOffered,
+    Mode,
+    Config,
+}
+
+/// How to reach mode `wanted`. The returned session already shows it as current, so the window
+/// does not have to wait for the agent's own update to show the right mode.
+fn mode_switch(session: &mut NewSessionResponse, wanted: &str) -> ModeSwitch {
+    if let Some(modes) = &mut session.modes
+        && modes
+            .available_modes
+            .iter()
+            .any(|mode| mode.id.0.as_ref() == wanted)
+    {
+        if modes.current_mode_id.0.as_ref() == wanted {
+            return ModeSwitch::Already;
+        }
+        modes.current_mode_id = SessionModeId::new(wanted.to_owned());
+        return ModeSwitch::Mode;
+    }
+    for option in session.config_options.iter_mut().flatten() {
+        if option.id.0.as_ref() != "mode" {
+            continue;
+        }
+        let SessionConfigKind::Select(select) = &mut option.kind else {
+            continue;
+        };
+        let offered = match &select.options {
+            SessionConfigSelectOptions::Ungrouped(options) => options
+                .iter()
+                .any(|choice| choice.value.0.as_ref() == wanted),
+            SessionConfigSelectOptions::Grouped(groups) => groups
+                .iter()
+                .flat_map(|group| &group.options)
+                .any(|choice| choice.value.0.as_ref() == wanted),
+            _ => false,
+        };
+        if !offered {
+            continue;
+        }
+        if select.current_value.0.as_ref() == wanted {
+            return ModeSwitch::Already;
+        }
+        select.current_value = SessionConfigValueId::new(wanted.to_owned());
+        return ModeSwitch::Config;
+    }
+    ModeSwitch::NotOffered
+}
+
+/// The login methods the agent runs itself. Terminal methods need a terminal this client does
+/// not offer.
+fn agent_auth_methods(methods: &[AuthMethod]) -> Vec<AuthMethodAgent> {
+    methods
+        .iter()
+        .filter_map(|method| match method {
+            AuthMethod::Agent(agent) => Some(agent.clone()),
+            _ => None,
         })
         .collect()
-}
-
-fn permission_event(id: &Value, params: &Value) -> Event {
-    let tool = &params["toolCall"];
-    let title = tool["title"]
-        .as_str()
-        .or_else(|| tool["toolCallId"].as_str())
-        .unwrap_or("a tool call")
-        .to_owned();
-    let options = params["options"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|option| {
-            Some(PermissionOption {
-                id: option["optionId"].as_str()?.to_owned(),
-                name: option["name"].as_str().unwrap_or_default().to_owned(),
-                kind: option["kind"].as_str().unwrap_or_default().to_owned(),
-            })
-        })
-        .collect();
-    Event::Permission {
-        request: id.clone(),
-        title,
-        options,
-    }
-}
-
-/// The text of a content block, if it is a text block.
-fn block_text(block: &Value) -> Option<String> {
-    (block["type"] == "text")
-        .then(|| block["text"].as_str())
-        .flatten()
-        .map(str::to_owned)
-}
-
-/// Turn one `session/update` payload into an event. Variants the Chat does not show yet
-/// (commands, modes, usage, user echoes) are dropped.
-fn update_event(update: &Value) -> Option<Event> {
-    let text = |kind| block_text(&update["content"]).map(|text| Event::Text { kind, text });
-    match update["sessionUpdate"].as_str()? {
-        "agent_message_chunk" => text(TextKind::Message),
-        "agent_thought_chunk" => text(TextKind::Thought),
-        "tool_call" => Some(Event::ToolCall {
-            id: update["toolCallId"].as_str()?.to_owned(),
-            title: update["title"].as_str().unwrap_or_default().to_owned(),
-            status: update["status"].as_str().unwrap_or("pending").to_owned(),
-        }),
-        "tool_call_update" => Some(Event::ToolCallUpdate {
-            id: update["toolCallId"].as_str()?.to_owned(),
-            title: update["title"].as_str().map(str::to_owned),
-            status: update["status"].as_str().map(str::to_owned),
-        }),
-        "plan" => Some(Event::Plan(
-            update["entries"]
-                .as_array()?
-                .iter()
-                .map(|entry| {
-                    (
-                        entry["content"].as_str().unwrap_or_default().to_owned(),
-                        entry["status"].as_str().unwrap_or("pending").to_owned(),
-                    )
-                })
-                .collect(),
-        )),
-        _ => None,
-    }
 }
 
 /// A running chat agent and its one session.
@@ -424,19 +582,18 @@ pub struct Connection {
 }
 
 impl Connection {
-    /// Start the agent in `cwd`, then initialize it and open a session that uses `servers`.
-    /// Everything after the spawn arrives through `sink`, beginning with [`Event::Ready`] or
+    /// Start the agent, then initialize it and open a session as `setup` describes. Everything
+    /// after the spawn arrives through `sink`, beginning with [`Event::Ready`] or
     /// [`Event::AuthRequired`].
     pub fn start(
         launch: &Launch,
-        cwd: &Path,
-        servers: Vec<McpServer>,
+        setup: SessionSetup,
         sink: impl Fn(Event) + Send + Sync + 'static,
     ) -> io::Result<Self> {
         let mut command = Command::new(&launch.program);
         command
             .args(&launch.args)
-            .current_dir(cwd)
+            .current_dir(&setup.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -446,35 +603,36 @@ impl Connection {
         let mut child = command.spawn()?;
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
-        let shared = Arc::new(Shared {
-            stdin: Mutex::new(child.stdin.take()),
-            next_id: AtomicU64::new(0),
-            pending: Mutex::default(),
-            permissions: Mutex::default(),
-            session: Mutex::default(),
-            cwd: cwd.to_path_buf(),
-            servers,
-            auth_methods: Mutex::default(),
-            agent_name: Mutex::default(),
-            sink: Box::new(sink),
+        let mut shared = Shared::new(
+            setup,
+            child.stdin.take().map(|stdin| Box::new(stdin) as Writer),
+            Box::new(sink),
+        );
+        shared.trace = std::env::var_os(TRACE_ENV).and_then(|path| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .ok()
+                .map(Mutex::new)
         });
+        let shared = Arc::new(shared);
         spawn_stderr(stderr, Arc::clone(&shared));
         spawn_reader(stdout, Arc::clone(&shared));
         shared.request(
             Pending::Initialize,
             "initialize",
-            json!({
-                "protocolVersion": PROTOCOL_VERSION,
-                "clientCapabilities": {
-                    "fs": {"readTextFile": false, "writeTextFile": false},
-                    "terminal": false,
-                },
-                "clientInfo": {
-                    "name": "fm-scoutr",
-                    "title": "Scoutr",
-                    "version": env!("CARGO_PKG_VERSION"),
-                },
-            }),
+            InitializeRequest::new(PROTOCOL)
+                .client_capabilities(
+                    ClientCapabilities::new()
+                        .fs(FileSystemCapabilities::new()
+                            .read_text_file(false)
+                            .write_text_file(false))
+                        .terminal(false),
+                )
+                .client_info(
+                    Implementation::new("fm-scoutr", env!("CARGO_PKG_VERSION")).title("Scoutr"),
+                ),
         )?;
         Ok(Self {
             shared,
@@ -482,33 +640,28 @@ impl Connection {
         })
     }
 
-    pub fn session(&self) -> Option<String> {
-        self.shared
-            .session
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+    pub fn session(&self) -> Option<SessionId> {
+        lock(&self.shared.session).clone()
     }
 
-    /// Run the agent's own login method, then open the session again.
-    pub fn authenticate(&self, method: &str) -> io::Result<()> {
+    /// Run one of the agent's own login methods, then open the session again.
+    pub fn authenticate(&self, method: AuthMethodId) -> io::Result<()> {
         self.shared.request(
             Pending::Authenticate,
             "authenticate",
-            json!({"methodId": method}),
+            AuthenticateRequest::new(method),
         )
     }
 
-    /// Send one user turn. `blocks` are ACP content blocks; plain text and `resource` blocks are
-    /// the ones every agent accepts.
-    pub fn prompt(&self, blocks: Vec<Value>) -> io::Result<()> {
+    /// Send one user turn.
+    pub fn prompt(&self, blocks: Vec<ContentBlock>) -> io::Result<()> {
         let session = self.session().ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotConnected, "the session has not started")
         })?;
         self.shared.request(
             Pending::Prompt,
             "session/prompt",
-            json!({"sessionId": session, "prompt": blocks}),
+            PromptRequest::new(session, blocks),
         )
     }
 
@@ -519,51 +672,40 @@ impl Connection {
             return Ok(());
         };
         self.shared
-            .notify("session/cancel", json!({"sessionId": session}))?;
-        let waiting: Vec<String> = self
-            .shared
-            .permissions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .drain()
-            .collect();
-        for key in waiting {
-            if let Ok(id) = serde_json::from_str::<Value>(&key) {
-                self.shared
-                    .reply(&id, json!({"outcome": {"outcome": "cancelled"}}))?;
-            }
+            .notify("session/cancel", CancelNotification::new(session))?;
+        let waiting: Vec<RequestId> = lock(&self.shared.permissions).drain().collect();
+        for id in waiting {
+            self.shared.reply(
+                &id,
+                RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled),
+            )?;
         }
         Ok(())
     }
 
-    /// Answer a [`Event::Permission`] with one of its option ids, or `None` to cancel it.
-    pub fn answer_permission(&self, request: &Value, option: Option<&str>) -> io::Result<()> {
-        let waiting = self
-            .shared
-            .permissions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&request.to_string());
-        if !waiting {
+    /// Answer an [`Event::Permission`] with one of its option ids, or `None` to cancel it.
+    pub fn answer_permission(
+        &self,
+        request: &RequestId,
+        option: Option<PermissionOptionId>,
+    ) -> io::Result<()> {
+        if !lock(&self.shared.permissions).remove(request) {
             return Ok(());
         }
         let outcome = match option {
-            Some(option) => json!({"outcome": "selected", "optionId": option}),
-            None => json!({"outcome": "cancelled"}),
+            Some(option) => {
+                RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option))
+            }
+            None => RequestPermissionOutcome::Cancelled,
         };
-        self.shared.reply(request, json!({"outcome": outcome}))
+        self.shared
+            .reply(request, RequestPermissionResponse::new(outcome))
     }
 
     /// End the agent and everything it started.
     pub fn close(&self) {
-        drop(
-            self.shared
-                .stdin
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take(),
-        );
-        let Some(mut child) = self.child.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+        drop(lock(&self.shared.stdin).take());
+        let Some(mut child) = lock(&self.child).take() else {
             return;
         };
         #[cfg(unix)]
@@ -593,11 +735,7 @@ fn spawn_reader(stdout: impl Read + Send + 'static, shared: Arc<Shared>) {
                 shared.handle_line(line);
             }
         }
-        shared
-            .stdin
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        lock(&shared.stdin).take();
         shared.emit(Event::Exited(None));
     });
 }
@@ -615,143 +753,455 @@ fn spawn_stderr(stderr: impl Read + Send + 'static, shared: Arc<Shared>) {
 mod tests {
     use super::*;
 
-    fn shared(sink: impl Fn(Event) + Send + Sync + 'static) -> Shared {
-        Shared {
-            stdin: Mutex::new(None),
-            next_id: AtomicU64::new(0),
-            pending: Mutex::default(),
-            permissions: Mutex::default(),
-            session: Mutex::default(),
-            cwd: PathBuf::from("/tmp"),
-            servers: Vec::new(),
-            auth_methods: Mutex::default(),
-            agent_name: Mutex::default(),
-            sink: Box::new(sink),
+    /// Everything the client writes to the agent.
+    #[derive(Clone, Default)]
+    struct Sent(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Sent {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
         }
     }
 
-    fn collect() -> (Shared, Arc<Mutex<Vec<Event>>>) {
+    impl Sent {
+        fn lines(&self) -> Vec<Value> {
+            String::from_utf8(self.0.lock().unwrap().clone())
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+    }
+
+    fn wired(setup: SessionSetup) -> (Shared, Arc<Mutex<Vec<Event>>>, Sent) {
         let events = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&events);
+        let sent = Sent::default();
         (
-            shared(move |event| seen.lock().unwrap().push(event)),
+            Shared::new(
+                setup,
+                Some(Box::new(sent.clone())),
+                Box::new(move |event| seen.lock().unwrap().push(event)),
+            ),
             events,
+            sent,
         )
     }
 
-    #[test]
-    fn message_and_thought_chunks_become_text() {
+    fn collect() -> (Shared, Arc<Mutex<Vec<Event>>>) {
+        let (shared, events, _) = wired(SessionSetup {
+            cwd: PathBuf::from("/tmp"),
+            allowed_server: "scoutr-chat".into(),
+            ..SessionSetup::default()
+        });
+        (shared, events)
+    }
+
+    fn update(line: &str) -> SessionUpdate {
         let (shared, events) = collect();
-        shared.handle_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Olá"}}}}"#);
-        shared.handle_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"hmm"}}}}"#);
-        assert_eq!(
-            *events.lock().unwrap(),
-            [
-                Event::Text {
-                    kind: TextKind::Message,
-                    text: "Olá".into()
-                },
-                Event::Text {
-                    kind: TextKind::Thought,
-                    text: "hmm".into()
-                },
-            ]
-        );
+        shared.handle_line(line);
+        match events.lock().unwrap().pop() {
+            Some(Event::Update(update)) => *update,
+            other => panic!("expected an update, got {other:?}"),
+        }
+    }
+
+    fn text(chunk: &ContentChunk) -> &str {
+        match &chunk.content {
+            ContentBlock::Text(text) => &text.text,
+            other => panic!("expected text, got {other:?}"),
+        }
     }
 
     #[test]
-    fn tool_calls_and_their_updates_keep_the_id() {
+    fn message_and_thought_chunks_arrive_typed() {
+        let SessionUpdate::AgentMessageChunk(chunk) = update(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Olá"}}}}"#,
+        ) else {
+            panic!("expected a message chunk");
+        };
+        assert_eq!(text(&chunk), "Olá");
+        let SessionUpdate::AgentThoughtChunk(chunk) = update(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"hmm"}}}}"#,
+        ) else {
+            panic!("expected a thought chunk");
+        };
+        assert_eq!(text(&chunk), "hmm");
+    }
+
+    #[test]
+    fn tool_calls_and_bare_updates_keep_the_id() {
+        let SessionUpdate::ToolCall(call) = update(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"save_squad_list","kind":"read","status":"pending","rawInput":{"save":"x"}}}}"#,
+        ) else {
+            panic!("expected a tool call");
+        };
+        assert_eq!(call.tool_call_id.0.as_ref(), "t1");
+        assert_eq!(call.kind, ToolKind::Read);
+        assert_eq!(call.raw_input, Some(json!({"save": "x"})));
+        // The Claude adapter sends updates with neither a title nor a status.
+        let SessionUpdate::ToolCallUpdate(change) = update(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1"}}}"#,
+        ) else {
+            panic!("expected a tool call update");
+        };
+        assert_eq!(change.tool_call_id.0.as_ref(), "t1");
+        assert_eq!(change.fields.title, None);
+        assert_eq!(change.fields.status, None);
+    }
+
+    #[test]
+    fn an_unknown_update_is_logged_not_an_error() {
         let (shared, events) = collect();
-        shared.handle_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"save_squad_list","kind":"read","status":"pending"}}}"#);
-        shared.handle_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"}}}"#);
-        assert_eq!(
-            *events.lock().unwrap(),
-            [
-                Event::ToolCall {
-                    id: "t1".into(),
-                    title: "save_squad_list".into(),
-                    status: "pending".into()
-                },
-                Event::ToolCallUpdate {
-                    id: "t1".into(),
-                    title: None,
-                    status: Some("completed".into())
-                },
-            ]
-        );
+        shared.handle_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"from_the_future","x":1}}}"#);
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], Event::Log(line) if line.contains("skipped")));
+    }
+
+    #[test]
+    fn updates_for_another_session_are_ignored() {
+        let (shared, events) = collect();
+        *shared.session.lock().unwrap() = Some(SessionId::new("mine"));
+        shared.handle_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"other","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x"}}}}"#);
+        assert!(events.lock().unwrap().is_empty());
     }
 
     #[test]
     fn a_permission_request_is_remembered_until_answered() {
         let (shared, events) = collect();
-        shared.handle_line(r#"{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"t1","title":"Run game_tactics_set"},"options":[{"optionId":"ok","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}"#);
+        shared.handle_line(r#"{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"t1","title":"scoutr-chat: game_tactics_set"},"options":[{"optionId":"ok","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}"#);
         let Event::Permission {
             request,
-            title,
-            options,
+            params,
+            tool,
         } = events.lock().unwrap()[0].clone()
         else {
             panic!("expected a permission event");
         };
-        assert_eq!(request, json!(7));
-        assert_eq!(title, "Run game_tactics_set");
-        assert_eq!(options.len(), 2);
-        assert!(shared.permissions.lock().unwrap().contains("7"));
+        assert_eq!(request, RequestId::Number(7));
+        assert_eq!(tool, "game_tactics_set");
+        assert_eq!(params.options[1].kind, PermissionOptionKind::RejectOnce);
+        assert!(
+            shared
+                .permissions
+                .lock()
+                .unwrap()
+                .contains(&RequestId::Number(7))
+        );
     }
 
     #[test]
     fn session_new_auth_error_asks_for_a_login() {
         let (shared, events) = collect();
-        shared.auth_methods.lock().unwrap().push(AuthMethod {
-            id: "chatgpt".into(),
-            name: "Sign in with ChatGPT".into(),
-            description: None,
-        });
-        shared
-            .pending
-            .lock()
-            .unwrap()
-            .insert(1, Pending::NewSession);
+        *shared.agent.lock().unwrap() = Some(
+            serde_json::from_value(json!({
+                "protocolVersion": 1,
+                "authMethods": [{"id": "chatgpt", "name": "Sign in with ChatGPT"}],
+            }))
+            .unwrap(),
+        );
+        shared.pending.lock().unwrap().insert(
+            1,
+            Pending::NewSession {
+                system_prompt: false,
+            },
+        );
         shared.handle_line(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authentication required"}}"#);
         assert!(matches!(
             &events.lock().unwrap()[0],
-            Event::AuthRequired { methods } if methods[0].id == "chatgpt"
+            Event::AuthRequired { methods } if methods[0].id.0.as_ref() == "chatgpt"
         ));
     }
 
     #[test]
     fn a_prompt_response_ends_the_turn_and_a_session_response_starts_it() {
         let (shared, events) = collect();
-        shared
-            .pending
-            .lock()
-            .unwrap()
-            .insert(1, Pending::NewSession);
+        shared.pending.lock().unwrap().insert(
+            1,
+            Pending::NewSession {
+                system_prompt: true,
+            },
+        );
         shared.pending.lock().unwrap().insert(2, Pending::Prompt);
         shared.handle_line(r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"sess_1"}}"#);
         shared.handle_line(r#"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}"#);
+        let events = events.lock().unwrap();
+        assert!(matches!(
+            &events[0],
+            Event::Ready { session, system_prompt: true, .. } if session.session_id.0.as_ref() == "sess_1"
+        ));
+        assert!(matches!(
+            &events[1],
+            Event::TurnEnded(Some(response)) if response.stop_reason == StopReason::EndTurn
+        ));
+        assert_eq!(
+            shared
+                .session
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|s| s.0.as_ref()),
+            Some("sess_1")
+        );
+    }
+
+    #[test]
+    fn a_failed_prompt_still_ends_the_turn() {
+        let (shared, events) = collect();
+        shared.pending.lock().unwrap().insert(3, Pending::Prompt);
+        shared.handle_line(r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"boom"}}"#);
         assert_eq!(
             *events.lock().unwrap(),
-            [
-                Event::Ready {
-                    session: "sess_1".into(),
-                    agent: None
-                },
-                Event::TurnEnded {
-                    stop_reason: "end_turn".into()
-                },
-            ]
+            [Event::Error("boom".into()), Event::TurnEnded(None)]
         );
-        assert_eq!(shared.session.lock().unwrap().as_deref(), Some("sess_1"));
     }
 
     #[test]
     fn terminal_auth_methods_are_not_offered() {
-        let methods = auth_methods(&json!({"authMethods": [
-            {"id": "agent-login", "name": "Log in"},
-            {"id": "tty", "name": "Terminal", "type": "terminal", "args": ["--login"]},
-        ]}));
+        let agent: InitializeResponse = serde_json::from_value(json!({
+            "protocolVersion": 1,
+            "authMethods": [
+                {"id": "agent-login", "name": "Log in"},
+                {"id": "tty", "name": "Terminal", "type": "terminal", "args": ["--login"]},
+            ],
+        }))
+        .unwrap();
+        let methods = agent_auth_methods(&agent.auth_methods);
         assert_eq!(methods.len(), 1);
-        assert_eq!(methods[0].id, "agent-login");
+        assert_eq!(methods[0].id.0.as_ref(), "agent-login");
+    }
+
+    fn initialized(advertises_system_prompt: bool) -> Value {
+        let capabilities = if advertises_system_prompt {
+            json!({"sessionCapabilities": {"systemPrompt": {}}})
+        } else {
+            json!({})
+        };
+        json!({"jsonrpc": "2.0", "id": 0, "result": {"protocolVersion": 1, "agentCapabilities": capabilities}})
+    }
+
+    #[test]
+    fn the_session_request_carries_the_servers_and_instructions_only_when_advertised() {
+        for advertised in [true, false] {
+            let (shared, _, sent) = wired(SessionSetup {
+                cwd: PathBuf::from("/tmp/chat"),
+                servers: vec![
+                    McpServerStdio::new("scoutr-chat", "/opt/fm-scoutr")
+                        .args(vec!["mcp".into(), "--read-only".into()])
+                        .env(vec![EnvVariable::new("FM_BRIDGE_ADDR", "127.0.0.1:1")]),
+                ],
+                instructions: Some("Be brief.".into()),
+                meta: Some(
+                    json!({"disableBuiltInTools": true})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+                ..SessionSetup::default()
+            });
+            shared
+                .pending
+                .lock()
+                .unwrap()
+                .insert(0, Pending::Initialize);
+            shared.handle_line(&initialized(advertised).to_string());
+            let lines = sent.lines();
+            assert_eq!(lines.len(), 1);
+            let request = &lines[0];
+            assert_eq!(request["method"], "session/new");
+            assert_eq!(request["params"]["cwd"], "/tmp/chat");
+            let server = &request["params"]["mcpServers"][0];
+            assert_eq!(server["name"], "scoutr-chat");
+            assert_eq!(server["command"], "/opt/fm-scoutr");
+            assert_eq!(server["args"], json!(["mcp", "--read-only"]));
+            assert_eq!(
+                server["env"],
+                json!([{"name": "FM_BRIDGE_ADDR", "value": "127.0.0.1:1"}])
+            );
+            assert_eq!(
+                request["params"]["systemPrompt"]["content"][0]["text"].as_str(),
+                advertised.then_some("Be brief.")
+            );
+            assert_eq!(request["params"]["_meta"]["disableBuiltInTools"], true);
+        }
+    }
+
+    #[test]
+    fn cancel_answers_every_waiting_permission() {
+        let (shared, _, sent) = wired(SessionSetup::default());
+        *shared.session.lock().unwrap() = Some(SessionId::new("s"));
+        shared
+            .permissions
+            .lock()
+            .unwrap()
+            .insert(RequestId::Number(9));
+        let connection = Connection {
+            shared: Arc::new(shared),
+            child: Mutex::new(None),
+        };
+        connection.cancel().unwrap();
+        let lines = sent.lines();
+        assert_eq!(lines[0]["method"], "session/cancel");
+        assert_eq!(lines[1]["id"], 9);
+        assert_eq!(lines[1]["result"]["outcome"]["outcome"], "cancelled");
+        // Answered once only: a late click on the card sends nothing more.
+        connection
+            .answer_permission(&RequestId::Number(9), Some(PermissionOptionId::new("ok")))
+            .unwrap();
+        assert_eq!(sent.lines().len(), 2);
+    }
+
+    #[test]
+    fn a_permission_for_another_tool_is_refused_without_asking() {
+        let (shared, events, sent) = wired(SessionSetup {
+            allowed_server: "scoutr-chat".into(),
+            ..SessionSetup::default()
+        });
+        // Claude names its shell `Bash` in the tool call the request then points at.
+        shared.handle_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"b1","title":"ls /","kind":"execute","_meta":{"claudeCode":{"toolName":"Bash"}}}}}"#);
+        shared.handle_line(r#"{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"b1"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}"#);
+        let reply = &sent.lines()[0];
+        assert_eq!(reply["id"], "p1");
+        assert_eq!(
+            reply["result"]["outcome"],
+            json!({"outcome": "selected", "optionId": "reject"})
+        );
+        let events = events.lock().unwrap();
+        assert!(
+            matches!(&events[1], Event::Blocked { tool_call } if tool_call.tool_call_id.0.as_ref() == "b1")
+        );
+        assert!(shared.permissions.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_permission_that_names_only_an_earlier_scoutr_call_is_asked() {
+        let (shared, events, sent) = wired(SessionSetup {
+            allowed_server: "scoutr-chat".into(),
+            ..SessionSetup::default()
+        });
+        shared.handle_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"m1","title":"scoutr-chat: game_individual_training_set","kind":"execute","rawInput":{"server":"scoutr-chat","tool":"game_individual_training_set","arguments":{}}}}}"#);
+        shared.handle_line(r#"{"jsonrpc":"2.0","id":5,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"m1"},"options":[{"optionId":"ok","name":"Allow","kind":"allow_once"}]}}"#);
+        assert!(sent.lines().is_empty());
+        assert!(
+            matches!(&events.lock().unwrap()[1], Event::Permission { tool, .. } if tool == "game_individual_training_set")
+        );
+    }
+
+    fn new_session(modes: Value, config: Value) -> Value {
+        json!({"jsonrpc": "2.0", "id": 1, "result": {"sessionId": "s1", "modes": modes, "configOptions": config}})
+    }
+
+    #[test]
+    fn the_mode_is_set_before_the_session_is_ready() {
+        let modes = json!({"currentModeId": "agent", "availableModes": [{"id": "agent", "name": "Agent"}, {"id": "read-only", "name": "Read only"}]});
+        let (shared, events, sent) = wired(SessionSetup {
+            mode: Some("read-only".into()),
+            ..SessionSetup::default()
+        });
+        shared.pending.lock().unwrap().insert(
+            1,
+            Pending::NewSession {
+                system_prompt: false,
+            },
+        );
+        shared.handle_line(&new_session(modes, Value::Null).to_string());
+        assert!(
+            events.lock().unwrap().is_empty(),
+            "not ready before the switch"
+        );
+        let switch = &sent.lines()[0];
+        assert_eq!(switch["method"], "session/set_mode");
+        assert_eq!(
+            switch["params"],
+            json!({"sessionId": "s1", "modeId": "read-only"})
+        );
+        shared
+            .handle_line(&json!({"jsonrpc": "2.0", "id": switch["id"], "result": {}}).to_string());
+        assert!(matches!(
+            &events.lock().unwrap()[0],
+            Event::Ready { session, .. } if session.modes.as_ref().unwrap().current_mode_id.0.as_ref() == "read-only"
+        ));
+    }
+
+    #[test]
+    fn the_mode_can_be_a_config_option_and_a_failed_switch_still_starts() {
+        let config = json!([{"id": "mode", "name": "Mode", "type": "select", "currentValue": "agent", "options": [{"value": "agent", "name": "Agent"}, {"value": "read-only", "name": "Read only"}]}]);
+        let (shared, events, sent) = wired(SessionSetup {
+            mode: Some("read-only".into()),
+            ..SessionSetup::default()
+        });
+        shared.pending.lock().unwrap().insert(
+            1,
+            Pending::NewSession {
+                system_prompt: false,
+            },
+        );
+        shared.handle_line(&new_session(Value::Null, config).to_string());
+        let switch = &sent.lines()[0];
+        assert_eq!(switch["method"], "session/set_config_option");
+        assert_eq!(switch["params"]["configId"], "mode");
+        assert_eq!(switch["params"]["value"], "read-only");
+        shared.handle_line(&json!({"jsonrpc": "2.0", "id": switch["id"], "error": {"code": -32603, "message": "no"}}).to_string());
+        let events = events.lock().unwrap();
+        assert!(matches!(&events[0], Event::Log(line) if line.contains("could not switch")));
+        assert!(matches!(&events[1], Event::Ready { .. }));
+    }
+
+    #[test]
+    fn a_mode_the_agent_lacks_is_logged_and_skipped() {
+        let (shared, events, sent) = wired(SessionSetup {
+            mode: Some("read-only".into()),
+            ..SessionSetup::default()
+        });
+        shared.pending.lock().unwrap().insert(
+            1,
+            Pending::NewSession {
+                system_prompt: false,
+            },
+        );
+        shared.handle_line(&new_session(Value::Null, Value::Null).to_string());
+        assert!(sent.lines().is_empty());
+        let events = events.lock().unwrap();
+        assert!(matches!(&events[1], Event::Ready { .. }));
+    }
+
+    #[test]
+    fn a_selected_permission_names_the_option() {
+        let (shared, _, sent) = wired(SessionSetup::default());
+        shared
+            .permissions
+            .lock()
+            .unwrap()
+            .insert(RequestId::Str("p".into()));
+        let connection = Connection {
+            shared: Arc::new(shared),
+            child: Mutex::new(None),
+        };
+        connection
+            .answer_permission(
+                &RequestId::Str("p".into()),
+                Some(PermissionOptionId::new("ok")),
+            )
+            .unwrap();
+        let reply = &sent.lines()[0];
+        assert_eq!(reply["id"], "p");
+        assert_eq!(
+            reply["result"]["outcome"],
+            json!({"outcome": "selected", "optionId": "ok"})
+        );
+    }
+
+    #[test]
+    fn an_unsupported_request_gets_method_not_found() {
+        let (shared, _, sent) = wired(SessionSetup::default());
+        shared.handle_line(r#"{"jsonrpc":"2.0","id":4,"method":"fs/read_text_file","params":{}}"#);
+        let reply = &sent.lines()[0];
+        assert_eq!(reply["id"], 4);
+        assert_eq!(reply["error"]["code"], -32601);
     }
 }
