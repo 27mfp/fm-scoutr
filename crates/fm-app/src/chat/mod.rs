@@ -13,6 +13,7 @@
 
 pub mod acp;
 pub mod guard;
+pub mod hook;
 
 use std::path::{Path, PathBuf};
 
@@ -53,8 +54,10 @@ pub enum Fence {
     /// own tools and every MCP server the user added to Codex, so a call to one never runs
     /// unasked; in `read-only` Codex runs an MCP tool without asking.
     Codex,
-    /// Nothing at session start; the launch arguments and the refusal do the work.
-    None,
+    /// Antigravity (`agy`): a `PreToolUse` hook in the working directory (see [`hook`]) that
+    /// denies every tool but Scoutr's before it runs. `agy` takes no tool options over ACP, and
+    /// the user's own settings may let it run any tool without a permission request.
+    Antigravity,
 }
 
 /// The Claude mode that asks before every tool not already allowed.
@@ -197,12 +200,12 @@ pub const PRESETS: &[Preset] = &[
         id: "gemini",
         label: "Gemini (Antigravity)",
         program: "agy",
-        // `--sandbox` restricts its terminal. It has no way to remove its own tools, so it relies
-        // on the refusal and on stopping a call that runs without asking.
+        // `--sandbox` restricts its terminal; the hook (see `Fence::Antigravity`) keeps it to
+        // Scoutr's tools.
         args: &["acp", "--sandbox"],
         env: &[],
         login_hint: "Run `agy` once in a terminal and log in with Google.",
-        fence: Fence::None,
+        fence: Fence::Antigravity,
     },
 ];
 
@@ -223,6 +226,15 @@ impl Preset {
             args: self.args.iter().map(|arg| (*arg).to_owned()).collect(),
             env,
         }
+    }
+
+    /// Prepare the working directory before the agent starts in it: the Antigravity gate (see
+    /// [`hook::install`]), which runs `exe`. Other presets need nothing there.
+    pub fn prepare_work_dir(&self, cwd: &Path, exe: &Path) -> std::io::Result<()> {
+        if self.fence == Fence::Antigravity {
+            hook::install(cwd, exe, SERVER_NAME)?;
+        }
+        Ok(())
     }
 
     /// The MCP servers the user added to this agent, which [`Preset::launch`] switches off.
@@ -261,7 +273,7 @@ impl Preset {
                 Some(CLAUDE_ASKING_MODE.to_owned()),
             ),
             Fence::Codex => (None, Some(CODEX_MODE.to_owned())),
-            Fence::None => (None, None),
+            Fence::Antigravity => (None, None),
         };
         acp::SessionSetup {
             cwd,
@@ -270,6 +282,7 @@ impl Preset {
             meta,
             mode,
             allowed_server,
+            let_unasked_run: false,
         }
     }
 }
@@ -337,11 +350,21 @@ pub fn parse_mcp_args(args: &[String]) -> Result<Policy, String> {
     Ok(policy)
 }
 
-/// Serve MCP on stdio when the process was started as `fm-scoutr mcp ...`. Returns `None` for a
+/// Serve MCP on stdio when the process was started as `fm-scoutr mcp ...`, or answer one
+/// Antigravity hook call as `fm-scoutr acp-gate <server>` (see [`hook`]). Returns `None` for a
 /// normal window start. Nothing may print to stdout before this runs.
 pub fn serve_if_asked() -> Option<std::process::ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (first, rest) = args.split_first()?;
+    if first == hook::GATE_COMMAND {
+        return Some(match rest {
+            [server] => hook::run(server),
+            _ => {
+                eprintln!("fm-scoutr {}: expected one server name", hook::GATE_COMMAND);
+                std::process::ExitCode::FAILURE
+            }
+        });
+    }
     if first != MCP_COMMAND {
         return None;
     }
@@ -667,6 +690,19 @@ mod tests {
         assert_eq!(gemini.program, "agy");
         assert_eq!(gemini.args, ["acp", "--sandbox"]);
         assert!(gemini.env.is_empty());
+        let cwd = std::env::temp_dir().join(format!("scoutr-agy-work-{}", std::process::id()));
+        let exe = Path::new("/opt/fm-scoutr");
+        preset("gemini")
+            .unwrap()
+            .prepare_work_dir(&cwd, exe)
+            .unwrap();
+        assert!(cwd.join(".agents/hooks.json").is_file());
+        std::fs::remove_dir_all(&cwd).unwrap();
+        preset("claude")
+            .unwrap()
+            .prepare_work_dir(&cwd, exe)
+            .unwrap();
+        assert!(!cwd.exists());
     }
 
     #[test]

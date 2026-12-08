@@ -62,6 +62,10 @@ pub struct SessionSetup {
     /// The one MCP server whose tools the agent may call. Every permission request for another
     /// tool is refused without asking; see [`super::guard`].
     pub allowed_server: String,
+    /// Let a call that is not Scoutr's run when it starts without asking, instead of stopping the
+    /// turn. Off for every chat; the smoke turns it on to see whether an agent's own fence holds
+    /// without the client's stop behind it.
+    pub let_unasked_run: bool,
 }
 
 /// What the agent said or did, in the order it arrived.
@@ -338,9 +342,10 @@ impl Shared {
     /// read cannot be taken back, which is why the presets remove those tools where they can.
     fn stop_running_call(&self, id: ToolCallId, status: ToolCallStatus) -> io::Result<()> {
         let seen = lock(&self.calls).get(&id).cloned().unwrap_or_default();
-        if seen
-            .registered_tool_on(&self.setup.allowed_server)
-            .is_some()
+        if self.setup.let_unasked_run
+            || seen
+                .registered_tool_on(&self.setup.allowed_server)
+                .is_some()
             || !lock(&self.stopped).insert(id.clone())
         {
             return Ok(());
