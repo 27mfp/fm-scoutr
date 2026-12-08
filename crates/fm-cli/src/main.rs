@@ -20,6 +20,7 @@ mod reader_lists;
 mod saves;
 mod table;
 mod tools;
+mod tui;
 
 use args::{expand_option_values, options, positionals};
 
@@ -115,6 +116,11 @@ Catalog:
                                   empty from a filter saved in the window; --sort puts
                                   the largest numbers and the earliest name or contract
                                   first; --text and --json force the table or JSON
+  fm tui [<catalog.sqlite>] [<save-id>]
+                                  browse one snapshot's players full screen, in a terminal:
+                                  search, filter and sort them as the Players tab does,
+                                  open a profile, compare two players and star them; with
+                                  no snapshot it opens a list of them; ? lists the keys
   fm catalog-player [<catalog.sqlite>] <save-id> <uid>
                                   one player's whole archived record as JSON
   fm catalog-player-compare [<catalog.sqlite>] <save-id> <uid> <uid> [--json]
@@ -259,6 +265,9 @@ fn main() -> ExitCode {
     }
     if command == "catalog-player-compare" {
         return player_compare::run(rest);
+    }
+    if command == "tui" {
+        return tui::run(rest);
     }
     if let Some(result) = catalog_views::run(command, rest) {
         return result;
