@@ -64,6 +64,15 @@ every prompt carries a context block (save, managed club, date, view, selection)
 
 - No credentials, OAuth or billing in Scoutr. A login the agent reports (`-32000`) is shown as "log in
   with that CLI", not implemented.
+- The vendors' terms (checked 2026-12-08) shape what the Chat may do with a subscription.
+  Anthropic forbids third-party apps that offer Claude.ai login, route requests through a user's
+  plan on their behalf, or handle its credentials; it allows a user signing in to Claude Code
+  with their own plan, and whether an app starting the user's own `claude-agent-acp` falls under
+  that has changed more than once in 2026. Google's Antigravity terms allow wrapping `agy` in a
+  third-party interface over ACP and forbid using its OAuth tokens outside it. OpenAI says nothing
+  either way about `codex-acp`. So Scoutr never reads, stores or passes any agent's credentials,
+  never offers a login of its own, never starts an agent with a permission bypass, identifies
+  itself in `clientInfo`, and offers an API key for Claude as the path the terms clearly allow.
 - Users without Node or one of the CLIs get no Chat until a second provider exists. A built-in
   provider (Sign in with ChatGPT or an API key over the Responses API, calling the tool registry
   in-process) remains open and would reuse the same policy and context.
