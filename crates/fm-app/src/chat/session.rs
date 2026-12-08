@@ -141,7 +141,11 @@ impl Settings {
     }
 
     /// Build the launch configuration once any required server list is ready.
-    fn launch_with(&self, preset: &Preset, own: &[super::OwnServer]) -> Result<acp::Launch, String> {
+    fn launch_with(
+        &self,
+        preset: &Preset,
+        own: &[super::OwnServer],
+    ) -> Result<acp::Launch, String> {
         if preset.id == super::CUSTOM.id {
             return super::custom_launch(&self.chat.custom_command);
         }
@@ -202,8 +206,12 @@ pub struct ChatSession {
     pub commands: Vec<AvailableCommand>,
     /// The agent's config options as last reported.
     config: Vec<SessionConfigOption>,
-    /// The rules, still to go with the first prompt when the agent took no system prompt.
+    /// The rules, still to go with the next prompt when the agent took no system prompt or the
+    /// rules changed since the session last received them.
     instructions: Option<String>,
+    /// The rules text the agent session last received, persisted with the conversation so a
+    /// resumed session gets updated instructions only when the rules changed.
+    sent_instructions: Option<String>,
     /// Questions asked before the agent was ready.
     queued: Vec<(String, AskContext)>,
     /// A notice above the conversation, such as a conversation that could not be resumed.
@@ -241,6 +249,7 @@ impl ChatSession {
             commands: Vec::new(),
             config: Vec::new(),
             instructions: None,
+            sent_instructions: None,
             queued: Vec::new(),
             notice: None,
             unresumed: false,
@@ -377,6 +386,7 @@ impl ChatSession {
         self.stored = Arc::default();
         self.session_id = None;
         self.agent_of_conversation = None;
+        self.sent_instructions = None;
         self.notice = None;
         self.unresumed = false;
         cx.notify();
@@ -407,6 +417,7 @@ impl ChatSession {
                         })));
                         this.session_id = conversation.session_id;
                         this.agent_of_conversation = Some(conversation.agent);
+                        this.sent_instructions = conversation.instructions;
                         this.notice = None;
                         this.unresumed = false;
                         this.start(cx);
@@ -478,6 +489,8 @@ impl ChatSession {
                 .and_then(|c| c.session())
                 .map(|s| s.0.to_string());
             self.agent_of_conversation = Some(self.settings.chat.agent.clone());
+            self.sent_instructions = (self.connection.is_some() && self.instructions.is_none())
+                .then(|| self.settings.rules().instructions());
         }
         let splice = self.thread.ask(&question);
         self.splice(splice);
@@ -726,10 +739,19 @@ impl ChatSession {
         let Some(connection) = &self.connection else {
             return;
         };
-        let blocks = super::prompt_blocks(self.instructions.take().as_deref(), &context, &question);
+        let instructions = self.instructions.take();
+        let blocks = super::prompt_blocks(instructions.as_deref(), &context, &question);
         match connection.prompt(blocks) {
-            Ok(()) => self.status = Status::Answering,
+            Ok(()) => {
+                if let Some(instructions) = instructions {
+                    self.sent_instructions = Some(instructions);
+                }
+                self.status = Status::Answering;
+            }
             Err(e) => {
+                if instructions.is_some() {
+                    self.instructions = instructions;
+                }
                 let splice = self
                     .thread
                     .error(format!("Couldn't send the question: {e}"));
@@ -842,6 +864,7 @@ impl ChatSession {
     ) {
         self.status = Status::Ready;
         self.config = session.config_options.unwrap_or_default();
+        let current_rules = self.settings.rules().instructions();
         let wanted_resume = self.has_conversation()
             && (self.session_id.is_some() || self.agent_of_conversation.is_some());
         if wanted_resume && !resumed {
@@ -854,7 +877,7 @@ impl ChatSession {
                      next question will start a new one."
                         .to_owned(),
                 );
-                self.instructions = (!system_prompt).then(|| self.settings.rules().instructions());
+                self.instructions = (!system_prompt).then_some(current_rules);
                 self.apply_remembered_choices();
                 return;
             }
@@ -867,6 +890,7 @@ impl ChatSession {
             let questions: Vec<String> = self.queued.iter().map(|(q, _)| q.clone()).collect();
             self.thread = Thread::new(super::SERVER_NAME);
             self.stored = Arc::default();
+            self.sent_instructions = None;
             for question in questions {
                 let _ = self.thread.ask(&question);
             }
@@ -880,9 +904,16 @@ impl ChatSession {
             .and_then(|c| c.session())
             .map(|s| s.0.to_string());
         self.agent_of_conversation = Some(self.settings.chat.agent.clone());
-        // A resumed session had the rules with its first prompt already.
-        self.instructions =
-            (!system_prompt && !resumed).then(|| self.settings.rules().instructions());
+        // Send the current rules whenever the agent did not take them as a system prompt and
+        // either the session is new or the rules changed since this session last received them.
+        if system_prompt {
+            self.instructions = None;
+            self.sent_instructions = Some(current_rules);
+        } else if !resumed || self.sent_instructions.as_deref() != Some(current_rules.as_str()) {
+            self.instructions = Some(current_rules);
+        } else {
+            self.instructions = None;
+        }
         self.apply_remembered_choices();
         self.persist(cx);
         self.next_queued();
@@ -949,13 +980,20 @@ impl ChatSession {
             .clone()
             .unwrap_or_else(|| self.settings.chat.agent.clone());
         let session_id = self.session_id.clone();
+        let sent_instructions = self.sent_instructions.clone();
         let catalog = self.settings.catalog.clone();
         let stored = Arc::clone(&self.stored);
         cx.background_spawn(async move {
             let mut row = lock(&stored);
             let result = Catalog::open(&catalog).and_then(|c| {
                 if let Some(existing) = row.as_ref()
-                    && c.save_conversation(existing.id, session_id.as_deref(), &title, &entries)?
+                    && c.save_conversation(
+                        existing.id,
+                        session_id.as_deref(),
+                        &title,
+                        &entries,
+                        sent_instructions.as_deref(),
+                    )?
                 {
                     return Ok(());
                 }
@@ -964,7 +1002,13 @@ impl ChatSession {
                     id,
                     source: save.source.clone(),
                 });
-                c.save_conversation(id, session_id.as_deref(), &title, &entries)?;
+                c.save_conversation(
+                    id,
+                    session_id.as_deref(),
+                    &title,
+                    &entries,
+                    sent_instructions.as_deref(),
+                )?;
                 Ok(())
             });
             if let Err(e) = result {
@@ -1192,7 +1236,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn codex_lists_its_own_servers_off_the_main_thread_while_starting(cx: &mut gpui::TestAppContext) {
+    fn codex_lists_its_own_servers_off_the_main_thread_while_starting(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use std::sync::atomic::{AtomicBool, Ordering};
         let called = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&called);
@@ -1245,14 +1291,20 @@ mod tests {
             session.read_with(cx, |s, _| s.status().clone()),
             Status::Off
         );
-        assert!(session.read_with(cx, |s, _| s.last_launch.clone()).is_none());
+        assert!(
+            session
+                .read_with(cx, |s, _| s.last_launch.clone())
+                .is_none()
+        );
     }
 
     #[gpui::test]
     fn codex_fails_closed_when_listing_its_own_servers_errors(cx: &mut gpui::TestAppContext) {
         let session = cx.new(|_| {
             let mut s = ChatSession::new(settings("codex"));
-            s.own_servers = Some(Arc::new(|| Err(std::io::Error::other("broken codex config"))));
+            s.own_servers = Some(Arc::new(|| {
+                Err(std::io::Error::other("broken codex config"))
+            }));
             s
         });
         session.update(cx, |s, cx| s.warm_up(cx));
@@ -1267,7 +1319,9 @@ mod tests {
             other => panic!("expected Failed, got {other:?}"),
         }
         assert!(
-            session.read_with(cx, |s, _| s.last_launch.clone()).is_none(),
+            session
+                .read_with(cx, |s, _| s.last_launch.clone())
+                .is_none(),
             "Codex must not launch when its own MCP servers could not be listed"
         );
 
@@ -1290,7 +1344,11 @@ mod tests {
             }
             other => panic!("expected Failed, got {other:?}"),
         }
-        assert!(missing.read_with(cx, |s, _| s.last_launch.clone()).is_none());
+        assert!(
+            missing
+                .read_with(cx, |s, _| s.last_launch.clone())
+                .is_none()
+        );
     }
 
     fn temp_catalog(name: &str) -> PathBuf {
@@ -1337,6 +1395,7 @@ mod tests {
                     Some("old-claude"),
                     "Quem renovar?",
                     &serde_json::to_string(&original_entries).unwrap(),
+                    None,
                 )
                 .unwrap();
             id
@@ -1425,6 +1484,7 @@ mod tests {
                     Some("old-claude"),
                     "Antiga",
                     &serde_json::to_string(&original_entries).unwrap(),
+                    None,
                 )
                 .unwrap();
             id
@@ -1524,7 +1584,11 @@ mod tests {
 
         let catalog = Catalog::open(&catalog_path).unwrap();
         let kept = catalog.conversations("Benfica").unwrap();
-        assert_eq!(kept.len(), 1, "the conversation must be saved under a new row");
+        assert_eq!(
+            kept.len(),
+            1,
+            "the conversation must be saved under a new row"
+        );
         assert_eq!(kept[0].source.as_deref(), Some("/saves/b.fm"));
         let full = catalog.conversation(kept[0].id).unwrap().unwrap();
         let entries: Vec<Entry> = serde_json::from_str(&full.entries).unwrap();
@@ -1538,6 +1602,93 @@ mod tests {
                     text: "Segunda pergunta".to_owned(),
                 },
             ]
+        );
+        let _ = std::fs::remove_file(&catalog_path);
+    }
+
+    #[gpui::test]
+    fn resuming_after_rules_change_sends_the_updated_instructions(cx: &mut gpui::TestAppContext) {
+        let catalog_path = temp_catalog("rules-change");
+        let mut s = settings("custom");
+        s.chat.custom_command = "/nonexistent/scoutr-test-agent".to_owned();
+        s.catalog = catalog_path.clone();
+        s.fog_of_war = true;
+        let session = cx.new(|_| ChatSession::new(s.clone()));
+
+        session.update(cx, |s, cx| {
+            s.set_save(
+                Some(Save {
+                    career: "Benfica".to_owned(),
+                    source: Some("/saves/a.fm".to_owned()),
+                }),
+                cx,
+            );
+            s.feed(ready_event("s-1", false, false), cx);
+        });
+        assert!(
+            session
+                .read_with(cx, |s, _| s.instructions.clone())
+                .is_some_and(|i| i.contains("Fog of war is on"))
+        );
+
+        // Toggle Fog of War off in Settings: set_settings stops the agent while keeping the
+        // conversation, and the restarted agent resumes the same session without systemPrompt.
+        let mut updated = s.clone();
+        updated.fog_of_war = false;
+        session.update(cx, |s, cx| {
+            s.set_settings(updated.clone(), cx);
+            s.feed(ready_event("s-1", false, true), cx);
+        });
+        let after = session.read_with(cx, |s, _| s.instructions.clone());
+        assert!(
+            after
+                .as_deref()
+                .is_some_and(|i| i.contains("Fog of war is off")),
+            "expected updated instructions on resume, got {after:?}"
+        );
+
+        // Once the session has received those rules (e.g. via systemPrompt or a prompt), resuming
+        // again with the same rules does not resend them — even across a catalog reopen.
+        session.update(cx, |s, cx| {
+            s.feed(ready_event("s-1", true, true), cx);
+            s.send("Pergunta", AskContext::default(), cx);
+        });
+        cx.run_until_parked();
+        let kept = Catalog::open(&catalog_path)
+            .unwrap()
+            .conversations("Benfica")
+            .unwrap();
+        assert_eq!(kept.len(), 1);
+        let conv_id = kept[0].id;
+
+        let same_rules = cx.new(|_| ChatSession::new(updated.clone()));
+        same_rules.update(cx, |s, cx| {
+            s.open_conversation(conv_id, cx);
+        });
+        cx.run_until_parked();
+        same_rules.update(cx, |s, cx| {
+            s.feed(ready_event("s-1", false, true), cx);
+        });
+        assert_eq!(
+            same_rules.read_with(cx, |s, _| s.instructions.clone()),
+            None
+        );
+
+        // Opening the same stored conversation after changing the language resends the new rules.
+        let mut english = updated;
+        english.language = Language::English;
+        let changed_rules = cx.new(|_| ChatSession::new(english));
+        changed_rules.update(cx, |s, cx| {
+            s.open_conversation(conv_id, cx);
+        });
+        cx.run_until_parked();
+        changed_rules.update(cx, |s, cx| {
+            s.feed(ready_event("s-1", false, true), cx);
+        });
+        assert!(
+            changed_rules
+                .read_with(cx, |s, _| s.instructions.clone())
+                .is_some_and(|i| i.contains("answer in English."))
         );
         let _ = std::fs::remove_file(&catalog_path);
     }
