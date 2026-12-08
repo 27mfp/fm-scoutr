@@ -48,10 +48,10 @@ pub enum Fence {
     /// prompt. The session also switches to the `default` ("Manual") mode: the user's own
     /// settings may start Claude in `auto`, where its classifier, not the user, approves a write.
     ClaudeOptions,
-    /// Start the session in this mode. Codex's `read-only` sandbox has no writes, but it runs
-    /// what it judges a harmless read, `ls /` for one, without asking; its preset also removes
-    /// the shell through [`CODEX_CONFIG`].
-    Mode(&'static str),
+    /// Codex: its `read-only` mode, and a `CODEX_CONFIG` ([`codex_config`]) that switches off its
+    /// own tools and every MCP server the user added to Codex, so a call to one never runs
+    /// unasked; in `read-only` Codex runs an MCP tool without asking.
+    Codex,
     /// Nothing at session start; the launch arguments and the refusal do the work.
     None,
 }
@@ -79,13 +79,54 @@ const CLAUDE_BUILT_IN_TOOLS: &[&str] = &[
     "Write",
 ];
 
-/// Merged by `codex-acp` into every session's Codex config: no shell, no web search, no
-/// sub-agents, no image viewer and no ChatGPT apps (`codex_apps`, which can include a desktop
-/// app with its own `exec_command`), so Scoutr's server is the only thing Codex can call. In
-/// `read-only` Codex runs an MCP tool without asking, so a server the user added to Codex
-/// themselves is still reachable; the client stops such a call once it starts. The keys
-/// are Codex feature flags; an older Codex ignores one it does not know.
-pub const CODEX_CONFIG: &str = r#"{"features":{"shell_tool":false,"unified_exec":false,"web_search_request":false,"view_image_tool":false,"multi_agent":false,"js_repl":false,"apply_patch_freeform":false,"apps":false,"connectors":false},"web_search":"disabled"}"#;
+/// The Codex mode the Chat starts in: no writes, and no network from its sandbox.
+const CODEX_MODE: &str = "read-only";
+
+/// Codex feature flags the Chat switches off: its shell, web search, sub-agents, image viewer,
+/// JavaScript runner, patch tool and ChatGPT apps (`codex_apps`, which may include a desktop app
+/// with its own `exec_command`). An older Codex ignores a flag it does not know.
+const CODEX_FEATURES_OFF: &[&str] = &[
+    "shell_tool",
+    "unified_exec",
+    "web_search_request",
+    "view_image_tool",
+    "multi_agent",
+    "js_repl",
+    "apply_patch_freeform",
+    "apps",
+    "connectors",
+];
+
+/// The JSON `codex-acp` merges into every session's Codex config: the features above off, web
+/// search disabled, and each of `servers` (the MCP servers the user added to Codex) disabled.
+/// Codex merges config layers table by table, so `enabled = false` keeps the rest of a server's
+/// entry.
+pub fn codex_config(servers: &[String]) -> String {
+    let features: serde_json::Map<String, serde_json::Value> = CODEX_FEATURES_OFF
+        .iter()
+        .map(|feature| ((*feature).to_owned(), serde_json::Value::Bool(false)))
+        .collect();
+    let disabled: serde_json::Map<String, serde_json::Value> = servers
+        .iter()
+        .filter(|name| name.as_str() != SERVER_NAME)
+        .map(|name| (name.clone(), serde_json::json!({"enabled": false})))
+        .collect();
+    let mut config = serde_json::json!({"features": features, "web_search": "disabled"});
+    if !disabled.is_empty() {
+        config["mcp_servers"] = serde_json::Value::Object(disabled);
+    }
+    config.to_string()
+}
+
+/// The names in `codex mcp list --json`.
+pub fn parse_codex_servers(json: &str) -> Result<Vec<String>, serde_json::Error> {
+    #[derive(serde::Deserialize)]
+    struct Server {
+        name: String,
+    }
+    let servers: Vec<Server> = serde_json::from_str(json)?;
+    Ok(servers.into_iter().map(|server| server.name).collect())
+}
 
 /// The agents in the ACP registry that most users already have. The adapters come from the
 /// protocol project's own npm scope.
@@ -104,9 +145,9 @@ pub const PRESETS: &[Preset] = &[
         label: "Codex (ChatGPT)",
         program: "npx",
         args: &["-y", "@agentclientprotocol/codex-acp"],
-        env: &[("CODEX_CONFIG", CODEX_CONFIG)],
+        env: &[],
         login_hint: "Run `codex login` once in a terminal and sign in with ChatGPT.",
-        fence: Fence::Mode("read-only"),
+        fence: Fence::Codex,
     },
     Preset {
         id: "gemini",
@@ -122,16 +163,43 @@ pub const PRESETS: &[Preset] = &[
 ];
 
 impl Preset {
-    pub fn launch(&self) -> acp::Launch {
+    /// How to start the agent, switching off `servers`, the MCP servers the user added to the
+    /// agent itself (see [`Preset::list_own_servers`]).
+    pub fn launch(&self, servers: &[String]) -> acp::Launch {
+        let mut env: Vec<(String, String)> = self
+            .env
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        if self.fence == Fence::Codex {
+            env.push(("CODEX_CONFIG".to_owned(), codex_config(servers)));
+        }
         acp::Launch {
             program: self.program.to_owned(),
             args: self.args.iter().map(|arg| (*arg).to_owned()).collect(),
-            env: self
-                .env
-                .iter()
-                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-                .collect(),
+            env,
         }
+    }
+
+    /// The MCP servers the user added to this agent, which [`Preset::launch`] switches off.
+    /// `codex-acp cli` runs the Codex CLI it ships with, against the user's own Codex config;
+    /// only the names are read. Other presets have nothing to list.
+    pub fn list_own_servers(&self) -> std::io::Result<Vec<String>> {
+        if self.fence != Fence::Codex {
+            return Ok(Vec::new());
+        }
+        let output = std::process::Command::new(self.program)
+            .args(self.args)
+            .args(["cli", "mcp", "list", "--json"])
+            .stdin(std::process::Stdio::null())
+            .output()?;
+        if !output.status.success() {
+            return Err(std::io::Error::other(format!(
+                "`codex mcp list` failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        parse_codex_servers(&String::from_utf8_lossy(&output.stdout)).map_err(std::io::Error::other)
     }
 
     /// The `session/new` request for this agent: Scoutr's server (see [`scoutr_server`]), and
@@ -148,7 +216,7 @@ impl Preset {
                 Some(claude_options(&allowed_server)),
                 Some(CLAUDE_ASKING_MODE.to_owned()),
             ),
-            Fence::Mode(mode) => (None, Some(mode.to_owned())),
+            Fence::Codex => (None, Some(CODEX_MODE.to_owned())),
             Fence::None => (None, None),
         };
         acp::SessionSetup {
@@ -511,19 +579,35 @@ mod tests {
     }
 
     #[test]
-    fn codex_starts_read_only_without_a_shell_and_gemini_in_a_sandbox() {
+    fn codex_starts_read_only_without_its_tools_or_the_users_servers() {
         let codex = setup("codex", Policy::default());
         assert_eq!(codex.mode.as_deref(), Some("read-only"));
         assert_eq!(codex.meta, None);
-        let launch = preset("codex").unwrap().launch();
+        let servers = parse_codex_servers(
+            r#"[{"name":"node_repl","enabled":true,"transport":{}},{"name":"scoutr-chat","enabled":true},{"name":"codex_app","enabled":false}]"#,
+        )
+        .unwrap();
+        assert_eq!(servers, ["node_repl", "scoutr-chat", "codex_app"]);
+        let launch = preset("codex").unwrap().launch(&servers);
         let (key, config) = &launch.env[0];
         assert_eq!(key, "CODEX_CONFIG");
         let config: serde_json::Value = serde_json::from_str(config).unwrap();
         assert_eq!(config["features"]["shell_tool"], false);
         assert_eq!(config["features"]["unified_exec"], false);
-        let gemini = preset("gemini").unwrap().launch();
+        assert_eq!(config["mcp_servers"]["node_repl"]["enabled"], false);
+        assert_eq!(config["mcp_servers"]["codex_app"]["enabled"], false);
+        // The Chat's own server is the one the session adds, never switched off.
+        assert!(config["mcp_servers"].get("scoutr-chat").is_none());
+        let bare: serde_json::Value = serde_json::from_str(&codex_config(&[])).unwrap();
+        assert!(bare.get("mcp_servers").is_none());
+    }
+
+    #[test]
+    fn gemini_starts_through_agy_in_a_sandbox() {
+        let gemini = preset("gemini").unwrap().launch(&[]);
         assert_eq!(gemini.program, "agy");
         assert_eq!(gemini.args, ["acp", "--sandbox"]);
+        assert!(gemini.env.is_empty());
     }
 
     #[test]
