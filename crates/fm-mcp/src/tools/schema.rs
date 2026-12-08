@@ -3219,6 +3219,7 @@ pub fn output(name: &str) -> Value {
         "game_advance" => json!({
             "stopped": {"type": "string", "description": "max_continues, match_day, blocked, unknown_state, not_in_game, busy or stalled."},
             "continues": {"type": "integer", "description": "Continue presses made."},
+            "inbox_error": {"type": "string", "description": "Only on a busy stop where the game did not hand its inbox over in time, after the reads were repeated: the plugin's message."},
             "log": {"type": "array", "items": {"type": "object"}, "description": "Every step taken, in order: continue, answer, mark_all_read."},
             "flow_state": {"type": ["string", "null"]},
             "is_processing": {"type": "boolean"},

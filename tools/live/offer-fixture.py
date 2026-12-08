@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import time
 
 from mcp_client import McpSession
 
@@ -80,15 +81,35 @@ def confirm_offer_first(mcp, blocker):
         raise RuntimeError(f"Advance with no answers did not stop on the offer first: {again.get('stopped')}")
 
 
-def build_fixture(mcp, name, matches, days=5, max_answers=12, transfer=(), loan=()):
+def report_state(mcp):
+    """Print where the game is and whether its inbox reads now, to tell a late game from a stuck one."""
+    for _ in range(6):
+        state = mcp.call("game_state")
+        inbox = mcp.call("game_inbox_list", {})
+        print(
+            f"State: flow {state.get('flow_state')}, processing {state.get('is_processing')}, "
+            f"panels {state.get('open_panels')}; inbox "
+            f"{(inbox.get('error') or {}).get('message') or len(inbox.get('messages', []))}",
+            flush=True,
+        )
+        time.sleep(10)
+
+
+def build_fixture(mcp, name, matches, days=5, max_answers=12, max_busy=5, transfer=(), loan=()):
     state = checked_call(mcp, "game_state")
     if state.get("phase") != "in_game" or state.get("is_live_match") is not False:
         raise RuntimeError("The experiment career must be loaded outside a live match.")
     list_players(mcp, transfer, loan)
 
-    played = answered = 0
+    played = answered = busy = 0
     while True:
-        advanced = advance_through_busy(mcp, {"days_or_times": days, "answer": "press_conference"})
+        try:
+            advanced = advance_through_busy(mcp, {"days_or_times": days, "answer": "press_conference"})
+        except RuntimeError:
+            report_state(mcp)
+            raise
+        if advanced.get("inbox_error"):
+            print(f"Inbox late: {advanced['inbox_error']}", flush=True)
         stopped, blocker = advanced.get("stopped"), advanced.get("blocker") or {}
         if stopped == "blocked" and blocker.get("tool") == "game_trade_offer":
             print(f"Offer pending: {blocker.get('title')} (message id {blocker.get('id')})", flush=True)
@@ -101,7 +122,14 @@ def build_fixture(mcp, name, matches, days=5, max_answers=12, transfer=(), loan=
             played += 1
             print(f"Played match {played}: {result.get('score') or result.get('result') or 'done'}", flush=True)
             continue
-        if stopped in {"max_continues", "busy"}:
+        if stopped == "max_continues":
+            busy = 0
+            continue
+        if stopped == "busy":
+            busy += 1
+            if busy > max_busy:
+                report_state(mcp)
+                raise RuntimeError(f"Advance stopped busy {busy} times in a row.")
             continue
         if stopped == "blocked" and answered < max_answers and answer_other(mcp, blocker):
             answered += 1
