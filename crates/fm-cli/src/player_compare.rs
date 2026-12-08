@@ -18,6 +18,9 @@ pub(super) struct Line {
     right: Option<Value>,
     /// Whether the values are amounts, which a difference means something for; an id is not.
     quantity: bool,
+    /// Whether more is better, so a difference can be coloured as a lead or a deficit: ability,
+    /// feet and attributes are; age, height, wage and value only differ.
+    ranked: bool,
 }
 
 impl Line {
@@ -59,6 +62,10 @@ pub(super) fn lines(left: &Value, right: &Value) -> Vec<Line> {
             left: at(left, path).cloned(),
             right: at(right, path).cloned(),
             quantity: *label != "Nation id",
+            ranked: matches!(
+                *label,
+                "Left foot" | "Right foot" | "Current ability" | "Potential ability"
+            ),
         })
         .collect();
     let positions = |profile: &Value| {
@@ -82,6 +89,7 @@ pub(super) fn lines(left: &Value, right: &Value) -> Vec<Line> {
             left: positions(left),
             right: positions(right),
             quantity: false,
+            ranked: false,
         },
     );
     for spec in all_writable_fields() {
@@ -94,6 +102,7 @@ pub(super) fn lines(left: &Value, right: &Value) -> Vec<Line> {
             left: at(left, &["attributes", key]).cloned(),
             right: at(right, &["attributes", key]).cloned(),
             quantity: true,
+            ranked: true,
         });
     }
     lines
@@ -160,7 +169,7 @@ fn layout(lines: &[Line]) -> (Vec<String>, Vec<Mark>) {
                 Some(String::new()),
             ]);
         }
-        marks.push(match line.difference() {
+        marks.push(match line.difference().filter(|_| line.ranked) {
             Some(difference) if difference > 0 => Mark::Lead,
             Some(difference) if difference < 0 => Mark::Deficit,
             _ => Mark::Plain,
@@ -182,8 +191,8 @@ fn layout(lines: &[Line]) -> (Vec<String>, Vec<Mark>) {
     (render(&columns, &rows), marks)
 }
 
-/// The table with its header and rule styled, each `[Group]` row cyan, and a difference green
-/// where the right side leads and red where it trails.
+/// The table with its header and rule styled, each `[Group]` row cyan, and where more is better
+/// a difference green where the right side leads and red where it trails.
 fn painted(lines: &[Line], on: bool) -> Vec<String> {
     use super::style::{cyan, green, red, table};
     let (rendered, marks) = layout(lines);
@@ -322,6 +331,8 @@ mod tests {
         assert!(find("Pace").ends_with("\x1b[31m-3\x1b[0m"));
         assert!(find("Current").ends_with("\x1b[32m+10\x1b[0m"));
         assert!(find("Passing").ends_with("12"));
+        let wage = find("Wage");
+        assert!(wage.ends_with("+100") && !wage.contains('\x1b'));
         assert!(
             coloured
                 .iter()
