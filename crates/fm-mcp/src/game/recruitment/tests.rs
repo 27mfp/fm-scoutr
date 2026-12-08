@@ -1151,11 +1151,13 @@ fn contract_terms_edits_run_adds_then_sets_then_removals() {
             Edit::Add {
                 menu: AddMenu::Bonuses,
                 kind: "Bónus por Golo marcado".into(),
+                choice: None,
                 value: None
             },
             Edit::Add {
                 menu: AddMenu::Clauses,
                 kind: "Cláusula de Rescisão".into(),
+                choice: None,
                 value: Some(TermValue::Amount(50_000_000))
             },
             Edit::Set {
@@ -1190,8 +1192,44 @@ fn contract_terms_edits_run_adds_then_sets_then_removals() {
         vec![Edit::Add {
             menu: AddMenu::Promises,
             kind: "Será nomeado(a) capitã(ã)".into(),
+            choice: None,
             value: None
         }]
+    );
+}
+
+#[test]
+fn contract_terms_edits_read_a_choice_for_a_type_with_a_submenu() {
+    use contract_terms::{AddMenu, Edit};
+    let edits = contract_terms::parse_edits(&json!({"bonuses": [
+        {"type": "Bónus de Prémios", "choice": " Fair Play ", "amount": 97000},
+        {"type": "Bónus de Prémios", "choice": "Outro"},
+    ]}))
+    .unwrap();
+    assert!(matches!(
+        &edits[0],
+        Edit::Add { menu: AddMenu::Bonuses, choice: Some(choice), .. } if choice == "Fair Play"
+    ));
+    // The same type with another choice is a second row, not a repeat.
+    assert_eq!(edits.len(), 2);
+    assert!(
+        contract_terms::parse_edits(&json!({"bonuses": [
+            {"type": "Bónus de Prémios", "choice": "Fair Play"},
+            {"type": "Bónus de Prémios", "choice": "fair play"},
+        ]}))
+        .is_err()
+    );
+    assert!(
+        contract_terms::parse_edits(
+            &json!({"bonuses": [{"type": "Bónus de Prémios", "choice": 4}]})
+        )
+        .is_err()
+    );
+    assert!(
+        contract_terms::parse_edits(
+            &json!({"bonuses": [{"type": "Bónus de Prémios", "choice": " "}]})
+        )
+        .is_err()
     );
 }
 

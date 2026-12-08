@@ -770,6 +770,11 @@ The screens, in order:
    excluded by another term; at the promises stage the first lists promises and the second is
    absent. Some types (Bónus Competição, Bónus de Prémios, Prémio de Golo após atingir Marca na
    Época, Bónus de Época Por Assistências, Cláusula de Igualdade) open a further choice in the menu and add nothing on their own.
+   On a renewal of 2026-12-08 (Agustín Bouzat, Portuguese), hovering the row's `ChildDropdown`
+   (`bridge::ui_hover`) opened a second panel (`0/19/1/…`) and pressing one of its entries added the
+   row, labelled by that choice ("Prémio após conquistar Fair Play Individual - MLS (Exclui Época
+   Actual)"). `game_contract_negotiate` drives it with `choice` on a bonus or clause, proven through the
+   tool in Portuguese and English the same day (see `docs/progress.md`).
    Leaving the card by another screen keeps the negotiation and its edits, and reopening the
    renewal resumes it; after a cancel the menu holds only "Contrato", "Dispensar" and "Rescisão
    Amigável". The game rounds some amounts it is given (a loyalty bonus of 580 000 € shows
