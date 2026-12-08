@@ -11,5 +11,6 @@
        plugin directory instead of referencing the game-typed plugin assembly. -->
   <ItemGroup>
     <Compile Include="../../Bridge/StructuredText.cs" />
+    <Compile Include="../../Primitives/PointerPath.cs" />
   </ItemGroup>
 </Project>
