@@ -1721,3 +1721,83 @@ fn the_save_watcher_exits_when_its_window_closes_with_no_disk_changes() {
         "the watcher still holds its event sender after the window closed"
     );
 }
+
+#[gpui::test]
+fn pressing_enter_while_chat_is_answering_keeps_text_and_mentions(cx: &mut TestAppContext) {
+    use crate::chat::acp::Event;
+    use crate::chat::session::Status;
+    use crate::chat::thread::Entry;
+    use gpui::AppContext;
+
+    let catalog = scratch_catalog("chat-enter-answering");
+    cx.update(gpui_component::init);
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let inner = slot.clone();
+    let catalog_open = catalog.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| {
+            FmScoutr::with_save_roots(catalog_open, Instant::now(), window, cx, Vec::new)
+        });
+        *inner.borrow_mut() = Some(view.clone());
+        gpui_component::Root::new(view, window, cx)
+    });
+    let view: Entity<FmScoutr> = slot.borrow_mut().take().expect("the window's view");
+    select_a_save(&view, cx);
+
+    cx.update(|w, app| {
+        view.update(app, |this, cx| {
+            this.set_chat_preferences(cx, |c| {
+                c.agent = String::from("custom");
+                c.custom_command = String::from("/nonexistent/scoutr-test-agent");
+            });
+            this.draft_chat("", w, cx);
+            this.chat_ui
+                .mentions
+                .push(("Quenda".into(), "player id 7".into()));
+            this.chat.update(cx, |c, _| c.set_status(Status::Answering));
+        });
+    });
+    cx.run_until_parked();
+
+    cx.simulate_input("@Quenda como está?");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    let (typed, mentions, entries) = cx.update(|_, app| {
+        let t = view.read(app);
+        (
+            t.chat_input.read(app).value().to_string(),
+            t.chat_ui.mentions.clone(),
+            t.chat.read(app).thread.entries.clone(),
+        )
+    });
+    assert_eq!(typed, "@Quenda como está?");
+    assert_eq!(mentions, vec![("Quenda".into(), "player id 7".into())]);
+    assert!(entries.is_empty());
+
+    // Once the turn finishes, pressing Enter sends the preserved question with its mention.
+    cx.update(|_, app| {
+        let chat = view.read(app).chat.clone();
+        chat.update(app, |c, cx| c.feed(Event::TurnEnded(None), cx));
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    let (typed, mentions, entries) = cx.update(|_, app| {
+        let t = view.read(app);
+        (
+            t.chat_input.read(app).value().to_string(),
+            t.chat_ui.mentions.clone(),
+            t.chat.read(app).thread.entries.clone(),
+        )
+    });
+    assert_eq!(typed, "");
+    assert!(mentions.is_empty());
+    assert_eq!(
+        entries,
+        vec![Entry::Question {
+            text: "@Quenda como está?\n\n(@Quenda = player id 7)".into(),
+        }]
+    );
+    let _ = std::fs::remove_file(&catalog);
+}

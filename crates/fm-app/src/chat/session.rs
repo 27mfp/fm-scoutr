@@ -430,11 +430,11 @@ impl ChatSession {
 
     /// Ask `text` with what the window shows. A `/` command expands first: Scoutr's into its
     /// question, the agent's own passed on as typed. Asking before the agent is ready queues
-    /// the question.
-    pub fn send(&mut self, text: &str, context: AskContext, cx: &mut Context<Self>) {
+    /// the question. Returns `false` when the input is empty or a turn is already running.
+    pub fn send(&mut self, text: &str, context: AskContext, cx: &mut Context<Self>) -> bool {
         let text = text.trim();
         if text.is_empty() || matches!(self.status, Status::Answering) {
-            return;
+            return false;
         }
         let question = self.expand(text);
         if self.unresumed {
@@ -467,6 +467,7 @@ impl ChatSession {
             self.persist(cx);
         }
         cx.notify();
+        true
     }
 
     /// Stop the running turn.
@@ -712,6 +713,11 @@ impl ChatSession {
     pub fn feed(&mut self, event: Event, cx: &mut Context<Self>) {
         self.handle(event, cx);
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_status(&mut self, status: Status) {
+        self.status = status;
     }
 
     fn handle(&mut self, event: Event, cx: &mut Context<Self>) {
