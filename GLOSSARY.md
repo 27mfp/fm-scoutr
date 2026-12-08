@@ -346,7 +346,7 @@ _Avoid_: assistant (the game's assistant manager), AI agent (a player's agent, `
 _(`crates/fm-app/src/chat/`; ADR 0015)_
 
 **Chat agent**:
-An AI program the user already has and has logged in to — Claude Code, Codex, Gemini CLI or any
+An AI program the user already has and has logged in to — Claude Code, Codex, Antigravity (`agy`) or any
 other ACP agent — that the **Chat** starts over ACP. Not a player's agent and not `FmAgent`.
 _Avoid_: agent (alone), bot, assistant
 

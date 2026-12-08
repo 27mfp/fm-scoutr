@@ -31,6 +31,8 @@ pub struct Preset {
     pub label: &'static str,
     pub program: &'static str,
     pub args: &'static [&'static str],
+    /// Added to the agent's environment.
+    pub env: &'static [(&'static str, &'static str)],
     /// How the user logs in when the agent reports that a login is required.
     pub login_hint: &'static str,
     /// How this agent is kept to Scoutr's tools when the session starts.
@@ -46,8 +48,9 @@ pub enum Fence {
     /// prompt. The session also switches to the `default` ("Manual") mode: the user's own
     /// settings may start Claude in `auto`, where its classifier, not the user, approves a write.
     ClaudeOptions,
-    /// Start the session in this mode. Codex's `read-only` sandbox has no writes and asks before
-    /// anything else.
+    /// Start the session in this mode. Codex's `read-only` sandbox has no writes, but it runs
+    /// what it judges a harmless read, `ls /` for one, without asking; its preset also removes
+    /// the shell through [`CODEX_CONFIG`].
     Mode(&'static str),
     /// Nothing at session start; the launch arguments and the refusal do the work.
     None,
@@ -76,6 +79,11 @@ const CLAUDE_BUILT_IN_TOOLS: &[&str] = &[
     "Write",
 ];
 
+/// Merged by `codex-acp` into every session's Codex config: no shell, no web search, no
+/// sub-agents and no image viewer, so Scoutr's server is the only thing Codex can call. The keys
+/// are Codex feature flags; an older Codex ignores one it does not know.
+pub const CODEX_CONFIG: &str = r#"{"features":{"shell_tool":false,"unified_exec":false,"web_search_request":false,"view_image_tool":false,"multi_agent":false,"js_repl":false,"apply_patch_freeform":false},"web_search":"disabled"}"#;
+
 /// The agents in the ACP registry that most users already have. The adapters come from the
 /// protocol project's own npm scope.
 pub const PRESETS: &[Preset] = &[
@@ -84,6 +92,7 @@ pub const PRESETS: &[Preset] = &[
         label: "Claude",
         program: "npx",
         args: &["-y", "@agentclientprotocol/claude-agent-acp"],
+        env: &[],
         login_hint: "Run `claude` once in a terminal and log in.",
         fence: Fence::ClaudeOptions,
     },
@@ -92,17 +101,19 @@ pub const PRESETS: &[Preset] = &[
         label: "Codex (ChatGPT)",
         program: "npx",
         args: &["-y", "@agentclientprotocol/codex-acp"],
+        env: &[("CODEX_CONFIG", CODEX_CONFIG)],
         login_hint: "Run `codex login` once in a terminal and sign in with ChatGPT.",
         fence: Fence::Mode("read-only"),
     },
     Preset {
         id: "gemini",
-        label: "Gemini",
-        program: "gemini",
-        // `default` asks before every tool that is not read-only, so each of those reaches the
-        // refusal; `yolo` would skip it.
-        args: &["--acp", "--approval-mode", "default"],
-        login_hint: "Run `gemini` once in a terminal and log in.",
+        label: "Gemini (Antigravity)",
+        program: "agy",
+        // `--sandbox` restricts its terminal. It has no way to remove its own tools, so it relies
+        // on the refusal and on stopping a call that runs without asking.
+        args: &["acp", "--sandbox"],
+        env: &[],
+        login_hint: "Run `agy` once in a terminal and log in with Google.",
         fence: Fence::None,
     },
 ];
@@ -112,6 +123,11 @@ impl Preset {
         acp::Launch {
             program: self.program.to_owned(),
             args: self.args.iter().map(|arg| (*arg).to_owned()).collect(),
+            env: self
+                .env
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect(),
         }
     }
 
@@ -492,17 +508,19 @@ mod tests {
     }
 
     #[test]
-    fn codex_starts_read_only_and_gemini_asks_by_default() {
+    fn codex_starts_read_only_without_a_shell_and_gemini_in_a_sandbox() {
         let codex = setup("codex", Policy::default());
         assert_eq!(codex.mode.as_deref(), Some("read-only"));
         assert_eq!(codex.meta, None);
-        let gemini = preset("gemini").unwrap();
-        assert!(
-            gemini
-                .args
-                .windows(2)
-                .any(|pair| pair == ["--approval-mode", "default"])
-        );
+        let launch = preset("codex").unwrap().launch();
+        let (key, config) = &launch.env[0];
+        assert_eq!(key, "CODEX_CONFIG");
+        let config: serde_json::Value = serde_json::from_str(config).unwrap();
+        assert_eq!(config["features"]["shell_tool"], false);
+        assert_eq!(config["features"]["unified_exec"], false);
+        let gemini = preset("gemini").unwrap().launch();
+        assert_eq!(gemini.program, "agy");
+        assert_eq!(gemini.args, ["acp", "--sandbox"]);
     }
 
     #[test]
