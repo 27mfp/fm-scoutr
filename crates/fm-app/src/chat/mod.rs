@@ -92,14 +92,18 @@ const CLAUDE_BUILT_IN_TOOLS: &[&str] = &[
 /// The Codex mode the Chat starts in: no writes, and no network from its sandbox.
 const CODEX_MODE: &str = "read-only";
 
-/// Codex feature flags the Chat switches off: its shell, web search, sub-agents, image viewer,
-/// JavaScript runner, patch tool and ChatGPT apps (`codex_apps`, which may include a desktop app
-/// with its own `exec_command`). An older Codex ignores a flag it does not know.
+/// Codex feature flags the Chat switches off: its shell, web search, sub-agents, image viewer and
+/// generator, JavaScript runner, patch tool and ChatGPT apps (`codex_apps`, which may include a
+/// desktop app with its own `exec_command`). A Codex ignores a flag it does not know, with a
+/// warning on stderr; the image viewer is `view_image` since Codex renamed `view_image_tool`, and
+/// both stay for older versions.
 const CODEX_FEATURES_OFF: &[&str] = &[
     "shell_tool",
     "unified_exec",
     "web_search_request",
+    "view_image",
     "view_image_tool",
+    "image_generation",
     "multi_agent",
     "js_repl",
     "apply_patch_freeform",
