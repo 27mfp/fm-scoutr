@@ -27,6 +27,9 @@ namespace FmAgent;
 /// controller's press. Never a pointer event: a synthetic <c>ClickEvent</c> on an
 /// <c>SIButton</c> crashed the game natively. <c>expect</c>, when given, must be contained in the
 /// element's text or name, so a stale path fails closed.</item>
+/// <item><c>{"op":"ui_pointer","path":…,"action":"click"|"drag","to_path":…,"steps":N,"expect":…,
+/// "click_event":bool}</c>: synthetic pointer events at the element's world-bound centre, for the
+/// controls that answer only the pointer (see <see cref="Pointer"/>). Unproven live.</item>
 /// <item><c>{"op":"ui_set_value","path":…,"value":…}</c>: set a text field, slider or toggle, or
 /// scroll a scroll view (see <see cref="SetValue"/>).</item>
 /// </list>
@@ -57,6 +60,9 @@ internal static class UiControl
                         request["toggle"]?.GetValue<bool>() ?? false);
             case "ui_hover":
                 return Hover(Str("path"), Str("expect"));
+            case "ui_pointer":
+                return Pointer(Str("path"), Str("expect"), Str("action"), Str("to_path"),
+                    request["steps"]?.GetValue<int>() ?? 6, request["click_event"]?.GetValue<bool>() ?? false);
             case "ui_set_value":
                 return SetValue(Str("path"), request["value"]);
             case "ui_bindings":
@@ -667,6 +673,209 @@ internal static class UiControl
         reply["via"] = string.Join(",", sent);
         return reply;
     }
+
+    /// <summary>
+    /// Synthetic pointer gestures for the few controls that answer only the pointer: a bare
+    /// <c>VisualElement</c> with a <c>Clickable</c>-style manipulator (the set-piece routine toggles)
+    /// and an <c>FMDraggableObject</c>. <c>action: "click"</c> sends a press and a release at the
+    /// centre of the element's <c>worldBound</c>; <c>action: "drag"</c> presses at the centre of
+    /// the element, moves <paramref name="steps"/> times to the centre of the element at
+    /// <paramref name="toPath"/> and releases there. Each step is sent as the UI Toolkit pointer
+    /// event and as its legacy mouse twin (<c>PointerDown/Move/Up</c>, <c>MouseDown/Move/Up</c>),
+    /// built from a <c>UnityEngine.Event</c> via <c>GetPooled(Event)</c>, which fills position,
+    /// button and pointer id the way a real mouse does; the target is set to the element, as
+    /// <see cref="Hover"/> does. A <c>ClickEvent</c> is sent only with <paramref name="clickEvent"/>:
+    /// the pointer release makes the panel's own one, and a synthetic <c>ClickEvent</c> on an
+    /// <c>SIButton</c> crashed the game natively. The reply carries the events sent, those that
+    /// threw, and the world bounds and points used, so a gesture that did nothing can be told
+    /// from one that never left. The caller reads the effect back.
+    /// </summary>
+    public static object Pointer(string path, string expect, string action, string toPath, int steps, bool clickEvent)
+    {
+        if (action != "click" && action != "drag")
+        {
+            throw new ArgumentException("action is click or drag");
+        }
+        var element = Resolve(path);
+        Expect(element, path, expect);
+        var (source, sourceBound) = PointerTarget(element, path);
+        var drag = action == "drag";
+        VisualElement target = null;
+        Rect targetBound = default;
+        if (drag)
+        {
+            if (string.IsNullOrEmpty(toPath))
+            {
+                throw new ArgumentException("to_path is required to drag");
+            }
+            var destination = Resolve(toPath);
+            (target, targetBound) = PointerTarget(destination, toPath);
+        }
+        else if (!string.IsNullOrEmpty(toPath))
+        {
+            throw new ArgumentException("to_path is for action drag");
+        }
+        var start = PointerPath.Centre(sourceBound.x, sourceBound.y, sourceBound.width, sourceBound.height);
+        var end = drag
+            ? PointerPath.Centre(targetBound.x, targetBound.y, targetBound.width, targetBound.height)
+            : start;
+        var moves = drag ? PointerPath.Moves(start, end, steps) : new List<(float X, float Y)>();
+
+        var sent = new List<string>();
+        var failed = new List<string>();
+        var pressed = Send(source, "Down", start, sent, failed);
+        if (!pressed)
+        {
+            throw new InvalidOperationException(
+                "no pointer press reached the element at " + path + ": " + string.Join("; ", failed));
+        }
+        try
+        {
+            foreach (var move in moves)
+            {
+                Send(source, "Move", move, sent, failed);
+            }
+        }
+        finally
+        {
+            Send(drag ? target : source, "Up", end, sent, failed);
+        }
+        if (clickEvent && !drag)
+        {
+            try
+            {
+                var click = ClickEvent.GetPooled();
+                click.target = source.Cast<IEventHandler>();
+                source.SendEvent(click);
+                sent.Add("ClickEvent");
+            }
+            catch (Exception e) { failed.Add("ClickEvent: " + e.GetType().Name); }
+        }
+        var reply = Describe(element, path);
+        reply["action"] = action;
+        reply["sent"] = Summarise(sent);
+        reply["failed"] = Summarise(failed);
+        reply["world_bound"] = Bound(sourceBound);
+        reply["point"] = Point(start);
+        if (drag)
+        {
+            reply["to_path"] = toPath;
+            reply["to_world_bound"] = Bound(targetBound);
+            reply["to_point"] = Point(end);
+            reply["steps"] = moves.Count;
+        }
+        reply["via"] = "pointer events (" + string.Join(",", Summarise(sent)) + ")";
+        return reply;
+    }
+
+    private static (VisualElement Element, Rect Bound) PointerTarget(VisualElement element, string path)
+    {
+        if (element.panel == null)
+        {
+            throw new InvalidOperationException("the element at " + path + " is not on a panel");
+        }
+        if (!element.enabledInHierarchy)
+        {
+            throw new InvalidOperationException("the element at " + path + " is disabled");
+        }
+        if (!Shown(element))
+        {
+            throw new InvalidOperationException(
+                "the element at " + path + " is not shown (hidden, or no size); its world bound is "
+                + Bound(element.worldBound)["width"] + " wide");
+        }
+        return (element, element.worldBound);
+    }
+
+    /// <summary>
+    /// Send one pointer step, <paramref name="kind"/> Down, Move or Up, as the UI Toolkit pointer
+    /// event and then as the mouse event. Returns whether the pointer event, the one a
+    /// <c>Clickable</c> listens to, went; each failure is noted rather than thrown, since the
+    /// mouse twin may be all a manipulator wants.
+    /// </summary>
+    private static bool Send(VisualElement element, string kind, (float X, float Y) at, List<string> sent, List<string> failed)
+    {
+        var legacy = new Event
+        {
+            type = kind == "Down" ? EventType.MouseDown : kind == "Up" ? EventType.MouseUp : EventType.MouseDrag,
+            mousePosition = new Vector2(at.X, at.Y),
+            button = 0,
+            clickCount = kind == "Move" ? 0 : 1,
+        };
+        var handler = element.Cast<IEventHandler>();
+        var pointerSent = false;
+        try
+        {
+            switch (kind)
+            {
+                case "Down":
+                    var down = PointerDownEvent.GetPooled(legacy);
+                    down.target = handler;
+                    element.SendEvent(down);
+                    break;
+                case "Move":
+                    var move = PointerMoveEvent.GetPooled(legacy);
+                    move.target = handler;
+                    element.SendEvent(move);
+                    break;
+                default:
+                    var up = PointerUpEvent.GetPooled(legacy);
+                    up.target = handler;
+                    element.SendEvent(up);
+                    break;
+            }
+            sent.Add("Pointer" + kind + "Event");
+            pointerSent = true;
+        }
+        catch (Exception e) { failed.Add("Pointer" + kind + "Event: " + e.GetType().Name + " " + e.Message); }
+        try
+        {
+            switch (kind)
+            {
+                case "Down":
+                    var down = MouseDownEvent.GetPooled(legacy);
+                    down.target = handler;
+                    element.SendEvent(down);
+                    break;
+                case "Move":
+                    var move = MouseMoveEvent.GetPooled(legacy);
+                    move.target = handler;
+                    element.SendEvent(move);
+                    break;
+                default:
+                    var up = MouseUpEvent.GetPooled(legacy);
+                    up.target = handler;
+                    element.SendEvent(up);
+                    break;
+            }
+            sent.Add("Mouse" + kind + "Event");
+        }
+        catch (Exception e) { failed.Add("Mouse" + kind + "Event: " + e.GetType().Name + " " + e.Message); }
+        return pointerSent;
+    }
+
+    /// <summary>Each distinct entry with a count, in first-seen order ("PointerMoveEvent x6").</summary>
+    private static List<string> Summarise(List<string> entries)
+    {
+        var counts = new Dictionary<string, int>();
+        var order = new List<string>();
+        foreach (var entry in entries)
+        {
+            if (!counts.ContainsKey(entry)) { counts[entry] = 0; order.Add(entry); }
+            counts[entry]++;
+        }
+        return order.ConvertAll(entry => counts[entry] > 1 ? entry + " x" + counts[entry] : entry);
+    }
+
+    private static Dictionary<string, object> Bound(Rect bound) => new()
+    {
+        ["x"] = bound.x,
+        ["y"] = bound.y,
+        ["width"] = bound.width,
+        ["height"] = bound.height,
+    };
+
+    private static Dictionary<string, object> Point((float X, float Y) at) => new() { ["x"] = at.X, ["y"] = at.Y };
 
     /// <summary>
     /// Set the value of the field at <paramref name="path"/> (or its only field descendant) through
