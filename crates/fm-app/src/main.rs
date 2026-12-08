@@ -78,15 +78,7 @@ fn main() {
         });
 }
 
-/// The catalog the app imports into and reads from: the user's data directory, the same place
-/// the README names. `FM_SCOUTR_CATALOG` points a verification run at a scratch catalog.
+/// The catalog the app imports into and reads from, shared with `fm`.
 fn catalog_path() -> PathBuf {
-    if let Some(path) = paths::env_override("FM_SCOUTR_CATALOG", "FM_SCOUT_CATALOG") {
-        return PathBuf::from(path);
-    }
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-        .unwrap_or_else(|| PathBuf::from(".local/share"));
-    paths::data_path(&data, "catalog.sqlite3")
+    paths::catalog_path()
 }
