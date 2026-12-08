@@ -98,7 +98,6 @@ impl Settings {
             } else {
                 FogOfWar::Off
             }),
-            ..Policy::default()
         }
     }
 
