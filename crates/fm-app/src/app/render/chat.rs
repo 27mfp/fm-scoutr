@@ -832,6 +832,7 @@ fn entry_view(
                 .collect();
             let head = h_flex()
                 .id(("chat-tools", ix))
+                .debug_selector(move || format!("chat-tools-{ix}"))
                 .gap_2()
                 .items_center()
                 .cursor_pointer()
@@ -977,7 +978,12 @@ fn entry_view(
                         .child(muted_xs(title, cx)),
                 )
                 .child(div().text_sm().child(proposal.summary))
-                .child(h_flex().gap_2().child(open_btn))
+                .child(
+                    h_flex()
+                        .debug_selector(move || format!("chat-proposal-actions-{ix}"))
+                        .gap_2()
+                        .child(open_btn),
+                )
                 .into_any_element()
         }
         Entry::Permission(p) => permission_card(ix, p, lang, chat, &theme, cx),
@@ -1006,7 +1012,10 @@ fn permission_card(
     theme: &gpui_component::Theme,
     cx: &App,
 ) -> AnyElement {
-    let mut buttons = h_flex().gap_2().flex_wrap();
+    let mut buttons = h_flex()
+        .debug_selector(move || format!("chat-permission-options-{ix}"))
+        .gap_2()
+        .flex_wrap();
     match &p.answer {
         Some(Answer::Picked { name, allowed }) => {
             let key = if *allowed { "Allowed" } else { "Refused" };
