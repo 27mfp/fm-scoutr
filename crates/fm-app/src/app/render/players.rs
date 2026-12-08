@@ -84,14 +84,9 @@ impl FmScoutr {
         let msg = self.tr("Import this save to browse its players.");
         let sub = self.tr("Scoutr reads the save once and keeps the players on this computer, so browsing stays fast.");
         let import = self.render_import_action(cx).into_any_element();
-        let el = v_flex()
-            .w_full()
-            .flex_1()
-            .justify_center()
-            .py_8()
-            .gap_3()
-            .items_center()
-            .text_center();
+        // No `w_full`: the pane above is a block, so a percentage width collapses to the content
+        // and the column's default stretch is what spans the view.
+        let el = v_flex().pt_16().pb_8().gap_3().items_center().text_center();
         let el = el.debug_selector(|| "players-empty-state".into());
         let el = el.child(ic.text_color(mf)).child(title_sm(msg));
         let sub = muted_xs(sub, cx).max_w(px(420.));
