@@ -92,6 +92,12 @@
       <HintPath>$(FmGameDir)/BepInEx/interop/UnityEngine.IMGUIModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <!-- PointerDownEvent.GetPooled has Touch and PenData overloads, so overload resolution of the
+         synthetic pointer events (ui_pointer) needs the assembly that defines them. -->
+    <Reference Include="UnityEngine.InputLegacyModule">
+      <HintPath>$(FmGameDir)/BepInEx/interop/UnityEngine.InputLegacyModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
   </ItemGroup>
 
   <ItemGroup>

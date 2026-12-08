@@ -100,8 +100,31 @@ foreach (var test in cases)
     }
 }
 
+// PointerPath: the geometry of a synthetic click or drag.
+var pointerChecks = 0;
+void Check(string name, bool ok)
+{
+    pointerChecks++;
+    if (!ok) failures++;
+    Console.WriteLine((ok ? "ok    " : "FAIL  ") + "pointer path: " + name);
+}
+var centre = PointerPath.Centre(10f, 20f, 100f, 40f);
+Check("centre of a world bound", centre == (60f, 40f));
+var moves = PointerPath.Moves((0f, 0f), (100f, 50f), 4);
+Check("a drag takes the asked number of moves", moves.Count == 4);
+Check("the moves are evenly spaced", moves[0] == (25f, 12.5f) && moves[1] == (50f, 25f));
+Check("the last move lands exactly on the target", moves[3] == (100f, 50f));
+Check("one step goes straight to the target", PointerPath.Moves((1f, 1f), (9f, 9f), 1)[0] == (9f, 9f));
+var refused = 0;
+foreach (var bad in new[] { 0, -1, PointerPath.MaxSteps + 1 })
+{
+    try { PointerPath.Moves((0f, 0f), (1f, 1f), bad); }
+    catch (ArgumentException) { refused++; }
+}
+Check("a step count out of range is refused", refused == 3);
+
 Console.WriteLine();
-Console.WriteLine(failures == 0 ? "all " + (cases.Count + 1) + " checks passed" : failures + " check(s) failed");
+Console.WriteLine(failures == 0 ? "all " + (cases.Count + 1 + pointerChecks) + " checks passed" : failures + " check(s) failed");
 return failures == 0 ? 0 : 1;
 
 static string BlobOf(string text)

@@ -505,6 +505,7 @@ internal static class Ops
             case "ui_find":
             case "ui_press":
             case "ui_hover":
+            case "ui_pointer":
             case "ui_set_value":
             case "ui_bindings":
                 return UiControl.Run(request.Op, request.Raw);
