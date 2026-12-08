@@ -173,6 +173,13 @@ pub struct Save {
     pub source: Option<String>,
 }
 
+/// The catalog row an open conversation currently writes to, with the save source it belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StoredRow {
+    id: i64,
+    source: Option<String>,
+}
+
 /// The Chat's agent and conversation.
 pub struct ChatSession {
     settings: Settings,
@@ -184,9 +191,9 @@ pub struct ChatSession {
     /// The panel's list, kept in step with [`Thread::entries`].
     pub list: ListState,
     save: Option<Save>,
-    /// The catalog id of this conversation once it is stored. Shared with the writes in flight,
+    /// The catalog row of this conversation once it is stored. Shared with the writes in flight,
     /// which run one at a time, so the first creates the row and the rest update it.
-    stored: Arc<Mutex<Option<i64>>>,
+    stored: Arc<Mutex<Option<StoredRow>>>,
     /// The agent's session id, kept with the conversation for `session/load`.
     session_id: Option<String>,
     /// The agent the conversation was held with, for resuming it.
@@ -314,6 +321,26 @@ impl ChatSession {
         }
     }
 
+    /// A save file was moved to Trash and its catalog conversations were deleted. Detach the
+    /// stored row when it belonged to that save so the next persist creates a fresh row, and drop
+    /// any cached history list.
+    pub fn save_removed(&mut self, removed_path: &Path, was_selected: bool) {
+        self.history = None;
+        let removed_source = was_selected
+            .then(|| self.save.as_ref().and_then(|s| s.source.clone()))
+            .flatten();
+        let mut stored = lock(&self.stored);
+        let matches = stored
+            .as_ref()
+            .and_then(|row| row.source.as_deref())
+            .is_some_and(|src| {
+                removed_source.as_deref() == Some(src) || Path::new(src) == removed_path
+            });
+        if matches {
+            *stored = None;
+        }
+    }
+
     /// Start the agent now, for the panel opening: the selectors and a missing login show before
     /// the first question.
     pub fn warm_up(&mut self, cx: &mut Context<Self>) {
@@ -374,7 +401,10 @@ impl ChatSession {
                         this.thread =
                             Thread::restore(super::SERVER_NAME, Some(conversation.title), entries);
                         this.list = new_list(this.thread.entries.len());
-                        this.stored = Arc::new(Mutex::new(Some(conversation.id)));
+                        this.stored = Arc::new(Mutex::new(Some(StoredRow {
+                            id: conversation.id,
+                            source: conversation.source,
+                        })));
                         this.session_id = conversation.session_id;
                         this.agent_of_conversation = Some(conversation.agent);
                         this.notice = None;
@@ -414,7 +444,7 @@ impl ChatSession {
 
     /// Delete a kept conversation; the open one is cleared.
     pub fn delete_conversation(&mut self, id: i64, cx: &mut Context<Self>) {
-        if *lock(&self.stored) == Some(id) {
+        if lock(&self.stored).as_ref().map(|row| row.id) == Some(id) {
             self.new_conversation(cx);
         }
         if let Some(history) = &mut self.history {
@@ -922,14 +952,20 @@ impl ChatSession {
         let catalog = self.settings.catalog.clone();
         let stored = Arc::clone(&self.stored);
         cx.background_spawn(async move {
-            let mut id = lock(&stored);
+            let mut row = lock(&stored);
             let result = Catalog::open(&catalog).and_then(|c| {
-                let row = match *id {
-                    Some(row) => row,
-                    None => c.create_conversation(&save.career, save.source.as_deref(), &agent)?,
-                };
-                *id = Some(row);
-                c.save_conversation(row, session_id.as_deref(), &title, &entries)
+                if let Some(existing) = row.as_ref()
+                    && c.save_conversation(existing.id, session_id.as_deref(), &title, &entries)?
+                {
+                    return Ok(());
+                }
+                let id = c.create_conversation(&save.career, save.source.as_deref(), &agent)?;
+                *row = Some(StoredRow {
+                    id,
+                    source: save.source.clone(),
+                });
+                c.save_conversation(id, session_id.as_deref(), &title, &entries)?;
+                Ok(())
             });
             if let Err(e) = result {
                 eprintln!("[chat] couldn't keep the conversation: {e}");
@@ -1431,6 +1467,77 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Vec<Entry>>(&old.entries).unwrap(),
             original_entries
+        );
+        let _ = std::fs::remove_file(&catalog_path);
+    }
+
+    #[gpui::test]
+    fn a_conversation_keeps_saving_after_its_original_save_is_removed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let catalog_path = temp_catalog("removed-save");
+        let mut s = settings("custom");
+        s.chat.custom_command = "/nonexistent/scoutr-test-agent".to_owned();
+        s.catalog = catalog_path.clone();
+        let session = cx.new(|_| ChatSession::new(s));
+
+        session.update(cx, |s, cx| {
+            s.set_save(
+                Some(Save {
+                    career: "Benfica".to_owned(),
+                    source: Some("/saves/a.fm".to_owned()),
+                }),
+                cx,
+            );
+            s.send("Primeira pergunta", AskContext::default(), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            Catalog::open(&catalog_path)
+                .unwrap()
+                .conversations("Benfica")
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Removing `/saves/a.fm` deletes its catalog rows while another save of the same career
+        // becomes active and the conversation stays open in the panel.
+        assert_eq!(
+            Catalog::open(&catalog_path)
+                .unwrap()
+                .delete_conversations_for_source("/saves/a.fm")
+                .unwrap(),
+            1
+        );
+        session.update(cx, |s, cx| {
+            s.set_save(
+                Some(Save {
+                    career: "Benfica".to_owned(),
+                    source: Some("/saves/b.fm".to_owned()),
+                }),
+                cx,
+            );
+            s.send("Segunda pergunta", AskContext::default(), cx);
+        });
+        cx.run_until_parked();
+
+        let catalog = Catalog::open(&catalog_path).unwrap();
+        let kept = catalog.conversations("Benfica").unwrap();
+        assert_eq!(kept.len(), 1, "the conversation must be saved under a new row");
+        assert_eq!(kept[0].source.as_deref(), Some("/saves/b.fm"));
+        let full = catalog.conversation(kept[0].id).unwrap().unwrap();
+        let entries: Vec<Entry> = serde_json::from_str(&full.entries).unwrap();
+        assert_eq!(
+            entries,
+            vec![
+                Entry::Question {
+                    text: "Primeira pergunta".to_owned(),
+                },
+                Entry::Question {
+                    text: "Segunda pergunta".to_owned(),
+                },
+            ]
         );
         let _ = std::fs::remove_file(&catalog_path);
     }
