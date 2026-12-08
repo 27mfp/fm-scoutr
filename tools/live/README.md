@@ -42,6 +42,21 @@ tools/live/experiment-session.py --languages portuguese,english \
 
 Set `FM_MCP` to an absolute path when using a binary built outside the checkout.
 
+### Probing one decision
+
+`decision-probe.py TITLE OPTION` plays on like the offer generator (incoming offers are declined)
+until a blocker's title contains TITLE. It answers that decision with the option whose label
+contains OPTION, then calls `game_advance` one day at a time (`--after`, 6) and prints
+`game_state` around each call, and for a minute after a failure. On 2026-12-08 it answered
+"Participar" on "Prazo-limite para transferências é hoje" (#147) and six advances followed with no
+error.
+
+```sh
+tools/live/experiment-session.py --languages portuguese \
+  --games "$FM_LOCAL_GAMES" --preferences "$FM_PREFERENCES" "$FM_SOURCE_SAVE" \
+  -- tools/live/decision-probe.py "Prazo-limite" "Participar" --matches 8
+```
+
 ### Building an offer fixture
 
 When no save has a pending offer, `offer-fixture.py NAME` builds one from a disposable copy. Run
