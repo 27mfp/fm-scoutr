@@ -67,7 +67,10 @@ Name search matches prefixes and folds accents across players, staff, clubs and 
 The import reuses one read session per save for `game_db`, the club and player data, the stage
 and stadium indexes, and the match calendar. Season history and statistics are encoded and
 inserted in batches of up to 256 rows. The CLI reports read time (including JSON encoding)
-and write time (including Zstandard compression and SQLite).
+and write time (including Zstandard compression and SQLite), one line per table on stderr.
+When stderr is a terminal the lines give way to a progress bar (tables done, the table just
+finished, elapsed time and an estimate) that is cleared for a one-line summary; `NO_COLOR` drops
+its colour. `fm saves` shows a spinner on a terminal while it scans. Piped stderr is unchanged.
 
 Schema version 2 adds `competitions` and `stages`, version 3 `affiliates` and
 `transfer_windows`, version 4 the `competitions.name` column, and version 5 the columns the
