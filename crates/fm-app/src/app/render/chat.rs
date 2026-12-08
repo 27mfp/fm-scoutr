@@ -164,6 +164,7 @@ impl FmScoutr {
             )
         };
         let mut panel = v_flex()
+            .debug_selector(|| String::from("chat-panel"))
             .size_full()
             .min_w(px(0.))
             .border_l_1()
@@ -197,7 +198,13 @@ impl FmScoutr {
                 _ => self.chat_thread(w, cx),
             }
         };
-        panel = panel.child(div().flex_1().min_h(px(0.)).child(body));
+        panel = panel.child(
+            div()
+                .debug_selector(|| String::from("chat-body"))
+                .flex_1()
+                .min_h(px(0.))
+                .child(body),
+        );
         if let Status::Failed(e) = &status
             && has_conversation
         {
@@ -536,17 +543,27 @@ impl FmScoutr {
         let expanded = Rc::new(self.chat_ui.expanded.clone());
         let lang = self.display_preferences.language;
         let proposals = self.display_preferences.chat.proposals;
-        list(state, move |ix, w, cx| {
+        let thread = list(state, move |ix, w, cx| {
             let Some(entry) = chat.read(cx).thread.entries.get(ix).cloned() else {
                 return div().into_any_element();
             };
             let open = expanded.contains(&ix);
             let row = entry_view(ix, entry, open, lang, proposals, &chat, &view, w, cx);
-            div().px_3().py_1().child(row).into_any_element()
+            div()
+                .debug_selector(move || format!("chat-entry-{ix}"))
+                .px_3()
+                .py_1()
+                .child(row)
+                .into_any_element()
         })
-        .with_sizing_behavior(ListSizingBehavior::Auto)
-        .size_full()
-        .into_any_element()
+        // The panel gives the list its height; the list scrolls inside it.
+        .with_sizing_behavior(ListSizingBehavior::Infer)
+        .size_full();
+        div()
+            .debug_selector(|| String::from("chat-thread"))
+            .size_full()
+            .child(thread)
+            .into_any_element()
     }
 
     /// The `/` or `@` menu over the box.

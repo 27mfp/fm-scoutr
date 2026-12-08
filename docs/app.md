@@ -539,26 +539,30 @@ the open career. The window runs no model: it starts the agent the user already 
 Codex, or Gemini through `agy acp --sandbox`, or a custom ACP command), and the agent reads the
 save and the game only through Scoutr's tools ([ADR 0015](adr/0015-chat-through-the-users-own-agent-over-acp.md);
 the boundary is in the [architecture](architecture.md#the-chats-boundary)). Login stays with the
-agent's own CLI. The transport, fence, proposals and conversation model are in `crates/fm-app/src/chat`;
-the panel described below is the approved design and is being built on `feat/acp-assistant`.
+agent's own CLI. The transport, fence, proposals, conversation model and the window's session are
+in `crates/fm-app/src/chat`; the panel is `app/chat.rs` and `app/render/chat.rs`.
 
 **Panel and states.** `Ctrl+J` shows or hides the panel in any view. It is resizable, and its width
 and whether it is open are kept in the preferences. The panel is in one of five states:
 *starting* (the agent is launching), *ready*, *answering* (a turn is running and can be
 cancelled), *no login* and *failed*. In *no login*, which the agent reports as `AuthRequired`
-(`-32000`), the panel shows the agent's own login command (for example `codex login`) with
-**Try again** and **Choose another agent**. Scoutr never opens a terminal for it. *Failed* shows
+(`-32000`), the panel shows the agent's own login command (for example `codex login`), a button
+for each sign-in method the agent offers that needs no terminal (the agent runs it, through
+`authenticate`), **I've signed in, try again** and **Choose another agent**. Scoutr never opens a
+terminal for it and never sees a credential. *Failed* shows
 the error and offers a restart. Every question carries a context block: the save, the managed
 club, the in-game date, the active view and the selection.
 
 **Conversations.** Each career has its own list of conversations, opened from the `≡` button.
 They are stored in the catalog with the agent's session id and removed with the save.
 Resuming one uses `session/load`, which resends the servers, options and mode, and the
-replayed history is not shown a second time. When the agent cannot load sessions, the old
-conversation stays read-only and a new one starts.
+replayed history is not shown a second time. A conversation resumes only with the agent that
+held it. When the agent cannot load it, a notice says so and a new session starts with the
+questions waiting; the old conversation stays in the list.
 
-**Selectors.** The model, the reasoning effort and the fast mode come from the agent's own
-`configOptions`, so each agent shows its own choices. `mode` and Codex's `collaboration_mode` are
+**Selectors.** The model, the reasoning effort and the speed come from the agent's own
+`configOptions`, so each agent shows its own choices. Only options with a list of values are shown;
+an on/off option is not yet. `mode` and Codex's `collaboration_mode` are
 never shown, because changing them would open the fence.
 
 **Calls.** Scoutr tool calls that follow one another group into one collapsible block ("Consulted
@@ -585,13 +589,17 @@ passed on. `@` searches players, clubs and staff in the catalog and sends the ID
 tokens from the agent's usage update (for example `38k / 300k`). It is not a cost: neither agent
 reports one.
 
-**Home and the palette.** **Home** shows signals the window computes itself, without the agent
-(contracts ending, injuries, the next match, morale), with buttons that open the Chat with a question
-already written. In the Command Palette (`Ctrl+K`), starting with `?` turns the text into a question
-to the Chat. A row in the players table also offers **Ask the Chat**.
+**Home and the palette.** **Home** shows signals the window computes itself from the dashboard,
+without the agent: contracts ending within six months, injuries, suspensions and the next match.
+**Ask the Chat** opens the Chat with a question already written; the next match also has
+**Briefing**, which asks at once. Morale is not a signal yet: the dashboard does not read it. In the
+Command Palette (`Ctrl+K`), starting with `?` turns the text into a question to the Chat. A player's
+profile has **Ask the Chat**, which opens the Chat with the player named as an `@` mention.
 
 **Settings → Chat.** The agent (Claude, Codex, Gemini or custom), the command it runs, the Claude
-account (subscription or API key), and whether write proposals are on. A custom command has no
+account (subscription or API key), and whether write proposals are on. With an API key, Claude reads
+`ANTHROPIC_API_KEY` from the environment Scoutr starts from; Scoutr never stores the key, and the
+setting only says whether it is set. A custom command has no
 startup fence, only the client's refusal, and the panel warns about it. The preferences keep the
 agent, the custom command, the panel width and whether it is open, proposals on or off, and the
 last model and effort chosen for each agent.

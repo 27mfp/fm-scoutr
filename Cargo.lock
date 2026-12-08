@@ -1905,6 +1905,7 @@ dependencies = [
  "fm-core",
  "fm-mcp",
  "fm-store",
+ "futures",
  "gpui",
  "gpui-component",
  "image",

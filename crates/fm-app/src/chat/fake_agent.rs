@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::acp::{
-    Connection, ContentBlock, Event, McpServerStdio, PermissionOptionId, RequestId, SessionId,
-    SessionSetup, SessionUpdate, StopReason, StopUnasked, TextContent,
+    AuthMethodId, Connection, ContentBlock, Event, McpServerStdio, PermissionOptionId, RequestId,
+    SessionId, SessionSetup, SessionUpdate, StopReason, StopUnasked, TextContent,
 };
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -282,6 +282,11 @@ impl Running {
                     "authMethods": self.scenario.auth_methods,
                 });
                 self.reply(&id, result)
+            }
+            // Signing in is the agent's own business; afterwards a session opens.
+            ("authenticate", Some(id)) => {
+                self.scenario.new_session = Ok(json!({"sessionId": session}));
+                self.reply(&id, json!({}))
             }
             ("session/new", Some(id)) => match self.scenario.new_session.clone() {
                 Ok(result) => self.reply(&id, result),
@@ -561,6 +566,25 @@ fn no_login_asks_for_one() {
     assert_eq!(methods.len(), 1, "terminal logins are left to the hint");
     assert_eq!(methods[0].id.0.as_ref(), "chatgpt");
     assert!(!events.iter().any(|event| matches!(event, Event::Error(_))));
+}
+
+#[test]
+fn signing_in_with_the_agents_own_method_opens_the_session() {
+    let mut scenario = Scenario::new("s1");
+    scenario.auth_methods = json!([{"id": "chatgpt", "name": "Sign in with ChatGPT"}]);
+    scenario.new_session = Err((-32000, "Authentication required"));
+    let chat = connect(scenario, setup());
+    chat.until(|event| matches!(event, Event::AuthRequired { .. }));
+    chat.conn
+        .authenticate(AuthMethodId::new("chatgpt"))
+        .unwrap();
+    let events = chat.until_ready();
+    assert!(!events.iter().any(|event| matches!(event, Event::Error(_))));
+    let auth = chat.agent.request("authenticate");
+    assert_eq!(auth["params"]["methodId"], "chatgpt");
+    let methods = chat.agent.methods();
+    let new = |m: &&String| m.as_str() == "session/new";
+    assert_eq!(methods.iter().filter(new).count(), 2, "{methods:?}");
 }
 
 #[test]

@@ -131,6 +131,13 @@ impl Settings {
                  Scoutr never stores the key."
             ));
         }
+        // A test never starts, or asks about, the user's own agents.
+        if cfg!(test) {
+            return Err(format!(
+                "tests start only a custom agent, not {}",
+                preset.label
+            ));
+        }
         let own = preset.list_own_servers().unwrap_or_default();
         Ok(preset.launch(&own))
     }
@@ -583,6 +590,12 @@ impl ChatSession {
         }
     }
 
+    /// What the agent would have sent, for a test of the panel.
+    #[cfg(test)]
+    pub fn feed(&mut self, event: Event, cx: &mut Context<Self>) {
+        self.handle(event, cx);
+    }
+
     fn handle(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::Ready {
@@ -933,9 +946,15 @@ mod tests {
         let preset = s.preset().unwrap();
         // The launch never carries the key: either it fails for want of it, or the agent finds
         // it in the environment it inherits.
-        match s.launch(preset) {
-            Ok(launch) => assert!(launch.env.iter().all(|(k, _)| k != CLAUDE_API_KEY_ENV)),
-            Err(e) => assert!(e.contains(CLAUDE_API_KEY_ENV)),
+        assert!(
+            preset
+                .launch(&[])
+                .env
+                .iter()
+                .all(|(k, _)| k != CLAUDE_API_KEY_ENV)
+        );
+        if std::env::var_os(CLAUDE_API_KEY_ENV).is_none_or(|k| k.is_empty()) {
+            assert!(s.launch(preset).unwrap_err().contains(CLAUDE_API_KEY_ENV));
         }
     }
 

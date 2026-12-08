@@ -223,6 +223,9 @@ impl FmScoutr {
             f,
             cx,
         );
+        let row = div()
+            .debug_selector(|| String::from("palette-ask-chat"))
+            .child(row);
         res.child(v_flex().gap_1().child(hd).child(row))
             .into_any_element()
     }
