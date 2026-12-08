@@ -17,6 +17,7 @@ mod help;
 mod patch;
 mod player_compare;
 mod progress;
+mod prompt;
 mod reader_lists;
 mod saves;
 mod table;
@@ -40,12 +41,14 @@ Game and tools:
                                   read or write, and title; --json adds each tool's
                                   description and parameters
   fm tool <name> --schema         one tool's input schema
-  fm tool <name> [--args JSON] [--arg KEY=VALUE ...] [--fog on|off] [--apply]
+  fm tool <name> [--args JSON] [--arg KEY=VALUE ...] [--fog on|off] [--apply] [--yes]
           [--pretty]
                                   run one tool in process, as the window does: the same
                                   schema check, fog of war and write guard; a VALUE that
                                   parses as JSON is JSON, otherwise text; a write tool
-                                  only previews unless --apply is passed; --fog sets the
+                                  only previews unless --apply is passed, and on a terminal
+                                  --apply shows that preview and asks first, unless --yes
+                                  (-y) is given; --fog sets the
                                   fog of war, which save tools that reveal ability need;
                                   game_* tools need the game and its bridge plugin, and
                                   desktop_* tools click on this desktop
@@ -151,12 +154,13 @@ Backups and edits:
   fm backup <save.fm> [--keep N]  copy the save into its own backup folder; --keep N
                                   (5 by default) is how many copies to keep
   fm backups [<save.fm>]          the backups taken, newest first
-  fm restore <backup.fm> <save.fm> [--force]
+  fm restore <backup.fm> <save.fm> [--force] [--yes]
                                   put a backup back over a save; a save the game has
-                                  played past is only replaced with --force
+                                  played past is only replaced with --force; on a
+                                  terminal it asks before writing, unless --yes (-y)
   fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...]
            [--dry-run] [--force] [--journal <journal.jsonl>]
-           [--allow-borrowed-layout]
+           [--allow-borrowed-layout] [--yes]
                                   write a player's numbers into a copy: FIELD is
                                   ability.current, ability.potential, attribute.<name>,
                                   condition, match_sharpness, transfer_value, height,
@@ -166,30 +170,40 @@ Backups and edits:
                                   --force is passed; --journal records every edit and both
                                   files' SHA-256 digests as JSONL; a save whose build has
                                   no registered layout is refused unless
-                                  --allow-borrowed-layout is passed
-  fm undo <journal.jsonl> --out <new.fm> [--force]
+                                  --allow-borrowed-layout is passed; on a terminal it
+                                  shows the edits and asks before writing, unless --yes
+                                  (-y) is given; --dry-run never asks
+  fm undo <journal.jsonl> --out <new.fm> [--force] [--yes]
                                   put a patch's before bytes back into a copy of the save
                                   it wrote; the journaled output's SHA-256 must still
                                   match the journal, and --out must not already exist
-                                  unless --force is passed
+                                  unless --force is passed; on a terminal it asks before
+                                  writing, unless --yes (-y)
   fm presets [save <name> FIELD=N ... | remove <name>]
                                   the built-in presets and the window's own, with the
                                   fields each writes; save or remove one of the window's,
                                   where each field is FIELD=N, FIELD>=N, FIELD+N or
                                   FIELD-N
   fm bulk <save.fm> --out <new.fm> --preset <name> --uid <uid> [--uid ...]
-          [--force] [--journal <journal.jsonl>] [--allow-borrowed-layout]
+          [--force] [--journal <journal.jsonl>] [--allow-borrowed-layout] [--yes]
                                   apply a preset, built-in or the window's, to several
                                   players in a copy: the copy is verified against the
                                   source and read back before fm exits, exactly as
                                   fm patch proves one edit;
-                                  --out, --force, --journal and --allow-borrowed-layout
-                                  mean what they mean for fm patch
+                                  --out, --force, --journal, --allow-borrowed-layout and
+                                  --yes mean what they mean for fm patch
 
 A catalog command given no catalog reads the window's ($XDG_DATA_HOME/fm-scoutr/
 catalog.sqlite3, or FM_SCOUTR_CATALOG), and a <save-id> may be `latest`, the newest
 snapshot, or `previous`, the one before it in the same career:
 `fm catalog-players latest --club Benfica`, `fm compare previous latest`.
+
+On a terminal, a catalog command left without its snapshot asks which one, and
+catalog-player, -history, -progression, -compare, catalog-club and catalog-staff-member
+left without a uid ask for the record, narrowing as you type; Esc or Ctrl-C leaves with
+status 130. fm patch, undo, bulk, restore and tool --apply show what they will write and
+ask first, answering no by default; --yes (-y) skips the question. Piped, nothing asks:
+a missing argument is a usage error and a write needs no answer.
 
 On a terminal, fm saves, fm catalog, fm tools and the catalog listings print an aligned
 table, with ~ for the home folder, and tables, fm doctor and fm: messages are coloured;
@@ -230,6 +244,10 @@ fn main() -> ExitCode {
             fail!("{message}");
             return ExitCode::FAILURE;
         }
+    };
+    let rest = match prompt::fill(command, rest, prompt::interactive()) {
+        Ok(rest) => rest,
+        Err(stop) => return stop.exit(),
     };
     let rest = rest.as_slice();
     // A name map is read once, before any table: a file that does not read is a failure of the

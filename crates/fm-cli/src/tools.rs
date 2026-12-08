@@ -165,7 +165,7 @@ fn param_json(param: &ParamSpec) -> Value {
 }
 
 /// `fm tool <name> [--schema | [--args JSON] [--arg KEY=VALUE ...] [--fog on|off] [--apply]
-/// [--pretty]]`.
+/// [--yes] [--pretty]]`.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct CallRequest {
     name: String,
@@ -173,6 +173,8 @@ pub(super) struct CallRequest {
     arguments: Map<String, Value>,
     fog: Option<FogOfWar>,
     apply: bool,
+    /// `--yes`: skip the question before an `--apply` on a terminal.
+    yes: bool,
     pretty: bool,
     /// Each `--arg` as typed, so a parameter the schema types as text can keep its text.
     texts: Vec<(String, String)>,
@@ -193,6 +195,7 @@ impl CallRequest {
             match flag.as_str() {
                 "--schema" if !request.schema => request.schema = true,
                 "--apply" if !request.apply => request.apply = true,
+                "--yes" | "-y" if !request.yes => request.yes = true,
                 "--pretty" if !request.pretty => request.pretty = true,
                 "--fog" if request.fog.is_none() => {
                     let mode = rest.next().ok_or(USAGE)?;
@@ -224,7 +227,10 @@ impl CallRequest {
             }
         }
         if request.schema
-            && (request.apply || request.fog.is_some() || !request.arguments.is_empty())
+            && (request.apply
+                || request.yes
+                || request.fog.is_some()
+                || !request.arguments.is_empty())
         {
             return Err("--schema takes no arguments".into());
         }
@@ -305,6 +311,11 @@ fn call(args: &[String]) -> ExitCode {
     if let Some(mode) = request.fog {
         fog::set(mode);
     }
+    if request.apply
+        && let Err(code) = confirm_apply(&request, tool.name)
+    {
+        return code;
+    }
     let arguments = request.engine_arguments();
     let preview = !request.apply && engine::requires_apply(tool.name, &arguments);
     match engine::execute(tool.name, &arguments) {
@@ -332,6 +343,28 @@ fn call(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Before `--apply` runs a write tool on a terminal: run it as a preview, show what it reports,
+/// and ask. A tool that only reads, a run with `--yes` and a run with no terminal go straight on.
+fn confirm_apply(request: &CallRequest, name: &str) -> Result<(), ExitCode> {
+    let previewed = Value::Object(request.arguments.clone());
+    if !crate::prompt::should_ask(crate::prompt::interactive(), request.yes)
+        || !engine::requires_apply(name, &previewed)
+    {
+        return Ok(());
+    }
+    match engine::execute(name, &previewed) {
+        Ok(result) => eprintln!("{}", printed(&result, true)),
+        Err(error) => {
+            fail!("the preview failed: {error}");
+            return Err(ExitCode::FAILURE);
+        }
+    }
+    crate::prompt::confirm(&format!("Apply {name}?"), false).map_err(|message| {
+        fail!("{message}");
+        ExitCode::FAILURE
+    })
 }
 
 pub(super) fn live_json(snapshot: &LiveSnapshot) -> Value {
@@ -530,6 +563,15 @@ mod tests {
             request.engine_arguments(),
             json!({"path": "/a.fm", "limit": 5, "name": "Benfica", "quoted": "12"})
         );
+    }
+
+    #[test]
+    fn yes_is_a_flag_of_its_own_and_takes_no_value() {
+        let request = CallRequest::parse(&args(&["game_x", "--apply", "-y"])).unwrap();
+        assert!(request.apply && request.yes);
+        assert_eq!(request.engine_arguments(), json!({"apply": true}));
+        assert!(CallRequest::parse(&args(&["game_x", "--yes", "--yes"])).is_err());
+        assert!(CallRequest::parse(&args(&["game_x", "--schema", "--yes"])).is_err());
     }
 
     #[test]
