@@ -32,3 +32,7 @@ walkdir = "2"
 serde_json = { version = "1", features = ["preserve_order"] }
 unicode-normalization = "0.1"
 trash = "5.4.0"
+
+[target.'cfg(unix)'.dependencies]
+# Ends a chat agent's whole process group, which `npx` would otherwise leave behind.
+libc = "0.2"

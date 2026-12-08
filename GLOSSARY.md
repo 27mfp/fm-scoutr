@@ -338,6 +338,18 @@ _Avoid_: internal value, base value
 
 ## The agent surface
 
+**Chat**:
+The window's conversation with a **chat agent** about the open career, answered through the
+**tool registry** under a host policy that pins the **fog of war** and, by default, hides write
+tools.
+_Avoid_: assistant (the game's assistant manager), AI agent (a player's agent, `FmAgent`)
+_(`crates/fm-app/src/chat/`; ADR 0015)_
+
+**Chat agent**:
+An AI program the user already has and has logged in to — Claude Code, Codex, Gemini CLI or any
+other ACP agent — that the **Chat** starts over ACP. Not a player's agent and not `FmAgent`.
+_Avoid_: agent (alone), bot, assistant
+
 **Tool registry**:
 The list of tools `fm-mcp` advertises — each tool's schema, title, hints and whether this build
 wires it to a backend — with one entry per tool in `crates/fm-mcp/src/tools/`. Not the SQLite

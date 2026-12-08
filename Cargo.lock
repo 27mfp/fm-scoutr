@@ -1801,6 +1801,7 @@ dependencies = [
  "gpui",
  "gpui-component",
  "image",
+ "libc",
  "roxmltree",
  "serde",
  "serde_json",

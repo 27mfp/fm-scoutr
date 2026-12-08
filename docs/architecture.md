@@ -9,6 +9,8 @@ flowchart LR
     MCP["MCP client"] -->|stdio| Server["fm-mcp"]
     Server --> Engine["Tool registry and action engine"]
     Manage["Scoutr Manage"] -->|in-process| Engine
+    Chat["Scoutr Chat"] -->|ACP over stdio| ChatAgent["Chat agent: Claude, Codex, Gemini"]
+    ChatAgent -->|"stdio, fm-scoutr mcp (host policy)"| Server
     Engine --> Save["fm-core save reader"]
     Engine -->|TCP 127.0.0.1:27127| Agent["FmAgent in Football Manager 27"]
     Engine --> Desktop["linux_ui.py desktop fallback"]
@@ -22,6 +24,7 @@ flowchart LR
 | Desktop window | `crates/fm-app` | GPUI window over the save reader, SQLite catalog and `fm_mcp::engine`. `fm-scoutr` runs live actions in-process. |
 | Command line | `crates/fm-cli` | the same readers and writer from a terminal; the `fm` binary |
 | Catalog | `crates/fm-store` | SQLite snapshots, row hashes, name search and comparison |
+| Chat | `crates/fm-app/src/chat` | ACP client that starts the user's chat agent and hands it `fm-scoutr mcp` under a host policy (ADR 0015) |
 | MCP server | `crates/fm-mcp` | Stdio JSON-RPC in `lib.rs`, the shared desktop API in `engine.rs`, the tool registry and schemas in `tools/`, and the implementations in `save/`, `game/` and `desktop.rs` |
 | Save reader | `crates/fm-core` | container, metadata, tables and players straight from a `.fm` file |
 | Game bridge client | `crates/fm-mcp/src/game/bridge.rs` | TCP client; `FM_BRIDGE_ADDR`, default `127.0.0.1:27127` |
