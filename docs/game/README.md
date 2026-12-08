@@ -579,7 +579,8 @@ Undo, the switch between transfer and loan included, because the card keeps its 
 its offer type between visits), `game_contract_negotiate` (read, set the wage, sign or cancel the open negotiation),
 `game_transfer_status` (an own player's transfer list, loan list and asking price, in
 `recruitment/selling.rs`), `game_trade_offer` (read, accept, reject or counter an incoming offer for an
-own player, in `recruitment/trade.rs`), `game_loan_recall` (recall an own player from his loan, in
+own player, or shop an own player to the other MLS clubs from his open trade request, in
+`recruitment/trade.rs`), `game_loan_recall` (recall an own player from his loan, in
 `player_actions.rs`), `game_player_offer_to_clubs` (offer an own player to other clubs, for a
 transfer or a loan, with optional `list_player` and `explore_offers` checkboxes, in
 `recruitment/offer_to_clubs.rs`), `game_clause_activate` (trigger a

@@ -112,3 +112,10 @@ second), and sets and reads back the Bolas Paradas fields. `--follow` stops afte
 request and advances day by day, rejecting the offer already pending, until a new message names
 the player; `--control` does the same without the request. Everything is a real write on the
 experiment copy only. Run it through `experiment-session.py`, as above.
+
+`mls-replies-probe.py [PLAYER]` sends the same trade request and prints the SpeakTo bindings of
+its action, advances until the clubs' "propose trade" messages arrive, waits for the game to
+finish processing and tries to open them (`game_trade_offer`, `game_inbox_open_action`, an
+Advance preview). It then offers the player to clubs outside MLS and advances up to seven days,
+rejecting trades, to catch a cash offer and counter it at twice its fee. Run it through
+`experiment-session.py`, as above.
