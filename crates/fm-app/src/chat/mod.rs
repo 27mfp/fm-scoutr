@@ -94,15 +94,14 @@ const CODEX_MODE: &str = "read-only";
 
 /// Codex feature flags the Chat switches off: its shell, web search, sub-agents, image viewer and
 /// generator, JavaScript runner, patch tool and ChatGPT apps (`codex_apps`, which may include a
-/// desktop app with its own `exec_command`). A Codex ignores a flag it does not know, with a
-/// warning on stderr; the image viewer is `view_image` since Codex renamed `view_image_tool`, and
-/// both stay for older versions.
+/// desktop app with its own `exec_command`). Codex ignores a flag it does not know, but says so
+/// as the answer's first text when a conversation resumes, so only current names are listed: the
+/// image viewer is `view_image`, which Codex renamed from `view_image_tool`.
 const CODEX_FEATURES_OFF: &[&str] = &[
     "shell_tool",
     "unified_exec",
     "web_search_request",
     "view_image",
-    "view_image_tool",
     "image_generation",
     "multi_agent",
     "js_repl",
