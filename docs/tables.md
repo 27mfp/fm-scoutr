@@ -68,6 +68,16 @@ Manager retains recently recovered `typed` rows in the save for roughly a week p
 date, so consumers counting active injuries must read the full table (without truncating before
 the `typed` tail) and filter `typed` rows to `date >= in_game_date`.
 
+The `training` and `mentoring` tables come from one walk of `training_man`. In each FM27 team
+block, the four bytes between the mentoring groups and the `0x00` terminator are **the number
+the team's next mentoring group will get**. It is 0 while the team has never had a group,
+otherwise one past the highest number issued, and a dissolved group does not give its number
+back: group 1 → 2, group 1 dissolved → still 2, groups 1 and 2 → 3, across every FM27 save
+measured. The reader keeps it as `TeamTraining::next_mentoring_group_number`, raises when a
+stored group's number is not below it, and leaves it out of the JSON row because the reference
+export has no key for it. A group's label is stored empty; the game shows a name built from the
+number (`Grupo de Tutoria 1` in Portuguese). FM26 stores no such word.
+
 `crates/fm-store` — a SQLite catalog of imported snapshots. Each native table has its own
 schema with typed query columns and indexes, plus the complete JSON payload compressed with a
 Zstandard dictionary for that table and snapshot. Each import

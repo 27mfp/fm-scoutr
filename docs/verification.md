@@ -189,6 +189,13 @@ officials                    920 rows,     2760 fields, 0 mismatches   (register
 squad-planner                 81 rows,      662 fields, 0 mismatches   (registered build)
 ```
 
+`fmsave` raises on a `training_man` block whose trailer is not zero, which is every team that has
+ever had a mentoring group ([#189](https://github.com/27mfp/fm-scoutr/issues/189)), so those
+saves have no reference rows to compare. The reader was checked against groups made in the game
+instead: the Arsenal playthrough save of 2026-07-31 reads group 1 with the Saka, Ødegaard and
+Dowman the playthrough put in it, `scoutr-dogfood-small-end-2030` reads groups 1 and 2 with two members each, and
+`training` and `mentoring` read on all 62 FM27 saves on this machine that open.
+
 The player export includes contracts, loans and pending suspensions. Match statistics cover
 the histories retained by the save. Season history keeps imported detail and raw season and
 competition references as stored. Competition ids on standings and rules come from the

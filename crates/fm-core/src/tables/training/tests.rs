@@ -101,10 +101,21 @@ fn block(
     for group in groups {
         buf.extend_from_slice(group);
     }
-    buf.extend(std::iter::repeat_n(
-        0u8,
-        layout.block_trailer_bytes as usize,
-    ));
+    // The trailer, where the layout has one, is the next group number the game would issue:
+    // one past the highest stored, or 0 when the block holds none.
+    if layout.block_trailer_bytes == WORD_BYTES {
+        let next = groups
+            .iter()
+            .map(|group| u32::from_le_bytes(group[1..5].try_into().unwrap()) + 1)
+            .max()
+            .unwrap_or(0);
+        buf.extend_from_slice(&next.to_le_bytes());
+    } else {
+        buf.extend(std::iter::repeat_n(
+            0u8,
+            layout.block_trailer_bytes as usize,
+        ));
+    }
     buf.push(layout.block_terminator as u8);
     buf
 }
@@ -313,18 +324,91 @@ fn a_group_claiming_more_members_than_its_cap_is_an_error() {
     assert!(walk_blocks(&bytes, &teams(&[7]), layout()).is_err());
 }
 
+/// A block whose trailer word, the four bytes before the terminator, holds `next`.
+fn with_next_group_number(mut stored: Vec<u8>, next: u32) -> Vec<u8> {
+    let trailer_at = stored.len() - 1 - WORD_BYTES as usize;
+    stored[trailer_at..trailer_at + 4].copy_from_slice(&next.to_le_bytes());
+    stored
+}
+
 #[test]
-fn a_block_whose_trailer_is_not_zero_is_a_shape_the_layout_does_not_know() {
-    let mut stored = block(layout(), 7, 0, &[], &[]);
-    // The trailer is the four bytes before the terminator.
-    let trailer_at = stored.len() - 5;
-    stored[trailer_at] = 1;
+fn a_block_whose_team_never_had_a_group_stores_a_zero_next_group_number() {
+    let bytes = section(layout(), &[block(layout(), 7, 0, &[], &[])], &[]);
+    let (blocks, _) = walk_blocks(&bytes, &teams(&[7]), layout()).unwrap();
+    assert_eq!(blocks[0].next_group_number, Some(0));
+}
+
+#[test]
+fn the_trailer_is_the_next_mentoring_group_number_and_the_walk_reads_past_it() {
+    // The Arsenal save of 2026-07-31: group 1 with three members, the word 2 after it, and the
+    // reserves' block behind it still read.
+    let stored = group(layout(), 1, "", &[4820, 7616, 16561]);
+    let first = with_next_group_number(block(layout(), 456, 0, &[], &[stored]), 2);
+    let second = block(layout(), 23283, 0, &[], &[]);
+    let bytes = section(layout(), &[first, second], &[]);
+    let (blocks, counts) = walk_blocks(&bytes, &teams(&[456, 23283]), layout()).unwrap();
+    assert_eq!(counts.blocks, 2);
+    assert_eq!(blocks[0].next_group_number, Some(2));
+    assert_eq!(blocks[0].groups[0].0, 1);
+    assert_eq!(blocks[0].groups[0].2, [4820, 7616, 16561]);
+    assert_eq!(blocks[1].team_id, 23283);
+    assert_eq!(blocks[1].next_group_number, Some(0));
+}
+
+#[test]
+fn a_dissolved_group_leaves_its_number_issued() {
+    // scoutr-dogfood-small: group 1 was created and dissolved, so no group is left and the
+    // next number is still 2.
+    let stored = with_next_group_number(block(layout(), 7, 0, &[], &[]), 2);
+    let bytes = section(layout(), &[stored], &[]);
+    let (blocks, _) = walk_blocks(&bytes, &teams(&[7]), layout()).unwrap();
+    assert!(blocks[0].groups.is_empty());
+    assert_eq!(blocks[0].next_group_number, Some(2));
+
+    // scoutr-dogfood-small-end-2030: groups 1 and 2, next 3.
+    let groups = [
+        group(layout(), 1, "", &[1, 2]),
+        group(layout(), 2, "", &[3, 4]),
+    ];
+    let stored = with_next_group_number(block(layout(), 7, 0, &[], &groups), 3);
+    let bytes = section(layout(), &[stored], &[]);
+    let (blocks, _) = walk_blocks(&bytes, &teams(&[7]), layout()).unwrap();
+    assert_eq!(blocks[0].groups.len(), 2);
+    assert_eq!(blocks[0].next_group_number, Some(3));
+}
+
+#[test]
+fn a_group_numbered_at_or_past_the_next_group_number_is_an_error() {
+    let stored = group(layout(), 2, "", &[1]);
+    let stored = with_next_group_number(block(layout(), 7, 0, &[], &[stored]), 2);
     let bytes = section(layout(), &[stored], &[]);
     let error = match walk_blocks(&bytes, &teams(&[7]), layout()) {
         Err(error) => error,
-        Ok(_) => panic!("a trailer that is not all zero is not a block this layout knows"),
+        Ok(_) => panic!("a group the counter has not issued is not a block this layout knows"),
     };
-    assert!(error.to_string().contains("trailer is not all zero"));
+    assert!(
+        error
+            .to_string()
+            .contains("not below the block's next group number 2")
+    );
+
+    // A zero counter says no group was ever made, so a stored group contradicts it.
+    let stored = group(layout(), 1, "", &[1]);
+    let stored = with_next_group_number(block(layout(), 7, 0, &[], &[stored]), 0);
+    let bytes = section(layout(), &[stored], &[]);
+    assert!(walk_blocks(&bytes, &teams(&[7]), layout()).is_err());
+}
+
+#[test]
+fn fm26_stores_no_next_group_number() {
+    let stored = group(fm26_layout(), 1, "L", &[9]);
+    let bytes = section(
+        fm26_layout(),
+        &[block(fm26_layout(), 7, 0, &[], &[stored])],
+        &[],
+    );
+    let (blocks, _) = walk_blocks(&bytes, &teams(&[7]), fm26_layout()).unwrap();
+    assert_eq!(blocks[0].next_group_number, None);
 }
 
 #[test]
@@ -405,6 +489,7 @@ fn club(uid: u32, name: &str, teams: &[(u32, u32)]) -> Club {
 fn raw_block(team_id: u32, groups: Vec<(u32, String, Vec<u32>)>) -> RawBlock {
     RawBlock {
         team_id,
+        next_group_number: Some(groups.iter().map(|group| group.0 + 1).max().unwrap_or(0)),
         weeks: Vec::new(),
         groups,
     }
@@ -512,6 +597,7 @@ fn a_team_row_ships_every_declared_key_in_the_reference_order() {
         team_slot: Some(0),
         weeks: vec![week.clone()],
         schedule_library: None,
+        next_mentoring_group_number: Some(2),
     };
     assert_eq!(
         row.json_line(),
@@ -531,6 +617,7 @@ fn a_team_row_ships_every_declared_key_in_the_reference_order() {
             name: "N".to_string(),
             schedule_id: 9,
         }]),
+        next_mentoring_group_number: None,
     };
     assert_eq!(
         row.json_line(),
