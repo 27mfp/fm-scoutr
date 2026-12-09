@@ -586,6 +586,34 @@ impl PlayerIndex {
         })
     }
 
+    pub(crate) fn major(&self) -> u16 {
+        self.major
+    }
+
+    pub(crate) fn row_at(
+        &self,
+        bytes: &[u8],
+        clubs: &ClubIndex,
+        position: usize,
+    ) -> Result<(Player, PlayerWindow)> {
+        let offsets = &self.records.record_offsets;
+        let offset = offsets[position];
+        let next = offsets.get(position + 1).copied();
+        let decoder = PlayerDecoder::new(
+            self.record_layout,
+            self.person_layout,
+            &self.pools,
+            self.clock,
+            clubs,
+        );
+        decoder.decode_record(
+            bytes,
+            offset,
+            next.unwrap_or(bytes.len() as u64),
+            next.is_none(),
+        )
+    }
+
     pub(crate) fn rows<'a>(
         &'a self,
         bytes: &'a [u8],

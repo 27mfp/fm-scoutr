@@ -939,6 +939,7 @@ fn offer_terms_requests_read_fees_and_clauses() {
             TermRequest {
                 section: Section::Fees,
                 kind: "Prestações (a cada 12 meses)".into(),
+                choice: None,
                 amount: Some(6_000_000),
                 options: vec![Some(2)],
                 remove: false,
@@ -946,6 +947,7 @@ fn offer_terms_requests_read_fees_and_clauses() {
             TermRequest {
                 section: Section::Clauses,
                 kind: "Percentagem do lucro de venda futura".into(),
+                choice: None,
                 amount: None,
                 options: vec![Some(1), None],
                 remove: false,
@@ -953,6 +955,7 @@ fn offer_terms_requests_read_fees_and_clauses() {
             TermRequest {
                 section: Section::Clauses,
                 kind: "Preço de recompra".into(),
+                choice: None,
                 amount: Some(90_000_000),
                 options: Vec::new(),
                 remove: false,
@@ -1085,6 +1088,7 @@ fn offer_terms_loan_requests_read_terms_clauses_and_removals() {
             TermRequest {
                 section: Section::LoanTerms,
                 kind: "Taxa mensal por utilização".into(),
+                choice: None,
                 amount: Some(20_000),
                 options: Vec::new(),
                 remove: false,
@@ -1092,6 +1096,7 @@ fn offer_terms_loan_requests_read_terms_clauses_and_removals() {
             TermRequest {
                 section: Section::LoanClauses,
                 kind: "Tempo de jogo acordado".into(),
+                choice: None,
                 amount: None,
                 options: vec![Some(3)],
                 remove: false,
@@ -1099,16 +1104,35 @@ fn offer_terms_loan_requests_read_terms_clauses_and_removals() {
             TermRequest {
                 section: Section::LoanOptions,
                 kind: "Pode disputar jogos da taça".into(),
+                choice: None,
                 amount: None,
                 options: Vec::new(),
                 remove: true,
             },
         ]
     );
+    // Distinct submenu choices on the same clause type are allowed; duplicate choice is refused.
+    let choices = parse_requests(
+        &json!({
+            "clauses": [
+                {"type": "Bónus de Prémios", "choice": " Bota de Ouro ", "amount": 50_000},
+                {"type": "Bónus de Prémios", "choice": "Fair Play", "amount": 25_000}
+            ]
+        }),
+        &Section::LOAN,
+    )
+    .unwrap();
+    assert_eq!(choices.len(), 2);
+    assert_eq!(choices[0].choice.as_deref(), Some("Bota de Ouro"));
+    assert_eq!(choices[1].choice.as_deref(), Some("Fair Play"));
     for bad in [
         // A loan's own terms are always on the card: they are set, never removed.
         json!({"loan_terms": [{"type": "Duração", "remove": true}]}),
+        json!({"loan_terms": [{"type": "Duração", "choice": "x"}]}),
         json!({"loan_options": [{"type": "A", "remove": true, "option": 1}]}),
+        json!({"clauses": [{"type": "A", "remove": true, "choice": "x"}]}),
+        json!({"clauses": [{"type": "A", "choice": "   "}]}),
+        json!({"clauses": [{"type": "A", "choice": "X"}, {"type": "a", "choice": " x "}]}),
         json!({"clauses": [{"type": "A", "remove": "yes"}]}),
     ] {
         let error = parse_requests(&bad, &Section::LOAN).unwrap_err();

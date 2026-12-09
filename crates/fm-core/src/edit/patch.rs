@@ -20,8 +20,14 @@ use std::fmt;
 
 use crate::bytes::{i16_at, u16_at, u32_at};
 use crate::container::{Container, Error, Result};
-use crate::info::SaveInfo;
-use crate::layouts::PlayerRecordLayout;
+use crate::info::{
+    Date, SaveInfo, decode_date, decode_time_slot, encode_date, pack_yyyymmdd, unpack_yyyymmdd,
+};
+use crate::layouts::{PlayerRecordLayout, fm26, fm27};
+use crate::tables::contracts::chain::ContractDecoder;
+use crate::tables::contracts::model::squad_status_code;
+use crate::tables::contracts::player::ContractOffsets;
+use crate::tables::injuries::parse_iso_date;
 use crate::tables::session::ReadSession;
 
 mod apply;
@@ -44,6 +50,7 @@ pub const SECTION: &str = "game_db";
 pub fn field_names() -> String {
     let mut names = vec!["ability.current", "ability.potential", "attribute.<name>"];
     names.extend(FIXED_FIELDS.iter().map(|spec| spec.name));
+    names.extend(CONTRACT_FIELDS.iter().map(|spec| spec.name));
     names.join(", ")
 }
 
@@ -203,13 +210,111 @@ impl FixedField {
     }
 }
 
-/// One writable field: an ability, a named attribute, or one of the [`FixedField`]s.
+/// A fixed-width field stored inside a player's active contract or loan record in `game_db`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContractField {
+    Wage,
+    Start,
+    End,
+    SquadStatus,
+    LoanEnd,
+}
+
+/// One contract field: its canonical name and accepted aliases.
+pub struct ContractFieldSpec {
+    pub field: ContractField,
+    pub name: &'static str,
+    pub aliases: &'static [&'static str],
+}
+
+pub const CONTRACT_FIELDS: &[ContractFieldSpec] = &[
+    ContractFieldSpec {
+        field: ContractField::Wage,
+        name: "contract.wage",
+        aliases: &["wage"],
+    },
+    ContractFieldSpec {
+        field: ContractField::Start,
+        name: "contract.start",
+        aliases: &[],
+    },
+    ContractFieldSpec {
+        field: ContractField::End,
+        name: "contract.end",
+        aliases: &[],
+    },
+    ContractFieldSpec {
+        field: ContractField::SquadStatus,
+        name: "contract.squad_status",
+        aliases: &["squad_status"],
+    },
+    ContractFieldSpec {
+        field: ContractField::LoanEnd,
+        name: "loan.end",
+        aliases: &[],
+    },
+];
+
+/// Weekly wage ceiling accepted by `contract.wage` (raw save currency units).
+const CONTRACT_WAGE_MAX: u32 = 10_000_000;
+const CONTRACT_DATE_MIN: u32 = 1901_01_01;
+const CONTRACT_DATE_MAX: u32 = 2200_12_31;
+
+impl ContractField {
+    pub fn name(self) -> &'static str {
+        self.spec().name
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        CONTRACT_FIELDS
+            .iter()
+            .find(|spec| spec.name == name || spec.aliases.contains(&name))
+            .map(|spec| spec.field)
+    }
+
+    fn spec(self) -> &'static ContractFieldSpec {
+        CONTRACT_FIELDS
+            .iter()
+            .find(|spec| spec.field == self)
+            .expect("every ContractField has a spec in CONTRACT_FIELDS")
+    }
+
+    pub fn width(self) -> u8 {
+        match self {
+            ContractField::Wage
+            | ContractField::Start
+            | ContractField::End
+            | ContractField::LoanEnd => 4,
+            ContractField::SquadStatus => 1,
+        }
+    }
+
+    pub fn is_date(self) -> bool {
+        matches!(
+            self,
+            ContractField::Start | ContractField::End | ContractField::LoanEnd
+        )
+    }
+
+    pub fn range(self) -> (u32, u32) {
+        match self {
+            ContractField::Wage => (0, CONTRACT_WAGE_MAX),
+            ContractField::Start | ContractField::End | ContractField::LoanEnd => {
+                (CONTRACT_DATE_MIN, CONTRACT_DATE_MAX)
+            }
+            ContractField::SquadStatus => (1, 22),
+        }
+    }
+}
+
+/// One writable field: an ability, a named attribute, a [`FixedField`], or a [`ContractField`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Field {
     AbilityCurrent,
     AbilityPotential,
     Attribute(String),
     Fixed(FixedField),
+    Contract(ContractField),
 }
 
 impl Field {
@@ -225,8 +330,59 @@ impl Field {
                 }
                 Field::Attribute(attribute.to_owned())
             }
-            name => Field::Fixed(FixedField::named(name)?),
+            name => {
+                if let Some(fixed) = FixedField::named(name) {
+                    Field::Fixed(fixed)
+                } else {
+                    Field::Contract(ContractField::named(name)?)
+                }
+            }
         })
+    }
+
+    /// Whether reading or writing this field requires locating the player's contract chain.
+    pub fn needs_contracts(&self) -> bool {
+        matches!(self, Field::Contract(_))
+    }
+
+    /// Parse a user-supplied value for this field into the `u32` representation expected by
+    /// [`Field::write`]. Date fields accept `YYYY-MM-DD` or `YYYYMMDD`; `contract.squad_status`
+    /// accepts either a numeric code (`1..=22`) or a canonical name such as `star_player`.
+    pub fn parse_value(&self, text: &str) -> std::result::Result<u32, String> {
+        let trimmed = text.trim();
+        match self {
+            Field::Contract(field) if field.is_date() => {
+                if let Some(date) = parse_iso_date(trimmed) {
+                    if encode_date(date, 0).is_some() {
+                        return Ok(pack_yyyymmdd(date));
+                    }
+                    return Err(format!(
+                        "{trimmed:?} is not a valid calendar date in 1901-01-01..=2200-12-31"
+                    ));
+                }
+                if let Ok(packed) = trimmed.parse::<u32>()
+                    && unpack_yyyymmdd(packed).is_some()
+                {
+                    return Ok(packed);
+                }
+                Err(format!(
+                    "{trimmed:?} is not a date (expected YYYY-MM-DD, e.g. 2026-12-31)"
+                ))
+            }
+            Field::Contract(ContractField::SquadStatus) => {
+                if let Ok(code) = trimmed.parse::<u32>() {
+                    return Ok(code);
+                }
+                squad_status_code(trimmed).map(u32::from).ok_or_else(|| {
+                    format!(
+                        "{trimmed:?} is not a squad status code (1..=22) or name (e.g. star_player, squad_player, fringe_player, surplus_to_requirements)"
+                    )
+                })
+            }
+            _ => trimmed
+                .parse::<u32>()
+                .map_err(|_| format!("{trimmed:?} is not a number a field can hold")),
+        }
     }
 
     /// The field's canonical name, which is also how a duplicate `--set` is recognised.
@@ -236,6 +392,7 @@ impl Field {
             Field::AbilityPotential => String::from("ability.potential"),
             Field::Attribute(name) => format!("attribute.{name}"),
             Field::Fixed(field) => String::from(field.name()),
+            Field::Contract(field) => String::from(field.name()),
         }
     }
 
@@ -245,6 +402,7 @@ impl Field {
             Field::AbilityCurrent | Field::AbilityPotential => 2,
             Field::Attribute(_) => 1,
             Field::Fixed(field) => field.width(),
+            Field::Contract(field) => field.width(),
         }
     }
 
@@ -258,6 +416,7 @@ impl Field {
             Field::AbilityCurrent | Field::AbilityPotential => (1, EDITED_ABILITY_MAXIMUM),
             Field::Attribute(_) => (1, ATTRIBUTE_DISPLAY_MAX),
             Field::Fixed(field) => field.range(),
+            Field::Contract(field) => field.range(),
         }
     }
 
@@ -279,6 +438,7 @@ impl Field {
                 .attribute(uid, name)
                 .map(|value| FieldValue::Number(u32::from(value))),
             Field::Fixed(field) => db.fixed(uid, *field).map(FieldValue::Number),
+            Field::Contract(field) => db.contract(uid, *field),
         }
     }
 
@@ -289,6 +449,7 @@ impl Field {
             Field::AbilityPotential => db.set_ability_potential(uid, value),
             Field::Attribute(name) => db.set_attribute(uid, name, value),
             Field::Fixed(field) => db.set_fixed(uid, *field, value),
+            Field::Contract(field) => db.set_contract(uid, *field, value),
         }
     }
 
@@ -319,7 +480,16 @@ impl Field {
             Field::Fixed(FixedField::LeftFoot | FixedField::RightFoot) => {
                 FieldValue::Number(u32::from(displayed_attribute(bytes[0])))
             }
-            Field::Fixed(_) => {
+            Field::Contract(field) if field.is_date() => {
+                let date = decode_date(bytes, 0).ok_or_else(|| {
+                    Error::Patch(format!(
+                        "{} holds invalid date bytes {bytes:02x?}",
+                        self.name()
+                    ))
+                })?;
+                FieldValue::Date(date)
+            }
+            Field::Fixed(_) | Field::Contract(_) => {
                 let mut value = 0u32;
                 for (index, byte) in bytes.iter().enumerate() {
                     value |= u32::from(*byte) << (8 * index);
@@ -330,12 +500,13 @@ impl Field {
     }
 }
 
-/// A value read back through a [`Field`]: a number, or the negative range code a potential
-/// ability may store instead of one.
+/// A value read back through a [`Field`]: a number, a calendar date, or the negative range code a
+/// potential ability may store instead of one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldValue {
     Number(u32),
     RangeCode(i16),
+    Date(Date),
 }
 
 impl fmt::Display for FieldValue {
@@ -343,6 +514,7 @@ impl fmt::Display for FieldValue {
         match self {
             FieldValue::Number(value) => write!(f, "{value}"),
             FieldValue::RangeCode(code) => write!(f, "range code {code}"),
+            FieldValue::Date(date) => write!(f, "{date}"),
         }
     }
 }
@@ -381,16 +553,53 @@ pub struct Ability {
 pub struct GameDb {
     bytes: Vec<u8>,
     players: HashMap<u32, u64>,
+    contracts: HashMap<u32, ContractOffsets>,
     layout: &'static PlayerRecordLayout,
 }
 
 impl GameDb {
     /// The save's own `game_db`, located and decoded far enough to name every player record.
     pub fn read(container: &Container, info: &SaveInfo) -> Result<Self> {
+        Self::read_for(container, info, &[])
+    }
+
+    /// Like [`GameDb::read`], additionally locating active contract/loan offsets for every uid in
+    /// `contract_uids` so [`Field::Contract`] fields can be read and written without decoding all
+    /// sixty thousand contracts.
+    pub fn read_for(container: &Container, info: &SaveInfo, contract_uids: &[u32]) -> Result<Self> {
         let session = ReadSession::new(container, info);
         let bytes = session.game_db()?.bytes.clone();
         let index = session.player_index()?;
-        Self::from_located(bytes, &index.records.record_offsets, index.record_layout)
+        let mut db = Self::from_located(bytes, &index.records.record_offsets, index.record_layout)?;
+        if !contract_uids.is_empty() {
+            let clubs = session.clubs()?;
+            let contract_layout = if index.major() == 26 {
+                &fm26::CONTRACTS
+            } else {
+                &fm27::CONTRACTS
+            };
+            let decoder = ContractDecoder::new(contract_layout, &clubs.index);
+            let mut wanted: std::collections::HashSet<u32> =
+                contract_uids.iter().copied().collect();
+            for (position, &offset) in index.records.record_offsets.iter().enumerate() {
+                let Some(uid) = u32_at(&db.bytes, offset as i64 + db.layout.uid_offset) else {
+                    continue;
+                };
+                if !wanted.remove(&uid) {
+                    continue;
+                }
+                let (player, window) = index.row_at(&db.bytes, &clubs.index, position)?;
+                if let Some(offsets) =
+                    decoder.locate_player_offsets(&db.bytes, window, &player, index.clock)?
+                {
+                    db.contracts.insert(uid, offsets);
+                }
+                if wanted.is_empty() {
+                    break;
+                }
+            }
+        }
+        Ok(db)
     }
 
     /// The same from a section's bytes and the record offsets a scan already found, which is
@@ -416,6 +625,7 @@ impl GameDb {
         Ok(Self {
             bytes,
             players,
+            contracts: HashMap::new(),
             layout,
         })
     }
@@ -541,6 +751,86 @@ impl GameDb {
                 "{SECTION}: {} has an unsupported width {width}",
                 field.name()
             ))),
+        }
+    }
+
+    /// Read one fixed-width contract or loan field for `uid`.
+    pub fn contract(&self, uid: u32, field: ContractField) -> Result<FieldValue> {
+        let at = self.contract_at(uid, field)?;
+        if field.is_date() {
+            let date = decode_date(&self.bytes, at).ok_or_else(|| {
+                Error::Corrupt(format!(
+                    "{SECTION}: uid {uid} {} holds no decodable date",
+                    field.name()
+                ))
+            })?;
+            return Ok(FieldValue::Date(date));
+        }
+        let raw = self.unsigned_at(at as i64, field.width())?;
+        Ok(FieldValue::Number(raw))
+    }
+
+    /// Write one fixed-width contract or loan field for `uid`.
+    pub fn set_contract(&mut self, uid: u32, field: ContractField, value: u32) -> Result<Edit> {
+        let (minimum, maximum) = field.range();
+        let value = self.check_range(field.name(), uid, value, minimum, maximum)?;
+        let at = self.contract_at(uid, field)?;
+        if field.is_date() {
+            let date = unpack_yyyymmdd(value).ok_or_else(|| {
+                Error::Patch(format!(
+                    "{} value {value} is not a valid calendar date (expected YYYYMMDD)",
+                    field.name()
+                ))
+            })?;
+            let time_slot = decode_time_slot(&self.bytes, at).unwrap_or(0);
+            let encoded = encode_date(date, time_slot).ok_or_else(|| {
+                Error::Patch(format!(
+                    "{} date {date} is outside the save's supported calendar range",
+                    field.name()
+                ))
+            })?;
+            return self.write_le(at as i64, &encoded);
+        }
+        match field.width() {
+            1 => self.write_le(at as i64, &[value as u8]),
+            4 => self.write_le(at as i64, &value.to_le_bytes()),
+            width => Err(Error::Corrupt(format!(
+                "{SECTION}: {} has an unsupported width {width}",
+                field.name()
+            ))),
+        }
+    }
+
+    fn contract_at(&self, uid: u32, field: ContractField) -> Result<u64> {
+        self.record(uid)?;
+        let offsets = self.contracts.get(&uid).ok_or_else(|| {
+            Error::Patch(format!(
+                "uid {uid} has no active contract record in {SECTION} to edit {}",
+                field.name()
+            ))
+        })?;
+        match field {
+            ContractField::Wage => Ok(offsets.wage),
+            ContractField::Start => offsets.start.ok_or_else(|| {
+                Error::Patch(format!(
+                    "uid {uid} has no editable contract.start date in {SECTION}"
+                ))
+            }),
+            ContractField::End => offsets.end.ok_or_else(|| {
+                Error::Patch(format!(
+                    "uid {uid} has no editable contract.end date (contract carries no tail)"
+                ))
+            }),
+            ContractField::SquadStatus => offsets.squad_status.ok_or_else(|| {
+                Error::Patch(format!(
+                    "uid {uid} has no editable contract.squad_status (contract carries no tail)"
+                ))
+            }),
+            ContractField::LoanEnd => offsets.loan_end.ok_or_else(|| {
+                Error::Patch(format!(
+                    "uid {uid} is not currently on an active loan in {SECTION}"
+                ))
+            }),
         }
     }
 

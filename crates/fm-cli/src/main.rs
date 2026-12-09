@@ -169,10 +169,12 @@ Backups and edits:
   fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...]
            [--dry-run] [--force] [--journal <journal.jsonl>]
            [--allow-borrowed-layout] [--yes]
-                                  write a player's numbers into a copy: FIELD is
+                                  write a player's fields into a copy: FIELD is
                                   ability.current, ability.potential, attribute.<name>,
                                   condition, match_sharpness, transfer_value, height,
-                                  reputation.home/current/world, left_foot or right_foot;
+                                  reputation.home/current/world, left_foot, right_foot,
+                                  contract.wage, contract.start, contract.end,
+                                  contract.squad_status or loan.end (dates as YYYY-MM-DD);
                                   the copy is verified against the source and read back
                                   before fm exits; --out must not already exist unless
                                   --force is passed; --journal records every edit and both

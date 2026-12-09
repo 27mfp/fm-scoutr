@@ -11,6 +11,16 @@ use crate::players::{Player, PlayerWindow};
 use super::chain::{ChainRecord, ContractDecoder};
 use super::model::{Contract, EndSource, Loan, Registration};
 
+/// Exact byte offsets in `game_db` of a player's active contract and loan fixed-width fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ContractOffsets {
+    pub(crate) wage: u64,
+    pub(crate) start: Option<u64>,
+    pub(crate) end: Option<u64>,
+    pub(crate) squad_status: Option<u64>,
+    pub(crate) loan_end: Option<u64>,
+}
+
 struct LocatedRecord {
     at: i64,
     record: ChainRecord,
@@ -90,6 +100,70 @@ impl ContractDecoder<'_> {
                     }
                 })
                 .collect(),
+        }))
+    }
+
+    /// Locate the byte offsets of a player's active contract (and active loan, if any) in `game_db`
+    /// using the exact same chain-selection logic as [`Self::player_contract`].
+    pub(crate) fn locate_player_offsets(
+        &self,
+        game_db: &[u8],
+        window: PlayerWindow,
+        player: &Player,
+        clock: Date,
+    ) -> Result<Option<ContractOffsets>> {
+        let records = self.find_chain(game_db, window)?;
+        let has_terms = records.iter().any(|entry| entry.record.has_terms());
+        let (_fallback_start, fallback_end) = if has_terms {
+            (None, None)
+        } else {
+            self.fallback_dates(game_db, window)
+        };
+        if records.is_empty() {
+            return Ok(None);
+        }
+        let fallback_current_end = fallback_end.filter(|end| *end >= clock);
+        let retained_nonterms = !has_terms
+            && player.team_id.is_none()
+            && fallback_current_end.is_none()
+            && records
+                .iter()
+                .all(|entry| self.is_retained_nonterms(game_db, window, entry));
+        let selected_index = if retained_nonterms {
+            None
+        } else {
+            select_contract(&records, clock, player.club_uid)
+        };
+        let Some(entry) = selected_index.map(|index| &records[index]) else {
+            return Ok(None);
+        };
+        let layout = self.layout;
+        let wage = u64::try_from(entry.at + layout.wage_offset).ok();
+        let Some(wage) = wage else {
+            return Ok(None);
+        };
+        let start_at = entry.at + layout.start_offset;
+        let start = (start_at >= 0 && date_at(game_db, start_at).is_some())
+            .then(|| u64::try_from(start_at).ok())
+            .flatten();
+        let end = entry.record.tail.and_then(|tail| {
+            let at = tail.at + layout.tail_end_offset;
+            (at >= 0 && date_at(game_db, at).is_some())
+                .then(|| u64::try_from(at).ok())
+                .flatten()
+        });
+        let squad_status = entry
+            .record
+            .tail
+            .and_then(|tail| u64::try_from(tail.at + layout.tail_squad_status_offset).ok());
+        let loan_end =
+            self.locate_loan_end_offset(game_db, &records, player, Some(&entry.record), clock);
+        Ok(Some(ContractOffsets {
+            wage,
+            start,
+            end,
+            squad_status,
+            loan_end,
         }))
     }
 
@@ -231,6 +305,45 @@ impl ContractDecoder<'_> {
     }
 
     fn loan_dates(&self, game_db: &[u8], tag: i64, clock: Date) -> Option<(Option<Date>, Date)> {
+        let (at, start, end) = self.locate_loan_block(game_db, tag, clock)?;
+        let _ = at;
+        Some((start, end))
+    }
+
+    fn locate_loan_end_offset(
+        &self,
+        game_db: &[u8],
+        records: &[LocatedRecord],
+        player: &Player,
+        selected: Option<&ChainRecord>,
+        clock: Date,
+    ) -> Option<u64> {
+        let (Some(current_club), Some(parent_club)) =
+            (player.club_uid, selected.and_then(|record| record.club_uid))
+        else {
+            return None;
+        };
+        if current_club == parent_club {
+            return None;
+        }
+        let current = records
+            .iter()
+            .filter(|entry| entry.record.club_uid == Some(current_club))
+            .filter(|entry| entry.record.start.is_none_or(|start| start <= clock))
+            .max_by_key(|entry| (entry.record.start.unwrap_or(clock), entry.at))?;
+        if current.record.has_terms() {
+            return None;
+        }
+        let (at, _, _) = self.locate_loan_block(game_db, current.at, clock)?;
+        u64::try_from(at + self.layout.tail_end_offset).ok()
+    }
+
+    fn locate_loan_block(
+        &self,
+        game_db: &[u8],
+        tag: i64,
+        clock: Date,
+    ) -> Option<(i64, Option<Date>, Date)> {
         let layout = self.layout;
         let first = tag - layout.tail_base_offset;
         if first + layout.tail_event_count_offset + 4 > game_db.len() as i64 {
@@ -251,8 +364,13 @@ impl ContractDecoder<'_> {
             }
             // The first complete block owns the tag, even if it is not a live loan.
             let end = end.filter(|end| *end >= clock)?;
-            return (u32_at(game_db, at + layout.tail_e24_offset) == Some(u32::MAX))
-                .then(|| (date_at(game_db, at + layout.tail_printed_start_offset), end));
+            return (u32_at(game_db, at + layout.tail_e24_offset) == Some(u32::MAX)).then(|| {
+                (
+                    at,
+                    date_at(game_db, at + layout.tail_printed_start_offset),
+                    end,
+                )
+            });
         }
         None
     }

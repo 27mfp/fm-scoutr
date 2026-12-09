@@ -17,7 +17,7 @@ pub(crate) struct ContractTail {
     pub(crate) e37: u8,
     pub(crate) e38: u8,
     pub(crate) e39: u8,
-    at: i64,
+    pub(crate) at: i64,
     clauses: Option<(i64, i64)>,
 }
 

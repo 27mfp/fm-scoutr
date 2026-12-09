@@ -25,7 +25,9 @@
 
 use serde_json::{Value, json};
 
-use super::offer_terms::{close_dropdown, dropdown_options, menu_entries};
+use super::offer_terms::{
+    child_dropdown, close_dropdown, dropdown_options, menu_entries, open_choices,
+};
 use super::*;
 
 const ADD_ON_LIST: &str = "add-on-list";
@@ -40,8 +42,6 @@ const VALUE_TEXT: &str = "text";
 const AMOUNT_PREVIEW: &str = "si-combobox__preview-element";
 const ADD_BONUS: &str = "add-bonus-dropdown";
 const ADD_CLAUSE: &str = "add-clause-dropdown";
-/// The toggle on a menu row whose type opens a submenu when hovered.
-const CHILD_DROPDOWN: &str = "ChildDropdown";
 /// Elements read under one row: a row holds about a hundred.
 const ROW_LIMIT: i64 = 400;
 const STEP: &str = "contract terms";
@@ -591,50 +591,6 @@ fn add_opener(menu: AddMenu) -> Result<Option<Element>, ToolError> {
     Ok(texts_under(&dropdown.path)?.into_iter().next())
 }
 
-/// The submenu toggle (`ChildDropdown`) on the menu row of `entry`: a type that asks a further
-/// choice carries one beside its label, and pressing the label alone adds nothing.
-fn child_dropdown(entry: &Element) -> Result<Option<Element>, ToolError> {
-    let Some(menu) = element_named(MENU)? else {
-        return Ok(None);
-    };
-    Ok(
-        shown(json!({ "name": CHILD_DROPDOWN, "under": menu.path, "limit": 60 }))?
-            .into_iter()
-            .find(|toggle| {
-                toggle
-                    .path
-                    .rsplit_once('/')
-                    .is_some_and(|(row, _)| entry.path.starts_with(&format!("{row}/")))
-            }),
-    )
-}
-
-/// Hover the submenu toggle of `entry` and return the entries of the panel it opens (the menu's
-/// texts outside the panel `entry` sits in).
-fn open_choices(entry: &Element, toggle: &Element) -> Result<Vec<Element>, ToolError> {
-    bridge::ui_hover(&toggle.path, None)?;
-    wait_for(STEP, "the submenu opening", || {
-        let Some(menu) = element_named(MENU)? else {
-            return Ok(None);
-        };
-        let depth = menu.path.split('/').count() + 1;
-        let own: String = entry
-            .path
-            .split('/')
-            .take(depth)
-            .collect::<Vec<_>>()
-            .join("/");
-        let own = format!("{own}/");
-        let choices: Vec<Element> = texts_under(&menu.path)?
-            .into_iter()
-            .filter(|text| {
-                named(text, VALUE_TEXT) && !text.path.starts_with(&own) && plain(text).is_some()
-            })
-            .collect();
-        Ok((!choices.is_empty()).then_some(choices))
-    })
-}
-
 /// An add menu's types with whether each can be added (a type already on the card is disabled).
 fn menu_types(menu: AddMenu) -> Result<Vec<(String, bool)>, ToolError> {
     Ok(menu_types_with_choices(menu, false)?
@@ -661,7 +617,7 @@ fn menu_types_with_choices(
         };
         let submenu = match (choices && entry.enabled, child_dropdown(entry)?) {
             (true, Some(toggle)) => Some(
-                open_choices(entry, &toggle)?
+                open_choices(STEP, entry, &toggle)?
                     .iter()
                     .filter_map(plain)
                     .collect(),
@@ -687,7 +643,7 @@ fn type_choices(menu: AddMenu, kind: &str) -> Result<Option<Vec<String>>, ToolEr
     {
         Some(entry) => match child_dropdown(entry)? {
             Some(toggle) => Some(
-                open_choices(entry, &toggle)?
+                open_choices(STEP, entry, &toggle)?
                     .iter()
                     .filter_map(plain)
                     .collect(),
@@ -1143,7 +1099,7 @@ fn add(
             ));
         }
         (Some(toggle), choice) => {
-            let options = open_choices(&entries[at], &toggle)?;
+            let options = open_choices(STEP, &entries[at], &toggle)?;
             let labels: Vec<String> = options.iter().filter_map(plain).collect();
             let picked = choice.and_then(|choice| {
                 options
