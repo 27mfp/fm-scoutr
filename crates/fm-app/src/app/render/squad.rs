@@ -43,21 +43,27 @@ impl FmScoutr {
         let picked = chosen.is_some();
         let cuid = chosen.as_ref().map(|c| i64::from(c.club_uid));
         let cuid = cuid.or_else(|| self.managed_club.as_ref().map(|(u, _)| i64::from(*u)));
-        let cname = club.clone().unwrap_or_else(|| "Squad".into());
+        let cname = club.clone().unwrap_or_else(|| self.tr("Squad").into());
         let crest = (club.is_some() || cuid.is_some()).then(|| {
             let (img, t) = (cuid.and_then(|id| self.graphics.club(id)), cx.theme());
             crate::graphics::crest(img, &cname, 40., t.muted, t.muted_foreground)
         });
         let ic = ui::small_icon(Gl::Squad, cx.theme().primary);
-        let top = h2().child(ic).child(ui::title_lg(cname).truncate());
-        let sub = (!summary.is_empty()).then(|| ui::muted_xs(summary, cx).truncate());
+        let top = h2().child(ic).child(ui::ellipsis(ui::title_lg(cname)));
+        let sub = (!summary.is_empty()).then(|| ui::ellipsis(ui::muted_xs(summary, cx)));
         let t_blk = v_flex().flex_1().min_w(px(0.)).gap_0p5().child(top);
         let back = picked.then(|| {
             let cb = on!(cx, |t, cx| t.show_own_squad(cx));
-            let btn = ib("squad-own-club", Gl::ArrowLeft, "Back to my club", O, cb);
+            let btn = ib(
+                "squad-own-club",
+                Gl::ArrowLeft,
+                self.tr("Back to my club"),
+                O,
+                cb,
+            );
             tg("squad-own-club", btn)
         });
-        let hdr = h_flex().gap_3().items_center().children(crest);
+        let hdr = h_flex().gap_3().items_center().flex_wrap().children(crest);
         let hdr = hdr.child(t_blk.children(sub)).children(back);
         let body: AnyElement = match (error, reading, club) {
             (Some(e), _, _) => {
@@ -67,7 +73,7 @@ impl FmScoutr {
             }
             (None, false, Some(_)) => self.render_squad_rows(w, cx),
             (None, rd, _) => {
-                let rm = "Reading the club and its players out of the save…";
+                let rm = self.tr("Reading the club and its players out of the save…");
                 let m = ui::muted_sm(yn(rd, rm, squad_view::NO_CLUB), cx);
                 div().p_3().child(m).into_any_element()
             }
@@ -92,10 +98,11 @@ impl FmScoutr {
                         t.run_manage_action(act, serde_json::json!({}), false, cx);
                     }
                 });
-                b(("squad-live-shortcut", i), lbl, CG, cb)
+                b(("squad-live-shortcut", i), self.tr(lbl), CG, cb)
             });
             let bar = hrow(false).debug_selector(|| "squad-live-actions".into());
-            bar.child(ui::muted_xs("Live management:", cx)).children(btns)
+            bar.child(ui::muted_xs(self.tr("Live management:"), cx))
+                .children(btns)
         });
         let root = root.children(act).children(live);
         root.child(body).into_any_element()
@@ -109,7 +116,11 @@ impl FmScoutr {
         let lines = format!("GK {gk} · DEF {df} · MID {md} · FWD {fw}{uk}");
         let ent = self.selected_entry();
         let picked = ent.and_then(|e| self.squad.chosen_for(&e.path)).is_some();
-        let ll = yn(ov.first_team > 0, "First-team lines", "All-player lines");
+        let ll = self.tr(yn(
+            ov.first_team > 0,
+            "First-team lines",
+            "All-player lines",
+        ));
         let (ft, yr) = (ov.first_team, ov.youth_and_reserves);
         let sq_s = format!("{ft} first team · {yr} other slots");
         let ca_s = format!("{} / {}", fmt_opt(ov.avg_ca, 0), fmt_opt(ov.avg_pa, 0));
@@ -119,18 +130,28 @@ impl FmScoutr {
         let opt = |ic, l, n: usize, a| (n > 0).then(|| ch(ic, l, n.to_string(), a));
         let inj = yn(picked, 0, self.squad_injured_count);
         let lo = yn(picked, 0, self.squad_loaned_out_count);
-        let c1 = opt(Gl::Clock, "Expiring ≤6m", ov.expiring_soon, Some(wa));
-        let c2 = opt(Gl::Globe, "Loaned in", ov.loaned_in, None);
-        let c3 = opt(Gl::HeartPulse, "Injured", inj, Some(dg));
+        let c1 = opt(
+            Gl::Clock,
+            self.tr("Expiring ≤6m"),
+            ov.expiring_soon,
+            Some(wa),
+        );
+        let c2 = opt(Gl::Globe, self.tr("Loaned in"), ov.loaned_in, None);
+        let c3 = opt(Gl::HeartPulse, self.tr("Injured"), inj, Some(dg));
         let c3 = c3.map(|d| d.debug_selector(|| "squad-injured-badge".into()));
-        let c4 = opt(Gl::Globe, "Loaned out", lo, None);
+        let c4 = opt(Gl::Globe, self.tr("Loaned out"), lo, None);
         let c4 = c4.map(|d| d.debug_selector(|| "squad-loaned-out-badge".into()));
-        let c5 = opt(Gl::Info, "Suspension records", ov.suspended, Some(wa));
+        let c5 = opt(
+            Gl::Info,
+            self.tr("Suspension records"),
+            ov.suspended,
+            Some(wa),
+        );
         let base = [
-            ch(Gl::Squad, "Squad", sq_s, None),
+            ch(Gl::Squad, self.tr("Squad"), sq_s, None),
             ch(Gl::Players, ll, lines, None),
-            ch(Gl::CalendarClock, "Avg age", age, None),
-            ch(Gl::Activity, "Avg CA/PA", ca_s, None),
+            ch(Gl::CalendarClock, self.tr("Avg age"), age, None),
+            ch(Gl::Activity, self.tr("Avg CA/PA"), ca_s, None),
         ];
         let r = h_flex().gap_2().flex_wrap().children(base);
         let r = r.debug_selector(|| "squad-overview-card".into());
@@ -140,7 +161,7 @@ impl FmScoutr {
     pub(crate) fn render_best_xi_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let (open, form) = (self.best_xi_open, self.best_xi_formation);
         let ft = self.best_xi_first_team_only;
-        let lbl = yn(open, "Best XI & Roles · Hide", "Best XI & Roles");
+        let lbl = self.tr(yn(open, "Best XI & Roles · Hide", "Best XI & Roles"));
         let ic = yn(open, Gl::ChevronDown, Gl::Trophy);
         let cb = on!(cx, |t, cx| {
             t.best_xi_open = !t.best_xi_open;
@@ -173,7 +194,7 @@ impl FmScoutr {
             div().debug_selector(sel).child(btn)
         });
         let f_row = hrow(false).children(forms);
-        let sl = yn(ft, "First team only · On", "First team only · Off");
+        let sl = self.tr(yn(ft, "First team only · On", "First team only · Off"));
         let sc_cb = on!(cx, |t, cx| {
             t.best_xi_first_team_only = !t.best_xi_first_team_only;
             t.recompute_best_xi(cx);
@@ -185,7 +206,7 @@ impl FmScoutr {
             t.set_view(View::Manage, cx);
             t.select_manage_action("game_tactics_set", Some(&pf), true, w, cx);
         });
-        let al = "Apply Lineup in Live Game";
+        let al = self.tr("Apply Lineup in Live Game");
         let ap = ib("best-xi-apply-live", Gl::Sparkles, al, O, ap_cb);
         let right = hrow(true).child(scope).child(tg("best-xi-apply-live", ap));
         let ctrls = hrow(true).justify_between().children([f_row, right]);
@@ -195,7 +216,7 @@ impl FmScoutr {
             return panel.into_any_element();
         };
         if r.starters.is_empty() {
-            let m = "No eligible players found for this squad scope.";
+            let m = self.tr("No eligible players found for this squad scope.");
             return panel.child(ui::muted_xs(m, cx)).into_any_element();
         }
         let t = cx.theme();
@@ -228,7 +249,7 @@ impl FmScoutr {
                 let (nm, rc, sc) = (&s.player_name, s.best_role_code, s.best_score);
                 ui::pill(format!("{nm} ({rc} {sc:.0})"), cx)
             });
-            let bl = ui::bold_xs("Bench:").text_color(t.muted_foreground);
+            let bl = ui::bold_xs(self.tr("Bench:")).text_color(t.muted_foreground);
             hrow(false).child(bl).children(subs)
         });
         panel.child(pitch).children(bench).into_any_element()
@@ -251,7 +272,11 @@ impl FmScoutr {
             let sel = move || format!("squad-preset-{dn}");
             div().debug_selector(sel).child(btn)
         });
-        let cl = yn(self.custom_bulk_open, "Custom edit · Hide", "Custom edit…");
+        let cl = self.tr(yn(
+            self.custom_bulk_open,
+            "Custom edit · Hide",
+            "Custom edit…",
+        ));
         let c_cb = on!(cx, |t, cx| {
             t.custom_bulk_open = !t.custom_bulk_open;
             cx.notify();
@@ -261,20 +286,20 @@ impl FmScoutr {
         let presets = h_flex().gap_2().flex_wrap().children(ps).child(c_el);
         let ic = ui::small_icon(Gl::SlidersHorizontal, cx.theme().primary);
         let ttl = h_flex().gap_1p5().items_center().child(ic);
-        let ttl = ttl.child(ui::title_sm("Squad actions"));
+        let ttl = ttl.child(ui::title_sm(self.tr("Squad actions")));
         let sc = squad_view::scope_line(self.bulk_first_team_only, players, rows.len());
         let sc = ui::muted_xs(sc, cx).debug_selector(|| "squad-actions-scope".into());
         let bft = self.bulk_first_team_only;
-        let fl = yn(bft, "First team only · On", "First team only · Off");
+        let fl = self.tr(yn(bft, "First team only · On", "First team only · Off"));
         let f_cb = on!(cx, |t, cx| {
             (t.bulk_first_team_only, t.bulk_pending) = (!t.bulk_first_team_only, None);
             cx.notify();
         });
         let f_btn = b("toggle-bulk-first-team", fl, O, f_cb).disabled(self.bulk_running);
-        let note = ui::muted_xs("writes a new save copy", cx);
-        let right = h2().children([tg("squad-first-team", f_btn), note]);
+        let note = ui::muted_xs(self.tr("writes a new save copy"), cx);
+        let right = hrow(true).children([tg("squad-first-team", f_btn), note]);
         let left = v_flex().gap_0p5().children([ttl, sc]);
-        let hdr = h2().justify_between().children([left, right]);
+        let hdr = hrow(true).justify_between().children([left, right]);
         let card = ui::border_card(cx).w_full().children([hdr, presets]);
         let card = card.debug_selector(|| "squad-actions".into());
         let has_s = !self.custom_presets.presets.is_empty();
@@ -374,9 +399,14 @@ impl FmScoutr {
         let val_in = div().w(px(140.)).child(Input::new(&self.custom_bulk_value));
         let st_cb = on!(cx, |t, cx| t.stage_custom_bulk_preset(cx));
         let dis = self.bulk_running || players == 0;
-        let stage = b("cbulk-stage", "Apply single", P, st_cb).disabled(dis);
+        let stage = b("cbulk-stage", self.tr("Apply single"), P, st_cb).disabled(dis);
         let add_cb = on!(cx, |t, cx| t.add_custom_preset_draft_field(cx));
-        let add = b("cbulk-add-draft", "+ Add to multi-field", O, add_cb);
+        let add = b(
+            "cbulk-add-draft",
+            self.tr("+ Add to multi-field"),
+            O,
+            add_cb,
+        );
         let add_el = tg("cbulk-add-draft", add.disabled(self.bulk_running));
         let op_row = hrow(true).children(op_btns).child(val_in);
         let op_row = op_row.child(stage).child(add_el);
@@ -423,17 +453,17 @@ impl FmScoutr {
                 }
                 cx.notify();
             });
-            let d_btn = b("cbulk-stage-draft", "Stage draft", O, d_cb).disabled(dis);
+            let d_btn = b("cbulk-stage-draft", self.tr("Stage draft"), O, d_cb).disabled(dis);
             let dr = hrow(false).child(ui::muted_xs("Multi-field draft:", cx));
             panel = panel.child(dr.children(chips).child(d_btn));
         }
         let ni = Input::new(&self.custom_preset_name);
-        let n_in = div().w(px(220.)).child(ni);
+        let n_in = div().w(px(220.)).max_w_full().child(ni);
         let sv_cb = on!(cx, |t, cx| t.save_custom_preset(cx));
-        let sb = b("cbulk-save-preset", "Save Preset", O, sv_cb);
+        let sb = b("cbulk-save-preset", self.tr("Save Preset"), O, sv_cb);
         let sv = tg("cbulk-save-preset", sb);
         let no_p = self.custom_presets.presets.is_empty();
-        let emp = no_p.then(|| ui::muted_xs("No saved custom presets yet.", cx));
+        let emp = no_p.then(|| ui::muted_xs(self.tr("No saved custom presets yet."), cx));
         let pe = self.custom_presets_error.as_deref();
         let err = pe.map(|s| ui::danger_xs(s.to_owned(), cx));
         let sr = hrow(true).children([n_in, sv]).children(emp);
@@ -459,17 +489,17 @@ impl FmScoutr {
                 cx.notify();
             });
             let (s, id) = ("squad-bulk-borrowed-confirm", "confirm-bulk-borrowed");
-            ui::tbtn(s, id, "I understand", O, cb)
+            ui::tbtn(s, id, self.tr("I understand"), O, cb)
         });
         let dis = self.bulk_running || (br && !self.bulk_confirm_borrowed);
         let ap_cb = on!(cx, |t, cx| t.start_bulk_apply(cx));
-        let ap = b("apply-squad-preset", "Apply", P, ap_cb).disabled(dis);
+        let ap = b("apply-squad-preset", self.tr("Apply"), P, ap_cb).disabled(dis);
         let ap = tg("squad-bulk-apply", ap);
         let c_cb = on!(cx, |t, cx| {
             t.bulk_pending = None;
             cx.notify();
         });
-        let can = b("cancel-squad-preset", "Cancel", G, c_cb).disabled(self.bulk_running);
+        let can = b("cancel-squad-preset", self.tr("Cancel"), G, c_cb).disabled(self.bulk_running);
         let btns = h_flex().gap_2().children(ack).child(ap).child(can);
         let el = v_flex().debug_selector(|| "squad-bulk-confirm".into());
         let el = el.gap_2().p_3().rounded_md().bg(cx.theme().group_box);
@@ -489,11 +519,11 @@ impl FmScoutr {
         let run = self.bulk_running;
         let undo = rep.journal.is_some().then(|| {
             let cb = on!(cx, |t, cx| t.start_bulk_undo(cx));
-            let btn = b("undo-squad-preset", "Undo this bulk edit", O, cb);
+            let btn = b("undo-squad-preset", self.tr("Undo this bulk edit"), O, cb);
             tg("squad-bulk-undo", btn.disabled(run))
         });
         let l_cb = on_w!(cx, move |t, w, cx| t.open_load_path_in_game(&path, w, cx));
-        let lbl = "Load edited copy in Live Game";
+        let lbl = self.tr("Load edited copy in Live Game");
         let l_btn = ib("load-bulk-copy-live", Gl::Sparkles, lbl, O, l_cb);
         let load = tg("squad-bulk-load-live", l_btn.disabled(run));
         let j = rep.journal.as_ref();
@@ -510,11 +540,14 @@ impl FmScoutr {
     ) -> AnyElement {
         let rows: Vec<_> = self.squad.rows().to_vec();
         if rows.is_empty() {
-            let m = ui::muted_sm("The club this save names holds no players in it.", c);
+            let m = ui::muted_sm(
+                self.tr("The club this save names holds no players in it."),
+                c,
+            );
             return div().p_3().child(m).into_any_element();
         }
         let opened = self.squad.opened().map(|r| r.uid);
-        let wid = w.viewport_size().width - px(sidebar_width(w, self.sidebar_collapsed) + 32.);
+        let wid = px(self.table_room(w, c));
         let n_hi = yn(wid < px(720.), 5, squad_view::HEADERS.len());
         let ncols = yn(wid < px(420.), 2, yn(wid < px(540.), 3, n_hi));
         let ws: [f32; 7] = [230., 52., 90., 52., 52., 120., 96.];
@@ -588,13 +621,16 @@ impl FmScoutr {
     }
     fn render_squad_opened_profile(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.squad.opened() else {
-            let m = ui::muted_sm("Select a player above to inspect their full profile.", cx);
+            let m = ui::muted_sm(
+                self.tr("Select a player above to inspect their full profile."),
+                cx,
+            );
             return div().p_3().child(m).into_any_element();
         };
         let (uid, pname, json) = (row.uid as u32, row.name.clone(), row.json.clone());
         let editing = self.player_edit.as_ref().is_some_and(|e| e.uid == uid);
         let (en, ej) = (pname.clone(), json.clone());
-        let e_lbl = yn(editing, "Stop editing", "Edit stats");
+        let e_lbl = self.tr(yn(editing, "Stop editing", "Edit stats"));
         let e_cb = on!(cx, move |t, cx| {
             if t.player_edit.as_ref().is_some_and(|e| e.uid == uid) {
                 (t.player_edit, t.edit_error) = (None, None);
@@ -614,7 +650,10 @@ impl FmScoutr {
                 .open_player_live_action(act, &n, w, cx));
             acts = acts.child(b(("squad-player-live", i), lbl, CG, cb));
         }
-        let ttl = ui::title_sm(format!("{pname} · every field the save holds"));
+        let ttl = ui::title_sm(format!(
+            "{pname} · {}",
+            self.tr("every field the save holds")
+        ));
         let hdr = hrow(true).justify_between().children([ttl, acts]);
         let mut blk = v_flex().id("squad-profile").flex_1().min_h(px(0.)).gap_1();
         blk = blk.debug_selector(|| "squad-profile".into()).p_2();

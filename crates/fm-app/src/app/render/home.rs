@@ -53,13 +53,15 @@ impl FmScoutr {
                         div()
                             .text_sm()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Loading club dashboard…"),
+                            .child(self.tr("Loading club dashboard…")),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child("Reading squad, fixtures, finances and injuries from the selected save."),
+                            .child(self.tr(
+                                "Reading squad, fixtures, finances and injuries from the selected save.",
+                            )),
                     ),
             );
             pane = pane.child(self.render_home_quick_nav(cx));
@@ -155,7 +157,9 @@ impl FmScoutr {
 
     /// Top live bridge connection bar with quick Check State and Manage triggers.
     fn render_home_live_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (status_text, connected) = self.manage.connection_summary();
+        let (status_text, connected) = self
+            .manage
+            .connection_summary_in(self.display_preferences.language);
         let probing = self.manage.probing_live;
         let busy = self.manage.running_action.is_some();
         let dot_color = if connected {
@@ -494,7 +498,7 @@ impl FmScoutr {
         let club = data
             .club_name
             .clone()
-            .unwrap_or_else(|| String::from("Managed Club"));
+            .unwrap_or_else(|| self.tr("Managed Club").to_owned());
         let crest = crate::graphics::crest(
             data.club_uid
                 .and_then(|id| self.graphics.club(i64::from(id))),
@@ -551,7 +555,10 @@ impl FmScoutr {
                                             div()
                                                 .text_xs()
                                                 .text_color(cx.theme().muted_foreground)
-                                                .child(format!("In-game date · {date}")),
+                                                .child(format!(
+                                                    "{} · {date}",
+                                                    self.tr("In-game date")
+                                                )),
                                         ),
                                 )
                             }),
@@ -625,7 +632,7 @@ impl FmScoutr {
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(cx.theme().muted_foreground)
-                                    .child("NEXT MATCH"),
+                                    .child(self.tr("NEXT MATCH")),
                             ),
                     )
                     .child(
@@ -679,7 +686,7 @@ impl FmScoutr {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("No upcoming fixtures scheduled in this save."),
+                    .child(self.tr("No upcoming fixtures scheduled in this save.")),
             );
         }
 
@@ -702,7 +709,7 @@ impl FmScoutr {
                     Button::new("home-next-opp-report")
                         .small()
                         .outline()
-                        .label("Opposition Report")
+                        .label(self.tr("Opposition Report"))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.set_view(View::Manage, cx);
                             this.select_manage_action(
@@ -758,7 +765,7 @@ impl FmScoutr {
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(cx.theme().muted_foreground)
-                                    .child("RECENT RESULTS"),
+                                    .child(self.tr("RECENT RESULTS")),
                             ),
                     )
                     .child(
@@ -766,7 +773,7 @@ impl FmScoutr {
                             .small()
                             .compact()
                             .ghost()
-                            .label(format!("All {}", self.tr("Fixtures")))
+                            .label(self.tr("Fixtures"))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.set_view(View::Fixtures, cx);
                             })),
@@ -778,7 +785,7 @@ impl FmScoutr {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("No completed matches recorded yet."),
+                    .child(self.tr("No completed matches recorded yet.")),
             );
             return strip.into_any_element();
         }
@@ -842,10 +849,7 @@ impl FmScoutr {
                     ),
             )
             .child(
-                div()
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .truncate()
+                super::ui::ellipsis(div().text_xs().font_weight(gpui::FontWeight::MEDIUM))
                     .child(format!("{venue} · {}", row.opponent)),
             )
             .child(
@@ -902,7 +906,7 @@ impl FmScoutr {
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(cx.theme().muted_foreground)
-                                    .child("SQUAD HEALTH"),
+                                    .child(self.tr("SQUAD HEALTH")),
                             ),
                     )
                     .child(
@@ -923,49 +927,49 @@ impl FmScoutr {
                     .flex_wrap()
                     .child(home_stat_chip(
                         Some(Glyph::Squad),
-                        "First Team",
+                        self.tr("First Team"),
                         team_count,
                         None,
                         cx,
                     ))
                     .child(home_stat_chip(
                         Some(Glyph::CalendarClock),
-                        "Avg Age",
+                        self.tr("Avg Age"),
                         avg_age,
                         None,
                         cx,
                     ))
                     .child(home_stat_chip(
                         Some(Glyph::Activity),
-                        "Avg CA",
+                        self.tr("Avg CA"),
                         avg_ca,
                         None,
                         cx,
                     ))
                     .child(home_stat_chip(
                         Some(Glyph::Clock),
-                        "Expiring ≤ 6m",
+                        self.tr("Expiring ≤ 6m"),
                         data.expiring_6m.to_string(),
                         (data.expiring_6m > 0).then(|| cx.theme().warning_active),
                         cx,
                     ))
                     .child(home_stat_chip(
                         Some(Glyph::HeartPulse),
-                        "Injured",
+                        self.tr("Injured"),
                         data.injured_count.to_string(),
                         (data.injured_count > 0).then(|| cx.theme().danger),
                         cx,
                     ))
                     .child(home_stat_chip(
                         Some(Glyph::Globe),
-                        "Loaned In",
+                        self.tr("Loaned In"),
                         data.loaned_in.to_string(),
                         None,
                         cx,
                     ))
                     .child(home_stat_chip(
                         Some(Glyph::Globe),
-                        "Loaned Out",
+                        self.tr("Loaned Out"),
                         data.loaned_out.to_string(),
                         None,
                         cx,
@@ -973,7 +977,7 @@ impl FmScoutr {
                     .when(data.suspended > 0, |row| {
                         row.child(home_stat_chip(
                             Some(Glyph::Info),
-                            "Suspended",
+                            self.tr("Suspended"),
                             data.suspended.to_string(),
                             Some(cx.theme().warning_active),
                             cx,
@@ -996,7 +1000,7 @@ impl FmScoutr {
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(cx.theme().muted_foreground)
-                            .child("Active Injuries"),
+                            .child(self.tr("Active Injuries")),
                     ),
             );
             for (name, detail) in data.injured_players.iter().take(6) {
@@ -1091,8 +1095,8 @@ impl FmScoutr {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(cx.theme().muted_foreground)
                                     .child(match month_label {
-                                        Some(m) => format!("FINANCES · {m}"),
-                                        None => String::from("FINANCES"),
+                                        Some(m) => format!("{} · {m}", self.tr("FINANCES")),
+                                        None => self.tr("FINANCES").to_owned(),
                                     }),
                             ),
                     )
@@ -1102,7 +1106,7 @@ impl FmScoutr {
                             .compact()
                             .ghost()
                             .icon(Glyph::Money)
-                            .label("Manage · Finances")
+                            .label(format!("{} · {}", self.tr("Manage"), self.tr("Finances")))
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.set_view(View::Manage, cx);
                                 this.select_manage_action(
@@ -1121,21 +1125,21 @@ impl FmScoutr {
                     .flex_wrap()
                     .child(home_stat_chip(
                         Some(Glyph::Money),
-                        "Balance",
+                        self.tr("Balance"),
                         balance_text,
                         balance_color,
                         cx,
                     ))
                     .child(home_stat_chip(
                         Some(Glyph::Activity),
-                        "Income",
+                        self.tr("Income"),
                         income_text,
                         None,
                         cx,
                     ))
                     .child(home_stat_chip(
                         Some(Glyph::Activity),
-                        "Expenditure",
+                        self.tr("Expenditure"),
                         expenditure_text,
                         None,
                         cx,

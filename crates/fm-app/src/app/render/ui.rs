@@ -81,6 +81,11 @@ pub(crate) fn tbtn(
 pub(crate) fn text_xs(s: impl Into<SharedString>) -> Div {
     div().text_xs().child(s.into())
 }
+/// Single-line truncation that renders an ellipsis cleanly in GPUI 0.2.2 (unlike `.truncate()`,
+/// which sets `whitespace_nowrap()` and hits a layout-cache bug that clips mid-character).
+pub(crate) fn ellipsis(d: Div) -> Div {
+    d.overflow_hidden().line_clamp(1).text_ellipsis()
+}
 pub(crate) fn muted_xs(s: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .text_xs()
@@ -300,8 +305,7 @@ pub(crate) fn section_header(title: impl Into<SharedString>, right: Option<AnyEl
         .children(right)
 }
 
-pub(crate) fn drawer_width(window: &Window, sidebar_w: f32, target: f32) -> (f32, bool) {
-    let main_width = f32::from(window.viewport_size().width) - sidebar_w - 36.;
+pub(crate) fn drawer_width_for(main_width: f32, target: f32) -> (f32, bool) {
     let full = main_width - target < 240.;
     (if full { main_width.max(210.) } else { target }, full)
 }
