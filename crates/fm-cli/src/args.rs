@@ -24,6 +24,7 @@ pub(crate) fn expand_option_values(args: Vec<String>) -> Vec<String> {
 pub(crate) struct Options {
     pub(crate) json: bool,
     pub(crate) all: bool,
+    pub(crate) active: bool,
     pub(crate) limit: Option<usize>,
     pub(crate) season: Option<u16>,
 }
@@ -31,7 +32,7 @@ pub(crate) struct Options {
 /// The flags one command reads. A flag it does not read is a usage error rather than a silent
 /// no-op: `fm hashes --json` asking for machine-readable output must not print prose and exit 0.
 pub(crate) fn accepts(command: &str) -> &'static [&'static str] {
-    const TABLE: &[&str] = &["--json", "--limit", "--season", "--names"];
+    const TABLE: &[&str] = &["--json", "--limit", "--season", "--active", "--names"];
     match command {
         "info" => &["--json"],
         "sections" => &["--json", "--all"],
@@ -53,6 +54,7 @@ pub(crate) fn options(command: &str, rest: &[String]) -> Result<Options, String>
     let mut parsed = Options {
         json: false,
         all: false,
+        active: false,
         limit: None,
         season: None,
     };
@@ -66,6 +68,7 @@ pub(crate) fn options(command: &str, rest: &[String]) -> Result<Options, String>
         match flag {
             "--json" => parsed.json = true,
             "--all" => parsed.all = true,
+            "--active" => parsed.active = true,
             "--limit" | "--season" | "--names" => {
                 let value = rest
                     .get(index)
