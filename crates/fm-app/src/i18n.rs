@@ -738,6 +738,7 @@ translations! {
     "Set =" => "Definir =", "At least >=" => "Pelo menos >=", "Add +/-" => "Somar +/-",
     "Multi-field draft:" => "Rascunho de vários campos:",
     "Transfer Status" => "Estado de Transferência", "Move Squad" => "Mover de Plantel",
+    "until" => "até",
     "This build has no registered layout. Confirm you have a backup before writing." =>
         "Esta versão não tem esquema registado. Confirma que tens uma cópia de segurança antes de gravar.",
     "List of integers" => "Lista de inteiros", "List of items" => "Lista de itens",

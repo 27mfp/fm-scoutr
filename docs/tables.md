@@ -58,6 +58,14 @@ between saves. `crates/fm-core/src/names.rs` reads the file with the reference's
 header row is skipped, blank lines are skipped, quoted names keep their commas, one id may
 repeat under one name but not two, and every error names the file without its folder.
 
+The `injuries` table emits two kinds of rows from the save's injury section, in order:
+`kind: "history"` rows first (the chronological injury log, where `date` is when the injury
+occurred and `cause`/`severity`/`club_uid` are populated) followed by `kind: "typed"` rows
+(typed injuries with localized `type_name`, where `date` is the expected return date). Football
+Manager retains recently recovered `typed` rows in the save for roughly a week past their return
+date, so consumers counting active injuries must read the full table (without truncating before
+the `typed` tail) and filter `typed` rows to `date >= in_game_date`.
+
 `crates/fm-store` — a SQLite catalog of imported snapshots. Each native table has its own
 schema with typed query columns and indexes, plus the complete JSON payload compressed with a
 Zstandard dictionary for that table and snapshot. Each import

@@ -98,7 +98,9 @@ pub fn parse_club_injuries(
     jsons: &[String],
     squad: &HashSet<u64>,
     names: &HashMap<u64, String>,
+    in_game_date: Option<&str>,
 ) -> Vec<(String, String)> {
+    let today = in_game_date.and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok());
     let mut by_p: HashMap<u64, (String, String, String)> = HashMap::new();
     for raw in jsons {
         let Ok(v) = serde_json::from_str::<Value>(raw) else {
@@ -110,6 +112,14 @@ pub fn parse_club_injuries(
         if v["kind"].as_str() == Some("history") {
             continue;
         }
+        let date = ts(&v, "date").unwrap_or_default().to_owned();
+        // FM keeps typed injury rows for ~7 days after their expected return date; skip rows
+        // whose expected return is already before the save's in-game date.
+        if let (Some(t), Ok(ret)) = (today, NaiveDate::parse_from_str(&date, "%Y-%m-%d"))
+            && ret < t
+        {
+            continue;
+        }
         let name = names
             .get(&uid)
             .cloned()
@@ -119,11 +129,10 @@ pub fn parse_club_injuries(
             .map(str::to_owned)
             .or_else(|| v["type_id"].as_u64().map(|id| format!("Injury #{id}")))
             .unwrap_or_else(|| "Injured".into());
-        let date = ts(&v, "date").unwrap_or_default().to_owned();
         let detail = if date.is_empty() {
             label
         } else {
-            format!("{label} · since {date}")
+            format!("{label} · until {date}")
         };
         if by_p
             .get(&uid)
@@ -224,7 +233,7 @@ pub fn build_dashboard_data_with_competitions(
             d.latest_expenditure,
         ) = parse_finances_latest(finances, uid);
     }
-    d.injured_players = parse_club_injuries(injuries, &uids, &names);
+    d.injured_players = parse_club_injuries(injuries, &uids, &names, d.in_game_date.as_deref());
     d.injured_count = d.injured_players.len();
     d
 }
@@ -352,6 +361,16 @@ mod tests {
                 "severity": "moderate"
             })
             .to_string(),
+            // Expired typed injury (returned before the save's in-game date) -> must NOT count
+            json!({
+                "kind": "typed",
+                "player_uid": 13,
+                "player_name": "Recovered Winger",
+                "date": "2026-09-01",
+                "type_id": 34,
+                "type_name": "Groin Strain"
+            })
+            .to_string(),
             // Active typed injury for non-squad player 99 -> ignored
             json!({
                 "kind": "typed",
@@ -364,21 +383,21 @@ mod tests {
             .to_string(),
         ];
 
-        let squad_uids: HashSet<u64> = [10, 11, 12].into_iter().collect();
+        let squad_uids: HashSet<u64> = [10, 11, 12, 13].into_iter().collect();
         let mut names = HashMap::new();
         names.insert(10, String::from("Antonio Silva"));
 
-        let injuries = parse_club_injuries(&rows, &squad_uids, &names);
+        let injuries = parse_club_injuries(&rows, &squad_uids, &names, Some("2026-09-05"));
         assert_eq!(
             injuries,
             vec![
                 (
                     String::from("Diogo"),
-                    String::from("Sprained Ankle · since 2026-09-05")
+                    String::from("Sprained Ankle · until 2026-09-05")
                 ),
                 (
                     String::from("Antonio Silva"),
-                    String::from("Pulled Hamstring · since 2026-09-20")
+                    String::from("Pulled Hamstring · until 2026-09-20")
                 ),
             ]
         );

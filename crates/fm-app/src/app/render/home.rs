@@ -1017,6 +1017,7 @@ impl FmScoutr {
                 list = list.child(
                     h_flex()
                         .gap_2()
+                        .min_w_0()
                         .justify_between()
                         .items_center()
                         .px_2()
@@ -1024,12 +1025,17 @@ impl FmScoutr {
                         .rounded_sm()
                         .bg(cx.theme().background)
                         .child(
-                            div()
+                            super::ui::ellipsis(div().min_w_0())
                                 .text_xs()
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .child(name.clone()),
                         )
-                        .child(div().text_xs().text_color(cx.theme().danger).child(detail)),
+                        .child(
+                            super::ui::ellipsis(div().min_w_0())
+                                .text_xs()
+                                .text_color(cx.theme().danger)
+                                .child(detail),
+                        ),
                 );
             }
             if data.injured_players.len() > 6 {
@@ -1310,9 +1316,13 @@ fn home_stat_chip(
 }
 
 fn format_injury_detail(prefs: &Preferences, detail: &str) -> String {
-    if let Some((prefix, raw_date)) = detail.rsplit_once(" · since ") {
+    if let Some((prefix, raw_date)) = detail
+        .rsplit_once(" · until ")
+        .or_else(|| detail.rsplit_once(" · since "))
+    {
         let formatted = prefs.game_date_text(raw_date.trim());
-        format!("{prefix} · since {formatted}")
+        let label = crate::i18n::tr(prefs.language, "until");
+        format!("{prefix} · {label} {formatted}")
     } else {
         detail.to_owned()
     }
@@ -1361,20 +1371,27 @@ mod tests {
     use crate::preferences::DateStyle;
 
     #[test]
-    fn format_injury_detail_formats_since_date_with_user_preference() {
+    fn format_injury_detail_formats_return_date_with_user_preference_and_language() {
         let mut prefs = Preferences {
             date_style: DateStyle::European,
             ..Preferences::default()
         };
         assert_eq!(
-            format_injury_detail(&prefs, "Pulled Hamstring · since 2026-07-31"),
-            "Pulled Hamstring · since 31/07/2026"
+            format_injury_detail(&prefs, "Pulled Hamstring · until 2026-07-31"),
+            "Pulled Hamstring · until 31/07/2026"
         );
 
+        prefs.language = crate::i18n::Language::Portuguese;
+        assert_eq!(
+            format_injury_detail(&prefs, "Pulled Hamstring · until 2026-07-31"),
+            "Pulled Hamstring · até 31/07/2026"
+        );
+
+        prefs.language = crate::i18n::Language::English;
         prefs.date_style = DateStyle::Iso;
         assert_eq!(
-            format_injury_detail(&prefs, "Pulled Hamstring · since 2026-07-31"),
-            "Pulled Hamstring · since 2026-07-31"
+            format_injury_detail(&prefs, "Pulled Hamstring · until 2026-07-31"),
+            "Pulled Hamstring · until 2026-07-31"
         );
 
         assert_eq!(
