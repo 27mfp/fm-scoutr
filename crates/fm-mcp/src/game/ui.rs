@@ -1104,10 +1104,11 @@ pub(crate) mod fake {
             .filter(|el| request["name"].is_null() || el["name"] == request["name"])
             .filter(|el| request["type"].is_null() || el["type"] == request["type"])
             .filter(|el| {
+                // The plugin visits `under` itself first (depth 0), then its descendants.
                 request["under"].as_str().is_none_or(|under| {
                     el["path"]
                         .as_str()
-                        .is_some_and(|p| p.starts_with(&format!("{under}/")))
+                        .is_some_and(|p| p == under || p.starts_with(&format!("{under}/")))
                 })
             })
             .take(limit)

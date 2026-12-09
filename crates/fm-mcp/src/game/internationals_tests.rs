@@ -44,6 +44,21 @@ struct Screen {
     rebinding: usize,
     /// How many finds a scroll leaves the titles empty for.
     rebind_finds: usize,
+    /// Fail every scroll of the competitions list.
+    fail_scroll: bool,
+    /// How far short of the real range a scroll to the top reports `max` (a list whose taller
+    /// tables are not drawn yet).
+    max_shortfall: f64,
+    /// Views (`SelectionCell` finds) a chosen instruction takes to reach the row's cell.
+    lag: usize,
+    /// The instruction cell still shown while `lag` lasts: (competition, player, option).
+    lagging: Option<(usize, usize, usize)>,
+    /// "Retirar dos plantel" removes the player from the table once it lands.
+    withdraw: bool,
+    /// Finds the open options' labels stay empty for.
+    unbound_options: usize,
+    /// Extra binding roots nested in every row (cells, links, widgets).
+    nested_roots: usize,
 }
 
 impl Screen {
@@ -191,6 +206,15 @@ impl Screen {
                     None,
                     &["Tooltip"],
                 ));
+                for n in 0..self.nested_roots {
+                    out.push(el(
+                        &format!("{row}/1/n{n}"),
+                        None,
+                        "BindingRoot",
+                        None,
+                        &["View"],
+                    ));
+                }
                 out.push(el(
                     &format!("{row}/1/tip"),
                     Some("TooltipLabel"),
@@ -214,8 +238,12 @@ impl Screen {
                     Some(&link(player.nation)),
                     &["NationLink"],
                 ));
+                let shown_option = match self.lagging {
+                    Some((c, p, prev)) if (c, p) == (first + slot, r) => prev,
+                    _ => player.option,
+                };
                 let instructions = if player.eligible {
-                    CELLS[player.option]
+                    CELLS[shown_option]
                 } else {
                     "N/D"
                 };
@@ -273,6 +301,7 @@ impl Screen {
             for (i, label) in OPTIONS.iter().enumerate() {
                 let row = format!("0/19/1/o{i}");
                 let enabled = i != current;
+                let label = if self.unbound_options > 0 { "" } else { label };
                 out.push(with(
                     el(&row, None, "DropdownRow", None, &["FloatingElement"]),
                     json!({ "enabled": enabled }),
@@ -320,6 +349,9 @@ impl Screen {
         if let Some(rest) = path.strip_prefix("0/19/1/o") {
             let i: usize = rest.trim_end_matches("/t").parse().unwrap();
             let (c, p) = self.selected.unwrap();
+            if self.lag > 0 {
+                self.lagging = Some((c, p, self.competitions[c].players[p].option));
+            }
             self.competitions[c].players[p].option = i;
             self.menu_depth = 0;
             return;
@@ -398,6 +430,13 @@ fn screen() -> Screen {
         presses: Vec::new(),
         rebinding: 0,
         rebind_finds: 0,
+        fail_scroll: false,
+        max_shortfall: 0.0,
+        lag: 0,
+        lagging: None,
+        withdraw: false,
+        unbound_options: 0,
+        nested_roots: 0,
     }
 }
 
@@ -408,16 +447,43 @@ fn serve(screen: Arc<Mutex<Screen>>) -> ScriptedServer {
         let result = match req["op"].as_str().unwrap() {
             "game_state" => json!({ "open_panels": ["SquadScreen", "SquadInternationalsTool"] }),
             "ui_find" => {
+                // A chosen instruction lands between two views: each view starts with its
+                // `SelectionCell` find.
+                if req["type"] == "SelectionCell" && s.lagging.is_some() {
+                    if s.lag == 0 {
+                        let (c, p, _) = s.lagging.take().unwrap();
+                        if s.withdraw && s.competitions[c].players[p].option == 2 {
+                            s.competitions[c].players.remove(p);
+                            s.selected = None;
+                        }
+                    } else {
+                        s.lag -= 1;
+                    }
+                }
                 let found = fake::find(&s.elements(), &req);
                 s.rebinding = s.rebinding.saturating_sub(1);
+                if s.menu_depth > 1 {
+                    s.unbound_options = s.unbound_options.saturating_sub(1);
+                }
                 found
             }
             "ui_set_value" => {
                 assert_eq!(req["path"], LIST, "only the competitions list scrolls");
+                if s.fail_scroll {
+                    return json!({ "id": id_of(line), "ok": false, "error": "scroll failed" })
+                        .to_string();
+                }
                 let max = s.max();
-                s.offset = req["value"].as_f64().unwrap().clamp(0.0, max);
+                let value = req["value"].as_f64().unwrap();
+                s.presses.push(format!("scroll:{value}"));
+                s.offset = value.clamp(0.0, max);
                 s.rebinding = s.rebind_finds;
-                json!({ "field": "ScrollView", "max": max, "value": s.offset })
+                let reported = if s.offset == 0.0 {
+                    max - s.max_shortfall
+                } else {
+                    max
+                };
+                json!({ "field": "ScrollView", "max": reported, "value": s.offset })
             }
             "ui_press" | "ui_hover" => {
                 let path = req["path"].as_str().unwrap().to_string();
@@ -705,5 +771,151 @@ fn manage_validates_arguments_before_the_bridge() {
             .unwrap_err()
             .code,
         Code::InvalidArgument
+    );
+}
+
+#[test]
+fn read_follows_a_scroll_range_that_grows_as_tables_are_drawn() {
+    let mut start = screen();
+    for (title, name) in [
+        ("Amigável S-20", "Ethan Nwaneri"),
+        ("Torneio de Toulon", "Myles Lewis-Skelly"),
+    ] {
+        start.competitions.push(Competition {
+            title,
+            squad: "S-20",
+            players: vec![player(name, "ENG", true)],
+        });
+    }
+    // At the top the list reports only a third of its range.
+    start.max_shortfall = start.max() - 300.0;
+    let state = Arc::new(Mutex::new(start));
+    let server = serve(state.clone());
+    let _env = BridgeEnv::set(server.addr());
+
+    let read = internationals_read(&json!({})).unwrap();
+    assert_eq!(read["complete"], json!(true));
+    assert_eq!(read["count"], json!(11), "{read:#}");
+    assert!(
+        read["players"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["player"] == "Myles Lewis-Skelly" && p["competition"] == "Torneio de Toulon")
+    );
+}
+
+#[test]
+fn read_reports_a_list_that_will_not_scroll() {
+    let mut start = screen();
+    start.fail_scroll = true;
+    let state = Arc::new(Mutex::new(start));
+    let server = serve(state.clone());
+    let _env = BridgeEnv::set(server.addr());
+
+    assert!(internationals_read(&json!({})).is_err());
+}
+
+#[test]
+fn rows_past_the_find_limit_still_read_and_select() {
+    let mut start = screen();
+    // Each row holds enough binding roots that a container query stops inside the second row.
+    start.nested_roots = 120;
+    let state = Arc::new(Mutex::new(start));
+    let server = serve(state.clone());
+    let _env = BridgeEnv::set(server.addr());
+
+    let preview = internationals_manage(&json!({ "player": "Gabriel" })).unwrap();
+    assert_eq!(preview["competition"], "Amigável");
+    assert_eq!(preview["current"], "Nenhum");
+    assert_eq!(state.lock().unwrap().selected, Some((3, 2)));
+}
+
+#[test]
+fn manage_waits_for_the_options_to_bind() {
+    let mut start = screen();
+    start.unbound_options = 3;
+    let state = Arc::new(Mutex::new(start));
+    let server = serve(state.clone());
+    let _env = BridgeEnv::set(server.addr());
+
+    let preview = internationals_manage(&json!({ "player": "Piero Hincapié" })).unwrap();
+    assert_eq!(preview["options"].as_array().unwrap().len(), OPTIONS.len());
+}
+
+#[test]
+fn manage_reports_options_that_never_bind_as_not_confirmed() {
+    let mut start = screen();
+    start.unbound_options = usize::MAX;
+    let state = Arc::new(Mutex::new(start));
+    let server = serve(state.clone());
+    let _env = BridgeEnv::set(server.addr());
+
+    let err = internationals_manage(&json!({
+        "player": "Piero Hincapié",
+        "instruction": "45 mins por jogo",
+        "confirm": true,
+    }))
+    .unwrap_err();
+    assert_eq!(err.code, Code::NotConfirmed, "{}", err.message);
+    let s = state.lock().unwrap();
+    assert_eq!(s.menu_depth, 0, "the menu is closed");
+    assert_eq!(s.competitions[3].players[0].option, 0);
+}
+
+#[test]
+fn manage_read_back_does_not_rescroll_a_row_in_view() {
+    let mut start = screen();
+    // The cell shows the new instruction a view late.
+    start.lag = 1;
+    let state = Arc::new(Mutex::new(start));
+    let server = serve(state.clone());
+    let _env = BridgeEnv::set(server.addr());
+
+    let applied = internationals_manage(&json!({
+        "player": "Piero Hincapié",
+        "instruction": "45 mins por jogo",
+        "confirm": true,
+    }))
+    .unwrap();
+    assert_eq!(applied["confirmed"], json!(true));
+    assert_eq!(applied["instructions"], "45 mins");
+    let s = state.lock().unwrap();
+    let chose = s
+        .presses
+        .iter()
+        .position(|p| p.starts_with("0/19/1/o1"))
+        .unwrap();
+    assert!(
+        !s.presses[chose..].iter().any(|p| p.starts_with("scroll:")),
+        "the read-back scrolled: {:?}",
+        &s.presses[chose..]
+    );
+}
+
+#[test]
+fn manage_reports_a_row_that_leaves_the_table_after_the_first_read_back() {
+    let mut start = screen();
+    start.lag = 1;
+    start.withdraw = true;
+    let state = Arc::new(Mutex::new(start));
+    let server = serve(state.clone());
+    let _env = BridgeEnv::set(server.addr());
+
+    let applied = internationals_manage(&json!({
+        "player": "Bruno Guimarães",
+        "instruction": "Retirar dos plantel",
+        "confirm": true,
+    }))
+    .unwrap();
+    assert_eq!(applied["changed"], json!(true));
+    assert_eq!(applied["confirmed"], json!(false));
+    assert_eq!(applied["row_present"], json!(false), "{applied:#}");
+    let s = state.lock().unwrap();
+    assert!(
+        !s.competitions[3]
+            .players
+            .iter()
+            .any(|p| p.name == "Bruno Guimarães")
     );
 }

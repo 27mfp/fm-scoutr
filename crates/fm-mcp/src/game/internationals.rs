@@ -171,7 +171,12 @@ fn read_view(list: &str) -> Result<View, ToolError> {
         if !classes.contains_key(&container) {
             classes.insert(container.clone(), row_classes_under(&container)?);
         }
-        let row_classes = classes[&container].get(&row_path).cloned();
+        // A table with many nested binding roots can fill the container query's limit before
+        // its later rows: ask such a row for its own classes.
+        let row_classes = match classes[&container].get(&row_path) {
+            Some(found) => Some(found.clone()),
+            None => row_classes(&row_path)?,
+        };
         let texts = find(json!({ "type": "SIText", "under": row_path, "limit": 60 }))?;
         if row_classes
             .as_ref()
@@ -281,11 +286,20 @@ fn row_classes_under(container: &str) -> Result<HashMap<String, Vec<String>>, To
     )
 }
 
+/// The classes of the `BindingRoot` at `row` itself. `ui_find` visits `under` first, so a limit of
+/// one reaches the row however many binding roots its table holds.
+fn row_classes(row: &str) -> Result<Option<Vec<String>>, ToolError> {
+    Ok(
+        find(json!({ "type": "BindingRoot", "under": row, "limit": 1 }))?
+            .into_iter()
+            .find(|el| el.path == row)
+            .map(|el| el.classes),
+    )
+}
+
 /// Whether `row` shows as selected.
 fn row_selected(row: &str) -> Result<bool, ToolError> {
-    Ok(row_classes_under(parent(row))?
-        .get(row)
-        .is_some_and(|c| c.iter().any(|c| c == SELECTED_CLASS)))
+    Ok(row_classes(row)?.is_some_and(|c| c.iter().any(|c| c == SELECTED_CLASS)))
 }
 
 /// Walk the whole list from the top, calling `visit` on each view until it returns a value.
@@ -295,9 +309,8 @@ fn walk<T>(
     list: &str,
     mut visit: impl FnMut(View) -> Result<Option<T>, ToolError>,
 ) -> Result<(Option<T>, bool), ToolError> {
-    let max = bridge::ui_set_value(list, json!(0))
-        .ok()
-        .and_then(|reply| reply["max"].as_f64())
+    let mut max = bridge::ui_set_value(list, json!(0))?["max"]
+        .as_f64()
         .unwrap_or(0.0);
     let mut offset = 0.0;
     for _ in 0..LIST_VIEWS {
@@ -309,7 +322,10 @@ fn walk<T>(
             return Ok((None, true));
         }
         offset = (offset + STEP).min(max);
-        bridge::ui_set_value(list, json!(offset))?;
+        // The scroll range grows as taller tables are drawn: follow the latest one.
+        if let Some(m) = bridge::ui_set_value(list, json!(offset))?["max"].as_f64() {
+            max = m;
+        }
     }
     Ok((None, false))
 }
@@ -584,7 +600,18 @@ fn open_options(root: &str) -> Result<Option<(String, Vec<Choice>)>, ToolError> 
             format!("the {entry:?} options did not open"),
         ));
     };
-    let choices = read_choices(&submenu)?;
+    // The options' labels bind a frame or two after the submenu attaches.
+    let Some(choices) = poll_for(MENU_TRIES, || {
+        let choices = read_choices(&submenu)?;
+        Ok((!choices.is_empty()).then_some(choices))
+    })?
+    else {
+        close_menu(root)?;
+        return Err(not_confirmed(
+            TOOL,
+            format!("the {entry:?} options opened without any option"),
+        ));
+    };
     Ok(Some((entry, choices)))
 }
 
@@ -765,23 +792,25 @@ pub fn internationals_manage(arguments: &Value) -> ToolResult {
     let (dialog_title, dialog_message, dialog_confirmed) = wait_for_modal_and_handle(true)?;
 
     // Read back: the row's instructions cell, then the option the menu marks as in force.
+    // Each poll replaces the last: a row that left the table (a withdrawal) must not linger.
+    let same = |r: &Row| r.competition == competition && r.name() == name;
     let mut after_row = None;
     for _ in 0..READ_BACK_TRIES {
         pause();
-        let view = read_settled_view(&list)?;
-        if let Some(found) = view
-            .rows
-            .into_iter()
-            .find(|r| r.competition == competition && r.name() == name)
+        after_row = read_settled_view(&list)?.rows.into_iter().find(same);
+        if after_row
+            .as_ref()
+            .is_some_and(|r| r.instructions() != before.as_deref())
         {
-            if found.instructions() != before.as_deref() {
-                after_row = Some(found);
-                break;
-            }
-            after_row = Some(found);
+            break;
         }
     }
-    let Some(after_row) = after_row.or(locate_row(&list, &name).ok()) else {
+    // Only when the row is out of view, walk the list for it (same competition and player).
+    let after_row = match after_row {
+        Some(row) => Some(row),
+        None => walk(&list, |view| Ok(view.rows.into_iter().find(same)))?.0,
+    };
+    let Some(after_row) = after_row else {
         return Ok(json!({
             "changed": true,
             "confirmed": false,
