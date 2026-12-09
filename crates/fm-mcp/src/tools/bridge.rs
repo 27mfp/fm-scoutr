@@ -44,12 +44,50 @@ pub fn game_state(_: &Value) -> ToolResult {
 /// The Steam app id `game_launch` starts; `FM_STEAM_APP_ID` overrides it.
 const DEFAULT_APP_ID: &str = "4530370";
 
+/// Variables an Electron host (an agent harness, an editor) exports to its children that Steam's
+/// Chromium-based `steamwebhelper` must not inherit.
+const ELECTRON_VARIABLES: [&str; 4] = [
+    "OZONE_PLATFORM",
+    "ELECTRON_OZONE_PLATFORM_HINT",
+    "ELECTRON_RUN_AS_NODE",
+    "CHROME_DESKTOP",
+];
+
+/// The `steam -applaunch <app_id>` command `game_launch` spawns.
+///
+/// When this call is what starts Steam, Steam and its `steamwebhelper` inherit this server's
+/// environment. Started from an agent harness, that environment carries Electron's Ozone variables
+/// and a private `TMPDIR` deep in the harness's data folder; with such a `TMPDIR`
+/// (`~/.t3/userdata/antigravity-tmp/<id>/run-<id>`, 66 bytes) `steamwebhelper` crashed and restarted
+/// every 10 s and the game never started (live 2026-12-09, #165). So the Electron variables are
+/// removed and `TMPDIR` is `/tmp`, as `tools/live/isolated-session.sh` does for its Steam. Steam
+/// also gets its own process group, so a harness or `timeout` that kills the caller's group when
+/// the call ends does not take Steam and the game with it.
+pub(crate) fn steam_command(app_id: &str) -> std::process::Command {
+    let mut command = std::process::Command::new("steam");
+    command
+        .args(["-applaunch", app_id])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    for name in ELECTRON_VARIABLES {
+        command.env_remove(name);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.env("TMPDIR", "/tmp").process_group(0);
+    }
+    command
+}
+
 /// The `game_launch` tool: start the game through Steam and wait until its bridge answers.
 ///
 /// A bridge that already answers means the game is running, and nothing is launched. Otherwise
-/// `steam -applaunch` is spawned with this server's environment (the display variables decide
-/// which desktop the game opens on when Steam is started by this call) and the bridge is pinged
-/// until it answers or `wait_seconds` pass. The reply never claims a running game it did not reach.
+/// `steam -applaunch` is spawned by [`steam_command`] with this server's environment (the display
+/// variables decide which desktop the game opens on when Steam is started by this call) and the
+/// bridge is pinged until it answers or `wait_seconds` pass. The reply never claims a running game
+/// it did not reach.
 pub fn game_launch(arguments: &Value) -> ToolResult {
     if let Ok(ping) = bridge::ping() {
         return Ok(json!({
@@ -63,20 +101,14 @@ pub fn game_launch(arguments: &Value) -> ToolResult {
         .unwrap_or(240)
         .clamp(10, 900) as u64;
     let app_id = std::env::var("FM_STEAM_APP_ID").unwrap_or_else(|_| DEFAULT_APP_ID.to_string());
-    std::process::Command::new("steam")
-        .args(["-applaunch", &app_id])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|error| {
-            ToolError::new(
-                Code::BackendUnavailable,
-                Backend::GameBridge,
-                format!("starting `steam -applaunch {app_id}` failed: {error}"),
-                "Start Steam on this desktop, or start the game by hand and call game_state.",
-            )
-        })?;
+    steam_command(&app_id).spawn().map_err(|error| {
+        ToolError::new(
+            Code::BackendUnavailable,
+            Backend::GameBridge,
+            format!("starting `steam -applaunch {app_id}` failed: {error}"),
+            "Start Steam on this desktop, or start the game by hand and call game_state.",
+        )
+    })?;
     let started = std::time::Instant::now();
     while started.elapsed().as_secs() < wait {
         std::thread::sleep(std::time::Duration::from_secs(3));
@@ -445,6 +477,44 @@ pub fn ui_set_value(arguments: &Value) -> ToolResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn env_of(command: &std::process::Command) -> Vec<(String, Option<String>)> {
+        command
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn steam_command_launches_the_app_id() {
+        let command = steam_command("4530370");
+        assert_eq!(command.get_program(), "steam");
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, ["-applaunch", "4530370"]);
+    }
+
+    #[test]
+    fn steam_command_drops_the_electron_variables() {
+        let env = env_of(&steam_command("4530370"));
+        for name in ELECTRON_VARIABLES {
+            assert!(
+                env.contains(&(name.to_string(), None)),
+                "{name} is not removed: {env:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn steam_command_uses_the_system_temp_folder() {
+        let env = env_of(&steam_command("4530370"));
+        assert!(env.contains(&("TMPDIR".to_string(), Some("/tmp".to_string()))));
+    }
 
     #[test]
     fn tactics_set_requires_at_least_one_field() {
