@@ -1036,8 +1036,13 @@ starts Steam inside it with `FM_BRIDGE_PORT=27128`, `WINEDLLOVERRIDES="winhttp=n
 `FM_AGENT_SKIP_INTRO=1` (opt-in `SkipIntro` to fast-forward splash videos and skip startup pauses;
 override with `FM_AGENT_SKIP_INTRO=0` when testing startup itself). The
 override lives only in that Steam's environment, so the host's Steam launches the game without
-BepInEx and no launch option is needed. `tools/live/mcp-call.sh` finds the session through
-`/tmp/fm-scoutr-isolated-current`.
+BepInEx and no launch option is needed. The script strips Electron's Ozone variables and sets
+`TMPDIR=/tmp` for that Steam, then waits for the Steam client process and exits 1 if it never
+appears (`steam.log` stays empty even for a healthy Steam; Steam logs to
+`~/.local/share/Steam/logs/console-linux.txt`). When `game_launch` has to start Steam itself, it
+does the same: no Electron variables, `TMPDIR=/tmp`, its own process group. An agent harness's
+per-run `TMPDIR` made `steamwebhelper` crash every 10 s and the game never started (#165).
+`tools/live/mcp-call.sh` finds the session through `/tmp/fm-scoutr-isolated-current`.
 
 The launcher also supports a nested window initially placed on Omarchy's hidden
 `special:ghost` workspace. It moves only the compositor it just launched to `fm-agent`

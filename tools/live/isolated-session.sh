@@ -106,6 +106,15 @@ hyprctl keyword monitor "WAYLAND-1,1920x1080@60,0x0,1" >/dev/null 2>&1 || true
 # Steam's container) does not hang when this script is started from an Electron/agent harness.
 env -u OZONE_PLATFORM -u ELECTRON_OZONE_PLATFORM_HINT -u ELECTRON_RUN_AS_NODE -u CHROME_DESKTOP \
     TMPDIR=/tmp FM_AGENT_SKIP_INTRO="${FM_AGENT_SKIP_INTRO:-1}" WINEDLLOVERRIDES="winhttp=n,b" \
-    setsid steam "$@" >"$dir/steam.log" 2>&1 &
+    setsid steam "$@" </dev/null >"$dir/steam.log" 2>&1 &
+# An agent harness may reap a background child when this script returns, and Steam writes its
+# own log to console-linux.txt (steam.log stays empty even when Steam is fine), so wait until the
+# client process exists rather than report a session without Steam (live 2026-12-09, #165).
+for _ in $(seq 1 300); do pgrep -f steamrt64/steam >/dev/null && break; sleep 0.1; done
+pgrep -f steamrt64/steam >/dev/null || {
+    echo "Steam did not start in the nested session; see $dir/steam.log and" >&2
+    echo "$HOME/.local/share/Steam/logs/console-linux.txt. game_launch can start it instead." >&2
+    exit 1
+}
 echo "isolated session ready ($dir/session/mcp-env.sh):"
 cat "$dir/session/mcp-env.sh"
