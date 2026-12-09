@@ -2413,7 +2413,10 @@ pub fn list() -> Vec<Value> {
              QuickChatDynamicCard. Omit `topic` to list all available interaction categories and \
              topics; pass `topic` without `choices` to start the chat and read the available \
              statements; pass `choices` (1-based indices or substrings) or `auto: true` to speak \
-             and close the conversation (Terminar conversa).",
+             and close the conversation (Terminar conversa). A topic listed with `folder: true` \
+             (Discutir Preocupações >) holds sub-topics: pass its `category` to list them, then \
+             `topic` and `subtopic` to start one. A sub-topic that opens a player meeting \
+             instead of a quick chat is handed to game_meeting.",
             json!({
                 "player": {
                     "type": "string",
@@ -2425,7 +2428,11 @@ pub fn list() -> Vec<Value> {
                 },
                 "topic": {
                     "type": "string",
-                    "description": "Optional interaction topic to start (e.g. Elogiar conduta, Elogiar treinos/evolução)."
+                    "description": "Optional interaction topic to start (e.g. Elogiar conduta, Elogiar treinos/evolução). \"Topic > Sub-topic\" names a folder topic's sub-topic."
+                },
+                "subtopic": {
+                    "type": "string",
+                    "description": "Sub-topic of a folder topic (one listed with folder: true, e.g. under Discutir Preocupações) to start."
                 },
                 "choices": {
                     "type": "array",
@@ -4091,7 +4098,10 @@ pub fn output(name: &str) -> Value {
         }),
         "game_player_talk" => json!({
             "started": {"type": "boolean"},
-            "player": {"type": "string"}
+            "player": {"type": "string"},
+            "subtopic": {},
+            "subtopics": {"type": "array", "items": {"type": "string"}},
+            "card": {"type": "string"}
         }),
         "game_training_intensity_read" => json!({
             "count": {"type": "integer"},

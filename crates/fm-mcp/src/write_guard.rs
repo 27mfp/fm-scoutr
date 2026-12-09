@@ -146,7 +146,8 @@ pub fn is_read_only_call(name: &str, arguments: &Value) -> bool {
         "game_staff_hire" => matches!(str_arg(arguments, "action"), None | Some("read")),
         "game_board_request_make" => !has_non_null(arguments, "request"),
         "game_player_talk" => {
-            !has_any_non_null(arguments, &["topic", "choices"]) && !bool_true(arguments, "auto")
+            !has_any_non_null(arguments, &["topic", "subtopic", "choices"])
+                && !bool_true(arguments, "auto")
         }
         "game_player_action" => !has_non_null(arguments, "path"),
         "game_captains_manage" => {

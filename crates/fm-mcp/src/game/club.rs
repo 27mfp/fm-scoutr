@@ -2940,6 +2940,105 @@ const PERSONAL_DETAILS_LABELS: [&str; 1] = ["dados pessoais"];
 const INTERACTION_LABELS: [&str; 2] = ["interacção", "interaction"];
 /// The container that holds a quick chat's exit button once the player has answered.
 const QUICK_CHAT_EXIT: &str = "ExitButtonsVisible";
+/// The 1-on-1 meeting card, which a talk topic may open instead of a quick chat.
+const TALK_MEETING_CARD: &str = "PlayerAndAgentMeetingDynamicCard";
+/// The cards a talk topic opens.
+const TALK_CARDS: [&str; 2] = [QUICK_CHAT_CARD, TALK_MEETING_CARD];
+
+/// One row of a level of the report's dropdown: its label, the label's element and, when the row
+/// is a folder, its `ChildDropdown`.
+type TalkRow = (String, Element, Option<Element>);
+
+/// The deepest shown level of the player report's dropdown (the last child of the menu host),
+/// with its rows.
+fn deepest_talk_level() -> Result<Option<(String, Vec<TalkRow>)>, ToolError> {
+    let Some(menu) = find(json!({ "name": MENU, "limit": 3 }))?
+        .into_iter()
+        .find(|el| el.shown)
+    else {
+        return Ok(None);
+    };
+    if menu.children == 0 {
+        return Ok(None);
+    }
+    let path = format!("{}/{}", menu.path, menu.children - 1);
+    let rows = dropdown_rows_under(&path)?;
+    Ok(Some((path, rows)))
+}
+
+fn talk_labels(rows: &[TalkRow]) -> Vec<String> {
+    rows.iter().map(|(label, _, _)| label.clone()).collect()
+}
+
+/// The `ChildDropdown` of the menu row that draws `label`, when that row is a folder: a topic
+/// such as "Discutir Preocupações >" lists specific concerns instead of starting a chat (#198).
+fn talk_row_folder(label: &Element) -> Result<Option<Element>, ToolError> {
+    let Some(menu) = find(json!({ "name": MENU, "limit": 3 }))?
+        .into_iter()
+        .find(|el| el.shown && label.path.starts_with(&format!("{}/", el.path)))
+    else {
+        return Ok(None);
+    };
+    let row = find(json!({ "type": "DropdownRow", "under": menu.path, "limit": 100 }))?
+        .into_iter()
+        .filter(|row| row.shown && label.path.starts_with(&format!("{}/", row.path)))
+        .max_by_key(|row| row.path.len());
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    Ok(
+        find(json!({ "name": CHILD_DROPDOWN, "under": row.path, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown),
+    )
+}
+
+/// Open the level a folder topic lists (`folder` is its row's `ChildDropdown`) and return its
+/// path and rows, or `None` when no new level opened. The level counts as opened only when it is
+/// the menu's deepest, is not the level the folder sits in, and lists rows other than the ones
+/// deepest before. A hover opens a folder of the floating menu (`player_actions.rs`); pressing
+/// the `ChildDropdown` is the fallback, twice in case the first press toggled a level the hover
+/// had opened.
+fn open_talk_folder(
+    label: &Element,
+    folder: &Element,
+) -> Result<Option<(String, Vec<TalkRow>)>, ToolError> {
+    let before = deepest_talk_level()?.map(|(_, rows)| talk_labels(&rows));
+    let opened = || {
+        poll_for(MENU_TRIES, || {
+            Ok(deepest_talk_level()?.filter(|(path, rows)| {
+                !rows.is_empty()
+                    && !label.path.starts_with(&format!("{path}/"))
+                    && Some(talk_labels(rows)) != before
+            }))
+        })
+    };
+    if bridge::ui_hover(&folder.path, None).is_ok()
+        && let Some(level) = opened()?
+    {
+        return Ok(Some(level));
+    }
+    for _ in 0..2 {
+        press(folder)?;
+        if let Some(level) = opened()? {
+            return Ok(Some(level));
+        }
+    }
+    Ok(None)
+}
+
+/// Wait for the card a talk topic opens: a quick chat, or a 1-on-1 meeting.
+fn wait_for_talk_card() -> Result<&'static str, ToolError> {
+    let card = wait_for(QUICK_CHAT_CARD, "a conversation card opening", || {
+        let open = crate::game::ui::open_panels()?;
+        Ok(TALK_CARDS
+            .into_iter()
+            .find(|card| open.iter().any(|panel| panel == card)))
+    })?;
+    pause();
+    crate::game::ui::dismiss_tutorials()?;
+    Ok(card)
+}
 
 fn find_visible_squad_player_link(player: &str) -> Result<Option<(String, Element)>, ToolError> {
     let texts = shown(json!({ "name": "primary-text", "limit": 200 }))?;
@@ -3085,6 +3184,25 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let mut want_subtopic = arguments
+        .get("subtopic")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    // "Discutir Preocupações > Tempo de jogo" names a folder topic and one of its sub-topics.
+    let want_topic = match want_topic.and_then(|topic| topic.split_once('>')) {
+        Some((topic, sub)) if want_subtopic.is_none() && !topic.trim().is_empty() => {
+            want_subtopic = Some(sub.trim()).filter(|s| !s.is_empty());
+            Some(topic.trim())
+        }
+        _ => want_topic,
+    };
+    if want_subtopic.is_some() && want_topic.is_none() {
+        return Err(ToolError::invalid(
+            "subtopic needs topic",
+            "Pass the folder topic that lists it as topic (game_player_talk with category lists both).",
+        ));
+    }
     let auto = arguments
         .get("auto")
         .and_then(Value::as_bool)
@@ -3098,6 +3216,7 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
     let mut matched_player = player.to_string();
     let mut matched_cat_name: Option<String> = None;
     let mut matched_topic_name: Option<String> = None;
+    let mut matched_subtopic_name: Option<String> = None;
 
     if !panel_open(QUICK_CHAT_CARD)? {
         matched_player = open_squad_player_report(player)?;
@@ -3145,6 +3264,17 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
         let mut categories_out: Vec<Value> = Vec::new();
         let mut flat_topics: Vec<Value> = Vec::new();
         let mut best_match: Option<(u8, Option<String>, String, Option<Element>, Element)> = None;
+        // A listing narrowed to one category opens its folder topics to list their sub-topics;
+        // a wider listing only marks them, since a folder level left open would be taken for the
+        // next category's topics.
+        let read_folders = want_topic.is_none()
+            && want_category.is_some_and(|cf| {
+                cat_rows
+                    .iter()
+                    .filter(|(label, _, _)| match_label_score(label, cf).is_some())
+                    .count()
+                    == 1
+            });
         let mut last_opened_cat: Option<(String, String)> = None;
 
         for (cat_label, cat_el, cat_dd) in cat_rows {
@@ -3175,12 +3305,43 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
                 last_opened_cat = Some((cat_label.clone(), topic_menu.clone()));
                 let topic_rows = dropdown_rows_under(&topic_menu)?;
                 let mut topic_names = Vec::new();
-                for (topic_label, topic_el, _) in topic_rows {
+                let mut folders = Vec::new();
+                for (topic_label, topic_el, topic_dd) in topic_rows {
                     topic_names.push(topic_label.clone());
-                    flat_topics.push(json!({
-                        "category": cat_label,
-                        "topic": topic_label,
-                    }));
+                    match &topic_dd {
+                        None => flat_topics.push(json!({
+                            "category": cat_label,
+                            "topic": topic_label,
+                        })),
+                        Some(folder) => {
+                            let subtopics = if read_folders {
+                                open_talk_folder(&topic_el, folder)?
+                                    .map(|(_, rows)| talk_labels(&rows))
+                            } else {
+                                None
+                            };
+                            folders.push(json!({
+                                "topic": topic_label,
+                                "subtopics": subtopics,
+                            }));
+                            match subtopics {
+                                Some(subtopics) => {
+                                    flat_topics.extend(subtopics.into_iter().map(|subtopic| {
+                                        json!({
+                                            "category": cat_label,
+                                            "topic": topic_label,
+                                            "subtopic": subtopic,
+                                        })
+                                    }));
+                                }
+                                None => flat_topics.push(json!({
+                                    "category": cat_label,
+                                    "topic": topic_label,
+                                    "folder": true,
+                                })),
+                            }
+                        }
+                    }
                     if let Some(q) = want_topic {
                         if let Some(score) = match_label_score(&topic_label, q) {
                             if best_match.as_ref().is_none_or(|(s, ..)| score > *s) {
@@ -3195,10 +3356,14 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
                         }
                     }
                 }
-                categories_out.push(json!({
+                let mut category = json!({
                     "category": cat_label,
                     "topics": topic_names,
-                }));
+                });
+                if !folders.is_empty() {
+                    category["folders"] = json!(folders);
+                }
+                categories_out.push(category);
             } else {
                 flat_topics.push(json!({
                     "category": null,
@@ -3221,7 +3386,7 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
                 "count": flat_topics.len(),
                 "categories": categories_out,
                 "topics": flat_topics,
-                "note": "Pass `topic` (and optionally `choices` or `auto: true`) to start a conversation.",
+                "note": "Pass `topic` (and optionally `choices` or `auto: true`) to start a conversation. A topic marked `folder` lists sub-topics: pass its `category` to read them, then `topic` and `subtopic`.",
             }));
         };
 
@@ -3284,9 +3449,64 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
             m_el
         };
 
-        press(&target_el)?;
-        wait_for_panel(QUICK_CHAT_CARD, QUICK_CHAT_CARD)?;
-        pause();
+        let leaf = match talk_row_folder(&target_el)? {
+            None if want_subtopic.is_some() => {
+                return Err(ToolError::invalid(
+                    format!("topic {m_topic:?} has no sub-topics"),
+                    "Leave subtopic out: this topic starts the conversation itself.",
+                ));
+            }
+            None => target_el,
+            Some(folder) => {
+                let (_, rows) = open_talk_folder(&target_el, &folder)?.ok_or_else(|| {
+                    not_confirmed(
+                        PLAYER_REPORT,
+                        format!("the sub-topics of {m_topic:?} did not open"),
+                    )
+                })?;
+                let subtopics = talk_labels(&rows);
+                let Some(want_sub) = want_subtopic else {
+                    return Ok(json!({
+                        "started": false,
+                        "player": matched_player,
+                        "category": matched_cat_name,
+                        "topic": m_topic,
+                        "subtopics": subtopics,
+                        "note": "This topic is a folder: call again with `subtopic` set to one of `subtopics` to start the conversation.",
+                    }));
+                };
+                let best = rows
+                    .into_iter()
+                    .filter(|(_, _, dd)| dd.is_none())
+                    .filter_map(|(label, el, _)| {
+                        match_label_score(&label, want_sub).map(|score| (score, label, el))
+                    })
+                    .max_by_key(|(score, ..)| *score);
+                let Some((_, sub_label, sub_el)) = best else {
+                    let mut error = ToolError::invalid(
+                        format!("{m_topic:?} lists no sub-topic matching {want_sub:?}"),
+                        format!("Pass one of its sub-topics: {}", subtopics.join(", ")),
+                    );
+                    error.details = Some(Box::new(json!({ "subtopics": subtopics })));
+                    return Err(error);
+                };
+                matched_subtopic_name = Some(sub_label);
+                sub_el
+            }
+        };
+        press(&leaf)?;
+        if wait_for_talk_card()? == TALK_MEETING_CARD {
+            return Ok(json!({
+                "started": true,
+                "finished": false,
+                "card": TALK_MEETING_CARD,
+                "player": matched_player,
+                "category": matched_cat_name,
+                "topic": matched_topic_name,
+                "subtopic": matched_subtopic_name,
+                "next_step": "The topic opened a player meeting, not a quick chat: hold it with game_meeting (list_only: true reads its options first).",
+            }));
+        }
     }
 
     let card_path = find(json!({ "name": QUICK_CHAT_CARD, "limit": 3 }))?
@@ -3318,6 +3538,7 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
                 "player": matched_player,
                 "category": matched_cat_name,
                 "topic": matched_topic_name,
+                "subtopic": matched_subtopic_name,
                 "body_language": body_language,
                 "bubbles": bubbles,
                 "transcript": transcript,
@@ -3371,6 +3592,7 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
                 "player": matched_player,
                 "category": matched_cat_name,
                 "topic": matched_topic_name,
+                "subtopic": matched_subtopic_name,
                 "body_language": body_language,
                 "bubbles": bubbles,
                 "choices": option_list,
@@ -3394,6 +3616,7 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
                 "player": matched_player,
                 "category": matched_cat_name,
                 "topic": matched_topic_name,
+                "subtopic": matched_subtopic_name,
                 "transcript": transcript,
             }));
         }
@@ -9133,6 +9356,9 @@ pub fn finances_read(_arguments: &Value) -> ToolResult {
 pub use pending_actions::{
     discipline_manage, friendly_cancel, internationals_manage, medical_manage,
 };
+
+#[cfg(test)]
+mod talk_tests;
 
 #[cfg(test)]
 mod tests {

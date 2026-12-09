@@ -2179,6 +2179,111 @@ fn trade_offer_with_index_reuses_matching_open_card_for_read_and_reject() {
     assert!(!open.load(Ordering::SeqCst));
 }
 
+/// A freshly opened cash offer binds the offering club after the rest of the card (#199): Inter's
+/// offer for Mosquera read `club: null` straight after "Ver Prop." and "Inter" moments later.
+#[test]
+fn trade_offer_read_waits_for_the_offering_club_to_bind() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    };
+
+    let reads = Arc::new(AtomicU32::new(0));
+    let reads_srv = reads.clone();
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        if request["op"] == json!("ui_bindings") {
+            return json!({
+                "id": id_of(line),
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'ui_bindings'"
+            })
+            .to_string();
+        }
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => json!({"phase": "in_game", "open_panels": [OFFER_TOOL]}),
+            "ui_find" => match (request["name"].as_str(), request["under"].as_str()) {
+                (Some(OFFER_TOOL), _) => json!({"matches": [
+                    {"path": "0/offer", "name": OFFER_TOOL, "type": "Panel", "shown": true, "enabled": true}
+                ]}),
+                (None, Some("0/offer")) => {
+                    // The card's first two reads (recognising it, then parsing it) come before
+                    // the club is bound.
+                    let read = reads_srv.fetch_add(1, Ordering::SeqCst) + 1;
+                    let club = if read >= 3 { "Inter" } else { "" };
+                    json!({"matches": [
+                        {"path": "0/offer/a1", "name": "text", "type": "SIText", "text": "Aceitar Proposta", "shown": true, "enabled": true, "ancestors": ["TitleFrame", "StandardButton"]},
+                        {"path": "0/offer/a2", "name": "text", "type": "SIText", "text": "Rejeitar Proposta", "shown": true, "enabled": true, "ancestors": ["TitleFrame", "StandardButton"]},
+                        {"path": "0/offer/club", "name": "club-player-text", "type": "SIText", "text": club, "shown": true, "enabled": true},
+                        {"path": "0/offer/player", "name": "player-text", "type": "SIText", "text": "(Cristhian Mosquera)", "shown": true, "enabled": true}
+                    ]})
+                }
+                other => panic!("unexpected ui_find {other:?}"),
+            },
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let read = trade::trade_offer(&json!({"action": "read"})).unwrap();
+    assert_eq!(read["club"], json!("Inter"));
+    assert_eq!(read["player"], json!("Cristhian Mosquera"));
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        3,
+        "reading stops once the club is bound"
+    );
+}
+
+/// A cash offer whose card never names a club is still read, with `club: null`, after a bounded
+/// number of reads.
+#[test]
+fn trade_offer_read_gives_up_on_a_club_that_never_binds() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    };
+
+    let reads = Arc::new(AtomicU32::new(0));
+    let reads_srv = reads.clone();
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        if request["op"] == json!("ui_bindings") {
+            return json!({
+                "id": id_of(line),
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'ui_bindings'"
+            })
+            .to_string();
+        }
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => json!({"phase": "in_game", "open_panels": [OFFER_TOOL]}),
+            "ui_find" => match (request["name"].as_str(), request["under"].as_str()) {
+                (Some(OFFER_TOOL), _) => json!({"matches": [
+                    {"path": "0/offer", "name": OFFER_TOOL, "type": "Panel", "shown": true, "enabled": true}
+                ]}),
+                (None, Some("0/offer")) => {
+                    reads_srv.fetch_add(1, Ordering::SeqCst);
+                    json!({"matches": [
+                        {"path": "0/offer/a1", "name": "text", "type": "SIText", "text": "Aceitar Proposta", "shown": true, "enabled": true, "ancestors": ["TitleFrame", "StandardButton"]},
+                        {"path": "0/offer/player", "name": "player-text", "type": "SIText", "text": "(Cristhian Mosquera)", "shown": true, "enabled": true}
+                    ]})
+                }
+                other => panic!("unexpected ui_find {other:?}"),
+            },
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let read = trade::trade_offer(&json!({"action": "read"})).unwrap();
+    assert_eq!(read["club"], Value::Null);
+    assert_eq!(read["player"], json!("Cristhian Mosquera"));
+    assert!(reads.load(Ordering::SeqCst) <= 2 + 6, "the wait is bounded");
+}
+
 #[test]
 fn trade_offer_with_index_closes_non_matching_open_card_before_opening_inbox() {
     use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};

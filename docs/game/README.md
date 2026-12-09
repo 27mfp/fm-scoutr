@@ -827,7 +827,10 @@ The screens, in order:
    Proposta", "Rejeitar Proposta"; ours are "Apresentar Proposta", …), and reads it with
    `parse_offer`: `kind: "transfer"`, the club, the player, the terms (fee, instalments, add-ons,
    sell-on percentage), the fee and total, the director's bubbles as `advice` and the
-   `comments-list` notes (the decision deadline, the MLS sell-on share, solidarity). It also
+   `comments-list` notes (the decision deadline, the MLS sell-on share, solidarity). The card is
+   recognised by its actions before it binds the offering club (`club-player-text`): Inter's
+   offer for Mosquera read `club: null` straight after "Ver Prop." (live 2026-12-09), so the
+   tool reads a cash offer up to six more times until a club shows (#199). It also
    offers "Adiar Proposta" and "Discutir criação de interesse no mercado". It has no "Pedir
    opinião", so `advice` is a trade-only action. Accept and reject close the card at once, with no
    confirmation. A summary message ("Houston: Chegam propostas por Ennali") holds only "Aceitar/Rejeitar todas as
