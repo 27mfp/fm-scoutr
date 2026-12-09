@@ -12,6 +12,7 @@ use gpui_component::ActiveTheme as _;
 use gpui_component::table::{Column, TableDelegate, TableState};
 
 use crate::graphics::{self, Graphics};
+use crate::i18n::{self, Language};
 use crate::panes::{Sort, sort};
 #[cfg(test)]
 use crate::table_width;
@@ -38,13 +39,26 @@ fn col_spec(h: &str, avail: f32) -> (f32, f32, f32, bool) {
         _ => (0., 110., 200., false),
     }
 }
+fn header_label(h: &str, lang: Language) -> String {
+    let en = if h == "Nation id" {
+        Cow::Borrowed("Nation")
+    } else {
+        Cow::Owned(labels::label(h))
+    };
+    i18n::tr(lang, &en).to_owned()
+}
+#[cfg(test)]
 fn display_cell<'a>(h: &str, raw: &'a str) -> Cow<'a, str> {
+    display_cell_in(h, raw, Language::English)
+}
+fn display_cell_in<'a>(h: &str, raw: &'a str, lang: Language) -> Cow<'a, str> {
     if h != "Job" {
         Cow::Borrowed(raw)
     } else if raw.trim().eq_ignore_ascii_case("unknown") {
-        Cow::Borrowed("Other")
+        Cow::Borrowed(i18n::tr(lang, "Other"))
     } else {
-        Cow::Owned(labels::value("job", raw))
+        let en = labels::value("job", raw);
+        Cow::Owned(i18n::tr(lang, &en).to_owned())
     }
 }
 
@@ -54,6 +68,7 @@ pub struct CatalogTableDelegate {
     filtered: Rc<Vec<u32>>,
     visible: Rc<Vec<u32>>,
     graphics: Rc<Graphics>,
+    language: Language,
     columns: Vec<Column>,
     natural: Vec<f32>,
     grow: usize,
@@ -66,6 +81,7 @@ pub struct CatalogTableDelegate {
 }
 
 impl CatalogTableDelegate {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(
         headers: &'static [&'static str],
         rows: Rc<Vec<CatalogRow>>,
@@ -74,20 +90,76 @@ impl CatalogTableDelegate {
         noun: &'static str,
         available: f32,
     ) -> Self {
-        let lbl = |h: &'static str| if h == "Nation id" { "Nation" } else { h };
+        Self::new_in(
+            headers,
+            rows,
+            visible,
+            graphics,
+            noun,
+            available,
+            Language::English,
+        )
+    }
+    pub fn new_in(
+        headers: &'static [&'static str],
+        rows: Rc<Vec<CatalogRow>>,
+        visible: Rc<Vec<u32>>,
+        graphics: Rc<Graphics>,
+        noun: &'static str,
+        available: f32,
+        language: Language,
+    ) -> Self {
+        let filtered = visible.clone();
+        let mut delegate = Self {
+            headers,
+            rows,
+            filtered,
+            visible,
+            graphics,
+            language,
+            columns: Vec::new(),
+            natural: Vec::new(),
+            grow: 0,
+            fitted_to: available,
+            resized: false,
+            noun,
+            sort: Sort::default(),
+            selected_uid: None,
+            draws_selection: false,
+        };
+        delegate.rebuild_columns(available);
+        delegate
+    }
+    pub fn set_language(&mut self, language: Language) {
+        if self.language == language {
+            return;
+        }
+        self.language = language;
+        if self.resized {
+            for (col, &h) in self.columns.iter_mut().zip(self.headers) {
+                col.name = header_label(h, language).into();
+            }
+        } else {
+            self.rebuild_columns(self.fitted_to);
+        }
+    }
+    fn rebuild_columns(&mut self, available: f32) {
+        let headers = self.headers;
+        let lang = self.language;
         let specs: Vec<_> = headers.iter().map(|&h| col_spec(h, available)).collect();
+        let lbls: Vec<String> = headers.iter().map(|&h| header_label(h, lang)).collect();
         let n = headers.len();
         let (mut obs, mut rem) = (Vec::with_capacity(n), 0usize);
-        for (&h, &s) in headers.iter().zip(&specs) {
-            let o = ((tw::text_width(lbl(h)) + 38.).max(s.1) - s.0 - 24.).max(0.);
+        for (lbl, &s) in lbls.iter().zip(&specs) {
+            let o = ((tw::text_width(lbl) + 38.).max(s.1) - s.0 - 24.).max(0.);
             rem += usize::from(o < s.2 - s.0 - 24.);
             obs.push(o);
         }
-        for &rix in visible.iter() {
+        for &rix in self.visible.iter() {
             if rem == 0 {
                 break;
             }
-            let Some(row) = rows.get(rix as usize) else {
+            let Some(row) = self.rows.get(rix as usize) else {
                 continue;
             };
             for (ix, &h) in headers.iter().enumerate() {
@@ -96,7 +168,7 @@ impl CatalogTableDelegate {
                     && let Some(Some(v)) = row.cells.get(ix)
                     && (h == "Job" || (v.len() as f32) * 12. > obs[ix])
                 {
-                    let w = tw::text_width(&display_cell(h, v));
+                    let w = tw::text_width(&display_cell_in(h, v, lang));
                     if w > obs[ix] {
                         obs[ix] = w;
                         rem -= usize::from(w >= cap);
@@ -104,7 +176,7 @@ impl CatalogTableDelegate {
                 }
             }
         }
-        let fit = |i: usize| tw::fit(obs[i], lbl(headers[i]), specs[i].0, specs[i].1, specs[i].2);
+        let fit = |i: usize| tw::fit(obs[i], &lbls[i], specs[i].0, specs[i].1, specs[i].2);
         let natural: Vec<f32> = (0..n).map(fit).collect();
         let grow = (0..n)
             .filter(|&i| headers[i] != "Name" && !specs[i].3)
@@ -112,33 +184,12 @@ impl CatalogTableDelegate {
             .unwrap_or(n.saturating_sub(1));
         let ws = tw::fill(&natural, grow, available);
         let mk = |(i, &h): (usize, &&'static str)| {
-            let t = if h == "Nation id" {
-                "Nation".into()
-            } else {
-                labels::label(h)
-            };
-            let c = Column::new(SharedString::from(h), t).width(px(ws[i]));
+            let c = Column::new(SharedString::from(h), lbls[i].clone()).width(px(ws[i]));
             let c = if h == "Name" { c.fixed_left() } else { c };
             if specs[i].3 { c.text_right() } else { c }
         };
-        let columns = headers.iter().enumerate().map(mk).collect();
-        let filtered = visible.clone();
-        Self {
-            headers,
-            rows,
-            filtered,
-            visible,
-            graphics,
-            columns,
-            natural,
-            grow,
-            fitted_to: available,
-            resized: false,
-            noun,
-            sort: Sort::default(),
-            selected_uid: None,
-            draws_selection: false,
-        }
+        self.columns = headers.iter().enumerate().map(mk).collect();
+        (self.natural, self.grow, self.fitted_to) = (natural, grow, available);
     }
     #[allow(dead_code)]
     pub fn visible_order(&self) -> &[u32] {
@@ -213,7 +264,7 @@ impl CatalogTableDelegate {
         let raw = self.rows.get(ix as usize)?.cells.get(col)?;
         let s = raw.as_deref()?.trim();
         let h = *self.headers.get(col)?;
-        (!s.is_empty()).then(|| display_cell(h, s))
+        (!s.is_empty()).then(|| display_cell_in(h, s, self.language))
     }
     fn cell(&self, row: usize, col: usize) -> (SharedString, bool) {
         let v = self.visible.get(row).and_then(|&i| self.value_cow(i, col));
@@ -225,7 +276,12 @@ type Cx<'a> = Context<'a, CatalogTableState>;
 
 fn artwork_cell(tok: AnyElement, text: SharedString, muted: bool, cx: &Cx<'_>) -> AnyElement {
     let fg = cx.theme().muted_foreground;
-    let lbl = div().flex_1().min_w(px(0.)).truncate();
+    let lbl = div()
+        .flex_1()
+        .min_w(px(0.))
+        .overflow_hidden()
+        .line_clamp(1)
+        .text_ellipsis();
     let lbl = lbl.when(muted, |c| c.text_color(fg)).child(text);
     let row = div().w_full().min_w(px(0.)).flex().items_center();
     row.gap_2().child(tok).child(lbl).into_any_element()
@@ -260,8 +316,13 @@ impl TableDelegate for CatalogTableDelegate {
     fn render_th(&mut self, col: usize, _: &mut Window, cx: &mut Cx<'_>) -> impl IntoElement {
         let heading = self.sort.heading(col, &self.columns[col].name);
         let key = self.columns[col].key.clone();
-        let note = crate::nations::column_note(&key);
-        let el = div().id(("catalog-sort", col)).size_full().truncate();
+        let note = crate::nations::column_note(&key).map(|n| i18n::tr(self.language, n));
+        let el = div()
+            .id(("catalog-sort", col))
+            .size_full()
+            .overflow_hidden()
+            .line_clamp(1)
+            .text_ellipsis();
         let el = el.cursor_pointer();
         let el = el.debug_selector(move || format!("sort-{key}"));
         let el = el.when_some(note, |c, n| {
@@ -304,19 +365,37 @@ impl TableDelegate for CatalogTableDelegate {
                 return artwork_cell(tok, text, false, cx);
             }
         }
-        let el = div().truncate().when(muted, |c| c.text_color(fg));
+        let el = div()
+            .overflow_hidden()
+            .line_clamp(1)
+            .text_ellipsis()
+            .when(muted, |c| c.text_color(fg));
         el.child(text).into_any_element()
     }
     fn render_empty(&mut self, _: &mut Window, cx: &mut Cx<'_>) -> impl IntoElement {
-        const M: [(&str, &str); 2] = [("No", " match the search"), ("The snapshot holds no", "")];
-        let (a, b) = M[self.rows.is_empty() as usize];
-        let m = format!("{a} {} rows{b}.", self.noun);
+        let m = match (self.language, self.rows.is_empty(), self.noun) {
+            (Language::English, true, noun) => format!("The snapshot holds no {noun} rows."),
+            (Language::English, false, noun) => format!("No {noun} rows match the search."),
+            (Language::Portuguese, true, "club") => {
+                "O snapshot não contém registos de clubes.".into()
+            }
+            (Language::Portuguese, false, "club") => "Nenhum clube corresponde à pesquisa.".into(),
+            (Language::Portuguese, true, "staff" | "staff member") => {
+                "O snapshot não contém registos de equipa técnica.".into()
+            }
+            (Language::Portuguese, false, "staff" | "staff member") => {
+                "Nenhum membro da equipa técnica corresponde à pesquisa.".into()
+            }
+            (Language::Portuguese, true, _) => "O snapshot não contém registos.".into(),
+            (Language::Portuguese, false, _) => "Nenhum registo corresponde à pesquisa.".into(),
+        };
         let fg = cx.theme().muted_foreground;
         let el = div().size_full().flex().items_center().justify_center();
         el.text_sm().text_color(fg).child(m).into_any_element()
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn state(
     headers: &'static [&'static str],
     rows: Rc<Vec<CatalogRow>>,
@@ -324,10 +403,11 @@ pub fn state(
     graphics: Rc<Graphics>,
     noun: &'static str,
     av: f32,
+    language: Language,
     w: &mut Window,
     cx: &mut Cx<'_>,
 ) -> CatalogTableState {
-    let d = CatalogTableDelegate::new(headers, rows, visible, graphics, noun, av);
+    let d = CatalogTableDelegate::new_in(headers, rows, visible, graphics, noun, av, language);
     TableState::new(d, w, cx).sortable(false).col_movable(false)
 }
 #[allow(dead_code)]
@@ -357,11 +437,34 @@ pub fn csv_line(_headers: &[&str], row: &CatalogRow) -> String {
 pub fn csv_header(headers: &[&str]) -> String {
     csv_join(String::from("uid"), headers.iter().copied())
 }
+#[allow(dead_code)]
 pub fn count_label(vis: usize, tot: usize, noun: &str) -> String {
-    let pre = (vis != tot)
-        .then(|| format!("{vis} of "))
-        .unwrap_or_default();
-    format!("{pre}{tot} {noun}")
+    count_label_in(vis, tot, noun, Language::English)
+}
+pub fn count_label_in(vis: usize, tot: usize, noun: &str, lang: Language) -> String {
+    let (pre, localized_noun) = match lang {
+        Language::English => (
+            if vis != tot {
+                format!("{vis} of ")
+            } else {
+                String::new()
+            },
+            noun,
+        ),
+        Language::Portuguese => (
+            if vis != tot {
+                format!("{vis} de ")
+            } else {
+                String::new()
+            },
+            match noun {
+                "clubs" => "clubes",
+                "staff" => "membros da equipa técnica",
+                other => other,
+            },
+        ),
+    };
+    format!("{pre}{tot} {localized_noun}")
 }
 
 pub type CatalogTableState = TableState<CatalogTableDelegate>;
@@ -582,6 +685,58 @@ mod tests {
         assert!(
             (110.0..=220.0).contains(&nation_width),
             "nation width {nation_width} should stay medium"
+        );
+    }
+
+    #[test]
+    fn portuguese_language_localizes_catalog_headers_jobs_and_counts() {
+        const CLUB_HEADERS: &[&str] = &["Name", "Short name", "Nation id", "Reputation"];
+        let club_row = CatalogRow {
+            uid: 1487,
+            unique_id: None,
+            club_uid: Some(1487),
+            cells: vec![
+                Some(String::from("SL Benfica")),
+                Some(String::from("Benfica")),
+                Some(String::from("Portugal")),
+                Some(String::from("8500")),
+            ],
+        };
+        let clubs = CatalogTableDelegate::new_in(
+            CLUB_HEADERS,
+            Rc::new(vec![club_row]),
+            Rc::new(vec![0]),
+            Rc::new(Graphics::default()),
+            "club",
+            1200.,
+            Language::Portuguese,
+        );
+        let club_headers: Vec<&str> = clubs.columns.iter().map(|c| c.name.as_ref()).collect();
+        assert_eq!(club_headers, ["Nome", "Nome Curto", "Nação", "Reputação"]);
+        assert_eq!(
+            count_label_in(3, 10, "clubs", Language::Portuguese),
+            "3 de 10 clubes"
+        );
+        assert_eq!(
+            count_label_in(2, 2, "staff", Language::Portuguese),
+            "2 membros da equipa técnica"
+        );
+
+        let mut staff = staff_table();
+        assert_eq!(staff.columns[2].name.as_ref(), "Job");
+        assert_eq!(staff.cell(1, 2).0.as_ref(), "Assistant Manager");
+
+        staff.set_language(Language::Portuguese);
+        let staff_headers: Vec<&str> = staff.columns.iter().map(|c| c.name.as_ref()).collect();
+        assert_eq!(
+            staff_headers,
+            ["Nome", "Clube", "Cargo", "Idade", "CA", "PA"]
+        );
+        assert_eq!(staff.cell(0, 2).0.as_ref(), "Fisioterapeuta Chefe");
+        assert_eq!(staff.cell(1, 2).0.as_ref(), "Treinador Adjunto");
+        assert_eq!(
+            display_cell_in("Job", "unknown", Language::Portuguese),
+            "Outro"
         );
     }
 }

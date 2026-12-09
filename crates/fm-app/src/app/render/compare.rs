@@ -38,12 +38,16 @@ impl FmScoutr {
                     .into_any_element();
             }
             PairState::Ready { diff } => {
-                let s = cv::pair_line(&diff, &self.display_preferences);
-                let c = cv::summary_line(&diff);
-                (s, c, self.render_compare_tables(&diff, cx))
+                let s = cv::pair_line(diff, &self.display_preferences);
+                let c = cv::summary_line_in(diff, self.display_preferences.language);
+                (s, c, self.render_compare_tables(diff, cx))
             }
             PairState::Failed { error } => {
-                let b = pad_note(format!("Comparison stopped: {error}"), err_c);
+                let msg = match self.display_preferences.language {
+                    Language::English => format!("Comparison stopped: {error}"),
+                    Language::Portuguese => format!("Comparação interrompida: {error}"),
+                };
+                let b = pad_note(msg, err_c);
                 (String::new(), String::new(), b)
             }
             PairState::Comparing { .. } => {
@@ -111,12 +115,17 @@ impl FmScoutr {
         let t = cx.theme();
         let (hov, act, mf, bdr) = (t.list_hover, t.list_active, t.muted_foreground, t.border);
         let (w0, mut i) = (px(COMPARE_WIDTHS[0] + 8.), 0usize);
+        let lang = self.display_preferences.language;
         for tbl in diff
             .tables
             .iter()
             .filter(|t| t.old_imported || t.new_imported)
         {
-            let (name, note, cells) = (tbl.table, cv::table_note(tbl), cv::table_cells(tbl));
+            let (name, note, cells) = (
+                tbl.table,
+                cv::table_note_in(tbl, lang),
+                cv::table_cells_in(tbl, lang),
+            );
             let sel = self.compare.selected() == Some(name);
             let h = [1.75, 3.][usize::from(note.is_some())];
             let nums = cells_row(cells[1..].iter().cloned());
@@ -127,8 +136,8 @@ impl FmScoutr {
                 d.on_click(f)
             };
             let n_cell = half(("compare-table", i)).w(w0).px_2();
-            names = names.child(n_cell.child(div().truncate().child(cells[0].clone())));
-            let n_el = note.map(|n| muted_xs(n, cx).truncate());
+            names = names.child(n_cell.child(ellipsis(div()).child(cells[0].clone())));
+            let n_el = note.map(|n| ellipsis(muted_xs(n, cx)));
             counts = counts.child(half(("compare-counts", i)).child(nums).children(n_el));
             i += 1;
         }
@@ -156,16 +165,35 @@ impl FmScoutr {
         let (mf, ok, err, warn) = (t.muted_foreground, t.success, t.danger, t.warning);
         let none_m =
             self.tr("Every row above is one table; select one to list the keys that differ.");
+        let lang = self.display_preferences.language;
         match self.compare.keys() {
             KeysState::None => pad_note(none_m, mf),
             KeysState::Loading { table } => {
                 let l = labels::label(table);
-                pad_note(format!("Reading the differing {l} keys…"), mf)
+                let m = match lang {
+                    Language::English => format!("Reading the differing {l} keys…"),
+                    Language::Portuguese => format!("A ler as chaves diferentes de {l}…"),
+                };
+                pad_note(m, mf)
             }
-            KeysState::Keyless { note } => pad_note(note.clone(), mf),
+            KeysState::Keyless { note } => {
+                let shown = self
+                    .compare
+                    .selected()
+                    .and_then(|sel| diff.tables.iter().find(|t| t.table == sel))
+                    .map_or_else(|| note.clone(), |t| cv::keyless_note_in(t, lang));
+                pad_note(shown, mf)
+            }
             KeysState::Failed { table, error } => {
                 let l = labels::label(table);
-                let m = format!("The differing {l} keys could not be read: {error}");
+                let m = match lang {
+                    Language::English => {
+                        format!("The differing {l} keys could not be read: {error}")
+                    }
+                    Language::Portuguese => {
+                        format!("Não foi possível ler as chaves diferentes de {l}: {error}")
+                    }
+                };
                 pad_note(m, err)
             }
             KeysState::Ready { table, lines } => {
@@ -184,13 +212,17 @@ impl FmScoutr {
                     let rhs = h_flex().flex_1().min_w(px(0.)).flex_wrap();
                     let rhs = rhs.gap_x_3().child(ttl).children(key);
                     let head = h_flex().gap_3().items_start().text_xs();
-                    let head = head.children([tag.child(line.change), rhs]);
+                    let head = head.children([tag.child(self.tr(line.change)), rhs]);
                     let fs = line.fields.iter().enumerate();
                     let fs = fs.map(|(fi, f)| self.cf((li, fi), f, cx));
                     list = list.child(v_flex().gap_0p5().child(head).children(fs));
                 }
-                let cap = cv::cap_line(lines.len(), total).map(|c| muted_xs(c, cx));
-                let ttl = title_sm(format!("Differing {} keys", labels::label(table)));
+                let cap = cv::cap_line_in(lines.len(), total, lang).map(|c| muted_xs(c, cx));
+                let l = labels::label(table);
+                let ttl = title_sm(match lang {
+                    Language::English => format!("Differing {l} keys"),
+                    Language::Portuguese => format!("Chaves diferentes de {l}"),
+                });
                 let hdr = h_flex().gap_3().items_center().flex_wrap();
                 let sl = sc("compare-keys", true, &self.compare.keys_scroll, list);
                 let col = v_flex().flex_1().min_h(px(140.)).gap_2();

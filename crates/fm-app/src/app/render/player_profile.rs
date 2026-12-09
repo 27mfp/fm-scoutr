@@ -47,8 +47,8 @@ impl FmScoutr {
         let (uid, starred) = (pl.uid, self.is_shortlisted(pl.uid));
         let f_st = on!(cx, move |t, cx| t.toggle_shortlist(uid, cx));
         let st_l = self.tr(["Shortlist", "Saved"][usize::from(starred)]);
-        let t0 = "Star this player in the career's shortlist; the save is not changed";
-        let t1 = "Remove this player from the career's shortlist";
+        let t0 = self.tr("Star this player in the career's shortlist; the save is not changed");
+        let t1 = self.tr("Remove this player from the career's shortlist");
         let (sid, sst) = ("toggle-player-shortlist", Btn::ctoggle(starred));
         let st_b = ibtn(sid, G::Star, st_l, sst, f_st);
         let star_act = tip_b(
@@ -57,6 +57,7 @@ impl FmScoutr {
             [t0, t1][usize::from(starred)],
         );
         let cand = self.compare_candidate.clone();
+        let lang = self.display_preferences.language;
         let cmp_act = ready_json.cloned().map(|json| {
             let row = pl.clone();
             let is_c = matches!(&cand, Some(c) if c.uid == row.uid);
@@ -74,7 +75,14 @@ impl FmScoutr {
             (_, Some(e)) => Some(danger_xs(e.clone(), cx)),
             (Some(c), None) if !c.name.is_empty() && c.uid != uid => {
                 let n = &c.name;
-                let m = format!("{n} is selected for comparison; open another player to compare.");
+                let m = match lang {
+                    Language::English => {
+                        format!("{n} is selected for comparison; open another player to compare.")
+                    }
+                    Language::Portuguese => format!(
+                        "{n} está selecionado para comparação; abre outro jogador para comparar."
+                    ),
+                };
                 Some(muted_xs(m, cx))
             }
             _ => None,
@@ -83,7 +91,7 @@ impl FmScoutr {
         let refusal = (!editing).then(|| self.player_edit_refusal()).flatten();
         let edit_act = (edit_ready || editing).then(|| {
             let lbl = self.tr(["Edit", "Stop editing"][usize::from(editing)]);
-            let dtip = "Stage fixed-width changes and write them to a verified copy";
+            let dtip = self.tr("Stage fixed-width changes and write them to a verified copy");
             let tip = refusal.unwrap_or(dtip);
             let fe = on!(cx, move |t, cx| {
                 match &t.player_edit {
@@ -102,12 +110,23 @@ impl FmScoutr {
             }
             (Some(e), _) => Some(danger_xs(e.clone(), cx)),
             (None, Some(e)) if e.uid == edit_uid => {
-                let a = "Applied to a new save copy. The editor keeps the journal for undo.";
-                let s = "change(s) staged. Editing writes a new save copy; the source is never touched.";
+                let a =
+                    self.tr("Applied to a new save copy. The editor keeps the journal for undo.");
                 let m = match &e.status {
                     EditStatus::Applied { .. } => a.into(),
-                    EditStatus::Undone { .. } => "The edit was undone into a new save copy.".into(),
-                    _ => format!("{} {s}", e.changed_count()),
+                    EditStatus::Undone { .. } => {
+                        self.tr("The edit was undone into a new save copy.").into()
+                    }
+                    _ => match lang {
+                        Language::English => format!(
+                            "{} change(s) staged. Editing writes a new save copy; the source is never touched.",
+                            e.changed_count()
+                        ),
+                        Language::Portuguese => format!(
+                            "{} alteração(ões) preparada(s). A edição cria uma nova cópia; o ficheiro original nunca é alterado.",
+                            e.changed_count()
+                        ),
+                    },
                 };
                 Some(muted_xs(m, cx))
             }
@@ -253,7 +272,7 @@ impl FmScoutr {
             let r = h_flex().gap_1().items_center();
             meta = meta.child(r.child(small_icon(G::Globe, mf)).child(n));
         }
-        meta = meta.children(pl.age.map(|a| format!("Age {a}")));
+        meta = meta.children(pl.age.map(|a| format!("{} {a}", self.tr("Age"))));
         let top_h = h_flex().gap_1p5().items_center();
         let top_h = top_h.child(pnm).children(pos_pill);
         let id_m = meta.child(format!("ID · {}", pl.uid));
@@ -271,10 +290,14 @@ impl FmScoutr {
         let ca_c = tier(ca, 160, 135).or((ca >= 110).then_some(pri_r));
         let pa_c = pl.potential_ability.and_then(|v| tier(v, 170, 145));
         let prefs = &self.display_preferences;
+        let lang = prefs.language;
         let val_s = real.map_or_else(|| self.tr("Not listed").into(), |v| compact_money(v, prefs));
         let est_s = est.map_or_else(|| "—".into(), |(a, b)| compact_money_range(a, b, prefs));
         let fm = |v| prefs.money(v);
-        let est_t = est.map(|(a, b)| format!("Estimated market value: {} – {}", fm(a), fm(b)));
+        let est_t = est.map(|(a, b)| match lang {
+            Language::English => format!("Estimated market value: {} – {}", fm(a), fm(b)),
+            Language::Portuguese => format!("Valor de mercado estimado: {} – {}", fm(a), fm(b)),
+        });
         let wg_s = pl.wage.map_or_else(|| "—".into(), |w| prefs.wage(w));
         let kpis = [
             ("CA", pl.current_ability.to_string(), ca_c, None),
@@ -285,13 +308,13 @@ impl FmScoutr {
         ];
         let mut stats = h_flex().gap_1p5().flex_wrap();
         for (i, (lbl, val, col, tip)) in kpis.into_iter().enumerate() {
-            let v_el = bold_xs(val).truncate();
+            let v_el = ellipsis(bold_xs(val));
             let v_el = v_el.when_some(col, |d, c| d.text_color(c));
             let mw = px([66., 92.][usize::from(i == 3)]);
             let tile = v_flex().id(("player-hero-kpi", i)).min_w(mw).flex_1();
             let tile = tile.gap_0p5().px_2().py_1p5().rounded_md().bg(gb);
             let tile = tile.border_1().border_color(bdr);
-            let tile = tile.children([muted_xs(lbl, cx).truncate(), v_el]);
+            let tile = tile.children([ellipsis(muted_xs(lbl, cx)), v_el]);
             stats = stats.child(tile.when_some(tip, |d, t| d.tooltip(ttip(t))));
         }
         let cond = parsed.and_then(condition_percent);
@@ -324,11 +347,15 @@ impl FmScoutr {
         live = live.flex_wrap().child(muted_xs(self.tr("Live:"), cx));
         for (i, pair) in acts.split(',').enumerate() {
             if let Some((lbl, act)) = pair.split_once(':') {
+                let t_lbl = self.tr(lbl);
                 let n = pl.name.clone();
-                let tip = format!("Open {lbl} for {n} in Manage");
+                let tip = match lang {
+                    Language::English => format!("Open {t_lbl} for {n} in Manage"),
+                    Language::Portuguese => format!("Abrir {t_lbl} para {n} em Gerir"),
+                };
                 let f = on_w!(cx, move |t, w, cx| t
                     .open_player_live_action(act, &n, w, cx));
-                let b = btn(("player-live-action", i), lbl, CGhost, f);
+                let b = btn(("player-live-action", i), t_lbl, CGhost, f);
                 live = live.child(b.tooltip(tip));
             }
         }

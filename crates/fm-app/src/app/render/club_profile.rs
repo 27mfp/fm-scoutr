@@ -79,8 +79,9 @@ impl FmScoutr {
         if let Some(n) = sum.and_then(|s| s.nation.as_deref()) {
             badges = badges.child(ic_pill(G::Globe, mf, n.to_owned(), cx));
         }
+        let lang = self.display_preferences.language;
         if let Some(g) = sum.and_then(|s| s.gender.as_deref()) {
-            badges = badges.child(pill(g.to_owned(), cx).text_color(mf));
+            badges = badges.child(pill(i18n::tr(lang, g).to_owned(), cx).text_color(mf));
         }
         if let Some(rep) = sum.and_then(|s| s.reputation) {
             let r = format!("Rep {}", crate::preferences::group_thousands(rep));
@@ -88,7 +89,7 @@ impl FmScoutr {
         }
         let sh = sum.and_then(|s| s.short_name.as_deref());
         let sh = sh.filter(|s| !s.eq_ignore_ascii_case(name));
-        let sh_el = sh.map(|s| muted_xs(s.to_owned(), cx).truncate());
+        let sh_el = sh.map(|s| ellipsis(muted_xs(s.to_owned(), cx)));
         let h_info = v_flex().flex_1().min_w(px(0.)).gap_1();
         let h_info = h_info.child(ellipsis(title_lg(name.to_owned())));
         let hero = h_flex().gap_3().items_center().child(crest);
@@ -128,10 +129,10 @@ impl FmScoutr {
             }
             Detail::Ready(gs) => match tab {
                 0 => self.club_overview(gs, p.staff_roster.len(), p.uid, cx),
-                1 => club_sections(gs, &s1, false, cx),
-                2 => club_sections(gs, &s2, true, cx),
+                1 => club_sections(gs, &s1, false, lang, cx),
+                2 => club_sections(gs, &s2, true, lang, cx),
                 3 => self.club_staff_roster(gs, &p.staff_roster, cx),
-                _ => club_sections(gs, &s4, true, cx),
+                _ => club_sections(gs, &s4, true, lang, cx),
             },
         };
         let scroll = v_flex().id("club-profile-scroll").flex_1().min_h(px(0.));
@@ -179,9 +180,10 @@ impl FmScoutr {
         uid: i64,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let lang = self.display_preferences.language;
         let note = self.club_note_card(uid, cx);
         let det = find_group(gs, "Club")
-            .map(|g| club_field_card(self.tr("Club Details"), &g.fields, 0, cx));
+            .map(|g| club_field_card(self.tr("Club Details"), &g.fields, 0, lang, cx));
         let cnt = |k| match find_group(gs, k) {
             Some(g) if empty_msg(&g.fields).is_none() => split_indexed_records(&g.fields).len(),
             _ => 0,
@@ -195,14 +197,16 @@ impl FmScoutr {
         col.children(det).children([chips, note]).into_any_element()
     }
     fn club_staff_roster(&self, gs: &[Group], staff: &[ClubStaffItem], cx: &App) -> AnyElement {
+        let lang = self.display_preferences.language;
         if staff.is_empty() {
             let m = find_group(gs, "Staff").and_then(|g| empty_msg(&g.fields));
-            return club_empty(m.unwrap_or("None recorded."), cx);
+            let m = i18n::tr(lang, m.unwrap_or("None recorded."));
+            return club_empty(m, cx);
         }
         let (m, mf) = (cx.theme().muted, cx.theme().muted_foreground);
         let rows = staff.iter().map(|s| {
             let ps = [
-                s.age.map(|a| format!("Age {a}")),
+                s.age.map(|a| format!("{} {a}", i18n::tr(lang, "Age"))),
                 s.ca.map(|c| format!("CA {c}")),
                 s.pa.map(|p| format!("PA {p}")),
                 s.wage.clone(),
@@ -211,10 +215,10 @@ impl FmScoutr {
             let meta = ps.into_iter().flatten().collect::<Vec<_>>().join(" · ");
             let face = s.unique_id.and_then(|id| self.graphics.face(id));
             let pic = crate::graphics::picture(face, &s.name, 28., m, mf);
-            let nm = medium_xs(s.name.clone()).truncate();
-            let jb = pill(s.job.clone(), cx);
+            let nm = ellipsis(medium_xs(s.name.clone()));
+            let jb = pill(i18n::tr(lang, &s.job).to_owned(), cx);
             let top = h_flex().gap_1p5().items_center().children([nm, jb]);
-            let m_el = (!meta.is_empty()).then(|| muted_xs(meta, cx).truncate());
+            let m_el = (!meta.is_empty()).then(|| ellipsis(muted_xs(meta, cx)));
             let info = v_flex().flex_1().min_w(px(0.)).child(top).children(m_el);
             row_box(cx).child(pic).child(info)
         });
@@ -225,29 +229,35 @@ fn club_sections(
     gs: &[Group],
     specs: &[(usize, &'static str, Option<&'static str>)],
     pref: bool,
+    lang: Language,
     cx: &App,
 ) -> AnyElement {
     let mut col = v_flex().gap(gpui::rems([0.5, 0.75][usize::from(pref)]));
     let nf = Some("Not imported in this snapshot.");
     for &(gi, title, key_f) in specs {
         let grp = find_group(gs, title);
+        let t_title = i18n::tr(lang, title);
         if let Some(m) = grp.map_or(nf, |g| empty_msg(&g.fields)) {
-            let pm = pref.then(|| format!("{title}: {m}"));
-            col = col.child(club_empty(pm.as_deref().unwrap_or(m), cx));
+            let tm = i18n::tr(lang, m);
+            let pm = pref.then(|| format!("{t_title}: {tm}"));
+            col = col.child(club_empty(pm.as_deref().unwrap_or(tm), cx));
             continue;
         }
         let recs = split_indexed_records(&grp.unwrap().fields);
         for (ri, rec) in recs.iter().enumerate() {
             let f0 = key_f.and_then(|k| rec.iter().find(|f| f.label.eq_ignore_ascii_case(k)));
             let h = match (key_f, f0) {
-                (Some("Month"), Some(f)) => format!("Month · {}", f.value),
-                (Some("Month"), None) => format!("Finance Record #{}", ri + 1),
+                (Some("Month"), Some(f)) => format!("{} · {}", i18n::tr(lang, "Month"), f.value),
+                (Some("Month"), None) => match lang {
+                    Language::English => format!("Finance Record #{}", ri + 1),
+                    Language::Portuguese => format!("Registo Financeiro #{}", ri + 1),
+                },
                 (Some("Name"), Some(f)) => f.value.clone(),
-                (Some("Name"), None) => format!("Stadium #{}", ri + 1),
-                _ if title == "Facilities" => title.into(),
-                _ => format!("{title} #{}", ri + 1),
+                (Some("Name"), None) => format!("{} #{}", i18n::tr(lang, "Stadium"), ri + 1),
+                _ if title == "Facilities" => t_title.into(),
+                _ => format!("{t_title} #{}", ri + 1),
             };
-            col = col.child(club_field_card(&h, rec, gi + ri, cx));
+            col = col.child(club_field_card(&h, rec, gi + ri, lang, cx));
         }
     }
     col.into_any_element()
@@ -262,15 +272,18 @@ fn club_kpi(ic: G, lbl: &str, val: String, sub: Option<String>, cx: &App) -> Div
     let tile = tile.border_color(t.border).children([hdr, bold_xs(val)]);
     tile.children(sub.map(|s| muted_xs(s, cx)))
 }
-fn club_field_card(title: &str, fields: &[Field], gix: usize, cx: &App) -> Div {
+fn club_field_card(title: &str, fields: &[Field], gix: usize, lang: Language, cx: &App) -> Div {
     let pri = cx.theme().primary;
     let rows = fields.iter().enumerate().map(|(ix, f)| {
         let val = sanitize_null_text(&f.value);
         let fr = facility_rating_fraction(&f.label, &val);
         let bar = fr.map(|v| bar_track(v, None, 4., pri, cx));
+        let lbl = i18n::tr(lang, &f.label).to_owned();
+        let tr_val = i18n::tr(lang, &val).to_owned();
         let mut r = v_flex().id(("club-field", gix * 1000 + ix));
-        r = r.gap_0p5().py_0p5().child(kv_row(f.label.clone(), val, cx));
+        r = r.gap_0p5().py_0p5().child(kv_row(lbl, tr_val, cx));
         if let Some(note) = f.note {
+            let note = i18n::tr(lang, note);
             r = r.tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(note).build(w, cx));
         }
         r.children(bar)

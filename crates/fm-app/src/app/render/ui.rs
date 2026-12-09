@@ -216,7 +216,7 @@ pub(crate) fn kv_row(
         .justify_between()
         .py_0p5()
         .child(muted_xs(label, cx).flex_shrink_0())
-        .child(medium_xs(value).truncate())
+        .child(ellipsis(medium_xs(value)))
 }
 
 pub(crate) fn metric_chip(

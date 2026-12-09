@@ -70,6 +70,10 @@ impl FmScoutr {
 
         if let Some(error) = self.dashboard.error().map(str::to_owned) {
             let not_imported = self.selected_snapshot_id().is_none();
+            let err_msg = match self.display_preferences.language {
+                Language::English => format!("Dashboard read stopped: {error}"),
+                Language::Portuguese => format!("Leitura do painel interrompida: {error}"),
+            };
             pane = pane.child(
                 v_flex()
                     .gap_2()
@@ -83,7 +87,7 @@ impl FmScoutr {
                             .text_sm()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(cx.theme().danger)
-                            .child(format!("Dashboard read stopped: {error}")),
+                            .child(err_msg),
                     )
                     .child(
                         h_flex()
@@ -251,29 +255,34 @@ impl FmScoutr {
         let probing = self.manage.probing_live;
         let busy = self.manage.running_action.is_some();
 
+        let lang = self.display_preferences.language;
         let title = if is_live_match {
             match match_screen.as_deref() {
                 Some(screen) if !screen.trim().is_empty() => {
-                    format!("Live Match Active · {screen}")
+                    format!("{} · {screen}", self.tr("Live Match Active"))
                 }
-                _ => String::from("Live Match Active"),
+                _ => self.tr("Live Match Active").to_owned(),
             }
         } else {
-            format!(
-                "Action Required · {}",
-                blocking_flow.as_deref().unwrap_or("Blocked")
-            )
+            let flow = blocking_flow.as_deref().unwrap_or("Blocked");
+            match lang {
+                Language::English => format!("Action Required · {flow}"),
+                Language::Portuguese => format!("Ação Necessária · {flow}"),
+            }
         };
 
         let detail = if is_live_match {
-            String::from(
-                "A match is currently running in Football Manager. Use Match Day or Tactics to respond.",
-            )
+            self.tr("A match is currently running in Football Manager. Use Match Day or Tactics to respond.").to_owned()
         } else {
-            format!(
-                "Game flow state is \"{}\". Resolve pending items before continuing.",
-                blocking_flow.as_deref().unwrap_or("Blocked")
-            )
+            let flow = blocking_flow.as_deref().unwrap_or("Blocked");
+            match lang {
+                Language::English => format!(
+                    "Game flow state is \"{flow}\". Resolve pending items before continuing."
+                ),
+                Language::Portuguese => format!(
+                    "O estado do jogo é \"{flow}\". Resolve os itens pendentes antes de continuar."
+                ),
+            }
         };
 
         Some(
@@ -330,7 +339,7 @@ impl FmScoutr {
                                     Button::new("home-blocker-inbox")
                                         .small()
                                         .outline()
-                                        .label(format!("Open {}", self.tr("Inbox")))
+                                        .label(self.tr("Open Inbox"))
                                         .on_click(cx.listener(
                                             |this, _: &ClickEvent, window, cx| {
                                                 this.set_view(View::Manage, cx);
@@ -346,7 +355,7 @@ impl FmScoutr {
                                     Button::new("home-blocker-tactics")
                                         .small()
                                         .outline()
-                                        .label(format!("Open {}", self.tr("Tactics")))
+                                        .label(self.tr("Open Tactics"))
                                         .on_click(cx.listener(
                                             |this, _: &ClickEvent, window, cx| {
                                                 this.set_view(View::Manage, cx);
@@ -362,7 +371,7 @@ impl FmScoutr {
                                     Button::new("home-blocker-match-day")
                                         .small()
                                         .primary()
-                                        .label(format!("Open {}", self.tr("Match Day")))
+                                        .label(self.tr("Open Match Day"))
                                         .on_click(cx.listener(
                                             |this, _: &ClickEvent, window, cx| {
                                                 this.set_view(View::Manage, cx);
@@ -379,7 +388,7 @@ impl FmScoutr {
                                         .small()
                                         .ghost()
                                         .icon(Glyph::Refresh)
-                                        .label("Refresh Live Status")
+                                        .label(self.tr("Refresh Live Status"))
                                         .disabled(probing || busy)
                                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                             this.probe_live_game(cx);
@@ -415,21 +424,21 @@ impl FmScoutr {
                         div()
                             .text_lg()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(if has_selected {
+                            .child(self.tr(if has_selected {
                                 "Manager Home Dashboard"
                             } else {
                                 "Welcome to Scoutr"
-                            }),
+                            })),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child(if has_selected {
+                            .child(self.tr(if has_selected {
                                 "Load your club's next match, squad health and finances from this save, or jump straight into Manage for live game control."
                             } else {
                                 "Select a save in the sidebar to view your club dashboard, or open Manage to connect to a running Football Manager session."
-                            }),
+                            })),
                     ),
             )
             .child(
@@ -479,7 +488,7 @@ impl FmScoutr {
                                 .small()
                                 .outline()
                                 .icon(Glyph::Refresh)
-                                .label("Refresh saves")
+                                .label(self.tr("Refresh saves"))
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.refresh_saves(cx);
                                 })),
@@ -1024,14 +1033,16 @@ impl FmScoutr {
                 );
             }
             if data.injured_players.len() > 6 {
+                let extra = data.injured_players.len() - 6;
+                let more = match self.display_preferences.language {
+                    Language::English => format!("+{extra} more injured players"),
+                    Language::Portuguese => format!("+{extra} jogadores lesionados"),
+                };
                 list = list.child(
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!(
-                            "+{} more injured players",
-                            data.injured_players.len() - 6
-                        )),
+                        .child(more),
                 );
             }
             card = card.child(list);

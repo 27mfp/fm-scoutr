@@ -60,14 +60,14 @@ impl FmScoutr {
         if let Some(n) = &p.nation {
             meta = meta.child(ic_row(G::Globe, mf, n.clone()));
         }
+        let lang = self.display_preferences.language;
         if let Some(age) = p.age {
-            meta = meta.child(format!("Age {age}"));
+            meta = meta.child(format!("{} {age}", self.tr("Age")));
         }
         let jc = readable(pri, cx);
-        let job = p
-            .job
-            .clone()
-            .map(|j| tinted_pill(j, pri.opacity(0.14), jc).flex_shrink_0());
+        let job = p.job.clone().map(|j| {
+            tinted_pill(i18n::tr(lang, &j).to_owned(), pri.opacity(0.14), jc).flex_shrink_0()
+        });
         let club = p
             .club_name
             .clone()
@@ -115,7 +115,10 @@ impl FmScoutr {
         for (i, (lbl, act)) in acts.into_iter().enumerate() {
             let lbl = self.tr(lbl);
             let n = p.name.clone();
-            let tip = format!("Open {lbl} for {n} in Manage");
+            let tip = match lang {
+                Language::English => format!("Open {lbl} for {n} in Manage"),
+                Language::Portuguese => format!("Abrir {lbl} para {n} em Gerir"),
+            };
             let f = on_w!(cx, move |t, w, cx| t
                 .open_player_live_action(act, &n, w, cx));
             let b = btn(("staff-live-action", i), lbl, CGhost, f);
@@ -125,14 +128,18 @@ impl FmScoutr {
         let details = match &p.detail {
             Detail::Loading => any(muted_sm(self.tr("Reading this staff member's fields…"), cx)),
             Detail::Failed(e) => {
-                let d = danger_xs(format!("Could not read the profile: {e}"), cx).text_sm();
+                let msg = match lang {
+                    Language::English => format!("Could not read the profile: {e}"),
+                    Language::Portuguese => format!("Não foi possível ler o perfil: {e}"),
+                };
+                let d = danger_xs(msg, cx).text_sm();
                 any(ds("staff-profile-error", d))
             }
             Detail::Ready(groups) => {
                 let cs = groups
                     .iter()
                     .enumerate()
-                    .map(|(i, g)| staff_group_card(g, i, cx));
+                    .map(|(i, g)| staff_group_card(g, i, lang, cx));
                 any(ds("staff-profile-fields", v_flex().gap_3()).children(cs))
             }
         };
@@ -153,8 +160,8 @@ fn kpi_tile(ic: Option<G>, lbl: &str, val: String, acc: Option<gpui::Hsla>, cx: 
     let t = cx.theme();
     let ic_el = ic.map(|g| small_icon(g, t.muted_foreground));
     let hdr = h_flex().gap_1().items_center().children(ic_el);
-    let hdr = hdr.child(muted_xs(lbl.to_owned(), cx).truncate());
-    let v_el = bold_xs(val).truncate();
+    let hdr = hdr.child(ellipsis(muted_xs(lbl.to_owned(), cx)));
+    let v_el = ellipsis(bold_xs(val));
     let v_el = v_el.when_some(acc, |d, c| d.text_color(c));
     let tile = v_flex().min_w(px(74.)).flex_1().gap_0p5().px_2().py_1p5();
     let tile = tile.rounded_md().bg(t.group_box).border_1();
@@ -178,25 +185,33 @@ fn rating_colors(r: u64, graded: bool, cx: &App) -> (gpui::Hsla, gpui::Hsla, gpu
     }
 }
 
-fn staff_group_card(group: &Group, gix: usize, cx: &App) -> Div {
+fn staff_group_card(group: &Group, gix: usize, lang: Language, cx: &App) -> Div {
     let low = group.title.to_ascii_lowercase();
     let rated = low.contains("attribute") || low.contains("personality");
     let graded = low.contains("attribute");
-    let cnt = rated.then(|| muted_xs(format!("{} ratings", group.fields.len()), cx));
+    let cnt = rated.then(|| {
+        muted_xs(
+            format!("{} {}", group.fields.len(), i18n::tr(lang, "ratings")),
+            cx,
+        )
+    });
     let hdr = h_flex().items_center().justify_between();
-    let hdr = hdr.child(title_sm(group.title.clone())).children(cnt);
+    let hdr = hdr
+        .child(title_sm(i18n::tr(lang, &group.title).to_owned()))
+        .children(cnt);
     let mut card = border_card(cx).gap_1p5().child(hdr);
     let t = cx.theme();
     let (fg_d, mf, bdr) = (t.foreground, t.muted_foreground, t.border);
     for (fix, f) in group.fields.iter().enumerate() {
         let id = ("staff-field", gix * 1000 + fix);
+        let flbl = i18n::tr(lang, &f.label).to_owned();
         if rated
             && let Ok(r) = f.value.trim().parse::<u64>()
             && r <= 20
         {
             let (fg, bg, bar) = rating_colors(r, graded, cx);
             let col = if graded && r >= 15 { fg_d } else { mf };
-            let lbl = ftrunc(text_xs(f.label.clone())).text_color(col);
+            let lbl = ftrunc(text_xs(flbl)).text_color(col);
             let trk = bar_track((r as f32) / 20.0, Some(64.), 4., bar, cx);
             let bdg = bold_xs(r.to_string()).w(px(26.)).py_0p5().rounded_sm();
             let bdg = bdg.bg(bg).text_center().text_color(fg);
@@ -206,12 +221,13 @@ fn staff_group_card(group: &Group, gix: usize, cx: &App) -> Div {
             card = card.child(row.border_color(bdr).children([lbl, rhs]));
         } else {
             let mut val = div().id(id).flex_1().min_w(px(0.)).text_right();
-            val = val.text_sm().child(f.value.clone());
+            val = val.text_sm().child(i18n::tr(lang, &f.value).to_owned());
             if let Some(note) = f.note {
+                let note = i18n::tr(lang, note);
                 val = val
                     .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(note).build(w, cx));
             }
-            let lbl = muted_xs(f.label.clone(), cx).w(px(136.)).flex_shrink_0();
+            let lbl = muted_xs(flbl, cx).w(px(136.)).flex_shrink_0();
             let row = h_flex().gap_2().items_start().py_1().border_b_1();
             card = card.child(row.border_color(bdr).child(lbl).child(val));
         }

@@ -36,7 +36,8 @@ impl FmScoutr {
         let ready = matches!(self.players_state, LoadState::Ready);
         let avail = self.table_room(w, cx);
         let hint = matches!(&self.table, Some(t) if t.read(cx).delegate().overflows(avail));
-        let cnt = players_table::count_label(self.visible.len(), self.players.len());
+        let lang = self.display_preferences.language;
+        let cnt = players_table::count_label_in(self.visible.len(), self.players.len(), lang);
         let mut sum = if ready { cnt } else { String::new() };
         sum += match (hint, ready) {
             (true, _) => self.tr(" · Scroll for columns · Click a row for profile"),
