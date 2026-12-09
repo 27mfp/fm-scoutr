@@ -257,6 +257,7 @@ languages. Some flows also parse locale-formatted values.
 | Discover and page through native save tables | `save_tables_list`, `save_table_read` |
 | Import and query catalog snapshots | `save_catalog_import`, `save_catalog_list`, `save_catalog_tables`, `save_catalog_table_read` |
 | Compare snapshots | `save_catalog_compare` |
+| Propose a write for the user to apply (done): chat-only, listed when the host policy enables proposals; validates a write tool's arguments and records a proposal the window shows as a card (read from the result text); never writes; a write tool the fog rules hide cannot be proposed | `chat_propose` |
 | Create, list and restore backups | `save_backup_create`, `save_backup_list`, `save_backup_restore` |
 | Patch player fields, apply presets and undo | `save_presets_list`, `save_patch`, `save_bulk`, `save_undo` |
 

@@ -40,12 +40,20 @@ pub fn fit(observed: f32, heading: &str, decoration: f32, min: f32, max: f32) ->
 /// vertical scrollbar.
 pub const TRAILING_GUTTER: f32 = 16.;
 
-/// Widths that end at the table's right edge: the room left over after every column is given to
-/// column `grow`, so no empty strip after the last column reads as a column of its own. A table
+/// Widths that end at the table's right edge: the room left over after every column widens the
+/// first (name) column up to [`NAME_ROOM`], then goes to column `grow`, so no empty strip after the last column reads as a column of its own. A table
 /// wider than `available` keeps its widths and scrolls.
 pub fn fill(natural: &[f32], grow: usize, available: f32) -> Vec<f32> {
     let mut widths = natural.to_vec();
-    let gap = available - TRAILING_GUTTER - natural.iter().sum::<f32>();
+    let mut gap = available - TRAILING_GUTTER - natural.iter().sum::<f32>();
+    // The first column is the name, cut to fit while room remained: it takes that room back first.
+    if gap > 0.
+        && grow != 0
+        && let Some(name) = widths.first_mut()
+    {
+        let more = (NAME_ROOM - *name).clamp(0., gap);
+        (*name, gap) = (*name + more, gap - more);
+    }
     if gap > 0.
         && let Some(width) = widths.get_mut(grow)
     {
@@ -53,6 +61,9 @@ pub fn fill(natural: &[f32], grow: usize, available: f32) -> Vec<f32> {
     }
     widths
 }
+
+/// How wide the first (name) column grows from leftover room before the rest goes to `grow`.
+pub const NAME_ROOM: f32 = 300.;
 
 #[cfg(test)]
 mod tests {
@@ -66,12 +77,12 @@ mod tests {
     }
 
     #[test]
-    fn leftover_room_goes_to_one_column_and_an_overflowing_table_keeps_its_widths() {
+    fn leftover_room_widens_the_name_then_one_column_and_an_overflowing_table_keeps_its_widths() {
         let filled = fill(&[200., 150., 80.], 1, 600.);
-        assert_eq!(
-            filled,
-            vec![200., 150. + 600. - TRAILING_GUTTER - 430., 80.]
-        );
+        let rest = 600. - TRAILING_GUTTER - 430. - (NAME_ROOM - 200.);
+        assert_eq!(filled, vec![NAME_ROOM, 150. + rest, 80.]);
+        let tight = fill(&[200., 150., 80.], 1, 480.);
+        assert_eq!(tight, vec![200. + 480. - TRAILING_GUTTER - 430., 150., 80.]);
         assert_eq!(filled.iter().sum::<f32>(), 600. - TRAILING_GUTTER);
         assert_eq!(fill(&[400., 300.], 1, 500.), vec![400., 300.]);
     }

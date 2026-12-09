@@ -31,6 +31,9 @@ macro_rules! make_scoutr {
     };
 }
 
+mod chat;
+#[cfg(test)]
+mod chat_tests;
 mod edit;
 #[cfg(test)]
 mod edit_tests;
@@ -115,6 +118,23 @@ pub(crate) fn sidebar_width(w: &Window, collapsed: bool) -> f32 {
 }
 pub(crate) fn table_available_width(w: &Window, collapsed: bool) -> f32 {
     (f32::from(w.viewport_size().width) - sidebar_width(w, collapsed) - 40.).max(320.)
+}
+impl FmScoutr {
+    /// The width a table may fill: the window less the sidebar and, while it is open, the Chat
+    /// docked beside the view, so the columns end where the view does.
+    pub(crate) fn table_room(&self, w: &Window, cx: &App) -> f32 {
+        let chat = &self.display_preferences.chat;
+        let (lo, hi) = preferences::CHAT_WIDTH;
+        // The split hands the panel more than its preferred width when the window is wide, so the
+        // laid-out size wins once there is one.
+        let laid = self.chat_ui.resize.as_ref();
+        let laid = laid
+            .and_then(|s| s.read(cx).sizes().get(1).copied())
+            .map(f32::from);
+        let width = laid.filter(|w| *w > 0.).unwrap_or(chat.width.clamp(lo, hi));
+        let docked = if chat.open { width } else { 0. };
+        (table_available_width(w, self.sidebar_collapsed) - docked).max(320.)
+    }
 }
 pub(crate) fn apply_appearance(prefs: &Preferences, w: &mut Window, cx: &mut App) {
     use pr::ThemeChoice as T;
@@ -316,6 +336,11 @@ pub struct FmScoutr {
     sender: Sender<Worker>,
     _subscriptions: Vec<Subscription>,
     table_fit: Rc<table_fit::TableFit>,
+    chat: Entity<crate::chat::session::ChatSession>,
+    chat_input: Inp,
+    chat_command_input: Inp,
+    chat_ui: chat::ChatUi,
+    placeholders_language: Language,
 }
 
 impl FmScoutr {
@@ -324,27 +349,39 @@ impl FmScoutr {
     }
     fn with_save_roots(cat: PathBuf, st: Instant, w: &mut Win, cx: &mut Cx<'_>, r: Roots) -> Self {
         let (sender, events) = mpsc::channel();
-        let inputs = Inputs::new(w, cx);
+        let (dp_path, dp) = ld(&cat, "display.json", pr::config_path, pr::load_from);
+        let lang = dp.language;
+        let inputs = Inputs::new(lang, w, cx);
         let sub_f = |s| on_input_change(s, cx, |t, _, cx| t.refilter(cx));
         let mut subs: Vec<_> = inputs.all().map(sub_f).collect();
-        let (dp_path, dp) = ld(&cat, "display.json", pr::config_path, pr::load_from);
         let (shortlist_path, shortlist) = ld(&cat, "shortlist.json", sl::data_path, sl::load_from);
         let (saved_filters_path, saved_filters) =
             ld(&cat, "saved-filters.json", sf::config_path, sf::load_from);
         let (custom_presets_path, custom_presets) =
             ld(&cat, "custom-presets.json", cp::config_path, cp::load_from);
         let (notes_path, notes) = ld(&cat, "notes.json", notes::data_path, notes::load_from);
+        let (chat, chat_input, chat_command_input, chat_subs) = Self::new_chat(&cat, &dp, w, cx);
+        subs.extend(chat_subs);
         let mut inp = |ph, v| new_input(ph, v, w, cx);
-        let saved_filter_name = inp("Name this filter", None);
-        let manage_search_input = inp("Search all actions (name, domain, description)…", None);
-        let custom_field_filter = inp("Filter 63 writable fields…", None);
-        let pal_ph = "Jump to tab, player, club, or any of the 158 actions…";
+        let saved_filter_name = inp(i18n::tr(lang, "Name this filter"), None);
+        let manage_search_input = inp(
+            i18n::tr(lang, "Search all actions (name, domain, description)…"),
+            None,
+        );
+        let custom_field_filter = inp(i18n::tr(lang, "Filter 63 writable fields…"), None);
+        let pal_ph = i18n::tr(
+            lang,
+            "Jump to tab, player, club, or any of the 158 actions…",
+        );
         let palette_input = inp(pal_ph, None);
         let addr = fm_mcp::game::bridge::DEFAULT_ADDR;
         let bridge_addr_input = inp(addr, Some(dp.bridge_addr.clone()));
-        let custom_bulk_value = inp("Value (e.g. 10000, 180, or 1)", Some("10000".into()));
-        let custom_preset_name = inp("Preset name (e.g. Match Ready)", None);
-        let note_input = inp("Add a career note…", None);
+        let custom_bulk_value = inp(
+            i18n::tr(lang, "Value (e.g. 10000, 180, or 1)"),
+            Some("10000".into()),
+        );
+        let custom_preset_name = inp(i18n::tr(lang, "Preset name (e.g. Match Ready)"), None);
+        let note_input = inp(i18n::tr(lang, "Add a career note…"), None);
         let s_br = cx.subscribe_in(&bridge_addr_input, w, |t, _, ev: &InputEvent, _, cx| {
             let enter = matches!(ev, InputEvent::PressEnter { .. });
             let _ = enter.then(|| t.save_bridge_addr_setting(cx));
@@ -358,6 +395,13 @@ impl FmScoutr {
                 _ => {}
             },
         );
+        // Enter on a `?` question asks the Chat, as clicking its row does.
+        let s_pal = cx.subscribe_in(&palette_input, w, |t, _, ev: &InputEvent, w, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                t.palette_enter(w, cx);
+            }
+        });
+        subs.push(s_pal);
         subs.extend([
             on_input_change(&custom_field_filter, cx, |_, _, cx| cx.notify()),
             on_input_change(&palette_input, cx, |t, _, cx| {
@@ -384,7 +428,8 @@ impl FmScoutr {
             fixtures: fixtures_view::FixturesView::new(), manage: manage_view::ManageView::new(),
             manage_search_input, bridge_addr_input, notes, notes_path, note_input, palette_input, inputs,
             same_gender_filter: true, shortlist, shortlist_path, saved_filters, saved_filters_path,
-            saved_filter_name, events, sender, _subscriptions: subs;
+            saved_filter_name, events, sender, _subscriptions: subs, chat, chat_input,
+            chat_command_input, placeholders_language: lang;
             catalog_error, saves, save_folder_pending, save_folder_error, expanded_careers, expanded_save_lists,
             snapshots, selected, remove_pending, remove_running, remove_message, sidebar_collapsed, sidebar_scroll,
             sidebar_layout, sidebar_follow, sidebar_animation, show_settings, show_advanced_settings,
@@ -401,7 +446,7 @@ impl FmScoutr {
             shortlist_sync_running, shortlist_sync_status, palette_open, palette_selected, palette_cache,
             profile_json_cache, live_poll_ticks, show_ability_filters, show_more_filters,
             my_club_filter, shortlist_error, shortlist_filter, saved_filters_error, show_saved_filters, filter,
-            filter_error, search_error, name_search, name_request, export, table_fit
+            filter_error, search_error, name_search, name_request, export, table_fit, chat_ui
         );
         manage::apply_initial_engine_preferences(&this.display_preferences);
         this.rebuild_manage_param_inputs(w, cx);
@@ -461,8 +506,12 @@ const COMPARE_WIDTHS: [f32; 9] = [210., 86., 86., 86., 86., 86., 86., 86., 86.];
 
 fn compare_cell(text: impl Into<Sh>, col: usize) -> Div {
     let c = div().w(px(COMPARE_WIDTHS[col])).flex_shrink_0();
-    c.child(text.into())
-        .when(col != 0, |c| c.truncate().text_right())
+    c.child(text.into()).when(col != 0, |c| {
+        c.overflow_hidden()
+            .line_clamp(1)
+            .text_ellipsis()
+            .text_right()
+    })
 }
 fn action_line(a: &saves_view::Action, run: &'static str, pfx: &str, cx: &Cx<'_>) -> AnyElement {
     let (th, fg) = (cx.theme(), cx.theme().muted_foreground);
@@ -485,12 +534,47 @@ fn labeled_input(label: &'static str, st: &Inp, w: f32, cx: &App) -> AnyElement 
     v_flex().gap_1().child(hdr).child(inp).into_any_element()
 }
 
+impl FmScoutr {
+    fn sync_input_placeholders(&mut self, w: &mut Window, cx: &mut Cx<'_>) {
+        let lang = self.display_preferences.language;
+        if self.placeholders_language == lang {
+            return;
+        }
+        self.placeholders_language = lang;
+        self.sync_language_to_tables(cx);
+        self.inputs.apply_language(lang, w, cx);
+        let pairs: [(&Inp, &'static str); 8] = [
+            (&self.chat_input, "Ask about your save…"),
+            (&self.saved_filter_name, "Name this filter"),
+            (
+                &self.manage_search_input,
+                "Search all actions (name, domain, description)…",
+            ),
+            (&self.custom_field_filter, "Filter 63 writable fields…"),
+            (
+                &self.palette_input,
+                "Jump to tab, player, club, or any of the 158 actions…",
+            ),
+            (&self.custom_bulk_value, "Value (e.g. 10000, 180, or 1)"),
+            (&self.custom_preset_name, "Preset name (e.g. Match Ready)"),
+            (&self.note_input, "Add a career note…"),
+        ];
+        for (input, key) in pairs {
+            let ph = i18n::tr(lang, key);
+            input.update(cx, |s, cx| s.set_placeholder(ph, w, cx));
+        }
+    }
+}
+
 impl Render for FmScoutr {
     fn render(&mut self, w: &mut Window, cx: &mut Cx<'_>) -> impl IntoElement {
+        self.sync_input_placeholders(w, cx);
         let pal = self
             .palette_open
             .then(|| self.render_command_palette(w, cx));
-        let (sb, mn) = (self.render_sidebar(w, cx), self.render_main(w, cx));
+        let sb = self.render_sidebar(w, cx);
+        let mn = self.render_main(w, cx).into_any_element();
+        let mn = self.with_chat(mn, w, cx);
         let main = h_flex().size_full().items_start().child(sb).child(mn);
         let (bg, fg) = (cx.theme().background, cx.theme().foreground);
         let root = div().relative().size_full().bg(bg).text_color(fg);

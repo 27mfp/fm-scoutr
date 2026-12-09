@@ -1,6 +1,7 @@
 //! Read-only club profile assembled from archived records in one snapshot.
 pub use super::staff_profile::{Detail, Field, Group};
 use super::staff_profile::{field_with, format_coded, resolve_nation, should_skip_key};
+use crate::i18n;
 use crate::preferences::Preferences;
 use serde_json::{Map, Value};
 
@@ -87,8 +88,13 @@ impl ClubProfile {
                 self.apply_preferences(prefs);
             }
             Ok(None) => {
-                self.detail =
-                    Detail::Failed("This club is no longer in the imported snapshot.".into())
+                self.detail = Detail::Failed(
+                    i18n::tr(
+                        prefs.language,
+                        "This club is no longer in the imported snapshot.",
+                    )
+                    .into(),
+                )
             }
             Err(e) => self.detail = Detail::Failed(e),
         }
@@ -101,7 +107,9 @@ impl ClubProfile {
         let Ok(Value::Object(sections)) = serde_json::from_str::<Value>(json) else {
             (self.summary, self.detail) = (
                 None,
-                Detail::Failed("The archived club profile is unreadable.".into()),
+                Detail::Failed(
+                    i18n::tr(prefs.language, "The archived club profile is unreadable.").into(),
+                ),
             );
             self.staff_roster.clear();
             return;
@@ -176,7 +184,9 @@ fn extract_staff(sec: &Map<String, Value>, prefs: &Preferences) -> Vec<ClubStaff
         .map(|r| ClubStaffItem {
             uid: r["uid"].as_i64(),
             unique_id: r["unique_id"].as_i64(),
-            name: s_of(r, "name full_name").unwrap_or("Unnamed").into(),
+            name: s_of(r, "name full_name")
+                .unwrap_or(i18n::tr(prefs.language, "Unnamed"))
+                .into(),
             job: r["job"]
                 .as_str()
                 .map_or_else(|| "Other".into(), |j| format_coded("job", j)),
@@ -215,12 +225,12 @@ fn flatten(value: &Value, prefix: &str, fields: &mut Vec<Field>, prefs: &Prefere
         }
         Value::Null | Value::Array(_) => {
             let v = if value.is_null() {
-                "Not imported in this snapshot"
+                i18n::tr(prefs.language, "Not imported in this snapshot")
             } else {
-                "None recorded"
+                i18n::tr(prefs.language, "None recorded")
             };
             fields.push(Field {
-                label: "Records".into(),
+                label: i18n::tr(prefs.language, "Records").into(),
                 value: v.into(),
                 note: None,
             });

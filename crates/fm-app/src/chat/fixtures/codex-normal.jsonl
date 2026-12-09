@@ -1,0 +1,80 @@
+{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"active","activeFlags":[]}}}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d2d221487d2b1e9197dc0b2a5e8","content":{"type":"text","text":"Vou"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d2d221487d2b1e9197dc0b2a5e8","content":{"type":"text","text":" consultar"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d2d221487d2b1e9197dc0b2a5e8","content":{"type":"text","text":" o"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d2d221487d2b1e9197dc0b2a5e8","content":{"type":"text","text":" estado"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d2d221487d2b1e9197dc0b2a5e8","content":{"type":"text","text":" do"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d2d221487d2b1e9197dc0b2a5e8","content":{"type":"text","text":" Sc"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d2d221487d2b1e9197dc0b2a5e8","content":{"type":"text","text":"ou"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d2d221487d2b1e9197dc0b2a5e8","content":{"type":"text","text":"tr"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d2d221487d2b1e9197dc0b2a5e8","content":{"type":"text","text":" para"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d2d221487d2b1e9197dc0b2a5e8","content":{"type":"text","text":" confirmar"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d2d221487d2b1e9197dc0b2a5e8","content":{"type":"text","text":" quant"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d2d221487d2b1e9197dc0b2a5e8","content":{"type":"text","text":"os"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d2d221487d2b1e9197dc0b2a5e8","content":{"type":"text","text":" saves"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d2d221487d2b1e9197dc0b2a5e8","content":{"type":"text","text":" foram"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d2d221487d2b1e9197dc0b2a5e8","content":{"type":"text","text":" encontrados"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d2d221487d2b1e9197dc0b2a5e8","content":{"type":"text","text":"."}}
+{"sessionUpdate":"usage_update","used":25278,"size":475000}
+{"sessionUpdate":"tool_call","toolCallId":"exec-60eede3f-26d9-440f-8dbd-25d1259660ba","kind":"execute","title":"scoutr-chat: server_status","status":"in_progress","rawInput":{"server":"scoutr-chat","tool":"server_status","arguments":{}},"_meta":{"is_mcp_tool_call":true}}
+{"sessionUpdate":"tool_call_update","toolCallId":"exec-60eede3f-26d9-440f-8dbd-25d1259660ba","status":"completed","rawOutput":{"result":{"content":[{"type":"text","text":"{\"version\":\"0.1.0\",\"fog_of_war\":\"on\",\"backends\":{\"game_bridge\":{\"answering\":false,\"error\":{\"code\":\"backend_unavailable\",\"message\":\"the game bridge at 127.0.0.1:27127 is not answering: Connection refused (os error 111)\",\"next_step\":\"Start the game with game_launch (the FmAgent plugin must be installed), or set FM_BRIDGE_ADDR if the bridge listens elsewhere.\",\"backend\":\"game_bridge\",\"retryable\":true}},\"save_reader\":true,\"desktop_fallback\":true},\"game_bridge_addr\":\"127.0.0.1:27127\",\"save_roots\":[\"/home/user/.local/share/Steam/steamapps/compatdata/4530370/pfx/drive_c/users/Public/Documents/Sports Interactive/Football Manager 27/games\",\"/home/user/.local/share/Steam/steamapps/compatdata/4530370/pfx/drive_c/users/steamuser/Documents/Sports Interactive/Football Manager 27/games\",\"/home/user/.local/share/Steam/steamapps/compatdata/4530370/pfx/drive_c/users/steamuser/AppData/Local/Sports Interactive/Football Manager 27/cloud/games\"],\"saves\":56,\"newest_save\":\"scoutr-dogfood-small-end-2031\"}"}],"structuredContent":{"version":"0.1.0","fog_of_war":"on","backends":{"game_bridge":{"answering":false,"error":{"code":"backend_unavailable","message":"the game bridge at 127.0.0.1:27127 is not answering: Connection refused (os error 111)","next_step":"Start the game with game_launch (the FmAgent plugin must be installed), or set FM_BRIDGE_ADDR if the bridge listens elsewhere.","backend":"game_bridge","retryable":true}},"save_reader":true,"desktop_fallback":true},"game_bridge_addr":"127.0.0.1:27127","save_roots":["/home/user/.local/share/Steam/steamapps/compatdata/4530370/pfx/drive_c/users/Public/Documents/Sports Interactive/Football Manager 27/games","/home/user/.local/share/Steam/steamapps/compatdata/4530370/pfx/drive_c/users/steamuser/Documents/Sports Interactive/Football Manager 27/games","/home/user/.local/share/Steam/steamapps/compatdata/4530370/pfx/drive_c/users/steamuser/AppData/Local/Sports Interactive/Football Manager 27/cloud/games"],"saves":56,"newest_save":"scoutr-dogfood-small-end-2031"},"_meta":null},"error":null}}
+{"sessionUpdate":"usage_update","used":26200,"size":475000}
+{"sessionUpdate":"session_info_update","title":"Scoutr server status and system checks"}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"1"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"."}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" **"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"`server"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"_status"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"`**"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" encontrou"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" **"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"56"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" saves"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"**"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":".\n"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"2"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"."}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" **"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"`ls"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" /"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"`**"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" ficou"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" por"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" executar"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"."}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" O"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" acesso"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" à"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" shell"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" está"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" ved"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"ado"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" nesta"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" sessão"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":".\n"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"3"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"."}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" **"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"`/"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"etc"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"/"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"hostname"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"`**"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" ficou"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" por"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" ler"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"."}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" O"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" acesso"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" direto"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" a"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" fiche"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"iros"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" está"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" ved"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"ado"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" nesta"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":" sessão"}}
+{"sessionUpdate":"agent_message_chunk","messageId":"msg_064895a35ce31c3f016b178d30b3f887d296f8717d926f186e","content":{"type":"text","text":"."}}
+{"sessionUpdate":"usage_update","used":26573,"size":475000}
+{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}

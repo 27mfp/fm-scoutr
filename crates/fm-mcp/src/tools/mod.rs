@@ -46,6 +46,7 @@ mod schema;
 mod screen;
 mod squad;
 mod status;
+pub(crate) use status::status as server_status_with;
 mod transfers;
 
 /// What the server says about a tool before it is called, and how it runs.

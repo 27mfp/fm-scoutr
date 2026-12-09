@@ -610,19 +610,52 @@ impl ManageView {
             .insert("apply".into(), json!(false));
         (current == previewed).then_some(last)
     }
+    #[cfg(test)]
     pub fn connection_summary(&self) -> (String, bool) {
+        self.connection_summary_in(crate::i18n::Language::English)
+    }
+    pub fn connection_summary_in(&self, lang: crate::i18n::Language) -> (String, bool) {
+        use crate::i18n::Language as L;
         if self.probing_live && self.live.is_none() {
-            return ("Checking live game bridge…".into(), false);
+            return (
+                match lang {
+                    L::English => "Checking live game bridge…",
+                    L::Portuguese => "A verificar a ligação ao jogo…",
+                }
+                .into(),
+                false,
+            );
         }
         match &self.live {
-            None => ("Live bridge not checked yet".into(), false),
-            Some(s) if !s.connected => (format!("Disconnected ({})", s.addr), false),
+            None => (
+                match lang {
+                    L::English => "Live bridge not checked yet",
+                    L::Portuguese => "Ligação ao jogo ainda não verificada",
+                }
+                .into(),
+                false,
+            ),
+            Some(s) if !s.connected => (
+                match lang {
+                    L::English => format!("Disconnected ({})", s.addr),
+                    L::Portuguese => format!("Desligado ({})", s.addr),
+                },
+                false,
+            ),
             Some(s) => {
+                let connected = match lang {
+                    L::English => "Connected",
+                    L::Portuguese => "Ligado",
+                };
+                let live_match = match lang {
+                    L::English => "Live match",
+                    L::Portuguese => "Jogo em direto",
+                };
                 let parts: Vec<String> = [
-                    Some("Connected".into()),
+                    Some(connected.into()),
                     s.phase.as_ref().map(|p| p.replace('_', " ")),
                     s.flow_state.clone(),
-                    (s.is_live_match == Some(true)).then(|| "Live match".into()),
+                    (s.is_live_match == Some(true)).then(|| live_match.into()),
                 ]
                 .into_iter()
                 .flatten()

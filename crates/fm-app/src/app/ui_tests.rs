@@ -551,13 +551,13 @@ fn advanced_ability_filters_open_only_when_requested(cx: &mut TestAppContext) {
 
     assert!(!cx.update(|_, app| view.read(app).show_ability_filters));
     let toggle = cx
-        .debug_bounds("ability-filter-toggle")
+        .debug_bounds("filters-toggle")
         .expect("ability filters toggle not rendered");
     cx.simulate_click(toggle.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert!(cx.update(|_, app| view.read(app).show_ability_filters));
 
-    let toggle = cx.debug_bounds("ability-filter-toggle").unwrap();
+    let toggle = cx.debug_bounds("filters-toggle").unwrap();
     cx.simulate_click(toggle.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert!(!cx.update(|_, app| view.read(app).show_ability_filters));
@@ -572,7 +572,7 @@ fn more_filters_and_my_club_are_opt_in(cx: &mut TestAppContext) {
 
     assert!(!cx.update(|_, app| view.read(app).show_more_filters));
     let toggle = cx
-        .debug_bounds("more-filter-toggle")
+        .debug_bounds("filters-toggle")
         .expect("more filters toggle not rendered");
     cx.simulate_click(toggle.center(), gpui::Modifiers::none());
     cx.run_until_parked();
@@ -879,8 +879,12 @@ fn removing_a_save_requires_explicit_confirmation_and_can_be_cancelled(cx: &mut 
 
     assert!(cx.update(|_, app| view.read(app).remove_pending.is_none()));
     assert!(cx.debug_bounds("remove-save-confirmation").is_none());
+    // The action lives in the "more" menu: its button is there, and the menu's Remove item calls
+    // the same method (the popup's items carry no selectors to click in a test).
     let remove = cx.debug_bounds("remove-save-action").unwrap();
     cx.simulate_click(remove.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|_, app| view.update(app, |this, cx| this.ask_remove_save(cx)));
     cx.run_until_parked();
     assert_eq!(
         cx.update(|_, app| view
@@ -925,7 +929,13 @@ fn successful_removal_reconciles_selection_without_deleting_other_saves(cx: &mut
             this.selected = Some(0);
             let path = this.saves[0].path.clone();
             this.remove_running = Some(path.clone());
-            this.apply(vec![Worker::SaveRemoved { path }], cx);
+            this.apply(
+                vec![Worker::SaveRemoved {
+                    path,
+                    chat_error: None,
+                }],
+                cx,
+            );
             assert_eq!(this.saves.len(), 1);
             assert_eq!(this.selected, Some(0));
             assert_eq!(this.selected_entry().unwrap().file_name, "second.fm");
@@ -943,7 +953,13 @@ fn successful_removal_reconciles_selection_without_deleting_other_saves(cx: &mut
             this.selected = Some(0);
             let path = this.saves[0].path.clone();
             this.remove_running = Some(path.clone());
-            this.apply(vec![Worker::SaveRemoved { path }], cx);
+            this.apply(
+                vec![Worker::SaveRemoved {
+                    path,
+                    chat_error: None,
+                }],
+                cx,
+            );
             assert!(this.saves.is_empty());
             assert_eq!(this.selected, None);
         });
@@ -978,7 +994,13 @@ fn removing_an_unselected_save_preserves_the_selected_path_and_errors_do_not_rem
             assert_eq!(this.saves.len(), 2);
             assert!(this.remove_message.as_ref().unwrap().is_err());
             this.remove_running = Some(path.clone());
-            this.apply(vec![Worker::SaveRemoved { path }], cx);
+            this.apply(
+                vec![Worker::SaveRemoved {
+                    path,
+                    chat_error: None,
+                }],
+                cx,
+            );
         });
     });
     cx.run_until_parked();
@@ -1698,4 +1720,84 @@ fn the_save_watcher_exits_when_its_window_closes_with_no_disk_changes() {
         Some(std::sync::mpsc::RecvTimeoutError::Disconnected),
         "the watcher still holds its event sender after the window closed"
     );
+}
+
+#[gpui::test]
+fn pressing_enter_while_chat_is_answering_keeps_text_and_mentions(cx: &mut TestAppContext) {
+    use crate::chat::acp::Event;
+    use crate::chat::session::Status;
+    use crate::chat::thread::Entry;
+    use gpui::AppContext;
+
+    let catalog = scratch_catalog("chat-enter-answering");
+    cx.update(gpui_component::init);
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let inner = slot.clone();
+    let catalog_open = catalog.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| {
+            FmScoutr::with_save_roots(catalog_open, Instant::now(), window, cx, Vec::new)
+        });
+        *inner.borrow_mut() = Some(view.clone());
+        gpui_component::Root::new(view, window, cx)
+    });
+    let view: Entity<FmScoutr> = slot.borrow_mut().take().expect("the window's view");
+    select_a_save(&view, cx);
+
+    cx.update(|w, app| {
+        view.update(app, |this, cx| {
+            this.set_chat_preferences(cx, |c| {
+                c.agent = String::from("custom");
+                c.custom_command = String::from("/nonexistent/scoutr-test-agent");
+            });
+            this.draft_chat("", w, cx);
+            this.chat_ui
+                .mentions
+                .push(("Quenda".into(), "player id 7".into()));
+            this.chat.update(cx, |c, _| c.set_status(Status::Answering));
+        });
+    });
+    cx.run_until_parked();
+
+    cx.simulate_input("@Quenda como está?");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    let (typed, mentions, entries) = cx.update(|_, app| {
+        let t = view.read(app);
+        (
+            t.chat_input.read(app).value().to_string(),
+            t.chat_ui.mentions.clone(),
+            t.chat.read(app).thread.entries.clone(),
+        )
+    });
+    assert_eq!(typed, "@Quenda como está?");
+    assert_eq!(mentions, vec![("Quenda".into(), "player id 7".into())]);
+    assert!(entries.is_empty());
+
+    // Once the turn finishes, pressing Enter sends the preserved question with its mention.
+    cx.update(|_, app| {
+        let chat = view.read(app).chat.clone();
+        chat.update(app, |c, cx| c.feed(Event::TurnEnded(None), cx));
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    let (typed, mentions, entries) = cx.update(|_, app| {
+        let t = view.read(app);
+        (
+            t.chat_input.read(app).value().to_string(),
+            t.chat_ui.mentions.clone(),
+            t.chat.read(app).thread.entries.clone(),
+        )
+    });
+    assert_eq!(typed, "");
+    assert!(mentions.is_empty());
+    assert_eq!(
+        entries,
+        vec![Entry::Question {
+            text: "@Quenda como está?\n\n(@Quenda = player id 7)".into(),
+        }]
+    );
+    let _ = std::fs::remove_file(&catalog);
 }
