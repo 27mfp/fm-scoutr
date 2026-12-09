@@ -37,7 +37,7 @@ internal static partial class Inbox
         var values = new List<KeyValuePair<string, TypedValue>>(contexts.Length);
         foreach (var name in contexts)
         {
-            var value = ContextValue(name, human, team);
+            var value = ContextValue(job, name, human, team);
             if (value == null)
             {
                 throw new ArgumentException("missing required context '" + name + "' for " + field.Key);
@@ -121,7 +121,9 @@ internal static partial class Inbox
         }
     }
 
-    private static int CurrentTotal(Job job)
+    private static int CurrentTotal(Job job) => ObservedListCount(job) ?? job.Total;
+
+    private static int? ObservedListCount(Job job)
     {
         var live = LiveListValue(job);
         if (live != null && !live.IsNull)
@@ -137,7 +139,7 @@ internal static partial class Inbox
             }
         }
         catch { }
-        return job.Total;
+        return null;
     }
 
     private static Row RowAt(Job job, int index)
@@ -283,14 +285,24 @@ internal static partial class Inbox
         return names;
     }
 
-    private static TypedValue ContextValue(string name, InteropReference human, InteropReference team)
+    private static TypedValue ContextValue(Job job, string name, InteropReference human, InteropReference team)
     {
         switch ((name ?? string.Empty).ToLowerInvariant())
         {
             case "human":
                 return human == null ? null : MakeObjectTypedValue(human);
             case "team":
-                return team == null ? null : MakeObjectTypedValue(team);
+                if (team != null) return MakeObjectTypedValue(team);
+                // The key is required; its native value may be null when the
+                // manager has no job. Do not invent a team or omit the key.
+                if (job.TeamReportedAbsent) return TypedValue.Null;
+                if (job.Step == Step.List)
+                {
+                    // The Rust inbox reader retries this timeout rather than
+                    // advancing as if a manager's messages had been checked.
+                    throw new TimeoutException("the complete inbox was not delivered by the game: no Team value");
+                }
+                return null;
             case "stringtype":
                 return TypedValue.Create(string.Empty);
             case "portalmessagestab":

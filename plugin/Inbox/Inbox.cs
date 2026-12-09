@@ -240,6 +240,7 @@ internal static partial class Inbox
         public InteropReference Human;
         public InteropReference Team;
         public bool TeamTried;
+        public bool TeamReportedAbsent;
         public Channel TeamChannel;
         public long TeamStartedAt;
 
@@ -755,14 +756,22 @@ internal static partial class Inbox
             return true;
         }
 
-        if (job.TeamChannel != null && job.TeamChannel.Ready)
+        var teamValue = job.TeamChannel?.Value;
+        if (job.TeamChannel?.Ready == true && teamValue != null)
         {
-            job.Team = ReferenceOf(job.TeamChannel);
+            // Only a native null value confirms "no team". A missing callback, a
+            // pending channel or an unexpected payload is not proof of unemployment.
+            job.TeamReportedAbsent = teamValue.IsNull;
+            if (!job.TeamReportedAbsent)
+            {
+                job.Team = ReferenceOf(job.TeamChannel)
+                    ?? throw new InvalidOperationException("the manager's Team was not a reference");
+            }
             job.Step = Step.List;
             return true;
         }
 
-        // Unemployed managers have no Team; the list itself decides whether it is required.
+        // A build whose list doesn't declare a team context can still open it.
         if (job.TeamChannel == null || Environment.TickCount64 - job.TeamStartedAt >= TeamTimeoutMs)
         {
             if (job.TeamChannel != null)
@@ -793,7 +802,10 @@ internal static partial class Inbox
             return true;
         }
 
-        if (!job.ListChannel.Ready)
+        // A callback can arrive before the list value. Only a native list or record
+        // (including an actual empty one) is evidence of how many messages there are.
+        var total = job.ListChannel.Ready ? ObservedListCount(job) : null;
+        if (!total.HasValue)
         {
             if (Environment.TickCount64 - job.ListStartedAt >= ListTimeoutMs)
             {
@@ -802,7 +814,7 @@ internal static partial class Inbox
             return false;
         }
 
-        job.Total = CurrentTotal(job);
+        job.Total = total.Value;
         job.Step = job.Mode switch
         {
             Mode.List => Step.Unread,
