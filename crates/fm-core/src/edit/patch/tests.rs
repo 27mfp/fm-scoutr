@@ -399,5 +399,45 @@ fn the_field_table_names_every_field_once() {
     for spec in FIXED_FIELDS {
         assert!(help.contains(spec.name), "help text omits {}", spec.name);
     }
+    for spec in CONTRACT_FIELDS {
+        assert!(help.contains(spec.name), "help text omits {}", spec.name);
+    }
     assert!(help.starts_with("ability.current, ability.potential, attribute.<name>"));
+}
+
+#[test]
+fn contract_fields_parse_and_round_trip_dates_and_status() {
+    let end = Field::named("contract.end").unwrap();
+    assert!(end.needs_contracts());
+    assert_eq!(end.parse_value("2026-12-31").unwrap(), 2026_12_31);
+    assert_eq!(end.parse_value("2028-02-29").unwrap(), 2028_02_29);
+    assert!(end.parse_value("2026-02-29").is_err());
+    assert!(end.parse_value("not-a-date").is_err());
+
+    let date = Date {
+        year: 2028,
+        month: 2,
+        day: 29,
+    };
+    let encoded = encode_date(date, 5).unwrap();
+    assert_eq!(decode_date(&encoded, 0), Some(date));
+    assert_eq!(decode_time_slot(&encoded, 0), Some(5));
+    assert_eq!(
+        end.value_from_bytes(&encoded).unwrap(),
+        FieldValue::Date(date)
+    );
+
+    let status = Field::named("squad_status").unwrap();
+    assert_eq!(status.name(), "contract.squad_status");
+    assert_eq!(status.parse_value("star_player").unwrap(), 1);
+    assert_eq!(status.parse_value("surplus_to_requirements").unwrap(), 22);
+    assert_eq!(status.parse_value("7").unwrap(), 7);
+    assert!(status.parse_value("made_up").is_err());
+
+    let wage = Field::named("wage").unwrap();
+    assert_eq!(wage.name(), "contract.wage");
+    assert_eq!(
+        wage.value_from_bytes(&500u32.to_le_bytes()).unwrap(),
+        FieldValue::Number(500)
+    );
 }

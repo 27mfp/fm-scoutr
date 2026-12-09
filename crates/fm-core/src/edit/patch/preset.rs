@@ -164,7 +164,7 @@ pub fn apply_preset_with_progress(
             }
             let current = match field.read(&db, *uid)? {
                 FieldValue::Number(value) => value,
-                FieldValue::RangeCode(_) => continue,
+                FieldValue::RangeCode(_) | FieldValue::Date(_) => continue,
             };
             let target = preset_field.op.target(field, current);
             if target != current {

@@ -42,11 +42,16 @@ pub(crate) const WITHDRAW_ENTRY: [&str; 2] = [
 ];
 const WITHDRAW_ACTION_ID: &str = "PersonWithdrawPlayerTransferOffer";
 const WITHDRAW_STEP: &str = "withdraw transfer offer";
-/// The transfer folder's entry that ends a loan out early. It is listed for a player out on loan,
-/// enabled only when his loan lets the club recall him, disabled from the moment he is recalled
-/// and gone once he is back (live 2026-12-04). Resolved via `PersonRecallPlayerFromLoan` first.
+/// The transfer folder's entry that ends a loan early. FM27 exposes both recalling a player out
+/// on loan ("Retornar do Empréstimo" / "Recall From Loan", `ActionData["0x7265636c"]` / `"recl"` =
+/// `true`) and terminating a loan in ("Terminar Empréstimo" / "Terminate Loan", `"recl"` = `false`)
+/// under the single `ActionID` `PersonRecallPlayerFromLoan` (live 2026-12-04 & 2026-12-09).
 pub(crate) const RECALL_ENTRY: [&str; 2] = ["Retornar do Empréstimo", "Recall From Loan"];
+pub(crate) const TERMINATE_LOAN_ENTRY: [&str; 2] = ["Terminar Empréstimo", "Terminate Loan"];
 const RECALL_ACTION_ID: &str = "PersonRecallPlayerFromLoan";
+/// FourCC `"recl"` in `PersonRecallPlayerFromLoan`'s `ActionData`: `true` for recalling a player
+/// loaned out, `false` for terminating a loan in (seen live 2026-12-09 on Lyle Foster).
+const LOAN_RECALL_FLAG: &str = "0x7265636c";
 const RECALL_STEP: &str = "recall from loan";
 /// The transfer folder's entry that opens the transfer offer card as an offer of the player to
 /// other clubs. It is gone from the folder while an earlier offer of him awaits the clubs' answers,
@@ -605,10 +610,88 @@ fn still_recallable(player: &str, wanted: &[String]) -> Result<bool, ToolError> 
     Ok(true)
 }
 
-/// The `game_loan_recall` tool: end the loan of a player the club has out on loan, through his
-/// report's transfer menu ("Retornar do Empréstimo"). `confirm: false` (the default) only checks
-/// the loan can be ended, pressing nothing; `confirm: true` runs the entry, accepts the game's
-/// question, acknowledges its notice, and reads the menu again until the entry is no longer
+/// Which side of a loan `game_loan_recall` is ending: a player out on loan (`loan_out`,
+/// "Retornar do Empréstimo" / "Recall From Loan") or a player loaned in (`loan_in`,
+/// "Terminar Empréstimo" / "Terminate Loan").
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LoanDirection {
+    Out,
+    In,
+}
+
+impl LoanDirection {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Out => "loan_out",
+            Self::In => "loan_in",
+        }
+    }
+}
+
+/// Resolve candidate labels and optional live `LoanDirection` from `PersonRecallPlayerFromLoan`
+/// in `ui_bindings(subtabs: true)`, falling back to static PT/EN labels for both recall and
+/// terminate-loan entries.
+fn resolve_loan_end_candidates() -> Result<(Vec<String>, Option<LoanDirection>), ToolError> {
+    let mut labels = Vec::with_capacity(RECALL_ENTRY.len() + TERMINATE_LOAN_ENTRY.len() + 1);
+    let mut live_direction = None;
+    if let Some(item) = ui::subtab_action_item(RECALL_ACTION_ID)? {
+        if let Some(text) = item
+            .get("Text")
+            .and_then(Value::as_str)
+            .map(ui::strip_markup)
+        {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                labels.push(trimmed.to_string());
+            }
+        }
+        if let Some(is_recall) = item
+            .get("ActionData")
+            .and_then(|data| data.get(LOAN_RECALL_FLAG))
+            .and_then(Value::as_bool)
+        {
+            live_direction = Some(if is_recall {
+                LoanDirection::Out
+            } else {
+                LoanDirection::In
+            });
+        }
+    }
+    for &entry in RECALL_ENTRY.iter().chain(TERMINATE_LOAN_ENTRY.iter()) {
+        if !labels
+            .iter()
+            .any(|seen| labels::norm(seen) == labels::norm(entry))
+        {
+            labels.push(entry.to_string());
+        }
+    }
+    Ok((labels, live_direction))
+}
+
+/// Find a loan-end entry (recall for a player loaned out, or terminate for a player loaned in) in
+/// the transfer folder, determining `LoanDirection` from the live `ActionData["0x7265636c"]` flag
+/// first and falling back to the matched label when unavailable.
+fn find_loan_end_entry(
+    folder: &Level,
+    wanted: &[String],
+    live_direction: Option<LoanDirection>,
+) -> Option<(LoanDirection, (String, Element))> {
+    let found = entry_named(folder, wanted)?.clone();
+    let direction = live_direction.unwrap_or_else(|| {
+        if labels::is_label(&found.0, &TERMINATE_LOAN_ENTRY) {
+            LoanDirection::In
+        } else {
+            LoanDirection::Out
+        }
+    });
+    Some((direction, found))
+}
+
+/// The `game_loan_recall` tool: end the loan of a player the club has out on loan
+/// ("Retornar do Empréstimo" / "Recall From Loan") or loaned in ("Terminar Empréstimo" /
+/// "Terminate Loan"), through his report's transfer menu. `confirm: false` (the default) only
+/// checks the loan can be ended, pressing nothing; `confirm: true` runs the entry, accepts the
+/// game's question, acknowledges any notice, and reads the menu again until the entry is no longer
 /// enabled.
 pub fn loan_recall(arguments: &Value) -> ToolResult {
     let name = arguments
@@ -619,7 +702,7 @@ pub fn loan_recall(arguments: &Value) -> ToolResult {
         .ok_or_else(|| {
             ToolError::invalid(
                 "name is required",
-                "Pass the player's name, for example from save_youth_and_loans_list (loaned_out).",
+                "Pass the player's name, for example from save_youth_and_loans_list (loaned_out or loaned_in).",
             )
         })?;
     let confirm = arguments
@@ -628,18 +711,19 @@ pub fn loan_recall(arguments: &Value) -> ToolResult {
         .unwrap_or(false);
 
     let shown_name = open_player(name)?;
-    let wanted = resolve_action_labels(RECALL_ACTION_ID, &RECALL_ENTRY)?;
+    let (wanted, live_direction) = resolve_loan_end_candidates()?;
     let folder = open_transfer_folder(&shown_name)?;
-    let Some((label, entry)) = entry_named(&folder, &wanted).cloned() else {
+    let Some((direction, (label, entry))) = find_loan_end_entry(&folder, &wanted, live_direction)
+    else {
         let offered = folder.labels();
         close_menu()?;
         return Err(ToolError::new(
             Code::PreconditionFailed,
             Backend::GameBridge,
             format!(
-                "the transfer menu of {shown_name} lists no recall entry it recognises, so he is not out on loan or the entry reads in another language"
+                "the transfer menu of {shown_name} lists no recall or terminate-loan entry it recognises, so he is not on loan or the entry reads in another language"
             ),
-            "Check the players out on loan with save_youth_and_loans_list; the entry is matched by its Portuguese or English label.",
+            "Check loaned_out and loaned_in players with save_youth_and_loans_list; the entry is matched by its ActionID or Portuguese/English label.",
         )
         .with_details(json!({ "offered": offered })));
     };
@@ -649,17 +733,26 @@ pub fn loan_recall(arguments: &Value) -> ToolResult {
             Code::PreconditionFailed,
             Backend::GameBridge,
             format!("{label:?} is listed for {shown_name} but disabled"),
-            "His loan cannot be ended now: it has no recall option, the recall date has not come, or he was already recalled.",
+            "His loan cannot be ended now: it has no recall/termination option, the transfer window is closed, the recall date has not come, or the loan was already ended.",
         ));
     }
     if !confirm {
         close_menu()?;
+        let note = match direction {
+            LoanDirection::Out => {
+                "Dry run: he is out on loan and can be recalled. Call again with apply: true to end the loan."
+            }
+            LoanDirection::In => {
+                "Dry run: he is loaned in and his loan can be terminated. Call again with apply: true to end the loan."
+            }
+        };
         return Ok(json!({
             "player": shown_name,
+            "direction": direction.key(),
             "entry": label,
             "recallable": true,
             "recalled": false,
-            "note": "Dry run: he is out on loan and can be recalled. Call again with apply: true to end the loan.",
+            "note": note,
         }));
     }
     let via = press(&entry)?["via"]
@@ -679,18 +772,20 @@ pub fn loan_recall(arguments: &Value) -> ToolResult {
             Code::NotConfirmed,
             Backend::GameBridge,
             message,
-            "The entry was pressed. Read his transfer menu (game_player_action) before trying again: a recalled player's entry is disabled.",
+            "The entry was pressed. Read his transfer menu (game_player_action) before trying again: an ended loan's entry is disabled or gone.",
         )
         .with_details(json!({
             "step": RECALL_STEP,
+            "direction": direction.key(),
             "pressed": label,
             "question": dialog_value(question),
             "notice": dialog_value(notice),
         }))
     };
     let none: Dialog = (None, None, false);
-    // The question ("Fazer Retornar …?") is answered, and the game at once replaces it with a
-    // notice ("Anulação de empréstimo"), so the dialog panel never reads as closed in between.
+    // The question ("Fazer Retornar …?" / "Terminar empréstimo de …?") is answered; on a recall
+    // the game may at once replace it with a notice ("Anulação de empréstimo"), so the dialog
+    // panel never reads as closed in between.
     let question = wait_for_modal_and_handle(true).map_err(|error| {
         pressed(
             format!("answering the game's question failed: {}", error.message),
@@ -719,7 +814,9 @@ pub fn loan_recall(arguments: &Value) -> ToolResult {
             &notice,
         ));
     }
-    match still_recallable(&shown_name, &wanted) {
+    // Use the caller's full `name` (not the abbreviated `shown_name` like "L. Foster") so
+    // global search still finds him if terminating a loan-in closed the report and sent him back.
+    match still_recallable(name, &wanted) {
         Ok(false) => {}
         Ok(true) => {
             return Err(pressed(
@@ -738,14 +835,23 @@ pub fn loan_recall(arguments: &Value) -> ToolResult {
             ));
         }
     }
+    let next_step = match direction {
+        LoanDirection::Out => {
+            "He returns to the club over the next days (game_advance); his report then lists no recall entry and the squad holds him."
+        }
+        LoanDirection::In => {
+            "His loan has been terminated and he returns to his parent club; save_youth_and_loans_list (loaned_in) drops him once saved."
+        }
+    };
     Ok(json!({
         "player": shown_name,
+        "direction": direction.key(),
         "entry": label,
         "recallable": false,
         "recalled": true,
         "question": dialog_value(&question),
         "notice": dialog_value(&notice),
-        "next_step": "He returns to the club over the next days (game_advance); his report then lists no recall entry and the squad holds him.",
+        "next_step": next_step,
     }))
 }
 
@@ -1494,19 +1600,79 @@ mod tests {
 
     #[test]
     fn the_recall_entry_is_found_by_its_label_in_either_language() {
+        let wanted: Vec<String> = RECALL_ENTRY
+            .iter()
+            .chain(TERMINATE_LOAN_ENTRY.iter())
+            .map(|s| s.to_string())
+            .collect();
         for label in ["Retornar do Empréstimo", "Recall From Loan"] {
             let folder = Level {
                 entries: vec![entry("Empréstimo"), entry(label), entry("Ver cláusulas")],
             };
-            assert_eq!(
-                entry_named(&folder, &RECALL_ENTRY).map(|(found, _)| found.as_str()),
-                Some(label)
-            );
+            let (dir, (found, _)) = find_loan_end_entry(&folder, &wanted, None).unwrap();
+            assert_eq!(dir, LoanDirection::Out);
+            assert_eq!(found, label);
         }
+        for label in ["Terminar Empréstimo", "Terminate Loan"] {
+            let folder = Level {
+                entries: vec![
+                    entry("Declarar Interesse"),
+                    entry(label),
+                    entry("Adicionar como Alvo de Transferência"),
+                ],
+            };
+            let (dir, (found, _)) = find_loan_end_entry(&folder, &wanted, None).unwrap();
+            assert_eq!(dir, LoanDirection::In);
+            assert_eq!(found, label);
+        }
+        // Live ActionData direction overrides label matching in third languages.
+        let german = Level {
+            entries: vec![entry("Leihe beenden")],
+        };
+        let german_wanted = vec!["Leihe beenden".to_string()];
+        let (dir, (found, _)) =
+            find_loan_end_entry(&german, &german_wanted, Some(LoanDirection::In)).unwrap();
+        assert_eq!(dir, LoanDirection::In);
+        assert_eq!(found, "Leihe beenden");
+
         let folder = Level {
             entries: vec![entry("Empréstimo"), entry("Oferecer via TransferRoom")],
         };
-        assert!(entry_named(&folder, &RECALL_ENTRY).is_none());
+        assert!(find_loan_end_entry(&folder, &wanted, None).is_none());
+    }
+
+    #[test]
+    fn resolve_loan_end_candidates_reads_recl_flag_for_loan_in_and_loan_out() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+        for (recl, expected_dir, label) in [
+            (false, LoanDirection::In, "Leihe beenden"),
+            (true, LoanDirection::Out, "Aus Leihe zurückholen"),
+        ] {
+            let text = label.to_string();
+            let server = ScriptedServer::start(move |line| {
+                json!({
+                    "id": id_of(line),
+                    "ok": true,
+                    "result": {
+                        "items": [],
+                        "subtabs": [{
+                            "action": "PersonRecallPlayerFromLoan",
+                            "is_valid": true,
+                            "items": [{
+                                "Text": text,
+                                "ActionData": { "0x7265636c": recl }
+                            }]
+                        }]
+                    }
+                })
+                .to_string()
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let (wanted, dir) = resolve_loan_end_candidates().unwrap();
+            assert_eq!(dir, Some(expected_dir));
+            assert_eq!(wanted[0], label);
+        }
     }
 
     #[test]

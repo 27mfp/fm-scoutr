@@ -241,6 +241,7 @@ fn field_value(value: patch::FieldValue) -> Value {
     match value {
         patch::FieldValue::Number(number) => json!(number),
         patch::FieldValue::RangeCode(code) => json!({"range_code": code}),
+        patch::FieldValue::Date(date) => json!(date.to_string()),
     }
 }
 
@@ -279,11 +280,35 @@ pub fn patch_fields(args: &Value) -> ToolResult {
                     "Call save_presets_list for writable fields.",
                 )
             })?;
-            Ok((
-                edit["uid"].as_u64().unwrap() as u32,
-                field,
-                edit["value"].as_u64().unwrap() as u32,
-            ))
+            let value = match &edit["value"] {
+                Value::Number(number) => {
+                    let raw = number.as_u64().ok_or_else(|| {
+                        ToolError::invalid(
+                            format!("value {number} for {name} must be a non-negative integer"),
+                            "Pass a non-negative integer or a formatted string (e.g. YYYY-MM-DD for date fields).",
+                        )
+                    })?;
+                    u32::try_from(raw).map_err(|_| {
+                        ToolError::invalid(
+                            format!("value {raw} for {name} exceeds u32"),
+                            "Pass a value within the field's range.",
+                        )
+                    })?
+                }
+                Value::String(text) => field.parse_value(text).map_err(|message| {
+                    ToolError::invalid(
+                        message,
+                        "Pass a valid value for this field (e.g. YYYY-MM-DD for contract.start/end/loan.end, or a squad status name/code).",
+                    )
+                })?,
+                other => {
+                    return Err(ToolError::invalid(
+                        format!("value {other} for {name} must be an integer or string"),
+                        "Pass a non-negative integer or formatted string.",
+                    ));
+                }
+            };
+            Ok((edit["uid"].as_u64().unwrap() as u32, field, value))
         })
         .collect::<Result<Vec<_>, ToolError>>()?;
     let report = patch::apply(

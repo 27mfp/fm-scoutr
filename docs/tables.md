@@ -23,9 +23,11 @@
 - `patch.rs` — the fields a write may touch, at the offset and width the reader decodes them,
   with the value checked against the field's own range. Beyond current/potential ability and the
   attributes it writes condition, match sharpness, transfer value, height, the three reputation
-  figures and both foot strengths, all from offsets the layout already carries. `patch/journal.rs`
-  is the other direction: a JSONL record of what a patch wrote and the digests of both files, and
-  an undo that refuses a save whose digest has moved since.
+  figures, both foot strengths, and fixed-width contract/loan fields (`contract.wage`,
+  `contract.start`, `contract.end`, `contract.squad_status`, `loan.end` — dates as `YYYY-MM-DD`,
+  squad status by label or code `0..=19`), all from offsets the decoders already walk.
+  `patch/journal.rs` is the other direction: a JSONL record of what a patch wrote and the digests
+  of both files, and an undo that refuses a save whose digest has moved since.
 - `layouts.rs` — **generated, never hand-edited.** `tools/gen/gen_layouts.py` turns `fmsave`'s layout
   dataclasses into Rust constants for FM26 (40 constants) and FM27 (41, of which 21 alias the
   FM26 objects because FM27 re-registers them unchanged). A build `fmsave` does not release yet
