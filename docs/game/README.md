@@ -654,7 +654,9 @@ live). The report is opened by the player's link on the clauses card; a player o
 opened elsewhere, where the entry was often missing (#81). Release clauses and options to buy were
 not seen in a menu, and the entries match only their Portuguese or English label.
 `game_advice_apply` reports an action that opens a screen ("Abordar Para Assinar" opens the
-contract negotiation) as `opened`. They were verified live (2026-12-01, Houston career): an offer
+contract negotiation) as `opened`. Live (2026-12-09) the inbox tore the advice card down before
+`ContractNegotiationTool` listed in `open_panels`; a stale path while waiting counts as "not yet"
+(#191). They were verified live (2026-12-01, Houston career): an offer
 on the director's terms was sent, a fee was set and read back, and a staff contract was signed.
 
 The answers arrive in the inbox from the director of football over the next days, and the player's

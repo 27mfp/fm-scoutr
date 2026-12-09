@@ -1129,7 +1129,15 @@ pub fn shortlist_manage(arguments: &Value) -> ToolResult {
 }
 
 const FOCUS_DIALOG: &str = "RecruitmentFocusDialogStepOne";
-const CREATE_FOCUS_BTN: &str = "create-focus-small-res-button";
+/// The Create Focus button's wrapper, one per window width. Live FM 27 (2026-12-09, 1920×1080
+/// fullscreen) names it `create-focus-max-res-button` ("Criar novo foco"); narrow or tiled
+/// windows swap it for `create-focus-small-res-button` ("Criar"); `create-focus-button` is the
+/// plain name kept for layouts in between (#179).
+const CREATE_FOCUS_BTNS: [&str; 3] = [
+    "create-focus-max-res-button",
+    "create-focus-button",
+    "create-focus-small-res-button",
+];
 const COMPLETE_FOCUS_BTN: &str = "complete-focus-button";
 const IP_TACTICS_PANEL: &str = "ip-TacticsPanel";
 
@@ -2095,10 +2103,8 @@ pub fn scouting_focus_manage(arguments: &Value) -> ToolResult {
             .unwrap_or_default();
 
         let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRY)?;
-        // FM 27 swaps `create-focus-button` for `create-focus-small-res-button` ("Criar") on
-        // narrow / tiled windows.
         let create_wrap = wait_for(FOCUS_TOOL, "Create Focus button showing", || {
-            for btn_name in [CREATE_FOCUS_BTN, "create-focus-small-res-button"] {
+            for btn_name in CREATE_FOCUS_BTNS {
                 if let Some(el) = find(json!({ "name": btn_name, "under": root, "limit": 5 }))?
                     .into_iter()
                     .find(|el| el.shown)
@@ -4193,5 +4199,102 @@ mod tests {
             "wage": "1,7m € - 2,1m € p/s",
             "recommendation": 18,
         })));
+    }
+
+    /// Runs `game_scouting_focus_manage` `create` on a window that shows only `button` as the
+    /// Create Focus wrapper and returns the paths pressed.
+    fn create_focus_with(button: &'static str) -> Vec<String> {
+        use std::sync::{Arc, Mutex};
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use crate::game::ui::fake;
+
+        #[derive(Default)]
+        struct State {
+            pressed: Vec<String>,
+            dialog: bool,
+            step_two: bool,
+        }
+        let state = Arc::new(Mutex::new(State::default()));
+        let st = state.clone();
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let mut st = st.lock().unwrap();
+            let mut elements = vec![
+                fake::element("0/tool", Some(FOCUS_TOOL), "View", None, &[]),
+                fake::element("0/tool/create", Some(button), "View", None, &[FOCUS_TOOL]),
+                fake::element("0/tool/create/btn", None, "SIButton", None, &[button]),
+            ];
+            if st.dialog {
+                elements.push(fake::element(
+                    "0/dlg",
+                    Some(FOCUS_DIALOG),
+                    "View",
+                    None,
+                    &[],
+                ));
+                elements.push(fake::element(
+                    "0/dlg/next",
+                    None,
+                    "SIButton",
+                    None,
+                    &["NextButton"],
+                ));
+                if st.step_two {
+                    elements.push(fake::element(
+                        "0/dlg/confirm",
+                        None,
+                        "SIButton",
+                        None,
+                        &["ConfirmButtonVisible"],
+                    ));
+                }
+            }
+            let result = match req["op"].as_str().unwrap() {
+                "game_state" => {
+                    let mut panels = vec![RECRUITMENT_SCREEN, FOCUS_TOOL];
+                    if st.dialog {
+                        panels.push(FOCUS_DIALOG);
+                    }
+                    json!({ "open_panels": panels })
+                }
+                "ui_find" => fake::find(&elements, &req),
+                "ui_press" => {
+                    let path = req["path"].as_str().unwrap().to_string();
+                    match path.as_str() {
+                        "0/tool/create/btn" => st.dialog = true,
+                        "0/dlg/next" => st.step_two = true,
+                        "0/dlg/confirm" => st.dialog = false,
+                        _ => {}
+                    }
+                    st.pressed.push(path);
+                    json!({ "via": "SIButton.Submit" })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let reply = scouting_focus_manage(&json!({ "action": "create", "apply": true }))
+            .unwrap_or_else(|err| panic!("{button}: {err:?}"));
+        assert_eq!(reply["action"], json!("create"));
+        let pressed = state.lock().unwrap().pressed.clone();
+        pressed
+    }
+
+    #[test]
+    fn focus_create_finds_the_create_button_at_every_window_width() {
+        // 1920×1080 fullscreen shows `create-focus-max-res-button` (#179, live 2026-12-09).
+        for button in [
+            "create-focus-max-res-button",
+            "create-focus-button",
+            "create-focus-small-res-button",
+        ] {
+            assert_eq!(
+                create_focus_with(button),
+                vec!["0/tool/create/btn", "0/dlg/next", "0/dlg/confirm"],
+                "{button}"
+            );
+        }
     }
 }
