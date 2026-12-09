@@ -276,9 +276,13 @@ impl FmScoutr {
                 .then(|| ui::tinted_pill(self.tr("Decision"), wb, fg));
             r.on_click(cb).child(ttl).children(m_el).children(d_el)
         });
+        let lang = self.display_preferences.language;
         let load = sel.map(|idx| {
             let cb = on!(cx, move |t, cx| t.load_inbox_options(idx, cx));
-            let l = format!("Load Options for #{idx}");
+            let l = match lang {
+                Language::English => format!("Load Options for #{idx}"),
+                Language::Portuguese => format!("Carregar opções de #{idx}"),
+            };
             b("inbox-load-options", l, O, cb).disabled(busy)
         });
         let r_cb = on!(cx, |t, cx| {
@@ -288,7 +292,18 @@ impl FmScoutr {
         let hdr = h_flex().gap_1p5().items_center().children(load);
         let hdr = hdr.child(rfr.disabled(busy)).into_any_element();
         let list = ui::scroll_box("manage-inbox-scroll", 240., v_flex().gap_1().children(rows));
-        let ttl = format!("Live Inbox ({} messages)", msgs.len());
+        let ttl = match lang {
+            Language::English => format!("Live Inbox ({} messages)", msgs.len()),
+            Language::Portuguese => format!(
+                "Caixa de Entrada em Direto ({} {})",
+                msgs.len(),
+                if msgs.len() == 1 {
+                    "mensagem"
+                } else {
+                    "mensagens"
+                }
+            ),
+        };
         let card = ui::card(cx).p_2();
         let card = card.debug_selector(|| "manage-inbox-list".into());
         let mut card = card.child(ui::section_header(ttl, Some(hdr))).child(list);
@@ -317,7 +332,15 @@ impl FmScoutr {
         let sel_name = self.manage.form.as_ref().map(|f| f.spec.name);
         let narrow = self.table_room(w, cx) < 680.;
         let tl = self.tr(self.manage.tab.label());
-        let hdr = format!("{tl} · {} action(s)", actions.len());
+        let n = actions.len();
+        let hdr = match self.display_preferences.language {
+            Language::English => {
+                format!("{tl} · {n} {}", if n == 1 { "action" } else { "actions" })
+            }
+            Language::Portuguese => {
+                format!("{tl} · {n} {}", if n == 1 { "ação" } else { "ações" })
+            }
+        };
         let t = cx.theme();
         let (pr, mf, wn) = (t.primary, t.muted_foreground, t.warning);
         let (la, lh) = (t.list_active, t.list_hover);

@@ -89,6 +89,23 @@ pub fn summary(players: usize, club: &str, club_uid: u32, ms: f64) -> String {
         if players == 1 { "player" } else { "players" }
     )
 }
+pub fn localize_summary(raw: &str, lang: Language) -> String {
+    if lang == Language::English || raw.is_empty() {
+        return raw.to_owned();
+    }
+    let Some((left, ms)) = raw.split_once(", every team included · read from the save in ") else {
+        return raw.to_owned();
+    };
+    if let Some((count, club)) = left.split_once(" players of ") {
+        format!(
+            "{count} jogadores de {club}, todos os escalões incluídos · lido da gravação em {ms}"
+        )
+    } else if let Some((count, club)) = left.split_once(" player of ") {
+        format!("{count} jogador de {club}, todos os escalões incluídos · lido da gravação em {ms}")
+    } else {
+        raw.to_owned()
+    }
+}
 #[allow(dead_code)]
 pub fn scope_line(first_team_only: bool, players: usize, squad: usize) -> String {
     scope_line_in(first_team_only, players, squad, Language::English)

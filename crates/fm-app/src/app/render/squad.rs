@@ -36,7 +36,10 @@ fn fmt_opt(v: Option<f32>, p: usize) -> String {
 impl FmScoutr {
     pub(crate) fn render_squad(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let club = self.squad.club().map(str::to_owned);
-        let (reading, summary) = (self.squad.is_reading(), String::from(self.squad.summary()));
+        let (reading, summary) = (
+            self.squad.is_reading(),
+            squad_view::localize_summary(self.squad.summary(), self.display_preferences.language),
+        );
         let error = self.squad.error().map(str::to_owned);
         let entry = self.selected_entry();
         let chosen = entry.and_then(|e| self.squad.chosen_for(&e.path)).cloned();
