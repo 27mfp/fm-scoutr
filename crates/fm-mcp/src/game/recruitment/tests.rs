@@ -1208,12 +1208,14 @@ fn contract_terms_edits_run_adds_then_sets_then_removals() {
                 menu: AddMenu::Bonuses,
                 kind: "Bónus por Golo marcado".into(),
                 choice: None,
+                further: vec![],
                 value: None
             },
             Edit::Add {
                 menu: AddMenu::Clauses,
                 kind: "Cláusula de Rescisão".into(),
                 choice: None,
+                further: vec![],
                 value: Some(TermValue::Amount(50_000_000))
             },
             Edit::Set {
@@ -1249,6 +1251,7 @@ fn contract_terms_edits_run_adds_then_sets_then_removals() {
             menu: AddMenu::Promises,
             kind: "Será nomeado(a) capitã(ã)".into(),
             choice: None,
+            further: vec![],
             value: None
         }]
     );
@@ -2706,4 +2709,313 @@ fn open_own_player_refuses_ambiguous_squad_matches() {
         "got {}",
         err.message
     );
+}
+
+#[test]
+fn a_submenu_is_the_level_the_hover_opened_not_a_panel_left_from_before() {
+    // Live (2026-12-09, #187): the panels earlier hovers opened stayed in the menu, and every
+    // entry outside the hovered type's own panel was read as its choices.
+    let entry = |path: &str, label: &str| text(path, Some("text"), label, &[]);
+    let texts = vec![
+        entry("0/19/0/0/t", "Bónus Competição"),
+        entry("0/19/0/1/t", "Bónus de Prémios"),
+        entry("0/19/1/0/t", "UEFA Champions League"),
+        entry("0/19/1/1/t", "Premier League"),
+        entry("0/19/2/0/t", "Ballon d'Or"),
+        entry("0/19/2/1/t", "Fair Play"),
+        text("0/19/2/1/tip", Some("TooltipLabel"), "?", &[]),
+    ];
+    let levels = offer_terms::levels_of("0/19", texts);
+    assert_eq!(
+        levels
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .collect::<Vec<_>>(),
+        ["0/19/0", "0/19/1", "0/19/2"]
+    );
+    let key = |at: usize| -> (String, Vec<String>) {
+        let (path, entries) = &levels[at];
+        (path.clone(), entries.iter().filter_map(plain).collect())
+    };
+    let before = vec![key(0), key(1)];
+    let opened = offer_terms::opened_level(&levels, "0/19/0", &before).unwrap();
+    assert_eq!(
+        opened.iter().filter_map(plain).collect::<Vec<_>>(),
+        ["Ballon d'Or", "Fair Play"]
+    );
+    // Nothing new: the hover has not opened its panel yet.
+    let all = vec![key(0), key(1), key(2)];
+    assert!(offer_terms::opened_level(&levels, "0/19/0", &all).is_none());
+    // A level above or at the hovered entry's own is never its submenu.
+    assert!(offer_terms::opened_level(&levels, "0/19/2", &before).is_none());
+}
+
+#[test]
+fn a_row_without_a_label_yet_is_not_the_added_row() {
+    // Live (2026-12-09, #187): the add took a row still binding, labelled "", and its amount
+    // was never read back.
+    let before = vec![("Bónus por Presença".to_string(), 1)];
+    let binding = vec![("Bónus por Presença".to_string(), 1), (String::new(), 1)];
+    assert!(contract_terms::new_labels(&before, &binding).is_empty());
+    let bound = vec![
+        ("Bónus por Presença".to_string(), 1),
+        ("Bónus por Golo marcado".to_string(), 1),
+    ];
+    assert_eq!(
+        contract_terms::new_labels(&before, &bound),
+        ["Bónus por Golo marcado"]
+    );
+}
+
+#[test]
+fn contract_terms_a_choice_array_names_each_submenu_level() {
+    use contract_terms::Edit;
+    let edits = contract_terms::parse_edits(&json!({"bonuses": [
+        {"type": "Bónus Competição", "choice": ["UEFA Champions League", " Final "], "amount": 500000},
+        {"type": "Bónus Competição", "choice": ["UEFA Champions League", "Meias-finais"]},
+        {"type": "Bónus Competição", "choice": "Premier League"},
+    ]}))
+    .unwrap();
+    assert!(matches!(
+        &edits[0],
+        Edit::Add { choice: Some(choice), further, .. }
+            if choice == "UEFA Champions League" && further == &["Final".to_string()]
+    ));
+    assert!(matches!(&edits[2], Edit::Add { further, .. } if further.is_empty()));
+    let refused = |arguments: serde_json::Value| contract_terms::parse_edits(&arguments).is_err();
+    assert!(refused(
+        json!({"bonuses": [{"type": "Bónus Competição", "choice": []}]})
+    ));
+    assert!(refused(
+        json!({"bonuses": [{"type": "Bónus Competição", "choice": ["UEFA Champions League", " "]}]})
+    ));
+    assert!(refused(json!({"bonuses": [
+        {"type": "Bónus Competição", "choice": ["UEFA Champions League", "Final"]},
+        {"type": "Bónus Competição", "choice": ["uefa champions league", "final"]},
+    ]})));
+}
+
+/// A contract card's add-bonus menu, scripted: level 0 lists the types; hovering an entry's
+/// `ChildDropdown` opens its submenu as a new level and, as live (#187), leaves every panel an
+/// earlier hover opened in the menu. "Bónus Competição" → "UEFA Champions League" opens a third
+/// level, the stage.
+mod add_menu {
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use crate::reply::Code;
+
+    /// `(label, children)`: the entries a node's submenu lists.
+    fn tree() -> Vec<(&'static str, Vec<usize>)> {
+        vec![
+            ("", vec![1, 2, 3]),
+            ("Bónus por Golo marcado", vec![]),
+            ("Bónus Competição", vec![4, 5]),
+            ("Bónus de Prémios", vec![8, 9]),
+            ("UEFA Champions League", vec![6, 7]),
+            ("Premier League", vec![]),
+            ("Fase de Grupos", vec![]),
+            ("Final", vec![]),
+            ("Ballon d'Or", vec![]),
+            ("Fair Play", vec![]),
+        ]
+    }
+
+    #[derive(Default)]
+    struct Menu {
+        /// The levels shown, each the node whose entries it lists.
+        levels: Vec<usize>,
+        pressed: Vec<String>,
+    }
+
+    fn el(path: &str, kind: &str, name: Option<&str>, text: Option<&str>, enabled: bool) -> Value {
+        json!({
+            "path": path, "type": kind, "name": name, "text": text,
+            "shown": true, "enabled": enabled, "children": 0, "ancestors": [], "classes": [],
+        })
+    }
+
+    fn elements(menu: &Menu) -> Vec<Value> {
+        let tree = tree();
+        let mut out = vec![
+            el(
+                "0/card",
+                "VisualElement",
+                Some("ContractNegotiationTool"),
+                None,
+                true,
+            ),
+            el(
+                "0/card/list",
+                "VisualElement",
+                Some("add-on-list"),
+                None,
+                true,
+            ),
+            el(
+                "0/card/bonus",
+                "SIDropdown",
+                Some("add-bonus-dropdown"),
+                None,
+                true,
+            ),
+            el(
+                "0/card/bonus/t",
+                "SIText",
+                None,
+                Some("Adicionar bónus"),
+                true,
+            ),
+            el(
+                "0/card/clause",
+                "SIDropdown",
+                Some("add-clause-dropdown"),
+                None,
+                false,
+            ),
+        ];
+        if menu.levels.is_empty() {
+            return out;
+        }
+        out.push(el(
+            "0/19",
+            "VisualElement",
+            Some("FloatingElement"),
+            None,
+            true,
+        ));
+        for (level, node) in menu.levels.iter().enumerate() {
+            for (i, child) in tree[*node].1.iter().enumerate() {
+                let row = format!("0/19/{level}/{i}");
+                out.push(el(
+                    &format!("{row}/t"),
+                    "SIText",
+                    Some("text"),
+                    Some(tree[*child].0),
+                    true,
+                ));
+                if !tree[*child].1.is_empty() {
+                    out.push(el(
+                        &format!("{row}/cd"),
+                        "SIDropdown",
+                        Some("ChildDropdown"),
+                        None,
+                        true,
+                    ));
+                }
+            }
+        }
+        out
+    }
+
+    /// The node at `level`/`row` of the menu as it shows.
+    fn node_at(menu: &Menu, path: &str, suffix: &str) -> Option<usize> {
+        let (level, row) = path
+            .strip_prefix("0/19/")?
+            .strip_suffix(suffix)?
+            .split_once('/')?;
+        let node = menu.levels[level.parse::<usize>().ok()?];
+        tree()[node].1.get(row.parse::<usize>().ok()?).copied()
+    }
+
+    fn server() -> (ScriptedServer, Arc<Mutex<Menu>>) {
+        let state = Arc::new(Mutex::new(Menu::default()));
+        let shared = state.clone();
+        let server = ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let mut menu = shared.lock().unwrap();
+            let path = request["path"].as_str().unwrap_or_default().to_string();
+            let result = match request["op"].as_str().unwrap() {
+                "ui_find" => crate::game::ui::fake::find(&elements(&menu), &request),
+                "ui_hover" => {
+                    // The panel opens as a new level; the earlier ones stay.
+                    let node = node_at(&menu, &path, "/cd").expect("hover on a toggle");
+                    menu.levels.push(node);
+                    json!({"hovered": true})
+                }
+                "ui_press" => {
+                    if path == "0/card/bonus/t" {
+                        menu.levels = if menu.levels.is_empty() {
+                            vec![0]
+                        } else {
+                            vec![]
+                        };
+                    } else if let Some(node) = node_at(&menu, &path, "/t") {
+                        menu.pressed.push(tree()[node].0.to_string());
+                    }
+                    json!({"pressed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        });
+        (server, state)
+    }
+
+    #[test]
+    fn a_read_lists_each_types_own_choices_and_a_third_level() {
+        let (server, state) = server();
+        let _env = BridgeEnv::set(server.addr());
+        let reply = contract_terms::read("0/card", true).unwrap();
+        let types = &reply["bonus_types"];
+        assert_eq!(
+            types[0],
+            json!({"type": "Bónus por Golo marcado", "available": true})
+        );
+        assert_eq!(
+            types[1]["choices"],
+            json!(["UEFA Champions League", "Premier League"])
+        );
+        assert_eq!(
+            types[1]["further_choices"],
+            json!([{"choice": "UEFA Champions League", "choices": ["Fase de Grupos", "Final"]}])
+        );
+        assert_eq!(
+            types[2]["choices"],
+            json!(["Ballon d'Or", "Fair Play"]),
+            "the competition panels left open are not the award bonus's choices"
+        );
+        assert!(
+            state.lock().unwrap().levels.is_empty(),
+            "the menu was left open"
+        );
+    }
+
+    #[test]
+    fn a_choice_that_opens_a_third_level_is_refused_with_its_choices() {
+        let (server, state) = server();
+        let _env = BridgeEnv::set(server.addr());
+        let edits = contract_terms::parse_edits(&json!({"bonuses": [
+            {"type": "Bónus Competição", "choice": "UEFA Champions League", "amount": 500000},
+        ]}))
+        .unwrap();
+        let error = contract_terms::validate("0/card", &edits).unwrap_err();
+        assert_eq!(error.code, Code::InvalidArgument);
+        let details = error.details.as_deref().unwrap();
+        assert_eq!(details["choice_path"], json!(["UEFA Champions League"]));
+        assert_eq!(details["choices"], json!(["Fase de Grupos", "Final"]));
+        let menu = state.lock().unwrap();
+        assert!(menu.pressed.is_empty(), "a check presses no entry");
+        assert!(menu.levels.is_empty());
+    }
+
+    #[test]
+    fn a_choice_array_down_to_the_stage_is_accepted() {
+        let (server, _state) = server();
+        let _env = BridgeEnv::set(server.addr());
+        let edits = contract_terms::parse_edits(&json!({"bonuses": [
+            {"type": "Bónus Competição", "choice": ["UEFA Champions League", "Final"]},
+        ]}))
+        .unwrap();
+        contract_terms::validate("0/card", &edits).unwrap();
+        let past_a_leaf = contract_terms::parse_edits(&json!({"bonuses": [
+            {"type": "Bónus Competição", "choice": ["Premier League", "Final"]},
+        ]}))
+        .unwrap();
+        let error = contract_terms::validate("0/card", &past_a_leaf).unwrap_err();
+        assert_eq!(error.code, Code::InvalidArgument);
+    }
 }

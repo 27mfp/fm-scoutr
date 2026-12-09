@@ -780,6 +780,11 @@ The screens, in order:
    excluded by another term; at the promises stage the first lists promises and the second is
    absent. Some types (Bónus Competição, Bónus de Prémios, Prémio de Golo após atingir Marca na
    Época, Bónus de Época Por Assistências, Cláusula de Igualdade) open a further choice in the menu and add nothing on their own.
+   Each hover opens its panel as a further level of the menu (`0/19/1`, `0/19/2`, …), and on
+   2026-12-09 (Arsenal, Portuguese) the panels of earlier hovers stayed in the menu, so a type's
+   choices are the entries of the level its own hover opened. In "Bónus Competição",
+   "UEFA Champions League" carries its own `ChildDropdown` and opens a third level, the stage. A
+   row just added shows for a moment without its label, while the list binds.
    On a renewal of 2026-12-08 (Agustín Bouzat, Portuguese), hovering the row's `ChildDropdown`
    (`bridge::ui_hover`) opened a second panel (`0/19/1/…`) and pressing one of its entries added the
    row, labelled by that choice ("Prémio após conquistar Fair Play Individual - MLS (Exclui Época

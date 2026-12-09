@@ -2578,6 +2578,129 @@ pub(crate) fn answer_modal(modal: &Modal, confirm: bool) -> Result<bool, ToolErr
     panel_closes(MODAL_DIALOG, 10)
 }
 
+/// The open `Colocar Anúncio` menu: a shown `Menu` whose first level lists dropdown rows. Other
+/// shown `FloatingElement`s with children (a tooltip, a navigation menu of `NavEntry` texts) are
+/// skipped.
+fn job_advert_menu() -> Result<Option<Element>, ToolError> {
+    for menu in find(json!({ "name": MENU, "limit": 5 }))? {
+        if !menu.shown || menu.children == 0 {
+            continue;
+        }
+        let first = format!("{}/0", menu.path);
+        let nav =
+            shown(json!({ "type": "SIText", "name": "NavEntry", "under": first, "limit": 1 }))?;
+        if nav.is_empty() && !dropdown_rows_under(&first)?.is_empty() {
+            return Ok(Some(menu));
+        }
+    }
+    Ok(None)
+}
+
+/// The open department submenu: the menu's last level, when it has more than one, with its rows.
+fn job_advert_submenu() -> Result<Option<(String, Vec<JobMenuRow>)>, ToolError> {
+    let Some(menu) = job_advert_menu()? else {
+        return Ok(None);
+    };
+    if menu.children < 2 {
+        return Ok(None);
+    }
+    let path = format!("{}/{}", menu.path, menu.children - 1);
+    let rows = dropdown_rows_under(&path)?;
+    Ok((!rows.is_empty()).then_some((path, rows)))
+}
+
+type JobMenuRow = (String, Element, Option<Element>);
+
+/// The label inside `place-advert-action-button`. Pressing it toggles the menu.
+fn job_advert_button(root: &str) -> Result<Element, ToolError> {
+    let wrap = wait_for(
+        JOB_CENTRE_CARD,
+        "place-advert-action-button showing",
+        || {
+            Ok(find(json!({
+                "name": "place-advert-action-button",
+                "under": root,
+                "limit": 5,
+            }))?
+            .into_iter()
+            .find(|el| el.shown))
+        },
+    )?;
+    Ok(
+        shown(json!({ "type": "SIText", "under": wrap.path, "limit": 5 }))?
+            .into_iter()
+            .next()
+            .unwrap_or(wrap),
+    )
+}
+
+/// Open the `Colocar Anúncio` menu, or take it as it is when an earlier call left it open: the
+/// button toggles it, so a press would close it.
+fn open_job_advert_menu(root: &str) -> Result<Element, ToolError> {
+    if let Some(menu) = job_advert_menu()? {
+        return Ok(menu);
+    }
+    press(&job_advert_button(root)?)?;
+    wait_for(
+        JOB_CENTRE_CARD,
+        "Colocar Anúncio dropdown opening",
+        job_advert_menu,
+    )
+}
+
+/// Close the `Colocar Anúncio` menu if it is open. Best effort: a menu that stays open is taken as
+/// it is by the next call.
+fn close_job_advert_menu(root: &str) -> Result<(), ToolError> {
+    if job_advert_menu()?.is_none() {
+        return Ok(());
+    }
+    press(&job_advert_button(root)?)?;
+    let _ = poll_for(MENU_TRIES, || {
+        Ok(job_advert_menu()?.is_none().then_some(()))
+    })?;
+    Ok(())
+}
+
+/// Open a department's submenu by pressing its `ChildDropdown`, and return its path and rows.
+///
+/// `expect_change` says another department's submenu is the open one, so the rows must change:
+/// rows that stay the same are never taken as this department's; the press is tried once more,
+/// then the call fails. Without it, the open submenu may be this department's own (left open by
+/// an earlier call): the press toggles it closed, so unchanged rows are taken, or a closed
+/// submenu is pressed once more (#186).
+fn open_job_advert_department(
+    dd: &Element,
+    expect_change: bool,
+) -> Result<(String, Vec<JobMenuRow>), ToolError> {
+    let labels = |rows: &[JobMenuRow]| -> Vec<String> {
+        rows.iter().map(|(label, _, _)| label.clone()).collect()
+    };
+    let before = job_advert_submenu()?.map(|(_, rows)| labels(&rows));
+    let changed = || Ok(job_advert_submenu()?.filter(|(_, rows)| Some(labels(rows)) != before));
+    press(dd)?;
+    if let Some(found) = poll_for(MENU_TRIES, changed)? {
+        return Ok(found);
+    }
+    if expect_change {
+        press(dd)?;
+        return poll_for(MENU_TRIES, changed)?.ok_or_else(|| {
+            not_confirmed(
+                JOB_CENTRE_CARD,
+                "job advert department submenu did not replace the one open before it",
+            )
+        });
+    }
+    if let Some(found) = job_advert_submenu()? {
+        return Ok(found);
+    }
+    press(dd)?;
+    wait_for(
+        JOB_CENTRE_CARD,
+        "job advert department submenu opening",
+        job_advert_submenu,
+    )
+}
+
 /// The `game_staff_advert_place` tool: open `JobCentreCard` (`RecruitmentScreen` -> Mais ->
 /// Recrutamento de Equipa Técnica -> Anúncios), list available roles under `Colocar Anúncio`
 /// (`place-advert-action-button`), or place a job advert for a matching `role` (and optional
@@ -2595,35 +2718,16 @@ pub fn staff_advert_place(arguments: &Value) -> ToolResult {
         .filter(|s| !s.is_empty());
 
     let root = open_job_centre()?;
-    let advert_wrap = wait_for(
-        JOB_CENTRE_CARD,
-        "place-advert-action-button showing",
-        || {
-            Ok(find(json!({
-                "name": "place-advert-action-button",
-                "under": root,
-                "limit": 5,
-            }))?
-            .into_iter()
-            .find(|el| el.shown))
-        },
-    )?;
-    let advert_btn = shown(json!({ "type": "SIText", "under": advert_wrap.path, "limit": 5 }))?
-        .into_iter()
-        .next()
-        .unwrap_or(advert_wrap);
-    press(&advert_btn)?;
-
-    let menu = wait_for(JOB_CENTRE_CARD, "Colocar Anúncio dropdown opening", || {
-        Ok(find(json!({ "name": MENU, "limit": 3 }))?
-            .into_iter()
-            .find(|el| el.shown && el.children > 0))
-    })?;
+    open_job_advert_menu(&root)?;
+    let menu = job_advert_menu()?
+        .ok_or_else(|| not_confirmed(JOB_CENTRE_CARD, "the Colocar Anúncio menu closed"))?;
     let top_rows = dropdown_rows_under(&format!("{}/0", menu.path))?;
 
     let mut departments_out: Vec<Value> = Vec::new();
     let mut flat_roles: Vec<Value> = Vec::new();
     let mut best_match: Option<(u8, Option<String>, String, Option<Element>, Element)> = None;
+    // The department whose submenu is open now, with the submenu's path.
+    let mut last_opened: Option<(String, String)> = None;
 
     for (dept_label, dept_el, child_dd) in top_rows {
         if let Some(df) = want_dept {
@@ -2632,25 +2736,8 @@ pub fn staff_advert_place(arguments: &Value) -> ToolResult {
             }
         }
         if let Some(dd) = child_dd {
-            press(&dd)?;
-            let sub_menu = wait_for(
-                JOB_CENTRE_CARD,
-                "job advert department submenu opening",
-                || {
-                    let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                        .into_iter()
-                        .find(|el| el.shown)
-                    else {
-                        return Ok(None);
-                    };
-                    if m.children >= 2 {
-                        Ok(Some(format!("{}/{}", m.path, m.children - 1)))
-                    } else {
-                        Ok(None)
-                    }
-                },
-            )?;
-            let sub_rows = dropdown_rows_under(&sub_menu)?;
+            let (sub_menu, sub_rows) = open_job_advert_department(&dd, last_opened.is_some())?;
+            last_opened = Some((dept_label.clone(), sub_menu));
             let mut role_names = Vec::new();
             for (role_label, role_el, _) in sub_rows {
                 role_names.push(role_label.clone());
@@ -2692,6 +2779,7 @@ pub fn staff_advert_place(arguments: &Value) -> ToolResult {
     }
 
     let Some(want) = want_role else {
+        close_job_advert_menu(&root)?;
         return Ok(json!({
             "placed": false,
             "count": flat_roles.len(),
@@ -2702,6 +2790,7 @@ pub fn staff_advert_place(arguments: &Value) -> ToolResult {
     };
 
     let Some((_, matched_dept, matched_role, reopen_dd, matched_el)) = best_match else {
+        close_job_advert_menu(&root)?;
         return Err(ToolError::invalid(
             format!("no staff role matching \"{want}\""),
             format!(
@@ -2715,26 +2804,31 @@ pub fn staff_advert_place(arguments: &Value) -> ToolResult {
         ));
     };
 
+    // A role inside a department is pressed in its live submenu. When that submenu is the one
+    // still open (`department` scanned only it, or it was scanned last), pressing its
+    // `ChildDropdown` again would toggle it closed (#186, as #170 and #135): its rows are re-read
+    // instead. Otherwise the department is opened again and its rows read once they replace the
+    // last department's, so a stale row at the same path is never pressed.
     let target_el = if let Some(dd) = reopen_dd {
-        press(&dd)?;
-        let sub_menu = wait_for(JOB_CENTRE_CARD, "job advert submenu reopening", || {
-            let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                .into_iter()
-                .find(|el| el.shown)
-            else {
-                return Ok(None);
-            };
-            if m.children >= 2 {
-                Ok(Some(format!("{}/{}", m.path, m.children - 1)))
-            } else {
-                Ok(None)
-            }
-        })?;
-        dropdown_rows_under(&sub_menu)?
-            .into_iter()
+        let open_path = last_opened
+            .filter(|(label, _)| matched_dept.as_deref() == Some(label.as_str()))
+            .map(|(_, path)| path);
+        let rows = match open_path {
+            Some(path) => dropdown_rows_under(&path)?,
+            None => open_job_advert_department(&dd, true)?.1,
+        };
+        rows.into_iter()
             .find(|(label, _, _)| label == &matched_role)
             .map(|(_, el, _)| el)
-            .unwrap_or(matched_el)
+            .ok_or_else(|| {
+                not_confirmed(
+                    JOB_CENTRE_CARD,
+                    format!(
+                        "role {matched_role:?} is not in the {} submenu once reopened",
+                        matched_dept.as_deref().unwrap_or("department")
+                    ),
+                )
+            })?
     } else {
         matched_el
     };
@@ -11775,5 +11869,223 @@ mod tests {
         assert!(secs[1].high.is_none());
         assert_eq!(secs[2].key, "continental");
         assert_eq!(secs[2].high.as_ref().unwrap().0, "Alto (1M €)");
+    }
+
+    /// The `Colocar Anúncio` menu on `JobCentreCard`: the button's label toggles it; its first
+    /// level lists two departments, each a row with a `ChildDropdown` that opens its roles as the
+    /// menu's second level, replaces another department's, and toggles its own closed (#186).
+    mod job_advert {
+        use std::sync::{Arc, Mutex};
+
+        use serde_json::{Value, json};
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use crate::reply::Code;
+
+        const DEPARTMENTS: [(&str, &[&str]); 2] = [
+            ("Treino", &["Adjunto", "Preparador Físico"]),
+            (
+                "Observação",
+                &["Director Técnico", "Olheiro", "Analista de Recrutamento"],
+            ),
+        ];
+
+        #[derive(Default)]
+        struct Menu {
+            open: bool,
+            sub: Option<usize>,
+            presses: Vec<String>,
+            placed: Option<String>,
+            dropped: Vec<(usize, usize)>,
+            department_presses: [usize; 2],
+        }
+
+        fn el(path: &str, kind: &str, name: Option<&str>, text: Option<&str>) -> Value {
+            json!({
+                "path": path, "type": kind, "name": name, "text": text,
+                "shown": true, "enabled": true,
+            })
+        }
+
+        fn elements(menu: &Menu) -> Vec<Value> {
+            let mut out = vec![
+                el("0/jc", "VisualElement", Some("JobCentreCard"), None),
+                el(
+                    "0/jc/btn",
+                    "VisualElement",
+                    Some("place-advert-action-button"),
+                    None,
+                ),
+                el("0/jc/btn/t", "SIText", None, Some("Colocar Anúncio")),
+            ];
+            if !menu.open {
+                return out;
+            }
+            let mut root = el("0/menu", "VisualElement", Some("FloatingElement"), None);
+            root["children"] = json!(1 + usize::from(menu.sub.is_some()));
+            out.push(root);
+            for (i, (label, _)) in DEPARTMENTS.iter().enumerate() {
+                let row = format!("0/menu/0/{i}");
+                out.push(el(&row, "DropdownRow", None, None));
+                out.push(el(&format!("{row}/t"), "SIText", None, Some(label)));
+                out.push(el(
+                    &format!("{row}/dd"),
+                    "SIDropdown",
+                    Some("ChildDropdown"),
+                    None,
+                ));
+            }
+            if let Some(dept) = menu.sub {
+                for (j, label) in DEPARTMENTS[dept].1.iter().enumerate() {
+                    let row = format!("0/menu/1/{j}");
+                    out.push(el(&row, "DropdownRow", None, None));
+                    out.push(el(&format!("{row}/t"), "SIText", None, Some(label)));
+                }
+            }
+            out
+        }
+
+        fn server_with(
+            open_on: Option<Option<usize>>,
+            setup: impl FnOnce(&mut Menu),
+        ) -> (ScriptedServer, Arc<Mutex<Menu>>) {
+            let mut menu = Menu {
+                open: open_on.is_some(),
+                sub: open_on.flatten(),
+                ..Menu::default()
+            };
+            setup(&mut menu);
+            let state = Arc::new(Mutex::new(menu));
+            let shared = state.clone();
+            let server = ScriptedServer::start(move |line| {
+                let request: Value = serde_json::from_str(line).unwrap();
+                let mut menu = shared.lock().unwrap();
+                let result = match request["op"].as_str().unwrap() {
+                    "game_state" => json!({"open_panels": ["RecruitmentScreen", "JobCentreCard"]}),
+                    "ui_find" => crate::game::ui::fake::find(&elements(&menu), &request),
+                    "ui_press" => {
+                        let path = request["path"].as_str().unwrap().to_string();
+                        menu.presses.push(path.clone());
+                        if path == "0/jc/btn/t" {
+                            menu.open = !menu.open;
+                            menu.sub = None;
+                        } else if let Some(dept) = path
+                            .strip_prefix("0/menu/0/")
+                            .and_then(|rest| rest.strip_suffix("/dd"))
+                        {
+                            let dept: usize = dept.parse().unwrap();
+                            let nth = menu.department_presses[dept];
+                            menu.department_presses[dept] += 1;
+                            if !menu.dropped.contains(&(dept, nth)) {
+                                menu.sub = (menu.sub != Some(dept)).then_some(dept);
+                            }
+                        } else if let Some(row) = path
+                            .strip_prefix("0/menu/1/")
+                            .and_then(|rest| rest.strip_suffix("/t"))
+                        {
+                            let row: usize = row.parse().unwrap();
+                            let dept = menu.sub.expect("a role pressed in a closed submenu");
+                            menu.placed = Some(DEPARTMENTS[dept].1[row].to_string());
+                            menu.open = false;
+                            menu.sub = None;
+                        }
+                        json!({"pressed": true})
+                    }
+                    op => panic!("unexpected op {op}"),
+                };
+                json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+            });
+            (server, state)
+        }
+
+        fn server(open_on: Option<Option<usize>>) -> (ScriptedServer, Arc<Mutex<Menu>>) {
+            server_with(open_on, |_| {})
+        }
+
+        #[test]
+        fn a_role_in_the_only_scanned_department_is_pressed_in_its_open_submenu() {
+            // Live (2026-12-09, #186): with `department`, only that submenu was opened, and
+            // pressing its ChildDropdown again to "reopen" it closed it.
+            let (server, state) = server(None);
+            let _env = BridgeEnv::set(server.addr());
+            let reply = super::super::staff_advert_place(&json!({
+                "department": "Observação", "role": "Analista de Recrutamento", "apply": true,
+            }))
+            .unwrap();
+            assert_eq!(reply["placed"], json!(true));
+            let menu = state.lock().unwrap();
+            assert_eq!(menu.placed.as_deref(), Some("Analista de Recrutamento"));
+            assert_eq!(
+                menu.presses,
+                ["0/jc/btn/t", "0/menu/0/1/dd", "0/menu/1/2/t"]
+            );
+        }
+
+        #[test]
+        fn a_listing_reads_each_departments_own_roles_and_closes_the_menu() {
+            let (server, state) = server(None);
+            let _env = BridgeEnv::set(server.addr());
+            let reply = super::super::staff_advert_place(&json!({})).unwrap();
+            assert_eq!(reply["count"], json!(5));
+            assert_eq!(
+                reply["departments"][1]["roles"],
+                json!(["Director Técnico", "Olheiro", "Analista de Recrutamento"])
+            );
+            assert!(
+                !state.lock().unwrap().open,
+                "the listing left the menu open"
+            );
+        }
+
+        #[test]
+        fn a_menu_left_open_is_taken_as_it_is_not_toggled_closed() {
+            let (server, state) = server(Some(Some(1)));
+            let _env = BridgeEnv::set(server.addr());
+            super::super::staff_advert_place(&json!({
+                "department": "Observação", "role": "Olheiro", "apply": true,
+            }))
+            .unwrap();
+            let menu = state.lock().unwrap();
+            assert_eq!(menu.placed.as_deref(), Some("Olheiro"));
+            // Observação's submenu was the open one: its press toggled it closed, so once more.
+            assert_eq!(
+                menu.presses,
+                ["0/menu/0/1/dd", "0/menu/0/1/dd", "0/menu/1/1/t"]
+            );
+        }
+
+        #[test]
+        fn a_role_in_an_earlier_department_reopens_it_and_retries_a_dropped_press() {
+            // Treino, then Observação; the press going back to Treino is dropped once, so
+            // Observação's rows stay on screen and must not be searched for Treino's role.
+            let (server, state) = server_with(None, |menu| menu.dropped = vec![(0, 1)]);
+            let _env = BridgeEnv::set(server.addr());
+            super::super::staff_advert_place(&json!({"role": "Preparador Físico", "apply": true}))
+                .unwrap();
+            let menu = state.lock().unwrap();
+            assert_eq!(menu.placed.as_deref(), Some("Preparador Físico"));
+            assert_eq!(
+                menu.presses,
+                [
+                    "0/jc/btn/t",
+                    "0/menu/0/0/dd",
+                    "0/menu/0/1/dd",
+                    "0/menu/0/0/dd",
+                    "0/menu/0/0/dd",
+                    "0/menu/1/1/t",
+                ]
+            );
+        }
+
+        #[test]
+        fn a_department_whose_submenu_never_replaces_the_last_one_fails() {
+            let (server, state) = server_with(None, |menu| {
+                menu.dropped = (0..10).map(|nth| (1, nth)).collect();
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let error = super::super::staff_advert_place(&json!({})).unwrap_err();
+            assert_eq!(error.code, Code::NotConfirmed);
+            assert!(state.lock().unwrap().placed.is_none());
+        }
     }
 }

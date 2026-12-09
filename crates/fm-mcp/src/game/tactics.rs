@@ -1415,13 +1415,35 @@ pub fn penalties_manage(arguments: &Value) -> ToolResult {
         )
     })?;
 
+    let names: Vec<String> = before_rows.iter().map(|(_, p, _)| p.clone()).collect();
+    let at = names.iter().position(|p| *p == matched_player).unwrap_or(0);
+    let expected = expected_takers(&names, at, act);
+
     press(&btn)?;
 
-    let (_, after) = read_until(
+    // The list rebinds after the press: a read mid-rebind shows some rows only (#185), and that
+    // already differs from before. Wait for the whole list in the order the press gives.
+    let (settled, after_rows) = read_until(
         READ_BACK_TRIES,
-        || Ok(to_json(&read_penalty_takers(&rhs.path)?)),
-        |after| *after != before,
+        || read_penalty_takers(&rhs.path),
+        |rows| {
+            expected
+                .as_deref()
+                .is_some_and(|want| shows_takers(rows, want))
+        },
     )?;
+    let after = to_json(&after_rows);
+    if !settled {
+        return Err(not_confirmed(
+            PENALTIES_TOOL,
+            format!("the takers list did not settle on the expected order after {act} on {matched_player}"),
+        )
+        .with_details(json!({
+            "before": before,
+            "expected": expected,
+            "takers": after,
+        })));
+    }
 
     Ok(json!({
         "changed": after != before,
@@ -1815,6 +1837,39 @@ fn lists(rows: &Takers, player: &str) -> bool {
     rows.iter().any(|(_, shown, _)| same_player(shown, player))
 }
 
+/// The takers' names in the order a press of `act` on the taker at `at` leaves them: `None` for
+/// an action this list does not take.
+fn expected_takers(names: &[String], at: usize, act: &str) -> Option<Vec<String>> {
+    let mut out = names.to_vec();
+    match act.to_lowercase().as_str() {
+        "move_up" | "up" if at > 0 && at < out.len() => out.swap(at - 1, at),
+        "move_down" | "down" if at + 1 < out.len() => out.swap(at, at + 1),
+        "remove" if at < out.len() => {
+            out.remove(at);
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
+/// Whether the takers read are exactly `want`, in order: a list caught mid-rebind shows some
+/// rows only (#185).
+fn shows_takers(rows: &Takers, want: &[String]) -> bool {
+    rows.len() == want.len()
+        && rows
+            .iter()
+            .zip(want)
+            .all(|((_, shown, _), want)| shown == want)
+}
+
+/// Whether an add has settled: every taker from `before` is still listed, `added` is listed too,
+/// and nothing else, so a read mid-rebind is never taken (#185).
+fn add_settled(rows: &Takers, before: &Takers, added: &str) -> bool {
+    rows.len() == before.len() + 1
+        && lists(rows, added)
+        && before.iter().all(|(_, player, _)| lists(rows, player))
+}
+
 /// One row of a taker screen's player list: the name its link shows, its selection cell, whether
 /// it is selected, and whether it is enabled (the penalty list greys out its takers).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -2027,9 +2082,9 @@ fn add_penalty_taker(
     let (added, after) = read_until(
         READ_BACK_TRIES,
         || read_penalty_takers(rhs),
-        |rows| lists(rows, &row.name),
+        |rows| add_settled(rows, before, &row.name),
     )?;
-    if !added {
+    if !added && !lists(&after, &row.name) {
         return Err(not_confirmed(
             PENALTIES_TOOL,
             format!(
@@ -2039,13 +2094,22 @@ fn add_penalty_taker(
         )
         .with_details(json!({ "takers": taker_names(&after) })));
     }
-    Ok(json!({
+    let mut reply = json!({
         "changed": true,
         "action": "add",
         "player": row.name,
         "before": taker_names(before),
         "takers": taker_names(&after),
-    }))
+    });
+    if !added {
+        // The player shows, but the rest of the list never came back whole: say so rather than
+        // pass a partial list off as the takers.
+        reply["settled"] = json!(false);
+        reply["note"] = json!(
+            "The player was added, but the takers list did not settle with every earlier taker: call game_penalties_manage without action to read it again."
+        );
+    }
+    Ok(reply)
 }
 
 /// The foot lists a set piece add goes to.
@@ -2966,6 +3030,219 @@ mod tests {
             .path,
             "0/tabs/0/txt"
         );
+    }
+
+    /// The penalty takers on `OnThePitchPenaltiesTool`: each row a rank, a name and its up, down
+    /// and remove buttons. After a press the list rebinds: the next `partial_reads` reads show
+    /// only the last row, as live (#185), before the whole list draws in its new order.
+    mod penalties {
+        use std::sync::{Arc, Mutex};
+
+        use serde_json::{Value, json};
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use crate::game::ui::fake;
+        use crate::reply::Code;
+
+        struct Takers {
+            names: Vec<String>,
+            rebinding: usize,
+            partial_reads: usize,
+            /// A press the game reorders wrongly: the list settles on this order instead.
+            settles_on: Option<Vec<String>>,
+        }
+
+        fn elements(state: &mut Takers, counting: bool) -> Vec<Value> {
+            let mut out = vec![
+                fake::element(
+                    "0/pt",
+                    Some("OnThePitchPenaltiesTool"),
+                    "VisualElement",
+                    None,
+                    &[],
+                ),
+                fake::element("0/pt/rhs", Some("RHSPanel"), "VisualElement", None, &[]),
+            ];
+            let n = state.names.len();
+            let first = if state.rebinding > 0 {
+                if counting {
+                    state.rebinding -= 1;
+                }
+                n.saturating_sub(1)
+            } else {
+                0
+            };
+            for i in first..n {
+                let row = format!("0/pt/rhs/r{i}");
+                let rank = (i + 1).to_string();
+                out.push(fake::element(
+                    &format!("{row}/rank"),
+                    None,
+                    "SIText",
+                    Some(&rank),
+                    &[],
+                ));
+                out.push(fake::element(
+                    &format!("{row}/n/t"),
+                    Some("primary-text"),
+                    "SIText",
+                    Some(&state.names[i]),
+                    &["player-name-button-template"],
+                ));
+                if i > 0 {
+                    out.push(fake::element(
+                        &format!("{row}/up"),
+                        None,
+                        "SIButton",
+                        None,
+                        &["upenabled"],
+                    ));
+                }
+                if i + 1 < n {
+                    out.push(fake::element(
+                        &format!("{row}/down"),
+                        None,
+                        "SIButton",
+                        None,
+                        &["downenabled"],
+                    ));
+                }
+                out.push(fake::element(
+                    &format!("{row}/rm"),
+                    None,
+                    "SIButton",
+                    None,
+                    &[],
+                ));
+            }
+            out
+        }
+
+        fn server(partial_reads: usize, settles_on: Option<Vec<String>>) -> ScriptedServer {
+            let state = Arc::new(Mutex::new(Takers {
+                names: ["Viktor Gyökeres", "Bukayo Saka", "Martin Ødegaard"]
+                    .map(String::from)
+                    .to_vec(),
+                rebinding: 0,
+                partial_reads,
+                settles_on,
+            }));
+            ScriptedServer::start(move |line| {
+                let request: Value = serde_json::from_str(line).unwrap();
+                let mut state = state.lock().unwrap();
+                let result = match request["op"].as_str().unwrap() {
+                    "game_state" => json!({"open_panels": ["OnThePitchPenaltiesTool"]}),
+                    "ui_find" => {
+                        // One read of the takers is the SIText query under the panel.
+                        let counting = request["type"] == "SIText";
+                        fake::find(&elements(&mut state, counting), &request)
+                    }
+                    "ui_press" => {
+                        let path = request["path"].as_str().unwrap();
+                        let (row, button) = path
+                            .strip_prefix("0/pt/rhs/r")
+                            .and_then(|rest| rest.split_once('/'))
+                            .unwrap();
+                        let i: usize = row.parse().unwrap();
+                        match button {
+                            "up" => state.names.swap(i - 1, i),
+                            "down" => state.names.swap(i, i + 1),
+                            _ => {
+                                state.names.remove(i);
+                            }
+                        }
+                        if let Some(order) = state.settles_on.take() {
+                            state.names = order;
+                        }
+                        state.rebinding = state.partial_reads;
+                        json!({"pressed": true})
+                    }
+                    op => panic!("unexpected op {op}"),
+                };
+                json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+            })
+        }
+
+        fn names(takers: &Value) -> Vec<&str> {
+            takers
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["player"].as_str().unwrap())
+                .collect()
+        }
+
+        #[test]
+        fn a_move_waits_for_the_whole_list_not_a_read_mid_rebind() {
+            // Live (2026-12-09, #185): the reply listed only "Martin Ødegaard" rank 3.
+            let server = server(2, None);
+            let _env = BridgeEnv::set(server.addr());
+            let reply = super::super::penalties_manage(
+                &json!({"player": "Bukayo Saka", "action": "move_up", "apply": true}),
+            )
+            .unwrap();
+            assert_eq!(
+                names(&reply["takers"]),
+                ["Bukayo Saka", "Viktor Gyökeres", "Martin Ødegaard"]
+            );
+            assert_eq!(reply["takers"][0]["rank"], "1");
+            assert_eq!(reply["changed"], json!(true));
+        }
+
+        #[test]
+        fn a_remove_waits_for_the_list_one_shorter() {
+            let server = server(2, None);
+            let _env = BridgeEnv::set(server.addr());
+            let reply = super::super::penalties_manage(
+                &json!({"player": "Viktor Gyökeres", "action": "remove", "apply": true}),
+            )
+            .unwrap();
+            assert_eq!(names(&reply["takers"]), ["Bukayo Saka", "Martin Ødegaard"]);
+        }
+
+        #[test]
+        fn a_list_that_never_settles_on_the_expected_order_is_not_confirmed() {
+            let wrong = ["Martin Ødegaard", "Viktor Gyökeres", "Bukayo Saka"]
+                .map(String::from)
+                .to_vec();
+            let server = server(0, Some(wrong));
+            let _env = BridgeEnv::set(server.addr());
+            let error = super::super::penalties_manage(
+                &json!({"player": "Bukayo Saka", "action": "move_up", "apply": true}),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, Code::NotConfirmed);
+            let details = error.details.as_deref().unwrap();
+            assert_eq!(names(&details["takers"]).len(), 3);
+        }
+    }
+
+    #[test]
+    fn the_expected_takers_follow_the_action() {
+        let names: Vec<String> = ["A", "B", "C"].map(String::from).to_vec();
+        assert_eq!(
+            expected_takers(&names, 1, "move_up").unwrap(),
+            ["B", "A", "C"]
+        );
+        assert_eq!(expected_takers(&names, 1, "down").unwrap(), ["A", "C", "B"]);
+        assert_eq!(expected_takers(&names, 0, "remove").unwrap(), ["B", "C"]);
+        assert!(expected_takers(&names, 0, "move_up").is_none());
+        assert!(expected_takers(&names, 2, "move_down").is_none());
+        let rows = |n: &[&str]| -> Vec<(String, String, String)> {
+            n.iter()
+                .map(|p| (String::new(), p.to_string(), String::new()))
+                .collect()
+        };
+        assert!(!shows_takers(
+            &rows(&["C"]),
+            &["B".into(), "A".into(), "C".into()]
+        ));
+        assert!(add_settled(
+            &rows(&["A", "B", "D"]),
+            &rows(&["A", "B"]),
+            "D"
+        ));
+        assert!(!add_settled(&rows(&["D"]), &rows(&["A", "B"]), "D"));
     }
 
     #[test]
