@@ -7,6 +7,7 @@
 //! matching domain tab displays live interactive boards with direct action buttons.
 
 use super::super::*;
+use super::ui;
 use crate::manage_view::ManageTab;
 use serde_json::json;
 
@@ -19,6 +20,142 @@ enum PitchClickMode {
     Tactics,
     MatchDayPreMatch,
     MatchDayLive,
+}
+
+fn pitch_line_tags(lang: Language) -> [&'static str; 5] {
+    match lang {
+        Language::English => ["GK", "DEF", "DM", "MID", "ATK"],
+        Language::Portuguese => ["GR", "DEF", "MD", "MED", "ATA"],
+    }
+}
+
+fn format_job_market_title(lang: Language, count: usize) -> String {
+    match lang {
+        Language::English => format!(
+            "Job Market ({count} {})",
+            if count == 1 { "club" } else { "clubs" }
+        ),
+        Language::Portuguese => format!(
+            "Mercado de Emprego ({count} {})",
+            if count == 1 { "clube" } else { "clubes" }
+        ),
+    }
+}
+
+fn format_staff_advice_title(lang: Language, count: usize) -> String {
+    match lang {
+        Language::English => format!(
+            "Staff Advice ({count} {})",
+            if count == 1 { "item" } else { "items" }
+        ),
+        Language::Portuguese => format!(
+            "Conselhos da Equipa Técnica ({count} {})",
+            if count == 1 { "item" } else { "itens" }
+        ),
+    }
+}
+
+fn format_tactic_roles(lang: Language, ip: &str, oop: &str) -> String {
+    match lang {
+        Language::English => format!("IP: {ip} · OOP: {oop}"),
+        Language::Portuguese => format!("CB: {ip} · SB: {oop}"),
+    }
+}
+
+fn format_team_instructions_title(lang: Language, ip_count: usize, oop_count: usize) -> String {
+    match lang {
+        Language::English => format!("Team Instructions ({ip_count} IP · {oop_count} OOP)"),
+        Language::Portuguese => format!("Instruções de Equipa ({ip_count} CB · {oop_count} SB)"),
+    }
+}
+
+fn format_opposition_instructions_title(lang: Language, count: usize) -> String {
+    match lang {
+        Language::English => format!(
+            "Opposition Instructions ({count} {})",
+            if count == 1 { "player" } else { "players" }
+        ),
+        Language::Portuguese => format!(
+            "Instruções sobre o Adversário ({count} {})",
+            if count == 1 { "jogador" } else { "jogadores" }
+        ),
+    }
+}
+
+fn format_team_sheet_title(
+    lang: Language,
+    xi: usize,
+    bench: usize,
+    left_out: usize,
+    complete: bool,
+) -> String {
+    match lang {
+        Language::English => format!(
+            "Team Sheet · {xi} XI · {bench} Bench · {left_out} Unselected{}",
+            if complete { "" } else { " (incomplete)" }
+        ),
+        Language::Portuguese => format!(
+            "Equipa Titular · {xi} XI · {bench} Suplentes · {left_out} Não convocados{}",
+            if complete { "" } else { " (incompleta)" }
+        ),
+    }
+}
+
+fn format_incoming_offer_title(lang: Language, kind: &str, player: &str, club: &str) -> String {
+    let kind_label = i18n::tr(lang, &labels::label(kind)).to_owned();
+    match lang {
+        Language::English => format!("Incoming {kind_label} Offer · {player} ({club})"),
+        Language::Portuguese => format!("Proposta de {kind_label} Recebida · {player} ({club})"),
+    }
+}
+
+fn format_recruitment_list_title(lang: Language, list_kind: &str, count: usize) -> String {
+    let kind = i18n::tr(lang, list_kind);
+    match lang {
+        Language::English => format!(
+            "{kind} ({count} {})",
+            if count == 1 { "player" } else { "players" }
+        ),
+        Language::Portuguese => format!(
+            "{kind} ({count} {})",
+            if count == 1 { "jogador" } else { "jogadores" }
+        ),
+    }
+}
+
+fn format_transfer_history_title(
+    lang: Language,
+    season: Option<&str>,
+    incoming: usize,
+    outgoing: usize,
+) -> String {
+    let season_part = season.map(|s| format!(" · {s}")).unwrap_or_default();
+    match lang {
+        Language::English => {
+            format!("Transfer History{season_part} ({incoming} In · {outgoing} Out)")
+        }
+        Language::Portuguese => {
+            format!(
+                "Histórico de Transferências{season_part} ({incoming} Entradas · {outgoing} Saídas)"
+            )
+        }
+    }
+}
+
+fn format_focus_results_count(lang: Language, count: u32) -> String {
+    match lang {
+        Language::English => format!("{count} {}", if count == 1 { "result" } else { "results" }),
+        Language::Portuguese => {
+            format!(
+                "{count} {}",
+                if count == 1 {
+                    "resultado"
+                } else {
+                    "resultados"
+                }
+            )
+        }
+    }
 }
 
 impl FmScoutr {
@@ -43,6 +180,7 @@ impl FmScoutr {
         Some(
             div()
                 .id("manage-domain-board-scroll")
+                .min_w_0()
                 .flex_shrink_0()
                 .max_h(px(460.))
                 .overflow_y_scroll()
@@ -63,6 +201,7 @@ impl FmScoutr {
     ) -> Div {
         v_flex()
             .debug_selector(move || String::from(selector))
+            .min_w_0()
             .gap_2()
             .p_3()
             .rounded_md()
@@ -77,6 +216,7 @@ impl FmScoutr {
                     .flex_wrap()
                     .child(
                         div()
+                            .min_w_0()
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(title.into()),
@@ -99,7 +239,7 @@ impl FmScoutr {
             .compact()
             .ghost()
             .icon(Glyph::Refresh)
-            .label(label)
+            .label(self.tr(label))
             .disabled(busy)
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.select_manage_action(action, Some(&args), false, window, cx);
@@ -116,6 +256,7 @@ impl FmScoutr {
         mode: PitchClickMode,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let lang = self.display_preferences.language;
         let pitch_bg = gpui::rgb(0x164227);
         let pitch_border = gpui::rgb(0x2d6a45);
         let pitch_line = gpui::rgba(0xffffff26);
@@ -128,13 +269,14 @@ impl FmScoutr {
         let text_flag = gpui::rgb(0xff9f1c);
 
         let hint = match mode {
-            PitchClickMode::Tactics => "Click a player to edit tactical role",
-            PitchClickMode::MatchDayPreMatch => "Click a player to adjust lineup slot",
-            PitchClickMode::MatchDayLive => "Click a player to prepare live substitution",
+            PitchClickMode::Tactics => self.tr("Click a player to edit tactical role"),
+            PitchClickMode::MatchDayPreMatch => self.tr("Click a player to adjust lineup slot"),
+            PitchClickMode::MatchDayLive => self.tr("Click a player to prepare live substitution"),
         };
 
         let mut pitch = v_flex()
             .debug_selector(|| String::from("board-pitch-view"))
+            .min_w_0()
             .gap_1p5()
             .p_3()
             .rounded_md()
@@ -145,6 +287,9 @@ impl FmScoutr {
                 h_flex()
                     .justify_between()
                     .items_center()
+                    .flex_wrap()
+                    .gap_x_2()
+                    .gap_y_0p5()
                     .pb_1()
                     .border_b_1()
                     .border_color(pitch_line)
@@ -153,13 +298,13 @@ impl FmScoutr {
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(text_primary)
-                            .child("2D Tactical Pitch"),
+                            .child(self.tr("2D Tactical Pitch")),
                     )
                     .child(div().text_xs().text_color(text_role).child(hint)),
             );
 
         let mut global_idx = 0usize;
-        let line_tags = ["GK", "DEF", "DM", "MID", "ATK"];
+        let line_tags = pitch_line_tags(lang);
         for (line_idx, nodes) in lines.into_iter().enumerate().rev() {
             if nodes.is_empty() {
                 continue;
@@ -187,6 +332,11 @@ impl FmScoutr {
                 global_idx += 1;
                 let slot_index = node.slot_index;
                 let player_name = node.name.clone();
+                let display_name = if node.name == "Empty" {
+                    self.tr("Empty").to_owned()
+                } else {
+                    node.name
+                };
                 let header_label = match node.shirt {
                     Some(shirt) => format!("{} #{shirt}", node.slot),
                     None => node.slot.clone(),
@@ -253,6 +403,7 @@ impl FmScoutr {
                         )
                         .child(
                             h_flex()
+                                .min_w_0()
                                 .justify_between()
                                 .items_center()
                                 .gap_1()
@@ -273,19 +424,22 @@ impl FmScoutr {
                                     )
                                 }),
                         )
-                        .child(
+                        .child(ui::ellipsis(
                             div()
-                                .truncate()
                                 .text_xs()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(text_primary)
-                                .child(node.name),
-                        )
+                                .child(display_name),
+                        ))
                         .when_some(role_line, |col, role| {
-                            col.child(div().truncate().text_xs().text_color(text_role).child(role))
+                            col.child(ui::ellipsis(
+                                div().text_xs().text_color(text_role).child(role),
+                            ))
                         })
                         .when_some(node.flag.clone(), |col, flag| {
-                            col.child(div().truncate().text_xs().text_color(text_flag).child(flag))
+                            col.child(ui::ellipsis(
+                                div().text_xs().text_color(text_flag).child(flag),
+                            ))
                         }),
                 );
             }
@@ -296,10 +450,17 @@ impl FmScoutr {
     }
 
     fn render_career_board(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let lang = self.display_preferences.language;
         let jobs = self.manage.boards.club_career.jobs.clone();
         if jobs.is_empty() {
             return None;
         }
+        let apply_label = if lang == Language::Portuguese {
+            "Candidatar"
+        } else {
+            "Apply"
+        };
+        let interest_label = self.tr("Interest");
         let mut rows = v_flex().gap_1();
         for (idx, job) in jobs.iter().take(BOARD_LIST_CAP).enumerate() {
             let club_apply = job.club.clone();
@@ -315,6 +476,7 @@ impl FmScoutr {
             .join(" · ");
             rows = rows.child(
                 h_flex()
+                    .min_w_0()
                     .gap_2()
                     .items_center()
                     .px_2()
@@ -324,29 +486,27 @@ impl FmScoutr {
                     .child(
                         v_flex()
                             .flex_1()
-                            .min_w(px(0.))
-                            .child(
+                            .min_w_0()
+                            .child(ui::ellipsis(
                                 div()
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::MEDIUM)
-                                    .truncate()
                                     .child(job.club.clone()),
-                            )
+                            ))
                             .when(!meta.is_empty(), |col| {
-                                col.child(
+                                col.child(ui::ellipsis(
                                     div()
                                         .text_xs()
                                         .text_color(cx.theme().muted_foreground)
-                                        .truncate()
                                         .child(meta),
-                                )
+                                ))
                             }),
                     )
                     .child(
                         Button::new(("job-apply", idx))
                             .small()
                             .outline()
-                            .label("Apply")
+                            .label(apply_label)
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 let args = json!({"club": club_apply, "action": "apply"});
                                 this.select_manage_action(
@@ -362,7 +522,7 @@ impl FmScoutr {
                         Button::new(("job-interest", idx))
                             .small()
                             .ghost()
-                            .label("Interest")
+                            .label(interest_label)
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 let args =
                                     json!({"club": club_interest, "action": "declare_interest"});
@@ -387,7 +547,7 @@ impl FmScoutr {
         Some(
             Self::board_card_with_header(
                 "board-job-market",
-                format!("Job Market ({} clubs)", jobs.len()),
+                format_job_market_title(lang, jobs.len()),
                 Some(refresh),
                 cx,
             )
@@ -403,6 +563,7 @@ impl FmScoutr {
     }
 
     fn render_inbox_detail_board(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let lang = self.display_preferences.language;
         let detail = self.manage.boards.inbox_detail.clone()?;
         let msg_idx = detail.index;
         let busy = self.manage.running_action.is_some();
@@ -415,7 +576,12 @@ impl FmScoutr {
         );
         let mut card = Self::board_card_with_header(
             "board-inbox-detail",
-            format!("Message #{} · {}", detail.index, detail.title),
+            format!(
+                "{} #{} · {}",
+                self.tr("Message"),
+                detail.index,
+                detail.title
+            ),
             Some(refresh),
             cx,
         );
@@ -424,7 +590,7 @@ impl FmScoutr {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(format!("From: {sender}")),
+                    .child(format!("{}: {sender}", self.tr("From"))),
             );
         }
         if let Some(body) = &detail.body {
@@ -442,7 +608,7 @@ impl FmScoutr {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Message actions:"),
+                    .child(self.tr("Message actions:")),
             );
             for (idx, action_label) in detail.actions.iter().enumerate() {
                 let label = action_label.clone();
@@ -476,6 +642,8 @@ impl FmScoutr {
                     .unwrap_or_default();
                 advice_rows = advice_rows.child(
                     h_flex()
+                        .min_w_0()
+                        .items_center()
                         .gap_2()
                         .px_2()
                         .py_0p5()
@@ -487,15 +655,14 @@ impl FmScoutr {
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .child(format!("#{} {}", item.index, item.subject)),
                         )
-                        .child(
+                        .child(ui::ellipsis(
                             div()
                                 .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
+                                .min_w_0()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(advice_text),
-                        )
+                        ))
                         .when(!status.is_empty(), |r| {
                             r.child(div().text_xs().text_color(cx.theme().primary).child(status))
                         }),
@@ -507,20 +674,19 @@ impl FmScoutr {
                     h_flex()
                         .justify_between()
                         .items_center()
+                        .flex_wrap()
+                        .gap_1()
                         .child(
                             div()
                                 .text_xs()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(format!(
-                                    "Staff Advice ({} item(s))",
-                                    detail.advice_items.len()
-                                )),
+                                .child(format_staff_advice_title(lang, detail.advice_items.len())),
                         )
                         .child(
                             Button::new("inbox-advice-preview")
                                 .small()
                                 .primary()
-                                .label("Preview All Advice")
+                                .label(self.tr("Preview All Advice"))
                                 .disabled(busy)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     let args = json!({"index": msg_idx, "apply": false});
@@ -548,6 +714,7 @@ impl FmScoutr {
     }
 
     fn render_tactics_board(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let lang = self.display_preferences.language;
         let tactics = self.manage.boards.tactics.clone();
         let team_ins = self.manage.boards.team_instructions.clone();
         let opp_ins = self.manage.boards.opposition_instructions.clone();
@@ -575,11 +742,12 @@ impl FmScoutr {
             return None;
         }
 
-        let mut outer = v_flex().gap_2();
+        let mut outer = v_flex().min_w_0().gap_2();
 
         if has_tactics {
             let header_actions = h_flex()
                 .gap_1()
+                .flex_wrap()
                 .child(self.inline_run_btn(
                     "board-tactics-refresh-eff",
                     "Effectiveness",
@@ -597,23 +765,24 @@ impl FmScoutr {
                 .into_any_element();
             let mut card = Self::board_card_with_header(
                 "board-tactics",
-                "Live Tactics & Role Fit",
+                self.tr("Live Tactics & Role Fit"),
                 Some(header_actions),
                 cx,
             );
 
             if !tactics.tactic_slots.is_empty() {
+                let slot_word = self.tr("Slot");
                 let mut slot_row = h_flex().gap_1p5().flex_wrap().items_center().child(
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child("Tactic slots:"),
+                        .child(self.tr("Tactic slots:")),
                 );
                 for ts in &tactics.tactic_slots {
                     let slot_num = ts.slot;
                     let label = match &ts.name {
-                        Some(name) => format!("Slot {slot_num}: {name}"),
-                        None => format!("Slot {slot_num}"),
+                        Some(name) => format!("{slot_word} {slot_num}: {name}"),
+                        None => format!("{slot_word} {slot_num}"),
                     };
                     let btn = if ts.active {
                         Button::new(("tac-slot", slot_num as usize))
@@ -641,11 +810,11 @@ impl FmScoutr {
             }
 
             let metrics: Vec<(&str, String)> = [
-                ("Overall", tactics.overall.clone()),
-                ("Understanding", tactics.understanding.clone()),
-                ("Player Ability", tactics.player_ability.clone()),
-                ("Buy-in", tactics.buy_in.clone()),
-                ("Next Match", tactics.next_match.clone()),
+                (self.tr("Overall"), tactics.overall.clone()),
+                (self.tr("Understanding"), tactics.understanding.clone()),
+                (self.tr("Player Ability"), tactics.player_ability.clone()),
+                (self.tr("Buy-in"), tactics.buy_in.clone()),
+                (self.tr("Next Match"), tactics.next_match.clone()),
             ]
             .into_iter()
             .filter_map(|(label, val)| val.map(|v| (label, v)))
@@ -673,7 +842,11 @@ impl FmScoutr {
                     div()
                         .text_xs()
                         .text_color(cx.theme().warning)
-                        .child(format!("Warnings: {}", tactics.warnings.join(" · "))),
+                        .child(format!(
+                            "{}: {}",
+                            self.tr("Warnings"),
+                            tactics.warnings.join(" · ")
+                        )),
                 );
             }
 
@@ -681,6 +854,8 @@ impl FmScoutr {
                 let lines = manage_boards::pitch_lines_from_tactics(&tactics);
                 card = card.child(self.render_pitch_2d(lines, PitchClickMode::Tactics, cx));
 
+                let empty_label = self.tr("Empty");
+                let set_role_label = self.tr("Set Role");
                 let mut list = v_flex().gap_1();
                 for (idx, slot) in tactics.slots.iter().take(BOARD_LIST_CAP).enumerate() {
                     let slot_num = slot.slot;
@@ -689,15 +864,19 @@ impl FmScoutr {
                         .position
                         .clone()
                         .unwrap_or_else(|| format!("#{slot_num}"));
-                    let player = slot.player.clone().unwrap_or_else(|| String::from("Empty"));
-                    let roles = format!(
-                        "IP: {} · OOP: {}",
+                    let player = slot
+                        .player
+                        .clone()
+                        .unwrap_or_else(|| String::from(empty_label));
+                    let roles = format_tactic_roles(
+                        lang,
                         slot.ip_role.as_deref().unwrap_or("—"),
-                        slot.oop_role.as_deref().unwrap_or("—")
+                        slot.oop_role.as_deref().unwrap_or("—"),
                     );
                     let stars = slot.stars.clone().unwrap_or_default();
                     list = list.child(
                         h_flex()
+                            .min_w_0()
                             .gap_2()
                             .items_center()
                             .px_2()
@@ -711,22 +890,21 @@ impl FmScoutr {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(pos),
                             )
-                            .child(div().w(px(140.)).truncate().text_xs().child(player))
-                            .child(
+                            .child(ui::ellipsis(div().w(px(130.)).text_xs().child(player)))
+                            .child(ui::ellipsis(
                                 div()
                                     .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
+                                    .min_w_0()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(roles),
-                            )
+                            ))
                             .when(!stars.is_empty(), |r| r.child(div().text_xs().child(stars)))
                             .child(
                                 Button::new(("tac-role", idx))
                                     .small()
                                     .ghost()
-                                    .label("Set Role")
+                                    .label(set_role_label)
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
                                             let args = json!({"slot": slot_num});
@@ -782,19 +960,23 @@ impl FmScoutr {
             );
             let mut card = Self::board_card_with_header(
                 "board-team-instructions",
-                format!(
-                    "Team Instructions ({} IP · {} OOP)",
+                format_team_instructions_title(
+                    lang,
                     team_ins.in_possession.len(),
-                    team_ins.out_of_possession.len()
+                    team_ins.out_of_possession.len(),
                 ),
                 Some(refresh),
                 cx,
             );
             for (phase_idx, (phase_key, phase_label, tiles)) in [
-                ("in_possession", "In Possession", &team_ins.in_possession),
+                (
+                    "in_possession",
+                    self.tr("In Possession"),
+                    &team_ins.in_possession,
+                ),
                 (
                     "out_of_possession",
-                    "Out of Possession",
+                    self.tr("Out of Possession"),
                     &team_ins.out_of_possession,
                 ),
             ]
@@ -859,7 +1041,7 @@ impl FmScoutr {
             );
             let mut card = Self::board_card_with_header(
                 "board-opposition-instructions",
-                format!("Opposition Instructions ({} players)", opp.players.len()),
+                format_opposition_instructions_title(lang, opp.players.len()),
                 Some(refresh),
                 cx,
             );
@@ -894,6 +1076,12 @@ impl FmScoutr {
                 );
             }
             if !opp.players.is_empty() {
+                let oi_actions = [
+                    (self.tr("Press"), "trigger_press"),
+                    (self.tr("Mark"), "tight_marking"),
+                    (self.tr("Tackle"), "tackling"),
+                    (self.tr("Foot"), "show_onto_foot"),
+                ];
                 let mut rows = v_flex().gap_1();
                 for (idx, row) in opp.players.iter().take(BOARD_LIST_CAP).enumerate() {
                     let meta = [row.position.clone(), row.rating.clone()]
@@ -901,41 +1089,10 @@ impl FmScoutr {
                         .flatten()
                         .collect::<Vec<_>>()
                         .join(" · ");
-                    let mut line = h_flex()
-                        .gap_1p5()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .child(
-                            div()
-                                .w(px(140.))
-                                .truncate()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(row.player.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(meta),
-                        );
-                    for (act_i, (label, instr)) in [
-                        ("Press", "trigger_press"),
-                        ("Mark", "tight_marking"),
-                        ("Tackle", "tackling"),
-                        ("Foot", "show_onto_foot"),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
+                    let mut action_btns = h_flex().gap_1().flex_wrap().items_center();
+                    for (act_i, (label, instr)) in oi_actions.into_iter().enumerate() {
                         let p = row.player.clone();
-                        line = line.child(
+                        action_btns = action_btns.child(
                             Button::new(("oi-set", idx * 10 + act_i))
                                 .small()
                                 .compact()
@@ -954,6 +1111,39 @@ impl FmScoutr {
                                 })),
                         );
                     }
+                    let line = h_flex()
+                        .min_w_0()
+                        .gap_1p5()
+                        .items_center()
+                        .flex_wrap()
+                        .px_2()
+                        .py_0p5()
+                        .rounded_sm()
+                        .bg(cx.theme().background)
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w(px(150.))
+                                .gap_1p5()
+                                .items_center()
+                                .child(ui::ellipsis(
+                                    div()
+                                        .w(px(124.))
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .child(row.player.clone()),
+                                ))
+                                .child(ui::ellipsis(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(meta),
+                                )),
+                        )
+                        .child(action_btns);
                     rows = rows.child(line);
                 }
                 card = card.child(
@@ -1022,20 +1212,28 @@ impl FmScoutr {
 
         let mut card = Self::board_card_with_header(
             "board-set-pieces",
-            "Set Pieces",
+            self.tr("Set Pieces"),
             Some(header_actions),
             cx,
         );
+
+        let routine_word = self.tr("Routine");
+        let side_word = self.tr("Side");
+        let fallback_word = self.tr("Fallback");
+        let edit_label = self.tr("Edit");
+        let up_label = self.tr("Up");
+        let down_label = self.tr("Down");
+        let remove_label = self.tr("Remove");
 
         if let Some(routine) = sp.routine {
             let meta = [
                 routine.set_piece_type.clone(),
                 routine.scenario.clone(),
-                routine.side.clone().map(|s| format!("Side: {s}")),
+                routine.side.clone().map(|s| format!("{side_word}: {s}")),
                 routine
                     .current_routine
                     .clone()
-                    .map(|r| format!("Routine #{r}")),
+                    .map(|r| format!("{routine_word} #{r}")),
             ]
             .into_iter()
             .flatten()
@@ -1052,20 +1250,21 @@ impl FmScoutr {
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(if meta.is_empty() {
-                                String::from("Routine Slots")
+                                String::from(self.tr("Routine Slots"))
                             } else {
-                                format!("Routine · {meta}")
+                                format!("{routine_word} · {meta}")
                             }),
                     )
                     .child(
                         h_flex()
                             .gap_1()
+                            .flex_wrap()
                             .child(
                                 Button::new("sp-routine-duplicate")
                                     .small()
                                     .compact()
                                     .outline()
-                                    .label("Duplicate")
+                                    .label(self.tr("Duplicate"))
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                         let args = json!({"action": "duplicate"});
                                         this.select_manage_action(
@@ -1082,7 +1281,7 @@ impl FmScoutr {
                                     .small()
                                     .compact()
                                     .ghost()
-                                    .label("+ New Routine")
+                                    .label(self.tr("+ New Routine"))
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                         let args = json!({"action": "create"});
                                         this.select_manage_action(
@@ -1113,7 +1312,9 @@ impl FmScoutr {
                         slot.area.clone(),
                         slot.category.clone(),
                         Some(slot.instruction.clone()),
-                        slot.secondary.clone().map(|s| format!("Fallback: {s}")),
+                        slot.secondary
+                            .clone()
+                            .map(|s| format!("{fallback_word}: {s}")),
                     ]
                     .into_iter()
                     .flatten()
@@ -1121,6 +1322,7 @@ impl FmScoutr {
                     .join(" · ");
                     rows = rows.child(
                         h_flex()
+                            .min_w_0()
                             .gap_2()
                             .items_center()
                             .px_2()
@@ -1134,21 +1336,20 @@ impl FmScoutr {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(slot.slot.clone()),
                             )
-                            .child(
+                            .child(ui::ellipsis(
                                 div()
                                     .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
+                                    .min_w_0()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(detail),
-                            )
+                            ))
                             .child(
                                 Button::new(("sp-slot-edit", idx))
                                     .small()
                                     .compact()
                                     .ghost()
-                                    .label("Edit")
+                                    .label(edit_label)
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
                                             let args =
@@ -1189,8 +1390,9 @@ impl FmScoutr {
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(format!(
-                                "Priorities · {}",
-                                prio.category.as_deref().unwrap_or("Squad Ranking")
+                                "{} · {}",
+                                self.tr("Priorities"),
+                                prio.category.as_deref().unwrap_or(self.tr("Squad Ranking"))
                             )),
                     )
                     .child(
@@ -1198,7 +1400,7 @@ impl FmScoutr {
                             .small()
                             .compact()
                             .outline()
-                            .label("Coach Assign")
+                            .label(self.tr("Coach Assign"))
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 let args = json!({"action": "coach_assign"});
                                 this.select_manage_action(
@@ -1266,6 +1468,7 @@ impl FmScoutr {
                     .join(" · ");
                     rows = rows.child(
                         h_flex()
+                            .min_w_0()
                             .gap_2()
                             .items_center()
                             .px_2()
@@ -1279,28 +1482,23 @@ impl FmScoutr {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(format!("#{}", row.rank)),
                             )
-                            .child(
-                                div()
-                                    .w(px(140.))
-                                    .truncate()
-                                    .text_xs()
-                                    .child(row.player.clone()),
-                            )
-                            .child(
+                            .child(ui::ellipsis(
+                                div().w(px(130.)).text_xs().child(row.player.clone()),
+                            ))
+                            .child(ui::ellipsis(
                                 div()
                                     .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
+                                    .min_w_0()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(info),
-                            )
+                            ))
                             .child(
                                 Button::new(("sp-prio-up", idx))
                                     .small()
                                     .compact()
                                     .ghost()
-                                    .label("Up")
+                                    .label(up_label)
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
                                             let mut map = serde_json::Map::new();
@@ -1325,7 +1523,7 @@ impl FmScoutr {
                                     .small()
                                     .compact()
                                     .ghost()
-                                    .label("Down")
+                                    .label(down_label)
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
                                             let mut map = serde_json::Map::new();
@@ -1364,14 +1562,18 @@ impl FmScoutr {
                     .text_xs()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(format!(
-                        "Set Piece Takers · {}",
-                        takers.set_piece_type.as_deref().unwrap_or("Active Type")
+                        "{} · {}",
+                        self.tr("Set Piece Takers"),
+                        takers
+                            .set_piece_type
+                            .as_deref()
+                            .unwrap_or(self.tr("Active Type"))
                     )),
             );
             let mut cols = h_flex().gap_3().items_start().flex_wrap();
             for (side_idx, (side_key, side_label, list)) in [
-                ("left", "Left Foot", &takers.left_foot),
-                ("right", "Right Foot", &takers.right_foot),
+                ("left", self.tr("Left Foot"), &takers.left_foot),
+                ("right", self.tr("Right Foot"), &takers.right_foot),
             ]
             .into_iter()
             .enumerate()
@@ -1387,26 +1589,26 @@ impl FmScoutr {
                     let p_rm = taker.player.clone();
                     col = col.child(
                         h_flex()
+                            .min_w_0()
                             .gap_1()
                             .items_center()
                             .px_2()
                             .py_0p5()
                             .rounded_sm()
                             .bg(cx.theme().background)
-                            .child(
+                            .child(ui::ellipsis(
                                 div()
                                     .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
+                                    .min_w_0()
                                     .text_xs()
                                     .child(format!("{}. {}", taker.rank, taker.player)),
-                            )
+                            ))
                             .child(
                                 Button::new(("sp-taker-up", side_idx * 1000 + t_idx))
                                     .small()
                                     .compact()
                                     .ghost()
-                                    .label("Up")
+                                    .label(up_label)
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
                                             let args = json!({
@@ -1429,7 +1631,7 @@ impl FmScoutr {
                                     .small()
                                     .compact()
                                     .ghost()
-                                    .label("Remove")
+                                    .label(remove_label)
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
                                             let args = json!({
@@ -1462,26 +1664,26 @@ impl FmScoutr {
                 let p_rm = taker.player.clone();
                 rows = rows.child(
                     h_flex()
+                        .min_w_0()
                         .gap_1()
                         .items_center()
                         .px_2()
                         .py_0p5()
                         .rounded_sm()
                         .bg(cx.theme().background)
-                        .child(
+                        .child(ui::ellipsis(
                             div()
                                 .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
+                                .min_w_0()
                                 .text_xs()
                                 .child(format!("{}. {}", taker.rank, taker.player)),
-                        )
+                        ))
                         .child(
                             Button::new(("sp-pen-up", idx))
                                 .small()
                                 .compact()
                                 .ghost()
-                                .label("Up")
+                                .label(up_label)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     let args = json!({"player": p_up, "action": "move_up"});
                                     this.select_manage_action(
@@ -1498,7 +1700,7 @@ impl FmScoutr {
                                 .small()
                                 .compact()
                                 .ghost()
-                                .label("Remove")
+                                .label(remove_label)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     let args = json!({"player": p_rm, "action": "remove"});
                                     this.select_manage_action(
@@ -1519,18 +1721,24 @@ impl FmScoutr {
                         h_flex()
                             .justify_between()
                             .items_center()
+                            .flex_wrap()
+                            .gap_1()
                             .child(
                                 div()
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(format!("Penalty Takers ({})", sp.penalty_takers.len())),
+                                    .child(format!(
+                                        "{} ({})",
+                                        self.tr("Penalty Takers"),
+                                        sp.penalty_takers.len()
+                                    )),
                             )
                             .child(
                                 Button::new("sp-pen-add")
                                     .small()
                                     .compact()
                                     .outline()
-                                    .label("+ Add Taker")
+                                    .label(self.tr("+ Add Taker"))
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                         let args = json!({"action": "add"});
                                         this.select_manage_action(
@@ -1569,6 +1777,7 @@ impl FmScoutr {
                     h_flex()
                         .justify_between()
                         .items_center()
+                        .flex_wrap()
                         .gap_1()
                         .child(
                             div()
@@ -1626,9 +1835,10 @@ impl FmScoutr {
             json!({}),
             cx,
         );
+        let hub_label = self.tr("Data Hub");
         let title = match &hub.tab {
-            Some(t) => format!("Data Hub · {t}"),
-            None => String::from("Data Hub"),
+            Some(t) => format!("{hub_label} · {t}"),
+            None => String::from(hub_label),
         };
         let mut card = Self::board_card_with_header("board-data-hub", title, Some(refresh), cx);
 
@@ -1683,6 +1893,7 @@ impl FmScoutr {
                             h_flex()
                                 .gap_2()
                                 .justify_between()
+                                .flex_wrap()
                                 .child(
                                     div()
                                         .text_xs()
@@ -1746,6 +1957,7 @@ impl FmScoutr {
         rep: manage_boards::OppositionReportBoard,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let lang = self.display_preferences.language;
         let busy = self.manage.running_action.is_some();
         let refresh = self.inline_run_btn(
             "board-opprep-refresh",
@@ -1754,9 +1966,10 @@ impl FmScoutr {
             json!({}),
             cx,
         );
+        let rep_label = self.tr("Opposition Report");
         let title = match &rep.opponent {
-            Some(opp) => format!("Opposition Report · {opp}"),
-            None => String::from("Opposition Report"),
+            Some(opp) => format!("{rep_label} · {opp}"),
+            None => String::from(rep_label),
         };
         let mut card =
             Self::board_card_with_header("board-opposition-report", title, Some(refresh), cx);
@@ -1819,10 +2032,11 @@ impl FmScoutr {
                         .bg(cx.theme().background)
                         .text_xs()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(format!("Manager: {name}")),
+                        .child(format!("{}: {name}", self.tr("Manager"))),
                 );
             }
             for (k, v) in &rep.manager_details {
+                let k_label = labels::label(k);
                 mgr = mgr.child(
                     div()
                         .px_2()
@@ -1830,7 +2044,7 @@ impl FmScoutr {
                         .rounded_sm()
                         .bg(cx.theme().background)
                         .text_xs()
-                        .child(format!("{}: {v}", labels::label(k))),
+                        .child(format!("{}: {v}", i18n::tr(lang, &k_label))),
                 );
             }
             card = card.child(mgr);
@@ -1841,6 +2055,7 @@ impl FmScoutr {
         }
 
         if !rep.notable_players.is_empty() {
+            let opp_instr_label = self.tr("Opp. Instr.");
             let mut rows = v_flex().gap_1();
             for (idx, p) in rep.notable_players.iter().take(BOARD_LIST_CAP).enumerate() {
                 let p_name = p.player.clone();
@@ -1859,35 +2074,34 @@ impl FmScoutr {
                 .join(" · ");
                 rows = rows.child(
                     h_flex()
+                        .min_w_0()
                         .gap_2()
                         .items_center()
                         .px_2()
                         .py_0p5()
                         .rounded_sm()
                         .bg(cx.theme().background)
-                        .child(
+                        .child(ui::ellipsis(
                             div()
-                                .w(px(140.))
-                                .truncate()
+                                .w(px(130.))
                                 .text_xs()
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .child(p.player.clone()),
-                        )
-                        .child(
+                        ))
+                        .child(ui::ellipsis(
                             div()
                                 .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
+                                .min_w_0()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(stat_info),
-                        )
+                        ))
                         .child(
                             Button::new(("opprep-instr", idx))
                                 .small()
                                 .compact()
                                 .ghost()
-                                .label("Opp. Instr.")
+                                .label(opp_instr_label)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     let args = json!({
                                         "player": p_name,
@@ -1911,7 +2125,11 @@ impl FmScoutr {
                         div()
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format!("Key Players ({})", rep.notable_players.len())),
+                            .child(format!(
+                                "{} ({})",
+                                self.tr("Key Players"),
+                                rep.notable_players.len()
+                            )),
                     )
                     .child(
                         div()
@@ -1928,7 +2146,11 @@ impl FmScoutr {
                 div()
                     .text_xs()
                     .text_color(cx.theme().warning)
-                    .child(format!("Team news: {}", rep.news.join(" · "))),
+                    .child(format!(
+                        "{}: {}",
+                        self.tr("Team news"),
+                        rep.news.join(" · ")
+                    )),
             );
         }
 
@@ -1959,6 +2181,7 @@ impl FmScoutr {
     }
 
     fn render_match_day_board(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let lang = self.display_preferences.language;
         let sheet = self.manage.boards.team_sheet.clone();
         let live = self.manage.boards.match_live.clone();
         let opp_report = self.manage.boards.opposition_report.clone();
@@ -1974,7 +2197,7 @@ impl FmScoutr {
         let is_live_match = live.score.is_some()
             || self.manage.live.as_ref().and_then(|s| s.is_live_match) == Some(true);
 
-        let mut outer = v_flex().gap_2();
+        let mut outer = v_flex().min_w_0().gap_2();
 
         if has_live_card {
             let refresh = self.inline_run_btn(
@@ -1986,22 +2209,28 @@ impl FmScoutr {
             );
             let mut card = Self::board_card_with_header(
                 "board-match-live",
-                "Live Match Controls",
+                self.tr("Live Match Controls"),
                 Some(refresh),
                 cx,
             );
             if let Some(score) = &live.score {
+                let default_home = if lang == Language::Portuguese {
+                    "Casa"
+                } else {
+                    "Home"
+                };
                 let headline = format!(
                     "{} {} {}  ({})",
-                    live.home_team.as_deref().unwrap_or("Home"),
+                    live.home_team.as_deref().unwrap_or(default_home),
                     score,
-                    live.away_team.as_deref().unwrap_or("Away"),
-                    live.clock.as_deref().unwrap_or("Live")
+                    live.away_team.as_deref().unwrap_or(self.tr("Away")),
+                    live.clock.as_deref().unwrap_or(self.tr("Live"))
                 );
                 let xg = match (&live.xg_home, &live.xg_away) {
                     (Some(h), Some(a)) => format!("xG {h} – {a}"),
                     _ => String::new(),
                 };
+                let mentality_label = self.tr("Mentality");
                 card = card.child(
                     h_flex()
                         .gap_3()
@@ -2029,7 +2258,7 @@ impl FmScoutr {
                                     .rounded_sm()
                                     .bg(cx.theme().background)
                                     .text_xs()
-                                    .child(format!("Mentality: {m}")),
+                                    .child(format!("{mentality_label}: {m}")),
                             )
                         }),
                 );
@@ -2039,7 +2268,7 @@ impl FmScoutr {
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!("Dugout advice: {advice}")),
+                        .child(format!("{}: {advice}", self.tr("Dugout advice"))),
                 );
             }
             if !live.shouts.is_empty() {
@@ -2047,7 +2276,7 @@ impl FmScoutr {
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child("Touchline shouts:"),
+                        .child(self.tr("Touchline shouts:")),
                 );
                 for (idx, shout) in live.shouts.iter().enumerate() {
                     let s = shout.clone();
@@ -2103,7 +2332,7 @@ impl FmScoutr {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("Team talk options:"),
+                                .child(self.tr("Team talk options:")),
                         )
                         .child(
                             div()
@@ -2115,6 +2344,11 @@ impl FmScoutr {
                 );
             }
             if !live.press_choices.is_empty() {
+                let press_prefix = if lang == Language::Portuguese {
+                    "Imprensa"
+                } else {
+                    "Press"
+                };
                 let mut press_rows = v_flex().gap_1();
                 for choice in live.press_choices.iter().take(BOARD_LIST_CAP) {
                     let c_idx = choice.index;
@@ -2143,7 +2377,7 @@ impl FmScoutr {
                                 div()
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child(format!("Press: {q}")),
+                                    .child(format!("{press_prefix}: {q}")),
                             )
                         })
                         .child(
@@ -2176,6 +2410,7 @@ impl FmScoutr {
         if let Some(sheet) = sheet {
             let header_actions = h_flex()
                 .gap_1()
+                .flex_wrap()
                 .child(self.inline_run_btn(
                     "board-sheet-refresh",
                     "Refresh",
@@ -2188,7 +2423,7 @@ impl FmScoutr {
                         .small()
                         .compact()
                         .outline()
-                        .label("Quick Pick")
+                        .label(self.tr("Quick Pick"))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.select_manage_action("game_quick_pick", None, false, window, cx);
                         })),
@@ -2196,16 +2431,20 @@ impl FmScoutr {
                 .into_any_element();
             let mut card = Self::board_card_with_header(
                 "board-team-sheet",
-                format!(
-                    "Team Sheet · {} XI · {} Bench · {} Unselected{}",
+                format_team_sheet_title(
+                    lang,
                     sheet.pitch.len(),
                     sheet.bench.len(),
                     sheet.left_out.len(),
-                    if sheet.complete { "" } else { " (incomplete)" }
+                    sheet.complete,
                 ),
                 Some(header_actions),
                 cx,
             );
+            let clear_label = self.tr("Clear");
+            let squad_label = self.tr("Squad");
+            let sub_on_label = self.tr("Sub On");
+            let pick_label = self.tr("Pick…");
             let mut list = v_flex().gap_1();
             for (idx, row) in sheet.pitch.iter().take(BOARD_LIST_CAP).enumerate() {
                 let slot_idx = row.selection_index;
@@ -2213,6 +2452,7 @@ impl FmScoutr {
                 let roles = row.roles.join(" / ");
                 list = list.child(
                     h_flex()
+                        .min_w_0()
                         .gap_2()
                         .items_center()
                         .px_2()
@@ -2226,22 +2466,17 @@ impl FmScoutr {
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .child(slot_label),
                         )
-                        .child(
-                            div()
-                                .w(px(150.))
-                                .truncate()
-                                .text_xs()
-                                .child(row.name.clone()),
-                        )
-                        .child(
+                        .child(ui::ellipsis(
+                            div().w(px(140.)).text_xs().child(row.name.clone()),
+                        ))
+                        .child(ui::ellipsis(
                             div()
                                 .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
+                                .min_w_0()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(roles),
-                        )
+                        ))
                         .when_some(row.flag.clone(), |r, flag| {
                             r.child(div().text_xs().text_color(cx.theme().warning).child(flag))
                         })
@@ -2250,7 +2485,7 @@ impl FmScoutr {
                                 Button::new(("sheet-clear", idx))
                                     .small()
                                     .ghost()
-                                    .label("Clear")
+                                    .label(clear_label)
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
                                             let args = json!({"slot": si});
@@ -2276,9 +2511,13 @@ impl FmScoutr {
             {
                 let name = row.name.clone();
                 let name_sub = row.name.clone();
-                let tag = row.slot.clone().unwrap_or_else(|| String::from("Squad"));
+                let tag = row
+                    .slot
+                    .clone()
+                    .unwrap_or_else(|| String::from(squad_label));
                 list = list.child(
                     h_flex()
+                        .min_w_0()
                         .gap_2()
                         .items_center()
                         .px_2()
@@ -2291,20 +2530,15 @@ impl FmScoutr {
                                 .text_color(cx.theme().muted_foreground)
                                 .child(tag),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .child(row.name.clone()),
-                        )
+                        .child(ui::ellipsis(
+                            div().flex_1().min_w_0().text_xs().child(row.name.clone()),
+                        ))
                         .when(is_live_match, |r| {
                             r.child(
                                 Button::new(("sheet-sub-in", idx))
                                     .small()
                                     .ghost()
-                                    .label("Sub On")
+                                    .label(sub_on_label)
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
                                             let args = json!({"in": name_sub});
@@ -2323,7 +2557,7 @@ impl FmScoutr {
                             Button::new(("sheet-pick", idx))
                                 .small()
                                 .ghost()
-                                .label("Pick…")
+                                .label(pick_label)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     let args = json!({"player": name});
                                     this.select_manage_action(
@@ -2355,6 +2589,7 @@ impl FmScoutr {
     }
 
     fn render_squad_live_board(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let lang = self.display_preferences.language;
         let sq = self.manage.boards.squad.clone();
         if sq.captain.is_none()
             && sq.planner_positions.is_empty()
@@ -2365,6 +2600,7 @@ impl FmScoutr {
         }
         let header_actions = h_flex()
             .gap_1()
+            .flex_wrap()
             .child(self.inline_run_btn(
                 "board-sq-refresh-dyn",
                 "Dynamics",
@@ -2382,7 +2618,7 @@ impl FmScoutr {
             .into_any_element();
         let mut card = Self::board_card_with_header(
             "board-squad-live",
-            "Live Squad Summary",
+            self.tr("Live Squad Summary"),
             Some(header_actions),
             cx,
         );
@@ -2393,9 +2629,14 @@ impl FmScoutr {
                     .gap_3()
                     .flex_wrap()
                     .text_xs()
-                    .child(format!("Captain: {}", sq.captain.as_deref().unwrap_or("—")))
                     .child(format!(
-                        "Vice-Captain: {}",
+                        "{}: {}",
+                        self.tr("Captain"),
+                        sq.captain.as_deref().unwrap_or("—")
+                    ))
+                    .child(format!(
+                        "{}: {}",
+                        self.tr("Vice-Captain"),
                         sq.vice_captain.as_deref().unwrap_or("—")
                     )),
             );
@@ -2415,7 +2656,7 @@ impl FmScoutr {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Planner season:"),
+                    .child(self.tr("Planner season:")),
             );
             for (idx, season) in ["current", "next", "following"].into_iter().enumerate() {
                 let active = sq.planner_season.as_deref() == Some(season);
@@ -2424,19 +2665,21 @@ impl FmScoutr {
                 } else {
                     Button::new(("planner-season", idx)).small().outline()
                 };
-                seasons = seasons.child(btn.label(labels::label(season)).on_click(cx.listener(
-                    move |this, _: &ClickEvent, window, cx| {
-                        let args = json!({"season": season});
-                        this.select_manage_action(
-                            "game_squad_planner_read",
-                            Some(&args),
-                            false,
-                            window,
-                            cx,
-                        );
-                        this.run_manage_action("game_squad_planner_read", args, false, cx);
-                    },
-                )));
+                let season_label = labels::label(season);
+                seasons = seasons.child(
+                    btn.label(i18n::tr(lang, &season_label).to_owned())
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            let args = json!({"season": season});
+                            this.select_manage_action(
+                                "game_squad_planner_read",
+                                Some(&args),
+                                false,
+                                window,
+                                cx,
+                            );
+                            this.run_manage_action("game_squad_planner_read", args, false, cx);
+                        })),
+                );
             }
             card = card.child(seasons);
             if !sq.planner_ranked.is_empty() {
@@ -2446,7 +2689,9 @@ impl FmScoutr {
                         .text_color(cx.theme().muted_foreground)
                         .child(format!(
                             "{}: {}",
-                            sq.planner_selected_position.as_deref().unwrap_or("Depth"),
+                            sq.planner_selected_position
+                                .as_deref()
+                                .unwrap_or(self.tr("Depth")),
                             sq.planner_ranked.join(" · ")
                         )),
                 );
@@ -2454,30 +2699,32 @@ impl FmScoutr {
         }
 
         if !sq.issues.is_empty() {
+            let talk_label = self.tr("Talk");
             let mut list = v_flex().gap_1();
             for (idx, (player, reason)) in sq.issues.iter().take(BOARD_LIST_CAP).enumerate() {
                 let p = player.clone();
+                let reason_text = i18n::tr(lang, reason);
                 list = list.child(
                     h_flex()
+                        .min_w_0()
                         .gap_2()
                         .items_center()
                         .px_2()
                         .py_0p5()
                         .rounded_sm()
                         .bg(cx.theme().background)
-                        .child(
+                        .child(ui::ellipsis(
                             div()
                                 .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
+                                .min_w_0()
                                 .text_xs()
-                                .child(format!("{player} · {reason}")),
-                        )
+                                .child(format!("{player} · {reason_text}")),
+                        ))
                         .child(
                             Button::new(("dyn-talk", idx))
                                 .small()
                                 .ghost()
-                                .label("Talk")
+                                .label(talk_label)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     let args = json!({"player": p});
                                     this.select_manage_action(
@@ -2517,7 +2764,7 @@ impl FmScoutr {
                         div()
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format!("Injuries ({})", sq.injuries.len())),
+                            .child(format!("{} ({})", self.tr("Injuries"), sq.injuries.len())),
                     )
                     .child(
                         div()
@@ -2533,6 +2780,7 @@ impl FmScoutr {
     }
 
     fn render_recruitment_board(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let lang = self.display_preferences.language;
         let rec = self.manage.boards.recruitment.clone();
         let transfers = self.manage.boards.transfers.clone();
         let scouting = self.manage.boards.scouting.clone();
@@ -2554,16 +2802,16 @@ impl FmScoutr {
         {
             return None;
         }
-        let mut outer = v_flex().gap_2();
+        let mut outer = v_flex().min_w_0().gap_2();
 
         if let Some(offer) = rec.incoming_offer {
             let mut card = Self::board_card(
                 "board-incoming-offer",
-                format!(
-                    "Incoming {} Offer · {} ({})",
-                    labels::label(&offer.kind),
-                    offer.player.as_deref().unwrap_or("Player"),
-                    offer.club.as_deref().unwrap_or("Club")
+                format_incoming_offer_title(
+                    lang,
+                    &offer.kind,
+                    offer.player.as_deref().unwrap_or(self.tr("Player")),
+                    offer.club.as_deref().unwrap_or(self.tr("Club")),
                 ),
                 cx,
             );
@@ -2577,10 +2825,10 @@ impl FmScoutr {
             }
             let mut btns = h_flex().gap_1p5().flex_wrap();
             for (idx, (label, action)) in [
-                ("Accept", "accept"),
-                ("Reject", "reject"),
-                ("Counteroffer", "counter"),
-                ("Ask Advice", "advice"),
+                (self.tr("Accept"), "accept"),
+                (self.tr("Reject"), "reject"),
+                (self.tr("Counteroffer"), "counter"),
+                (self.tr("Ask Advice"), "advice"),
             ]
             .into_iter()
             .enumerate()
@@ -2610,8 +2858,12 @@ impl FmScoutr {
             let mut card = Self::board_card(
                 "board-contract",
                 format!(
-                    "Contract Negotiation · {}",
-                    contract.person.as_deref().unwrap_or("Open Contract")
+                    "{} · {}",
+                    self.tr("Contract Negotiation"),
+                    contract
+                        .person
+                        .as_deref()
+                        .unwrap_or(self.tr("Open Contract"))
                 ),
                 cx,
             );
@@ -2641,11 +2893,12 @@ impl FmScoutr {
             card = card.child(
                 h_flex()
                     .gap_2()
+                    .flex_wrap()
                     .child(
                         Button::new("contract-sign")
                             .small()
                             .primary()
-                            .label("Sign / Propose")
+                            .label(self.tr("Sign / Propose"))
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 let args = json!({"action": "sign"});
                                 this.select_manage_action(
@@ -2661,7 +2914,7 @@ impl FmScoutr {
                         Button::new("contract-cancel")
                             .small()
                             .outline()
-                            .label("Cancel Negotiation")
+                            .label(self.tr("Cancel Negotiation"))
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 let args = json!({"action": "cancel"});
                                 this.select_manage_action(
@@ -2678,6 +2931,9 @@ impl FmScoutr {
         }
 
         if !rec.players.is_empty() {
+            let report_label = self.tr("Report");
+            let offer_label = self.tr("Offer");
+            let shortlist_label = self.tr("Shortlist");
             let mut list = v_flex().gap_1();
             for (idx, p) in rec.players.iter().take(BOARD_LIST_CAP).enumerate() {
                 let n_rep = p.name.clone();
@@ -2695,76 +2951,96 @@ impl FmScoutr {
                 .join(" · ");
                 list = list.child(
                     h_flex()
+                        .min_w_0()
                         .gap_2()
                         .items_center()
+                        .flex_wrap()
                         .px_2()
                         .py_0p5()
                         .rounded_sm()
                         .bg(cx.theme().background)
                         .child(
-                            div()
-                                .w(px(150.))
-                                .truncate()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(p.name.clone()),
-                        )
-                        .child(
-                            div()
+                            h_flex()
                                 .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(info),
+                                .min_w(px(160.))
+                                .gap_2()
+                                .items_center()
+                                .child(ui::ellipsis(
+                                    div()
+                                        .w(px(130.))
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .child(p.name.clone()),
+                                ))
+                                .child(ui::ellipsis(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(info),
+                                )),
                         )
                         .child(
-                            Button::new(("rec-rep", idx))
-                                .small()
-                                .ghost()
-                                .label("Report")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({"name": n_rep});
-                                    this.select_manage_action(
-                                        "game_player_read",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        )
-                        .child(
-                            Button::new(("rec-off", idx))
-                                .small()
-                                .outline()
-                                .label("Offer")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({"name": n_off});
-                                    this.select_manage_action(
-                                        "game_transfer_offer",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        )
-                        .child(
-                            Button::new(("rec-sh", idx))
-                                .small()
-                                .ghost()
-                                .label("Shortlist")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({"player": n_sh});
-                                    this.select_manage_action(
-                                        "game_shortlist_manage",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
+                            h_flex()
+                                .gap_1()
+                                .flex_wrap()
+                                .items_center()
+                                .child(
+                                    Button::new(("rec-rep", idx))
+                                        .small()
+                                        .ghost()
+                                        .label(report_label)
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, window, cx| {
+                                                let args = json!({"name": n_rep});
+                                                this.select_manage_action(
+                                                    "game_player_read",
+                                                    Some(&args),
+                                                    false,
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        )),
+                                )
+                                .child(
+                                    Button::new(("rec-off", idx))
+                                        .small()
+                                        .outline()
+                                        .label(offer_label)
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, window, cx| {
+                                                let args = json!({"name": n_off});
+                                                this.select_manage_action(
+                                                    "game_transfer_offer",
+                                                    Some(&args),
+                                                    false,
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        )),
+                                )
+                                .child(
+                                    Button::new(("rec-sh", idx))
+                                        .small()
+                                        .ghost()
+                                        .label(shortlist_label)
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, window, cx| {
+                                                let args = json!({"player": n_sh});
+                                                this.select_manage_action(
+                                                    "game_shortlist_manage",
+                                                    Some(&args),
+                                                    false,
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        )),
+                                ),
                         ),
                 );
             }
@@ -2783,7 +3059,7 @@ impl FmScoutr {
             outer = outer.child(
                 Self::board_card_with_header(
                     "board-recruitment-list",
-                    format!("{} ({} players)", rec.list_kind, rec.players.len()),
+                    format_recruitment_list_title(lang, rec.list_kind, rec.players.len()),
                     Some(refresh),
                     cx,
                 )
@@ -2820,6 +3096,7 @@ impl FmScoutr {
     ) -> AnyElement {
         let header_actions = h_flex()
             .gap_1()
+            .flex_wrap()
             .child(self.inline_run_btn(
                 "board-tr-act-refresh",
                 "Refresh",
@@ -2832,7 +3109,7 @@ impl FmScoutr {
                     .small()
                     .compact()
                     .outline()
-                    .label("Respond")
+                    .label(self.tr("Respond"))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.select_manage_action("game_trade_offer", None, false, window, cx);
                     })),
@@ -2842,7 +3119,7 @@ impl FmScoutr {
                     .small()
                     .compact()
                     .ghost()
-                    .label("Negotiate")
+                    .label(self.tr("Negotiate"))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.select_manage_action(
                             "game_contract_negotiate",
@@ -2855,9 +3132,10 @@ impl FmScoutr {
             )
             .into_any_element();
 
+        let act_label = self.tr("Transfer Activity");
         let title = match &act.activity_tab {
-            Some(t) => format!("Transfer Activity · {t}"),
-            None => format!("Transfer Activity ({})", act.entries.len()),
+            Some(t) => format!("{act_label} · {t}"),
+            None => format!("{act_label} ({})", act.entries.len()),
         };
         let mut card = Self::board_card_with_header(
             "board-transfer-activity",
@@ -2867,11 +3145,11 @@ impl FmScoutr {
         );
 
         let kpis: Vec<(&str, String)> = [
-            ("Transfer Budget", act.transfer_budget),
-            ("Wage Budget", act.wage_budget),
-            ("Spending", act.current_spending),
-            ("Transfer Impact", act.potential_transfer_impact),
-            ("Wage Impact", act.potential_wage_impact),
+            (self.tr("Transfer Budget"), act.transfer_budget),
+            (self.tr("Wage Budget"), act.wage_budget),
+            (self.tr("Spending"), act.current_spending),
+            (self.tr("Transfer Impact"), act.potential_transfer_impact),
+            (self.tr("Wage Impact"), act.potential_wage_impact),
         ]
         .into_iter()
         .filter_map(|(k, v)| v.map(|val| (k, val)))
@@ -2899,11 +3177,13 @@ impl FmScoutr {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("No active transfer offers right now."),
+                    .child(self.tr("No active transfer offers right now.")),
             );
         }
 
         if !act.entries.is_empty() {
+            let withdraw_label = self.tr("Withdraw");
+            let offer_label = self.tr("Offer");
             let mut rows = v_flex().gap_1();
             for (idx, entry) in act.entries.iter().take(BOARD_LIST_CAP).enumerate() {
                 let selected = act.selected_player.as_deref() == Some(entry.as_str());
@@ -2911,6 +3191,7 @@ impl FmScoutr {
                 let name_neg = entry.clone();
                 rows = rows.child(
                     h_flex()
+                        .min_w_0()
                         .gap_2()
                         .items_center()
                         .px_2()
@@ -2921,11 +3202,10 @@ impl FmScoutr {
                         } else {
                             cx.theme().background
                         })
-                        .child(
+                        .child(ui::ellipsis(
                             div()
                                 .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
+                                .min_w_0()
                                 .text_xs()
                                 .font_weight(if selected {
                                     gpui::FontWeight::SEMIBOLD
@@ -2933,13 +3213,13 @@ impl FmScoutr {
                                     gpui::FontWeight::MEDIUM
                                 })
                                 .child(entry.clone()),
-                        )
+                        ))
                         .child(
                             Button::new(("tr-act-wd", idx))
                                 .small()
                                 .compact()
                                 .outline()
-                                .label("Withdraw")
+                                .label(withdraw_label)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     let args = json!({"name": name_wd});
                                     this.select_manage_action(
@@ -2956,7 +3236,7 @@ impl FmScoutr {
                                 .small()
                                 .compact()
                                 .ghost()
-                                .label("Offer")
+                                .label(offer_label)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     let args = json!({"name": name_neg});
                                     this.select_manage_action(
@@ -2980,6 +3260,7 @@ impl FmScoutr {
         }
 
         if !act.offers.is_empty() {
+            let club_fallback = self.tr("Club");
             let mut rows = v_flex().gap_1();
             for offer in act.offers.iter().take(BOARD_LIST_CAP) {
                 let meta = [
@@ -2994,29 +3275,33 @@ impl FmScoutr {
                 .join(" · ");
                 rows = rows.child(
                     h_flex()
+                        .min_w_0()
                         .gap_2()
                         .items_center()
                         .px_2()
                         .py_0p5()
                         .rounded_sm()
                         .bg(cx.theme().background)
-                        .child(
+                        .child(ui::ellipsis(
                             div()
                                 .w(px(130.))
-                                .truncate()
                                 .text_xs()
                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(offer.club.clone().unwrap_or_else(|| String::from("Club"))),
-                        )
-                        .child(
+                                .child(
+                                    offer
+                                        .club
+                                        .clone()
+                                        .unwrap_or_else(|| String::from(club_fallback)),
+                                ),
+                        ))
+                        .child(ui::ellipsis(
                             div()
                                 .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
+                                .min_w_0()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(meta),
-                        ),
+                        )),
                 );
             }
             card = card.child(
@@ -3027,8 +3312,11 @@ impl FmScoutr {
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(format!(
-                                "Offers for {}",
-                                act.selected_player.as_deref().unwrap_or("Selected Player")
+                                "{} {}",
+                                self.tr("Offers for"),
+                                act.selected_player
+                                    .as_deref()
+                                    .unwrap_or(self.tr("Selected Player"))
                             )),
                     )
                     .child(
@@ -3058,15 +3346,19 @@ impl FmScoutr {
         );
         let mut card = Self::board_card_with_header(
             "board-transfer-clauses",
-            format!("Transfer Clauses ({})", clauses.clauses.len()),
+            format!(
+                "{} ({})",
+                self.tr("Transfer Clauses"),
+                clauses.clauses.len()
+            ),
             Some(refresh),
             cx,
         );
 
         let kpis: Vec<(&str, String)> = [
-            ("Balance", clauses.balance),
-            ("Available Budget", clauses.available_budget),
-            ("Spent", clauses.spent_this_season),
+            (self.tr("Balance"), clauses.balance),
+            (self.tr("Available Budget"), clauses.available_budget),
+            (self.tr("Spent"), clauses.spent_this_season),
         ]
         .into_iter()
         .filter_map(|(k, v)| v.map(|val| (k, val)))
@@ -3098,9 +3390,10 @@ impl FmScoutr {
                         .text_xs()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(format!(
-                            "Selected: {} ({})",
-                            sel.player.as_deref().unwrap_or("Player"),
-                            sel.club.as_deref().unwrap_or("Club")
+                            "{}: {} ({})",
+                            self.tr("Selected"),
+                            sel.player.as_deref().unwrap_or(self.tr("Player")),
+                            sel.club.as_deref().unwrap_or(self.tr("Club"))
                         )),
                 );
             for item in sel.items {
@@ -3120,40 +3413,40 @@ impl FmScoutr {
         }
 
         if !clauses.clauses.is_empty() {
+            let clause_label = self.tr("Clause");
             let mut rows = v_flex().gap_1();
             for (idx, row) in clauses.clauses.iter().take(BOARD_LIST_CAP).enumerate() {
                 let p_name = row.player.clone();
                 rows = rows.child(
                     h_flex()
+                        .min_w_0()
                         .gap_2()
                         .items_center()
                         .px_2()
                         .py_0p5()
                         .rounded_sm()
                         .bg(cx.theme().background)
-                        .child(
+                        .child(ui::ellipsis(
                             div()
-                                .w(px(150.))
-                                .truncate()
+                                .w(px(140.))
                                 .text_xs()
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .child(row.player.clone()),
-                        )
-                        .child(
+                        ))
+                        .child(ui::ellipsis(
                             div()
                                 .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
+                                .min_w_0()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(row.clause.clone().unwrap_or_else(|| String::from("—"))),
-                        )
+                        ))
                         .child(
                             Button::new(("tr-clause-act", idx))
                                 .small()
                                 .compact()
                                 .outline()
-                                .label("Clause")
+                                .label(clause_label)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     let args = json!({
                                         "name": p_name,
@@ -3187,6 +3480,7 @@ impl FmScoutr {
         hist: manage_boards::TransferHistoryBoard,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let lang = self.display_preferences.language;
         let refresh = self.inline_run_btn(
             "board-tr-hist-refresh",
             "Refresh",
@@ -3194,22 +3488,19 @@ impl FmScoutr {
             json!({}),
             cx,
         );
-        let title = format!(
-            "Transfer History{} ({} In · {} Out)",
-            hist.season
-                .as_deref()
-                .map(|s| format!(" · {s}"))
-                .unwrap_or_default(),
+        let title = format_transfer_history_title(
+            lang,
+            hist.season.as_deref(),
             hist.incoming.len(),
-            hist.outgoing.len()
+            hist.outgoing.len(),
         );
         let mut card =
             Self::board_card_with_header("board-transfer-history", title, Some(refresh), cx);
 
         let mut cols = h_flex().gap_3().items_start().flex_wrap();
         for (side_id, heading, list) in [
-            ("board-tr-hist-in", "Incoming", &hist.incoming),
-            ("board-tr-hist-out", "Outgoing", &hist.outgoing),
+            ("board-tr-hist-in", self.tr("Incoming"), &hist.incoming),
+            ("board-tr-hist-out", self.tr("Outgoing"), &hist.outgoing),
         ] {
             let mut rows = v_flex().gap_1();
             for row in list.iter().take(BOARD_LIST_CAP) {
@@ -3220,29 +3511,28 @@ impl FmScoutr {
                     .join(" · ");
                 rows = rows.child(
                     h_flex()
+                        .min_w_0()
                         .gap_2()
                         .items_center()
                         .px_2()
                         .py_0p5()
                         .rounded_sm()
                         .bg(cx.theme().background)
-                        .child(
+                        .child(ui::ellipsis(
                             div()
-                                .w(px(130.))
-                                .truncate()
+                                .w(px(124.))
                                 .text_xs()
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .child(row.player.clone()),
-                        )
-                        .child(
+                        ))
+                        .child(ui::ellipsis(
                             div()
                                 .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
+                                .min_w_0()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(meta),
-                        )
+                        ))
                         .child(
                             div()
                                 .text_xs()
@@ -3254,7 +3544,7 @@ impl FmScoutr {
             cols = cols.child(
                 v_flex()
                     .flex_1()
-                    .min_w(px(240.))
+                    .min_w(px(200.))
                     .gap_1()
                     .child(
                         div()
@@ -3280,13 +3570,14 @@ impl FmScoutr {
         sc: manage_boards::ScoutingBoard,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let lang = self.display_preferences.language;
         let busy = self.manage.running_action.is_some();
         let mut section_btns = h_flex().gap_1().flex_wrap();
         for (idx, (sec_key, sec_label)) in [
-            ("focuses", "Focuses"),
-            ("assignments", "Assignments"),
-            ("range", "Range"),
-            ("priorities", "Priorities"),
+            ("focuses", self.tr("Focuses")),
+            ("assignments", self.tr("Assignments")),
+            ("range", self.tr("Range")),
+            ("priorities", self.tr("Priorities")),
         ]
         .into_iter()
         .enumerate()
@@ -3310,7 +3601,7 @@ impl FmScoutr {
                 .small()
                 .compact()
                 .outline()
-                .label("Create Focus")
+                .label(self.tr("Create Focus"))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     let args = json!({"action": "create"});
                     this.select_manage_action(
@@ -3325,78 +3616,105 @@ impl FmScoutr {
 
         let mut card = Self::board_card_with_header(
             "board-scouting",
-            "Scouting Centre",
+            self.tr("Scouting Centre"),
             Some(section_btns.into_any_element()),
             cx,
         );
 
+        let assign_scout_label = self.tr("Assign Scout");
+
         if !sc.focuses.is_empty() {
+            let complete_label = self.tr("Complete");
             let mut rows = v_flex().gap_1();
             for (idx, f) in sc.focuses.iter().take(BOARD_LIST_CAP).enumerate() {
                 let f_idx = f.index;
                 let info = f
                     .results
                     .clone()
-                    .or_else(|| f.count.map(|c| format!("{c} results")))
+                    .or_else(|| f.count.map(|c| format_focus_results_count(lang, c)))
                     .unwrap_or_default();
                 rows = rows.child(
                     h_flex()
+                        .min_w_0()
                         .gap_2()
                         .items_center()
+                        .flex_wrap()
                         .px_2()
                         .py_0p5()
                         .rounded_sm()
                         .bg(cx.theme().background)
                         .child(
-                            div()
+                            h_flex()
                                 .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(f.name.clone()),
-                        )
-                        .when(!info.is_empty(), |r| {
-                            r.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(info),
-                            )
-                        })
-                        .child(
-                            Button::new(("sc-foc-assign", idx))
-                                .small()
-                                .compact()
-                                .outline()
-                                .label("Assign Scout")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({"action": "assign_scout", "index": f_idx});
-                                    this.select_manage_action(
-                                        "game_scouting_focus_manage",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
+                                .min_w(px(140.))
+                                .gap_2()
+                                .items_center()
+                                .child(ui::ellipsis(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .child(f.name.clone()),
+                                ))
+                                .when(!info.is_empty(), |r| {
+                                    r.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(info),
+                                    )
+                                }),
                         )
                         .child(
-                            Button::new(("sc-foc-done", idx))
-                                .small()
-                                .compact()
-                                .ghost()
-                                .label("Complete")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({"action": "complete", "index": f_idx});
-                                    this.select_manage_action(
-                                        "game_scouting_focus_manage",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
+                            h_flex()
+                                .gap_1()
+                                .flex_wrap()
+                                .items_center()
+                                .child(
+                                    Button::new(("sc-foc-assign", idx))
+                                        .small()
+                                        .compact()
+                                        .outline()
+                                        .label(assign_scout_label)
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, window, cx| {
+                                                let args = json!({
+                                                    "action": "assign_scout",
+                                                    "index": f_idx
+                                                });
+                                                this.select_manage_action(
+                                                    "game_scouting_focus_manage",
+                                                    Some(&args),
+                                                    false,
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        )),
+                                )
+                                .child(
+                                    Button::new(("sc-foc-done", idx))
+                                        .small()
+                                        .compact()
+                                        .ghost()
+                                        .label(complete_label)
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, window, cx| {
+                                                let args = json!({
+                                                    "action": "complete",
+                                                    "index": f_idx
+                                                });
+                                                this.select_manage_action(
+                                                    "game_scouting_focus_manage",
+                                                    Some(&args),
+                                                    false,
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        )),
+                                ),
                         ),
                 );
             }
@@ -3408,7 +3726,7 @@ impl FmScoutr {
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(sc.focuses_header.clone().unwrap_or_else(|| {
-                                format!("Recruitment Focuses ({})", sc.focuses.len())
+                                format!("{} ({})", self.tr("Recruitment Focuses"), sc.focuses.len())
                             })),
                     )
                     .child(
@@ -3427,21 +3745,21 @@ impl FmScoutr {
                 let s_name = scout.name.clone();
                 rows = rows.child(
                     h_flex()
+                        .min_w_0()
                         .gap_2()
                         .items_center()
                         .px_2()
                         .py_0p5()
                         .rounded_sm()
                         .bg(cx.theme().background)
-                        .child(
+                        .child(ui::ellipsis(
                             div()
                                 .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
+                                .min_w_0()
                                 .text_xs()
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .child(scout.name.clone()),
-                        )
+                        ))
                         .when_some(scout.role.clone(), |r, role| {
                             r.child(
                                 div()
@@ -3455,7 +3773,7 @@ impl FmScoutr {
                                 .small()
                                 .compact()
                                 .ghost()
-                                .label("Assign Scout")
+                                .label(assign_scout_label)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     let args = json!({"action": "assign_scout", "scout": s_name});
                                     this.select_manage_action(
@@ -3477,7 +3795,7 @@ impl FmScoutr {
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(sc.assignments_summary.clone().unwrap_or_else(|| {
-                                format!("Scout Assignments ({})", sc.scouts.len())
+                                format!("{} ({})", self.tr("Scout Assignments"), sc.scouts.len())
                             })),
                     )
                     .child(
@@ -3491,6 +3809,7 @@ impl FmScoutr {
         }
 
         if !sc.range_packages.is_empty() {
+            let set_range_label = self.tr("Set Range");
             let mut rows = v_flex().gap_1();
             for (idx, pkg) in sc.range_packages.iter().take(BOARD_LIST_CAP).enumerate() {
                 let p_idx = pkg.index;
@@ -3501,6 +3820,7 @@ impl FmScoutr {
                     .join(" · ");
                 rows = rows.child(
                     h_flex()
+                        .min_w_0()
                         .gap_2()
                         .items_center()
                         .px_2()
@@ -3511,10 +3831,9 @@ impl FmScoutr {
                         } else {
                             cx.theme().background
                         })
-                        .child(
+                        .child(ui::ellipsis(
                             div()
-                                .w(px(140.))
-                                .truncate()
+                                .w(px(130.))
                                 .text_xs()
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .child(if pkg.selected {
@@ -3522,22 +3841,21 @@ impl FmScoutr {
                                 } else {
                                     pkg.name.clone()
                                 }),
-                        )
-                        .child(
+                        ))
+                        .child(ui::ellipsis(
                             div()
                                 .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
+                                .min_w_0()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(info),
-                        )
+                        ))
                         .child(
                             Button::new(("sc-range-set", idx))
                                 .small()
                                 .compact()
                                 .outline()
-                                .label("Set Range")
+                                .label(set_range_label)
                                 .disabled(pkg.selected)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     let args = json!({"section": "range", "index": p_idx});
@@ -3560,8 +3878,12 @@ impl FmScoutr {
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(match &sc.range_budget {
-                                Some(b) => format!("Scouting Range · Budget remaining: {b}"),
-                                None => String::from("Scouting Range"),
+                                Some(b) => format!(
+                                    "{} · {}: {b}",
+                                    self.tr("Scouting Range"),
+                                    self.tr("Budget remaining")
+                                ),
+                                None => String::from(self.tr("Scouting Range")),
                             }),
                     )
                     .child(rows),
@@ -3569,6 +3891,8 @@ impl FmScoutr {
         }
 
         if !sc.priorities.is_empty() || !sc.priorities_empty_lines.is_empty() {
+            let prioritise_label = self.tr("Prioritise");
+            let cancel_label = self.tr("Cancel");
             let mut rows = v_flex().gap_1();
             for (idx, p) in sc.priorities.iter().take(BOARD_LIST_CAP).enumerate() {
                 let p_top = p.player.clone();
@@ -3579,20 +3903,16 @@ impl FmScoutr {
                 };
                 rows = rows.child(
                     h_flex()
+                        .min_w_0()
                         .gap_2()
                         .items_center()
                         .px_2()
                         .py_0p5()
                         .rounded_sm()
                         .bg(cx.theme().background)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .child(label),
-                        )
+                        .child(ui::ellipsis(
+                            div().flex_1().min_w_0().text_xs().child(label),
+                        ))
                         .when_some(p.grade.clone(), |r, g| {
                             r.child(
                                 div()
@@ -3607,7 +3927,7 @@ impl FmScoutr {
                                 .small()
                                 .compact()
                                 .outline()
-                                .label("Prioritise")
+                                .label(prioritise_label)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     let args = json!({
                                         "section": "priorities",
@@ -3628,7 +3948,7 @@ impl FmScoutr {
                                 .small()
                                 .compact()
                                 .ghost()
-                                .label("Cancel")
+                                .label(cancel_label)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     let args = json!({
                                         "section": "priorities",
@@ -3662,7 +3982,8 @@ impl FmScoutr {
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(format!(
-                                "Scout Priorities{}",
+                                "{}{}",
+                                self.tr("Scout Priorities"),
                                 sc.priorities_scout
                                     .as_deref()
                                     .map(|s| format!(" · {s}"))
@@ -3692,7 +4013,7 @@ impl FmScoutr {
         {
             return None;
         }
-        let mut outer = v_flex().gap_2();
+        let mut outer = v_flex().min_w_0().gap_2();
 
         if club.board_grade.is_some()
             || !club.board_requests.is_empty()
@@ -3707,14 +4028,14 @@ impl FmScoutr {
             );
             let mut card = Self::board_card_with_header(
                 "board-club-vision",
-                "Club Vision & Board",
+                self.tr("Club Vision & Board"),
                 Some(refresh),
                 cx,
             );
             let chips: Vec<(&str, String)> = [
-                ("Board Grade", club.board_grade),
-                ("Board Mood", club.board_mood),
-                ("Supporters", club.supporters_mood),
+                (self.tr("Board Grade"), club.board_grade),
+                (self.tr("Board Mood"), club.board_mood),
+                (self.tr("Supporters"), club.supporters_mood),
             ]
             .into_iter()
             .filter_map(|(k, v)| v.map(|val| (k, val)))
@@ -3739,6 +4060,7 @@ impl FmScoutr {
                 for (text, status) in club.objectives.iter().take(BOARD_LIST_CAP) {
                     obj_rows = obj_rows.child(
                         h_flex()
+                            .min_w_0()
                             .gap_2()
                             .justify_between()
                             .px_2()
@@ -3746,7 +4068,7 @@ impl FmScoutr {
                             .rounded_sm()
                             .bg(cx.theme().background)
                             .text_xs()
-                            .child(div().flex_1().min_w(px(0.)).truncate().child(text.clone()))
+                            .child(ui::ellipsis(div().flex_1().min_w_0().child(text.clone())))
                             .child(
                                 div()
                                     .text_color(cx.theme().muted_foreground)
@@ -3767,7 +4089,7 @@ impl FmScoutr {
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child("Available board requests:"),
+                        .child(self.tr("Available board requests:")),
                 );
                 for (idx, (cat, req)) in club.board_requests.iter().take(BOARD_LIST_CAP).enumerate()
                 {
@@ -3816,18 +4138,15 @@ impl FmScoutr {
                 for row in table.rows.iter().take(BOARD_LIST_CAP) {
                     rows = rows.child(
                         h_flex()
+                            .min_w_0()
                             .gap_2()
                             .px_2()
                             .py_0p5()
                             .text_xs()
                             .child(div().w(px(28.)).child(row.position.clone()))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
-                                    .child(row.team.clone()),
-                            )
+                            .child(ui::ellipsis(
+                                div().flex_1().min_w_0().child(row.team.clone()),
+                            ))
                             .child(div().w(px(36.)).text_right().child(row.played.clone()))
                             .child(div().w(px(42.)).text_right().child(row.gd.clone()))
                             .child(
@@ -3852,8 +4171,11 @@ impl FmScoutr {
                 Self::board_card_with_header(
                     "board-standings",
                     format!(
-                        "Standings · {}",
-                        club.competition.as_deref().unwrap_or("Competition")
+                        "{} · {}",
+                        self.tr("Standings"),
+                        club.competition
+                            .as_deref()
+                            .unwrap_or(self.tr("Competition"))
                     ),
                     Some(refresh),
                     cx,
@@ -3876,10 +4198,14 @@ impl FmScoutr {
     }
 
     fn render_staff_board(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let lang = self.display_preferences.language;
         let items = self.manage.boards.staff_training.responsibilities.clone();
         if items.is_empty() {
             return None;
         }
+        let unassigned_label = self.tr("Unassigned");
+        let toggle_label = self.tr("Toggle");
+        let assign_label = self.tr("Assign…");
         let mut rows = v_flex().gap_1();
         for (idx, item) in items.iter().take(BOARD_LIST_CAP).enumerate() {
             let r_toggle = item.responsibility.clone();
@@ -3887,27 +4213,21 @@ impl FmScoutr {
             let holder = item
                 .person
                 .clone()
-                .unwrap_or_else(|| String::from("Unassigned"));
+                .unwrap_or_else(|| String::from(unassigned_label));
+            let area_label = labels::label(&item.area);
+            let area_text = i18n::tr(lang, &area_label);
             rows = rows.child(
                 h_flex()
+                    .min_w_0()
                     .gap_2()
                     .items_center()
                     .px_2()
                     .py_0p5()
                     .rounded_sm()
                     .bg(cx.theme().background)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_xs()
-                            .child(format!(
-                                "[{}] {} · {holder}",
-                                labels::label(&item.area),
-                                item.responsibility
-                            )),
-                    )
+                    .child(ui::ellipsis(div().flex_1().min_w_0().text_xs().child(
+                        format!("[{area_text}] {} · {holder}", item.responsibility),
+                    )))
                     .child(
                         Button::new(("resp-toggle", idx))
                             .small()
@@ -3915,7 +4235,7 @@ impl FmScoutr {
                             .label(
                                 item.action
                                     .clone()
-                                    .unwrap_or_else(|| String::from("Toggle")),
+                                    .unwrap_or_else(|| String::from(toggle_label)),
                             )
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 let args = json!({"responsibility": r_toggle});
@@ -3932,7 +4252,7 @@ impl FmScoutr {
                         Button::new(("resp-assign", idx))
                             .small()
                             .ghost()
-                            .label("Assign…")
+                            .label(assign_label)
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 let args = json!({"responsibility": r_assign});
                                 this.select_manage_action(
@@ -3956,7 +4276,7 @@ impl FmScoutr {
         Some(
             Self::board_card_with_header(
                 "board-responsibilities",
-                format!("Staff Responsibilities ({})", items.len()),
+                format!("{} ({})", self.tr("Staff Responsibilities"), items.len()),
                 Some(refresh),
                 cx,
             )
@@ -3978,7 +4298,7 @@ impl FmScoutr {
         if !has_indiv && !has_bands {
             return None;
         }
-        let mut outer = v_flex().gap_2();
+        let mut outer = v_flex().min_w_0().gap_2();
 
         if has_bands {
             let refresh = self.inline_run_btn(
@@ -3988,6 +4308,7 @@ impl FmScoutr {
                 json!({}),
                 cx,
             );
+            let set_intensity_label = self.tr("Set Intensity");
             let mut rows = v_flex().gap_1();
             for (idx, band) in st.intensity_bands.iter().take(BOARD_LIST_CAP).enumerate() {
                 let b_idx = band.index;
@@ -3995,6 +4316,7 @@ impl FmScoutr {
                 let inten = band.intensity.clone();
                 rows = rows.child(
                     h_flex()
+                        .min_w_0()
                         .gap_2()
                         .items_center()
                         .px_2()
@@ -4008,29 +4330,27 @@ impl FmScoutr {
                                 .text_color(cx.theme().muted_foreground)
                                 .child(format!("#{}", band.index)),
                         )
-                        .child(
+                        .child(ui::ellipsis(
                             div()
-                                .w(px(140.))
-                                .truncate()
+                                .w(px(130.))
                                 .text_xs()
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .child(band.condition.clone()),
-                        )
-                        .child(
+                        ))
+                        .child(ui::ellipsis(
                             div()
                                 .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
+                                .min_w_0()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(band.intensity.clone()),
-                        )
+                        ))
                         .child(
                             Button::new(("train-band-set", idx))
                                 .small()
                                 .compact()
                                 .outline()
-                                .label("Set Intensity")
+                                .label(set_intensity_label)
                                 .disabled(!band.enabled)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     let args = json!({
@@ -4052,7 +4372,11 @@ impl FmScoutr {
             outer = outer.child(
                 Self::board_card_with_header(
                     "board-training-intensity",
-                    format!("Training Intensity Bands ({})", st.intensity_bands.len()),
+                    format!(
+                        "{} ({})",
+                        self.tr("Training Intensity Bands"),
+                        st.intensity_bands.len()
+                    ),
                     Some(refresh),
                     cx,
                 )
@@ -4076,11 +4400,12 @@ impl FmScoutr {
             );
             let mut card = Self::board_card_with_header(
                 "board-training",
-                "Individual Training & Mentoring",
+                self.tr("Individual Training & Mentoring"),
                 Some(refresh),
                 cx,
             );
             if !st.individual_training.is_empty() {
+                let edit_label = self.tr("Edit");
                 let mut rows = v_flex().gap_1();
                 for (idx, row) in st
                     .individual_training
@@ -4091,37 +4416,36 @@ impl FmScoutr {
                     let pname = row.player.clone();
                     rows = rows.child(
                         h_flex()
+                            .min_w_0()
                             .gap_2()
                             .items_center()
                             .px_2()
                             .py_0p5()
                             .rounded_sm()
                             .bg(cx.theme().background)
-                            .child(
+                            .child(ui::ellipsis(
                                 div()
-                                    .w(px(140.))
-                                    .truncate()
+                                    .w(px(130.))
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .child(row.player.clone()),
-                            )
-                            .child(
+                            ))
+                            .child(ui::ellipsis(
                                 div()
                                     .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
+                                    .min_w_0()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(format!(
                                         "{} / {} · {} · {}",
                                         row.ip_role, row.oop_role, row.focus, row.intensity
                                     )),
-                            )
+                            ))
                             .child(
                                 Button::new(("train-edit", idx))
                                     .small()
                                     .ghost()
-                                    .label("Edit")
+                                    .label(edit_label)
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
                                             let args = json!({"player": pname});
@@ -4162,7 +4486,7 @@ impl FmScoutr {
                             div()
                                 .text_xs()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child("Mentoring"),
+                                .child(self.tr("Mentoring")),
                         )
                         .child(
                             div()
@@ -4177,5 +4501,105 @@ impl FmScoutr {
         }
 
         Some(outer.into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manage_boards_dynamic_labels_localize_for_english_and_portuguese() {
+        assert_eq!(
+            pitch_line_tags(Language::English),
+            ["GK", "DEF", "DM", "MID", "ATK"]
+        );
+        assert_eq!(
+            pitch_line_tags(Language::Portuguese),
+            ["GR", "DEF", "MD", "MED", "ATA"]
+        );
+
+        assert_eq!(
+            format_job_market_title(Language::English, 1),
+            "Job Market (1 club)"
+        );
+        assert_eq!(
+            format_job_market_title(Language::English, 5),
+            "Job Market (5 clubs)"
+        );
+        assert_eq!(
+            format_job_market_title(Language::Portuguese, 1),
+            "Mercado de Emprego (1 clube)"
+        );
+        assert_eq!(
+            format_job_market_title(Language::Portuguese, 5),
+            "Mercado de Emprego (5 clubes)"
+        );
+
+        assert_eq!(
+            format_staff_advice_title(Language::English, 2),
+            "Staff Advice (2 items)"
+        );
+        assert_eq!(
+            format_staff_advice_title(Language::Portuguese, 2),
+            "Conselhos da Equipa Técnica (2 itens)"
+        );
+
+        assert_eq!(
+            format_tactic_roles(Language::English, "SK", "GK"),
+            "IP: SK · OOP: GK"
+        );
+        assert_eq!(
+            format_tactic_roles(Language::Portuguese, "GRL", "GR"),
+            "CB: GRL · SB: GR"
+        );
+
+        assert_eq!(
+            format_team_instructions_title(Language::English, 4, 3),
+            "Team Instructions (4 IP · 3 OOP)"
+        );
+        assert_eq!(
+            format_team_instructions_title(Language::Portuguese, 4, 3),
+            "Instruções de Equipa (4 CB · 3 SB)"
+        );
+
+        assert_eq!(
+            format_opposition_instructions_title(Language::Portuguese, 11),
+            "Instruções sobre o Adversário (11 jogadores)"
+        );
+
+        assert_eq!(
+            format_team_sheet_title(Language::English, 11, 7, 4, false),
+            "Team Sheet · 11 XI · 7 Bench · 4 Unselected (incomplete)"
+        );
+        assert_eq!(
+            format_team_sheet_title(Language::Portuguese, 11, 7, 4, false),
+            "Equipa Titular · 11 XI · 7 Suplentes · 4 Não convocados (incompleta)"
+        );
+
+        assert_eq!(
+            format_incoming_offer_title(Language::English, "transfer", "Silva", "Benfica"),
+            "Incoming Transfer Offer · Silva (Benfica)"
+        );
+        assert_eq!(
+            format_incoming_offer_title(Language::Portuguese, "loan", "Silva", "Benfica"),
+            "Proposta de Empréstimo Recebida · Silva (Benfica)"
+        );
+
+        assert_eq!(
+            format_recruitment_list_title(Language::Portuguese, "Live Shortlist", 3),
+            "Lista Preferencial em Direto (3 jogadores)"
+        );
+
+        assert_eq!(
+            format_transfer_history_title(Language::Portuguese, Some("2026/27"), 2, 4),
+            "Histórico de Transferências · 2026/27 (2 Entradas · 4 Saídas)"
+        );
+
+        assert_eq!(format_focus_results_count(Language::English, 1), "1 result");
+        assert_eq!(
+            format_focus_results_count(Language::Portuguese, 12),
+            "12 resultados"
+        );
     }
 }
