@@ -6875,11 +6875,21 @@ mod pending_actions {
         want_date: Option<&str>,
     ) -> Result<Option<FixtureRowMatch>, ToolError> {
         let texts = shown(json!({ "type": "SIText", "under": tab_path, "limit": 240 }))?;
-        let cells = shown(json!({ "name": "SelectionCell", "under": tab_path, "limit": 120 }))?;
-        let mut radios = shown(json!({ "type": "Toggle", "under": tab_path, "limit": 120 }))?;
-        radios.extend(shown(
-            json!({ "type": "SIRadioButton", "under": tab_path, "limit": 120 }),
-        )?);
+        // `SelectionCell` is a C# type whose GameObject has no name in FM 27's `StreamedTable`;
+        // `UiControl.Find` matches exact type names, so `ExpandedToggle` is a separate query
+        // from `Toggle`. A name match is merged in for older layouts, deduplicated by path.
+        let mut cells = shown(json!({ "type": "SelectionCell", "under": tab_path, "limit": 120 }))?;
+        for cell in shown(json!({ "name": "SelectionCell", "under": tab_path, "limit": 120 }))? {
+            if !cells.iter().any(|c| c.path == cell.path) {
+                cells.push(cell);
+            }
+        }
+        let mut radios = Vec::new();
+        for kind in ["Toggle", "ExpandedToggle", "SIRadioButton"] {
+            radios.extend(shown(
+                json!({ "type": kind, "under": tab_path, "limit": 120 }),
+            )?);
+        }
 
         // Collect candidate opponent elements (exact match first, then ClubLink substring, then substring).
         let mut candidates: Vec<(u8, &Element, String)> = Vec::new();
@@ -10260,14 +10270,18 @@ mod tests {
                             m.push(json!({ "path": "0/modal/confirm", "name": "label", "text": "Confirmar", "shown": true }));
                         } else if under == "0/cal" && kind == Some("SIScrollView") {
                             m.push(json!({ "path": "0/cal/scroll", "shown": true, "classes": ["virtualised-list__scroll-view"] }));
-                        } else if under == "0/cal" && name == Some("SelectionCell") && with_cells {
+                        } else if under == "0/cal" && kind == Some("SelectionCell") && with_cells {
+                            // As in FM 27's StreamedTable: a typed control with no name, so a
+                            // `name` query finds nothing.
                             for (row, _) in &rows {
-                                m.push(json!({ "path": format!("{row}/sel"), "name": "SelectionCell", "shown": true }));
+                                m.push(json!({ "path": format!("{row}/sel"), "type": "SelectionCell", "name": null, "shown": true }));
                             }
-                        } else if under == "0/cal" && kind == Some("Toggle") && with_cells {
+                        } else if under == "0/cal" && kind == Some("ExpandedToggle") && with_cells {
+                            // `UiControl.Find` matches exact type names: a `Toggle` query
+                            // does not return these.
                             for (row, club) in &rows {
                                 let on = st.selected == Some(*club);
-                                m.push(json!({ "path": format!("{row}/sel/radio"), "type": "Toggle", "value": if on { "true" } else { "false" }, "shown": true }));
+                                m.push(json!({ "path": format!("{row}/sel/radio"), "type": "ExpandedToggle", "value": if on { "true" } else { "false" }, "shown": true }));
                             }
                         } else if under == "0/cal" && kind == Some("SIText") {
                             m.push(json!({ "path": "0/cal/scroll/h", "text": "Julho de 2026", "shown": true }));

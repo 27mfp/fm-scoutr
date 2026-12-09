@@ -1502,16 +1502,29 @@ fn label_month(label: &str) -> Option<u32> {
     found.map(|index| index as u32 + 1)
 }
 
-/// The month a calendar shows: named by its label when the label reads as a month the grid's
-/// days fit, otherwise told apart by the days alone.
+/// The month a calendar shows: named by its label when the label reads as a month, and then
+/// only when the grid's days fit it (a grid that does not is stale or mid-redraw: `None`, never
+/// the twin month the days alone would pick). Told apart by the days alone only when the label
+/// names no month.
 fn calendar_month(label: Option<&str>, days: &[CalendarDay]) -> Option<(u32, u32)> {
     let year = label.and_then(label_year)?;
-    if let Some(month) = label.and_then(label_month)
-        && month_run(days, (year, month)).is_some()
-    {
-        return Some((year, month));
+    match label.and_then(label_month) {
+        Some(named) => month_run(days, (year, named)).map(|_| (year, named)),
+        None => month_shown(days, year).map(|month| (year, month)),
     }
-    month_shown(days, year).map(|month| (year, month))
+}
+
+/// Whether a calendar showing `label` and `days` is on `month` of `year`. A label that names a
+/// month must name this one; only a label without a month name leaves it to the months its days
+/// fit (a month opening on a Monday leaves no day before it to tell a twin apart). Either way
+/// the grid must place the month's days.
+fn calendar_shows(label: Option<&str>, days: &[CalendarDay], (year, month): (u32, u32)) -> bool {
+    label.and_then(label_year) == Some(year)
+        && match label.and_then(label_month) {
+            Some(named) => named == month,
+            None => month_candidates(days, year).contains(&month),
+        }
+        && month_run(days, (year, month)).is_some()
 }
 
 fn header_texts(under: &str) -> Result<Vec<Element>, ToolError> {
@@ -1668,15 +1681,10 @@ fn show_month(cal: &str, (year, month): (u32, u32)) -> Result<Vec<CalendarDay>, 
         }
         break;
     }
-    // Counted steps from a month told apart: the target need only be the month the label names,
-    // or among the months its days fit (a month opening on a Monday leaves no day before it to
-    // tell a twin apart), and the grid must place its days.
+    // Counted steps from a month told apart: the label must name the target, or, naming no
+    // month, the target must be among the months its days fit.
     let (label, days) = read_calendar(cal)?;
-    let fits = label.as_deref().and_then(label_year) == Some(year)
-        && (label.as_deref().and_then(label_month) == Some(month)
-            || month_candidates(&days, year).contains(&month))
-        && month_run(&days, (year, month)).is_some();
-    if fits {
+    if calendar_shows(label.as_deref(), &days, (year, month)) {
         return Ok(days);
     }
     Err(not_confirmed(
@@ -3153,7 +3161,58 @@ mod coaches_manage {
         available_actions: Vec<Value>,
     }
 
+    /// The card-level `EventFmxAssignCoach` / `EventFmxUnassignCoach` buttons among `buttons`:
+    /// those outside every coach's row. A button inside a row acts on that row's cell, whichever
+    /// coach was selected, so only these may act on the selection.
+    pub(super) fn card_level_buttons(coaches: &[CoachRow], buttons: &[Element]) -> Vec<Element> {
+        let in_a_row = |b: &Element| {
+            coaches.iter().any(|row| {
+                row.row_path
+                    .as_deref()
+                    .is_some_and(|r| b.path.starts_with(&format!("{r}/")))
+            })
+        };
+        buttons.iter().filter(|b| !in_a_row(b)).cloned().collect()
+    }
+
+    /// Whether `apply` could act on coach `coach`'s `category`: its own cell's control when the
+    /// row is mapped (the action's button, else its toggle), otherwise an enabled card-level
+    /// button (`buttons` are the action's). The preview reports this as `ready`; the apply path
+    /// refuses exactly when it is false.
+    pub(super) fn cell_ready(
+        coaches: &[CoachRow],
+        coach: usize,
+        category: usize,
+        assign: bool,
+        buttons: &[Element],
+    ) -> bool {
+        match coaches[coach].cells.get(category) {
+            Some(cell) => {
+                let button = if assign {
+                    cell.assign_button.as_ref()
+                } else {
+                    cell.unassign_button.as_ref()
+                };
+                match button {
+                    Some(b) => b.enabled,
+                    None => cell.toggle_path.is_some() && cell.enabled,
+                }
+            }
+            None => card_level_buttons(coaches, buttons)
+                .iter()
+                .any(|b| b.enabled),
+        }
+    }
+
     impl CoachesSnapshot {
+        fn action_buttons(&self, action: CoachAction) -> &[Element] {
+            if action == CoachAction::Assign {
+                &self.buttons.assign
+            } else {
+                &self.buttons.unassign
+            }
+        }
+
         fn coaches_json(&self) -> Vec<Value> {
             self.coaches
                 .iter()
@@ -3514,6 +3573,25 @@ mod coaches_manage {
             .map(str::to_owned)
     }
 
+    /// The container a row's cells sit in: below `prefix`, past any wrapper every one of
+    /// `items` shares (FM 27's `StreamedTable` rows nest their cells a few containers below the
+    /// row root, e.g. `t/{row}/0/1/0/{column}/...`). The deepest container still holding all
+    /// of them, so each lands in its own column; `prefix` itself when there are fewer than two
+    /// to compare. A row whose checkboxes share a column beside other columns still reads two
+    /// in one column and is refused by [`row_columns`].
+    pub(super) fn cells_container(prefix: &str, items: &[&Element]) -> String {
+        if items.len() < 2 {
+            return prefix.to_owned();
+        }
+        let shared = common_prefix(items.iter().map(|el| el.path.as_str()));
+        let below = shared == prefix || shared.starts_with(&format!("{prefix}/"));
+        if below && items.iter().all(|el| el.path != shared) {
+            shared
+        } else {
+            prefix.to_owned()
+        }
+    }
+
     /// The toggles of each coach row, with the container they are counted under. A row's toggles
     /// are those under its own row; when no row holds any (names and checkboxes in separate
     /// containers), the toggles are split into one equal group per row, at the shallowest depth
@@ -3719,6 +3797,7 @@ mod coaches_manage {
             };
             let bound_match = bound_coaches.iter().find(|b| same_player(&b.name, &name));
             let (cells_prefix, row_toggles) = toggles_of_row.unwrap_or_default();
+            let cells_prefix = cells_container(&cells_prefix, &row_toggles);
             let in_row = |buttons: &[Element]| -> Vec<Element> {
                 let slash = format!("{row_prefix}/");
                 buttons
@@ -3729,6 +3808,18 @@ mod coaches_manage {
             };
             let row_assigns = in_row(assign_buttons);
             let row_unassigns = in_row(unassign_buttons);
+            // Per-cell buttons beside the toggles are keyed like them; otherwise by row.
+            let cells_slash = format!("{cells_prefix}/");
+            let button_prefix = if !row_toggles.is_empty()
+                && row_assigns
+                    .iter()
+                    .chain(&row_unassigns)
+                    .all(|b| b.path.starts_with(&cells_slash))
+            {
+                cells_prefix.as_str()
+            } else {
+                row_prefix.as_str()
+            };
 
             let columns = if !row_toggles.is_empty() {
                 row_columns(
@@ -3789,7 +3880,7 @@ mod coaches_manage {
                 let button_in = |buttons: &[Element]| {
                     buttons
                         .iter()
-                        .find(|b| column_key(row_prefix, &b.path).as_deref() == Some(key))
+                        .find(|b| column_key(button_prefix, &b.path).as_deref() == Some(key))
                         .cloned()
                 };
                 let assign_btn = button_in(&row_assigns);
@@ -4229,16 +4320,13 @@ mod coaches_manage {
                         .as_ref()
                         .and_then(|c| resolve_category_index(&snapshot.categories, c));
                     match (coach_idx, cat_idx) {
-                        (Some(ci), Some(ki)) => {
-                            let row = &snapshot.coaches[ci];
-                            if let Some(cell) = row.cells.get(ki) {
-                                cell.enabled
-                            } else if action == CoachAction::Assign {
-                                snapshot.buttons.assign.iter().any(|b| b.enabled)
-                            } else {
-                                snapshot.buttons.unassign.iter().any(|b| b.enabled)
-                            }
-                        }
+                        (Some(ci), Some(ki)) => cell_ready(
+                            &snapshot.coaches,
+                            ci,
+                            ki,
+                            action == CoachAction::Assign,
+                            snapshot.action_buttons(action),
+                        ),
                         _ => false,
                     }
                 }
@@ -4399,25 +4487,10 @@ mod coaches_manage {
                         .with_details(json!({ "available_actions": snapshot.available_actions })));
                     }
                 } else {
-                    // Fallback to card-level EventFmxAssignCoach / EventFmxUnassignCoach button.
-                    // A button inside a coach's row acts on that row's cell, whichever coach
-                    // was selected: only a button outside every row may act on the selection.
-                    let in_a_row = |b: &Element| {
-                        snapshot.coaches.iter().any(|row| {
-                            row.row_path
-                                .as_deref()
-                                .is_some_and(|r| b.path.starts_with(&format!("{r}/")))
-                        })
-                    };
-                    let card_btns: Vec<Element> = if action == CoachAction::Assign {
-                        &snapshot.buttons.assign
-                    } else {
-                        &snapshot.buttons.unassign
-                    }
-                    .iter()
-                    .filter(|b| !in_a_row(b))
-                    .cloned()
-                    .collect();
+                    // Fallback to a card-level EventFmxAssignCoach / EventFmxUnassignCoach
+                    // button, filtered as the preview's `ready` is (`cell_ready`).
+                    let card_btns =
+                        card_level_buttons(&snapshot.coaches, snapshot.action_buttons(action));
                     if matched_coach.row_path.is_some() && card_btns.is_empty() {
                         return Err(not_confirmed(
                             COACHES_STEP,
@@ -5763,6 +5836,33 @@ mod tests {
             Some((2029, 10))
         );
         assert_eq!(calendar_month(Some("January 2029"), &days), Some((2029, 1)));
+    }
+
+    #[test]
+    fn a_label_naming_another_month_is_not_overruled_by_the_grid() {
+        // January 2029's grid: its days fit January and October alike.
+        let numbers: Vec<u32> = (1..=31).chain(1..=4).collect();
+        let (weeks, buttons) = grid(&numbers, &[]);
+        let days = calendar_days(&weeks, &buttons);
+        // Twin month: the label says January, so October is not shown, whatever the days fit.
+        assert!(calendar_shows(Some("January 2029"), &days, (2029, 1)));
+        assert!(!calendar_shows(Some("January 2029"), &days, (2029, 10)));
+        assert!(calendar_shows(Some("Outubro de 2029"), &days, (2029, 10)));
+        // A label without a month name leaves it to the days.
+        assert!(calendar_shows(Some("2029"), &days, (2029, 10)));
+        assert!(!calendar_shows(Some("2028"), &days, (2029, 10)));
+
+        // Stale grid: the label already reads March, the days are still July 2026's. The days
+        // alone would say July; the month is unknown until the grid catches up.
+        let july: Vec<u32> = (29..=30).chain(1..=31).chain(1..=9).collect();
+        let (weeks, buttons) = grid(&july, &[]);
+        let days = calendar_days(&weeks, &buttons);
+        assert_eq!(month_shown(&days, 2026), Some(7));
+        assert_eq!(calendar_month(Some("Março de 2026"), &days), None);
+        assert!(!calendar_shows(Some("Março de 2026"), &days, (2026, 7)));
+        assert!(!calendar_shows(Some("Março de 2026"), &days, (2026, 3)));
+        // No month name: the days decide.
+        assert_eq!(calendar_month(Some("2026"), &days), Some((2026, 7)));
     }
 
     #[test]
@@ -7254,6 +7354,184 @@ mod tests {
                 Some(&*format!("{table}/{r}/{}/0/0", r % 9 + 1))
             );
         }
+    }
+
+    /// Nine toggles per row, row `r` taking category `2 * r`, at `{row}/{wrap}{c}/t`.
+    fn coach_toggles(rows: usize, row: impl Fn(usize) -> String, wrap: &str) -> Vec<Element> {
+        let mut toggles = Vec::new();
+        for r in 0..rows {
+            for c in 0..9 {
+                toggles.push(element(
+                    &format!("{}/{wrap}{c}/t", row(r)),
+                    None,
+                    "",
+                    Some(if c == 2 * r { "true" } else { "false" }),
+                    &[],
+                ));
+            }
+        }
+        toggles
+    }
+
+    fn assert_rows_mapped(coaches: &[coaches_manage::CoachRow], rows: usize) {
+        let categories = portuguese_categories();
+        assert_eq!(coaches.len(), rows);
+        for (r, coach) in coaches.iter().enumerate() {
+            assert_eq!(coach.cells.len(), 9, "{}", coach.name);
+            assert_eq!(
+                coach.assigned_categories,
+                vec![categories[2 * r].name.clone()]
+            );
+        }
+    }
+
+    #[test]
+    fn coach_checkboxes_behind_a_wrapper_in_their_row_keep_their_columns() {
+        use coaches_manage::merge_coaches_and_categories;
+
+        // FM 27's StreamedTable: the name and the cells sit a few containers below the row
+        // root. Keyed from the row root, every toggle read column "0" and no row mapped.
+        let texts: Vec<Element> = COACH_NAMES[..3]
+            .iter()
+            .enumerate()
+            .map(|(r, name)| coach_name(&format!("0/t/{r}/0/0/n/0"), name))
+            .collect();
+        let toggles = coach_toggles(3, |r| format!("0/t/{r}"), "0/1/0/");
+        let (coaches, _) = merge_coaches_and_categories(
+            &texts,
+            &toggles,
+            &[],
+            &[],
+            Vec::new(),
+            portuguese_categories(),
+        );
+        assert_rows_mapped(&coaches, 3);
+        assert_eq!(coaches[1].row_path.as_deref(), Some("0/t/1"));
+        assert_eq!(
+            coaches[1].cells[2].toggle_path.as_deref(),
+            Some("0/t/1/0/1/0/2/t")
+        );
+    }
+
+    #[test]
+    fn one_coach_or_a_wrapped_separate_grid_still_maps_its_rows() {
+        use coaches_manage::merge_coaches_and_categories;
+
+        // One coach, checkboxes in a grid apart from the name: the only group is the whole
+        // card ("0"), so the row's cells are found past it.
+        let texts = vec![coach_name("0/names/0/n/0", COACH_NAMES[0])];
+        let toggles = coach_toggles(1, |r| format!("0/grid/{r}/w"), "");
+        let (coaches, _) = merge_coaches_and_categories(
+            &texts,
+            &toggles,
+            &[],
+            &[],
+            Vec::new(),
+            portuguese_categories(),
+        );
+        assert_rows_mapped(&coaches, 1);
+
+        // Three coaches, a separate grid whose rows wrap their cells.
+        let texts: Vec<Element> = COACH_NAMES[..3]
+            .iter()
+            .enumerate()
+            .map(|(r, name)| coach_name(&format!("0/t/names/{r}/n/0"), name))
+            .collect();
+        let toggles = coach_toggles(3, |r| format!("0/t/grid/{r}/w/0"), "");
+        let (coaches, _) = merge_coaches_and_categories(
+            &texts,
+            &toggles,
+            &[],
+            &[],
+            Vec::new(),
+            portuguese_categories(),
+        );
+        assert_rows_mapped(&coaches, 3);
+    }
+
+    #[test]
+    fn a_wrapped_row_with_two_checkboxes_per_column_is_still_refused() {
+        use coaches_manage::merge_coaches_and_categories;
+
+        let texts: Vec<Element> = COACH_NAMES[..2]
+            .iter()
+            .enumerate()
+            .map(|(r, name)| coach_name(&format!("0/t/{r}/0/0/n/0"), name))
+            .collect();
+        let mut toggles = Vec::new();
+        for r in 0..2 {
+            for c in 0..9 {
+                for leaf in ["a", "b"] {
+                    toggles.push(element(
+                        &format!("0/t/{r}/0/1/0/{c}/{leaf}"),
+                        None,
+                        "",
+                        Some("false"),
+                        &[],
+                    ));
+                }
+            }
+        }
+        let (coaches, categories) = merge_coaches_and_categories(
+            &texts,
+            &toggles,
+            &[],
+            &[],
+            Vec::new(),
+            portuguese_categories(),
+        );
+        assert_eq!(categories.len(), 9);
+        assert!(coaches.iter().all(|c| c.cells.is_empty()));
+    }
+
+    #[test]
+    fn coach_preview_is_ready_only_when_apply_would_act() {
+        use coaches_manage::{CoachCell, CoachRow, card_level_buttons, cell_ready};
+
+        let row = |name: &str, path: &str, cells: Vec<CoachCell>| CoachRow {
+            name: name.to_owned(),
+            role: None,
+            workload: None,
+            row_path: Some(path.to_owned()),
+            select_path: None,
+            assigned_categories: Vec::new(),
+            cells,
+        };
+        let button = |path: &str, enabled: bool| {
+            let mut b = element(path, Some("button"), "", None, &[]);
+            b.enabled = enabled;
+            b
+        };
+        // The target's row is unmapped; another coach's row has an enabled Assign button.
+        let in_other_row = button("0/t/1/0/3/b", true);
+        let cell = CoachCell {
+            category_index: 0,
+            category: "Físico".to_owned(),
+            assigned: false,
+            enabled: true,
+            toggle_path: None,
+            assign_button: Some(in_other_row.clone()),
+            unassign_button: None,
+        };
+        let coaches = vec![
+            row("Aurelio Nunes", "0/t/0", Vec::new()),
+            row("Terry Mason", "0/t/1", vec![cell]),
+        ];
+        let buttons = vec![in_other_row];
+        // Apply refuses (no card-level button), so the preview is not ready.
+        assert!(card_level_buttons(&coaches, &buttons).is_empty());
+        assert!(!cell_ready(&coaches, 0, 0, true, &buttons));
+        // The other coach's own cell is ready.
+        assert!(cell_ready(&coaches, 1, 0, true, &buttons));
+        // Its cell has no Unassign button and no toggle: apply has nothing to press.
+        assert!(!cell_ready(&coaches, 1, 0, false, &[]));
+
+        // A card-level button outside every row: both act on the selection.
+        let buttons = vec![buttons[0].clone(), button("0/toolbar/assign", true)];
+        assert_eq!(card_level_buttons(&coaches, &buttons).len(), 1);
+        assert!(cell_ready(&coaches, 0, 0, true, &buttons));
+        let disabled = vec![button("0/toolbar/assign", false)];
+        assert!(!cell_ready(&coaches, 0, 0, true, &disabled));
     }
 
     #[test]
