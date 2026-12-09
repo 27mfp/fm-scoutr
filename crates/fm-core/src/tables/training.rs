@@ -45,7 +45,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::ReadSession;
-use crate::bytes::{byte_at, find_bytes, slice, u16_at, u32_at};
+use crate::bytes::{byte_at, find_bytes, u16_at, u32_at};
 use crate::clubs::ClubIndex;
 use crate::container::{Error, Result};
 use crate::finances::day_number;
@@ -149,6 +149,11 @@ pub struct TeamTraining {
     /// The schedules the manager has saved, or None where reading the library is unsupported.
     /// One library is stored per save rather than per team, so every row carries the same one.
     pub schedule_library: Option<Vec<Schedule>>,
+    /// The number the team's next mentoring group will get: 0 while the team has never had
+    /// one, and otherwise one past the highest number it has issued, which a dissolved group
+    /// does not give back. None where the layout stores no such word (FM26). The reference
+    /// export has no key for it, so [`Self::json_line`] leaves it out.
+    pub next_mentoring_group_number: Option<u32>,
 }
 
 impl TeamTraining {
@@ -377,6 +382,8 @@ struct RawBlock {
     /// One `(group number, label, member selectors)` per mentoring group, with each selector
     /// exactly as stored: a player's record index plus one.
     groups: Vec<(u32, String, Vec<u32>)>,
+    /// The word after the groups: the number the team's next mentoring group will get.
+    next_group_number: Option<u32>,
 }
 
 /// What the block walk counted, and where it stopped.
@@ -617,23 +624,47 @@ fn read_group(
     ))
 }
 
-/// The offset past a block's trailer after its mentoring groups, which must be all zero.
-fn skip_block_trailer(section: &[u8], cursor: i64, layout: &TrainingLayout) -> Result<i64> {
+/// The word after a block's mentoring groups, and the offset past it.
+///
+/// On FM27 the four bytes are the number the team's next mentoring group will get: 0 while the
+/// team has never had a group, otherwise one past the highest number it has issued. Every save
+/// measured agrees (no group ever: 0; group 1: 2; group 1 dissolved: still 2; groups 1 and 2:
+/// 3), so a group whose number is not below the word is a layout this reader does not know,
+/// and raises rather than pairing groups with the wrong counter. A layout with no trailer
+/// stores no counter.
+fn read_block_trailer(
+    section: &[u8],
+    cursor: i64,
+    layout: &TrainingLayout,
+    groups: &[(u32, String, Vec<u32>)],
+) -> Result<(Option<u32>, i64)> {
     let trailer_end = cursor + layout.block_trailer_bytes;
-    let length = section.len() as i64;
-    if trailer_end > length {
+    if trailer_end > section.len() as i64 {
         return Err(layout_mismatch(
             "a block's trailer runs past the end of the section",
         ));
     }
-    let trailer = slice(section, cursor, trailer_end)
-        .ok_or_else(|| layout_mismatch("a block's trailer is not readable"))?;
-    if trailer.iter().any(|&byte| byte != 0) {
-        return Err(unsupported(
-            "training blocks whose trailer is not all zero are not supported by this layout",
-        ));
+    let next_group_number = match layout.block_trailer_bytes {
+        0 => None,
+        WORD_BYTES => Some(read_word(
+            section,
+            cursor,
+            "a block's next mentoring group number",
+        )?),
+        bytes => {
+            return Err(unsupported(format!(
+                "a {bytes}-byte block trailer is not a shape this reader knows"
+            )));
+        }
+    };
+    if let Some(next) = next_group_number
+        && let Some((number, _, _)) = groups.iter().find(|(number, _, _)| *number >= next)
+    {
+        return Err(layout_mismatch(format!(
+            "mentoring group {number} is not below the block's next group number {next}"
+        )));
     }
-    Ok(trailer_end)
+    Ok((next_group_number, trailer_end))
 }
 
 /// The team id of the block at `cursor`, or None when no block of the club starts there.
@@ -742,7 +773,7 @@ fn walk_blocks(
             groups.push(group);
             position = next;
         }
-        let position = skip_block_trailer(section, position, layout)?;
+        let (next_group_number, position) = read_block_trailer(section, position, layout, &groups)?;
         counts.weeks += weeks.len() as u32;
         counts.undated_weeks += weeks
             .iter()
@@ -762,6 +793,7 @@ fn walk_blocks(
             team_id,
             weeks,
             groups,
+            next_group_number,
         });
         counts.blocks += 1;
         counts.blocks_end = position;
@@ -919,6 +951,7 @@ fn build_tables(
             team_slot,
             weeks: block.weeks,
             schedule_library: library.clone(),
+            next_mentoring_group_number: block.next_group_number,
         });
         for (group_number, label, selectors) in block.groups {
             let mut member_uids = Vec::with_capacity(selectors.len());
