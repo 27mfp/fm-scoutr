@@ -102,6 +102,10 @@ hyprctl keyword monitor "WAYLAND-1,1920x1080@60,0x0,1" >/dev/null 2>&1 || true
 # WINEDLLOVERRIDES loads BepInEx (the winhttp proxy) only for this Steam, not the host's.
 # FM_AGENT_SKIP_INTRO=1 skips splash videos and the photosensitivity pause in live test sessions
 # (override with FM_AGENT_SKIP_INTRO=0 if testing startup itself).
-FM_AGENT_SKIP_INTRO="${FM_AGENT_SKIP_INTRO:-1}" WINEDLLOVERRIDES="winhttp=n,b" setsid steam "$@" >"$dir/steam.log" 2>&1 &
+# Strip Electron/Ozone overrides and reset TMPDIR to /tmp so steamwebhelper (X11 CEF inside
+# Steam's container) does not hang when this script is started from an Electron/agent harness.
+env -u OZONE_PLATFORM -u ELECTRON_OZONE_PLATFORM_HINT -u ELECTRON_RUN_AS_NODE -u CHROME_DESKTOP \
+    TMPDIR=/tmp FM_AGENT_SKIP_INTRO="${FM_AGENT_SKIP_INTRO:-1}" WINEDLLOVERRIDES="winhttp=n,b" \
+    setsid steam "$@" >"$dir/steam.log" 2>&1 &
 echo "isolated session ready ($dir/session/mcp-env.sh):"
 cat "$dir/session/mcp-env.sh"

@@ -456,6 +456,7 @@ const NO_OPTIONS: &str = "the inbox lists no response options for it; its action
 const NEEDS_NAVIGATION: &str =
     "none of its options can be answered silently; each needs a screen or a popup";
 const AN_OFFER: &str = "it is an offer for one of your players: accepting or rejecting it is a decision, not a silent answer";
+const AN_OUTGOING_BID_REPLY: &str = "it is a club's reply to your own transfer or loan offer: revise the bid, withdraw it, or leave it";
 /// Live (2026-12-01) the first silent option was a refusal on every message the advance answered:
 /// "Cancelar" on "Ennali certo no Stoke" cancelled an agreed sale, "Rejeitar todas as propostas
 /// restantes", and "Rejeitar" to players asking to talk ("Holmes pede para discutir assuntos
@@ -466,18 +467,46 @@ const A_DECISION: &str =
 /// The `inbox_options` action id for opening an incoming offer ("View Offer" / "Ver Prop.",
 /// recorded live 2026-12-04).
 const VIEW_OFFER_ACTION_ID: i64 = 6;
+/// The `inbox_options` action id for "Interact with Board" / "Interagir com a Direcção",
+/// recorded live 2026-12-08 on a club's reply to our own bid (#157).
+const INTERACT_WITH_BOARD_ACTION_ID: i64 = 19;
 /// Label-id fallback for the option that opens an incoming offer ("Ver Prop."): its message's
 /// "Rejeitar" and "Aceitar" are silent replies (live 2026-12-01), which the first-silent rule
 /// would otherwise send.
 const VIEW_OFFER: &[&str] = &["Ver Prop.", "Ver Proposta"];
+/// Label fallback for the board-interaction option on a club's reply to our own bid (#157).
+const INTERACT_WITH_BOARD: &[&str] = &["Interagir com a Direcção", "Interact with Board"];
+/// Label fallback for the withdraw option on a club's reply to our own bid (#157).
+const WITHDRAW_OFFER: &[&str] = &["Desistir", "Withdraw", "Cancelar Proposta"];
 
-/// Whether an inbox option opens an incoming offer: by its game `action_id` first (ADR 0012
-/// item 1), falling back to its label ids for bridges or fixtures without `action_id`.
+/// Whether an inbox option opens an offer: by its game `action_id` first (ADR 0012 item 1),
+/// falling back to its label ids for bridges or fixtures without `action_id`.
 fn is_view_offer(option: &Value) -> bool {
     option["action_id"].as_i64() == Some(VIEW_OFFER_ACTION_ID)
         || option["label"]
             .as_str()
             .is_some_and(|label| starts_with_label(label, VIEW_OFFER))
+}
+
+fn is_interact_with_board(option: &Value) -> bool {
+    option["action_id"].as_i64() == Some(INTERACT_WITH_BOARD_ACTION_ID)
+        || option["label"]
+            .as_str()
+            .is_some_and(|label| starts_with_label(label, INTERACT_WITH_BOARD))
+}
+
+fn is_withdraw_offer(option: &Value) -> bool {
+    option["label"]
+        .as_str()
+        .is_some_and(|label| starts_with_label(label, WITHDRAW_OFFER))
+}
+
+/// Whether an inbox message with "View Offer" is a club's reply to our own outgoing bid
+/// (e.g. "Cervi: Rosario Central disponível para negociar" / "Rosario Central willing to discuss
+/// deal for Cervi", #157) rather than an incoming offer for one of our players.
+fn is_outgoing_bid_reply(options: &[Value]) -> bool {
+    options.iter().any(is_view_offer)
+        && (options.iter().any(is_interact_with_board) || options.iter().any(is_withdraw_offer))
 }
 
 /// What to do with one message's options.
@@ -509,6 +538,9 @@ fn is_press_conference(options: &[Value]) -> bool {
 fn plan_answer(options: &[Value], conferences: bool) -> Plan {
     if options.is_empty() {
         return Plan::Blocked(NO_OPTIONS);
+    }
+    if is_outgoing_bid_reply(options) {
+        return Plan::Blocked(AN_OUTGOING_BID_REPLY);
     }
     if options.iter().any(is_view_offer) {
         return Plan::Blocked(AN_OFFER);
@@ -549,7 +581,13 @@ fn decision_list(blockers: &[Value]) -> Vec<Value> {
 
 /// Whether the caller has an option to act on, including options that open a screen.
 fn is_decision(reason: &str) -> bool {
-    [A_DECISION, AN_OFFER, NEEDS_NAVIGATION].contains(&reason)
+    [
+        A_DECISION,
+        AN_OFFER,
+        AN_OUTGOING_BID_REPLY,
+        NEEDS_NAVIGATION,
+    ]
+    .contains(&reason)
 }
 
 fn open_meeting_panel(panels: &[String]) -> Option<String> {
@@ -634,7 +672,18 @@ fn tool_for(panels: &[String], texts: &[&str]) -> Option<&'static str> {
     ]) {
         return Some("game_squad_bonuses_set");
     }
-    if has(VIEW_OFFER) || has(&["propõe troca"]) {
+    if has(VIEW_OFFER)
+        && (has(INTERACT_WITH_BOARD)
+            || has(WITHDRAW_OFFER)
+            || has(&[
+                "disponível para negociar",
+                "em negociações por",
+                "willing to discuss",
+                "deal negotiated",
+            ]))
+    {
+        Some("game_transfer_offer")
+    } else if has(VIEW_OFFER) || has(&["propõe troca"]) {
         Some("game_trade_offer")
     } else if has(&["bola parada", "bolas paradas", "set piece", "set-piece"]) {
         Some("game_set_pieces_setup")
@@ -696,6 +745,12 @@ fn blocker_next_step(tool: Option<&str>, panels: &[String], index: Option<i64>) 
             ),
             None => format!("Call {tool} with the offer message's index (game_inbox_list)."),
         },
+        Some("game_transfer_offer") => match index {
+            Some(index) => format!(
+                "Read message {index} (game_inbox_view), then call game_transfer_offer (passing entry such as \"Mudar Proposta de Transferência\" / \"Change Transfer Offer\" if editing from the player's menu) to revise your bid, game_transfer_offer_withdraw to withdraw it, or game_inbox_respond with Withdraw / Desistir only when asked."
+            ),
+            None => "Call game_transfer_offer to revise your bid, or game_transfer_offer_withdraw to withdraw it.".to_string(),
+        },
         Some(tool) => format!("Call {open_it} to open the message's action, then {tool}."),
         None => format!(
             "Call {open_it} to open the message's action (it lists the actions when none is named), then continue with game_advance."
@@ -726,7 +781,13 @@ fn blocker(message: &Message, reason: &str, options: &[Value], panels: &[String]
     texts.extend(labels);
     let tool = open_screen_tool(panels)
         .or_else(|| {
-            (reason == AN_OFFER || options.iter().any(is_view_offer)).then_some("game_trade_offer")
+            if reason == AN_OUTGOING_BID_REPLY || is_outgoing_bid_reply(options) {
+                Some("game_transfer_offer")
+            } else if reason == AN_OFFER || options.iter().any(is_view_offer) {
+                Some("game_trade_offer")
+            } else {
+                None
+            }
         })
         .or_else(|| tool_for(&[], &texts));
     json!({

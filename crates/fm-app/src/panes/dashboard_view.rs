@@ -100,7 +100,6 @@ pub fn parse_club_injuries(
     names: &HashMap<u64, String>,
     in_game_date: Option<&str>,
 ) -> Vec<(String, String)> {
-    let today = in_game_date.and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok());
     let mut by_p: HashMap<u64, (String, String, String)> = HashMap::new();
     for raw in jsons {
         let Ok(v) = serde_json::from_str::<Value>(raw) else {
@@ -109,15 +108,13 @@ pub fn parse_club_injuries(
         let Some(uid) = v["player_uid"].as_u64().filter(|u| squad.contains(u)) else {
             continue;
         };
-        if v["kind"].as_str() == Some("history") {
-            continue;
-        }
         let date = ts(&v, "date").unwrap_or_default().to_owned();
-        // FM keeps typed injury rows for ~7 days after their expected return date; skip rows
-        // whose expected return is already before the save's in-game date.
-        if let (Some(t), Ok(ret)) = (today, NaiveDate::parse_from_str(&date, "%Y-%m-%d"))
-            && ret < t
-        {
+        let kind = v["kind"].as_str().unwrap_or("typed");
+        if !fm_core::injuries::is_active_typed_row(
+            kind,
+            (!date.is_empty()).then_some(date.as_str()),
+            in_game_date,
+        ) {
             continue;
         }
         let name = names

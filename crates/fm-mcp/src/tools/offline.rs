@@ -50,26 +50,39 @@ pub fn table_read(args: &Value) -> ToolResult {
             "Remove season or choose that table.",
         ));
     }
+    let active_only = args["active_only"].as_bool().unwrap_or(false);
+    if active_only && name != "injuries" {
+        return Err(ToolError::invalid(
+            "active_only applies only to injuries",
+            "Remove active_only or choose table \"injuries\".",
+        ));
+    }
     let source = save(args)?;
     let offset = args["offset"].as_u64().unwrap_or(0) as usize;
-    let read = club::open(&source)?
-        .table_filtered(name, season, offset + limit(args) + 1)
-        .map_err(save_failed)?
-        .ok_or_else(|| {
-            ToolError::new(
-                Code::NotFound,
-                Backend::SaveReader,
-                "table has no reader",
-                "Call save_tables_list.",
-            )
-        })?;
+    let read = if active_only {
+        club::open(&source)?
+            .active_injuries()
+            .map_err(save_failed)?
+    } else {
+        club::open(&source)?
+            .table_filtered(name, season, offset + limit(args) + 1)
+            .map_err(save_failed)?
+            .ok_or_else(|| {
+                ToolError::new(
+                    Code::NotFound,
+                    Backend::SaveReader,
+                    "table has no reader",
+                    "Call save_tables_list.",
+                )
+            })?
+    };
     page(
         read.rows.into_iter().skip(offset),
         name,
         offset,
         limit(args),
         json!({
-            "save": source, "summary": read.summary, "season": season
+            "save": source, "summary": read.summary, "season": season, "active_only": active_only
         }),
     )
 }
@@ -335,5 +348,11 @@ mod tests {
         let last = page([rows[2].to_owned()], "clubs", 2, 2, args).unwrap();
         assert_eq!(last["rows"], json!([{"id": 3}]));
         assert!(last["next_offset"].is_null());
+    }
+
+    #[test]
+    fn active_only_is_refused_for_tables_other_than_injuries() {
+        let err = table_read(&json!({"table": "players", "active_only": true})).unwrap_err();
+        assert!(err.message.contains("active_only applies only to injuries"));
     }
 }

@@ -1960,6 +1960,90 @@ fn view_offer_is_detected_by_action_id_in_any_language() {
 }
 
 #[test]
+fn outgoing_bid_reply_routes_to_transfer_offer_not_trade_offer() {
+    crate::game::labels::testing::set(&[(23895, "View Offer")]);
+    // Live capture 2026-12-08 (#157): club replying to our own loan bid for Franco Cervi.
+    let pt_options = [
+        json!({"index": 0, "label": "Interagir com a Direcção", "action_id": 19, "response_value": -4, "needs_navigation": true, "dispatchable": false}),
+        json!({"index": 1, "label": "Ver Prop.", "action_id": 6, "response_value": null, "needs_navigation": true, "dispatchable": false}),
+        json!({"index": 2, "label": "Desistir", "action_id": -1, "response_value": 3, "needs_navigation": false, "dispatchable": true}),
+    ];
+    assert_eq!(
+        plan_answer(&pt_options, true),
+        Plan::Blocked(AN_OUTGOING_BID_REPLY)
+    );
+    assert!(is_decision(AN_OUTGOING_BID_REPLY));
+    let pt_msg = Message {
+        id: Some("cervi-pt".into()),
+        title: "Cervi: Rosario Central disponível para negociar".into(),
+        ..message(3, false, true, false)
+    };
+    let found_pt = blocker(&pt_msg, AN_OUTGOING_BID_REPLY, &pt_options, &[]);
+    assert_eq!(found_pt["tool"], json!("game_transfer_offer"));
+    let next_pt = found_pt["next_step"].as_str().unwrap();
+    assert!(next_pt.contains("game_transfer_offer"));
+    assert!(next_pt.contains("game_transfer_offer_withdraw"));
+    assert!(!next_pt.contains("game_trade_offer"));
+
+    // English capture from #158 comment.
+    let en_options = [
+        json!({"index": 0, "label": "Interact with Board", "action_id": 19, "response_value": -2, "needs_navigation": true, "dispatchable": false}),
+        json!({"index": 1, "label": "View Offer", "action_id": 6, "response_value": null, "needs_navigation": true, "dispatchable": false}),
+        json!({"index": 2, "label": "Withdraw", "action_id": -1, "response_value": 3, "needs_navigation": false, "dispatchable": true}),
+    ];
+    assert_eq!(
+        plan_answer(&en_options, true),
+        Plan::Blocked(AN_OUTGOING_BID_REPLY)
+    );
+    let en_msg = Message {
+        id: Some("cervi-en".into()),
+        title: "Rosario Central willing to discuss deal for Cervi".into(),
+        ..message(4, false, true, false)
+    };
+    let found_en = blocker(&en_msg, AN_OUTGOING_BID_REPLY, &en_options, &[]);
+    assert_eq!(found_en["tool"], json!("game_transfer_offer"));
+
+    // Language-independent detection via action_id 19 + 6 (no PT/EN labels).
+    crate::game::labels::testing::set(&[]);
+    let de_options = [
+        json!({"index": 0, "label": "Mit Vorstand sprechen", "action_id": 19, "response_value": -4, "needs_navigation": true, "dispatchable": false}),
+        json!({"index": 1, "label": "Angebot ansehen", "action_id": 6, "response_value": null, "needs_navigation": true, "dispatchable": false}),
+        json!({"index": 2, "label": "Zurückziehen", "action_id": -1, "response_value": 3, "needs_navigation": false, "dispatchable": true}),
+    ];
+    assert_eq!(
+        plan_answer(&de_options, true),
+        Plan::Blocked(AN_OUTGOING_BID_REPLY)
+    );
+    let de_msg = message(5, false, true, false);
+    let found_de = blocker(&de_msg, AN_OUTGOING_BID_REPLY, &de_options, &[]);
+    assert_eq!(found_de["tool"], json!("game_transfer_offer"));
+
+    // Withdraw without Interact with Board (when budget covers the offer).
+    let withdraw_only = [
+        json!({"index": 0, "label": "Ver Prop.", "action_id": 6, "needs_navigation": true, "dispatchable": false}),
+        json!({"index": 1, "label": "Desistir", "action_id": -1, "response_value": 3, "dispatchable": true}),
+    ];
+    assert_eq!(
+        plan_answer(&withdraw_only, true),
+        Plan::Blocked(AN_OUTGOING_BID_REPLY)
+    );
+
+    // tool_for also avoids misrouting bid replies when called directly with title + option labels.
+    assert_eq!(
+        tool_for(
+            &[],
+            &[
+                "Cervi: Rosario Central disponível para negociar",
+                "Interagir com a Direcção",
+                "Ver Prop.",
+                "Desistir",
+            ]
+        ),
+        Some("game_transfer_offer")
+    );
+}
+
+#[test]
 fn set_piece_wizard_buttons_are_found_structurally_in_any_language() {
     crate::game::labels::testing::set(&[]);
     let mut step = 0i32;
