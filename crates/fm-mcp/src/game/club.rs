@@ -2230,18 +2230,22 @@ pub(super) fn dropdown_rows_under(
 
 type MenuRow = (String, Element, Option<Element>);
 
-/// The open board request menu: a shown `Menu` whose first level lists dropdown rows (not the
-/// Club Vision navigation menu, whose entries are `NavEntry` texts).
+/// The open board request menu: a shown `Menu` whose first level lists dropdown rows. Every
+/// candidate is looked at, since other shown `FloatingElement`s with children may come first:
+/// a tooltip, or the Club Vision navigation menu, whose entries are `NavEntry` texts.
 fn board_request_menu() -> Result<Option<Element>, ToolError> {
-    let Some(menu) = find(json!({ "name": MENU, "limit": 3 }))?
-        .into_iter()
-        .find(|el| el.shown && el.children > 0)
-    else {
-        return Ok(None);
-    };
-    let first = format!("{}/0", menu.path);
-    let nav = shown(json!({ "type": "SIText", "name": "NavEntry", "under": first, "limit": 1 }))?;
-    Ok((nav.is_empty() && !dropdown_rows_under(&first)?.is_empty()).then_some(menu))
+    for menu in find(json!({ "name": MENU, "limit": 5 }))? {
+        if !menu.shown || menu.children == 0 {
+            continue;
+        }
+        let first = format!("{}/0", menu.path);
+        let nav =
+            shown(json!({ "type": "SIText", "name": "NavEntry", "under": first, "limit": 1 }))?;
+        if nav.is_empty() && !dropdown_rows_under(&first)?.is_empty() {
+            return Ok(Some(menu));
+        }
+    }
+    Ok(None)
 }
 
 /// The open menu's category submenu: its last level, when it has more than one, with its rows.
@@ -2310,15 +2314,33 @@ fn close_board_request_menu(vision_root: &str) -> Result<(), ToolError> {
 
 /// Open a category's submenu by pressing its `ChildDropdown`, and return the submenu's path and
 /// rows. A submenu already open for another category is replaced, which a read tells apart by
-/// its rows changing. Pressing the category whose submenu is already open toggles it closed
-/// (#135 for the player's Interacção menu); then it is pressed once more.
-fn open_board_request_category(dd: &Element) -> Result<(String, Vec<MenuRow>), ToolError> {
+/// its rows changing.
+///
+/// `expect_change` says another category's submenu is the open one, so its rows must change:
+/// rows that stay the same mean the press was dropped or is slow, and are never taken as this
+/// category's. The press is tried once more, then the call fails. Without it, the open submenu
+/// may be this category's own (a menu an earlier call left open): pressing it toggles it closed
+/// (#135 for the player's Interacção menu), so unchanged rows are taken, or a closed submenu is
+/// pressed once more.
+fn open_board_request_category(
+    dd: &Element,
+    expect_change: bool,
+) -> Result<(String, Vec<MenuRow>), ToolError> {
     let before = board_request_submenu()?.map(|(_, rows)| row_labels(&rows));
+    let changed =
+        || Ok(board_request_submenu()?.filter(|(_, rows)| Some(row_labels(rows)) != before));
     press(dd)?;
-    if let Some(found) = poll_for(MENU_TRIES, || {
-        Ok(board_request_submenu()?.filter(|(_, rows)| Some(row_labels(rows)) != before))
-    })? {
+    if let Some(found) = poll_for(MENU_TRIES, changed)? {
         return Ok(found);
+    }
+    if expect_change {
+        press(dd)?;
+        return poll_for(MENU_TRIES, changed)?.ok_or_else(|| {
+            not_confirmed(
+                CLUB_VISION_CARD,
+                "board request category submenu did not replace the one open before it",
+            )
+        });
     }
     // The rows did not change: either this category's submenu was the open one and is still
     // shown, or the press toggled it closed.
@@ -2370,7 +2392,7 @@ pub fn board_request_make(arguments: &Value) -> ToolResult {
         }
         if let Some(dd) = child_dd {
             // Category with nested submenu.
-            let (sub_menu, sub_rows) = open_board_request_category(&dd)?;
+            let (sub_menu, sub_rows) = open_board_request_category(&dd, last_opened.is_some())?;
             last_opened = Some((top_label.clone(), sub_menu));
             let mut sub_names = Vec::new();
             for (sub_label, sub_el, _) in sub_rows {
@@ -2454,7 +2476,8 @@ pub fn board_request_make(arguments: &Value) -> ToolResult {
             .map(|(_, path)| path);
         let rows = match open_path {
             Some(path) => dropdown_rows_under(&path)?,
-            None => open_board_request_category(&dd)?.1,
+            // Another category's submenu is open: its rows must be replaced.
+            None => open_board_request_category(&dd, true)?.1,
         };
         rows.into_iter()
             .find(|(label, _, _)| label == &matched_req)
@@ -11888,6 +11911,12 @@ mod tests {
             sub: Option<usize>,
             presses: Vec<String>,
             submitted: Option<String>,
+            /// A shown tooltip, also a `FloatingElement` with children, ahead of the menu.
+            tooltip: bool,
+            /// Presses on a category's `ChildDropdown` the game drops: (category, nth press on
+            /// it, from 0).
+            dropped: Vec<(usize, usize)>,
+            category_presses: [usize; 2],
         }
 
         fn el(path: &str, kind: &str, name: Option<&str>, text: Option<&str>) -> Value {
@@ -11908,6 +11937,17 @@ mod tests {
                     Some("Fazer Pedido à Direcção"),
                 ),
             ];
+            if menu.tooltip {
+                let mut tip = el("0/tip", "VisualElement", Some("FloatingElement"), None);
+                tip["children"] = json!(1);
+                out.push(tip);
+                out.push(el(
+                    "0/tip/0/t",
+                    "SIText",
+                    Some("TooltipLabel"),
+                    Some("Dica"),
+                ));
+            }
             if !menu.open {
                 return out;
             }
@@ -11955,11 +11995,20 @@ mod tests {
         }
 
         fn server(open_on: Option<Option<usize>>) -> (ScriptedServer, Arc<Mutex<Menu>>) {
-            let state = Arc::new(Mutex::new(Menu {
+            server_with(open_on, |_| {})
+        }
+
+        fn server_with(
+            open_on: Option<Option<usize>>,
+            setup: impl FnOnce(&mut Menu),
+        ) -> (ScriptedServer, Arc<Mutex<Menu>>) {
+            let mut menu = Menu {
                 open: open_on.is_some(),
                 sub: open_on.flatten(),
                 ..Menu::default()
-            }));
+            };
+            setup(&mut menu);
+            let state = Arc::new(Mutex::new(menu));
             let shared = state.clone();
             let server = ScriptedServer::start(move |line| {
                 let request: Value = serde_json::from_str(line).unwrap();
@@ -11978,7 +12027,11 @@ mod tests {
                             .and_then(|rest| rest.strip_suffix("/dd"))
                         {
                             let cat: usize = cat.parse().unwrap();
-                            menu.sub = (menu.sub != Some(cat)).then_some(cat);
+                            let nth = menu.category_presses[cat];
+                            menu.category_presses[cat] += 1;
+                            if !menu.dropped.contains(&(cat, nth)) {
+                                menu.sub = (menu.sub != Some(cat)).then_some(cat);
+                            }
                         } else if let Some(row) = path
                             .strip_prefix("0/menu/1/")
                             .and_then(|rest| rest.strip_suffix("/t"))
@@ -12092,6 +12145,94 @@ mod tests {
             assert_eq!(
                 menu.presses,
                 ["0/menu/0/1/dd", "0/menu/0/1/dd", "0/menu/1/1/t"]
+            );
+        }
+
+        #[test]
+        fn a_tooltip_floating_ahead_of_the_menu_is_skipped() {
+            // A tooltip is a shown FloatingElement with children too; taking it for the menu
+            // read the menu as closed and pressed the button, closing the open menu.
+            let (server, state) = server_with(Some(None), |menu| menu.tooltip = true);
+            let _env = BridgeEnv::set(server.addr());
+            super::super::board_request_make(&json!({
+                "category": "Rede", "request": "Contratar Olheiros",
+            }))
+            .unwrap();
+            let menu = state.lock().unwrap();
+            assert_eq!(menu.submitted.as_deref(), Some("Contratar Olheiros"));
+            assert_eq!(menu.presses, ["0/menu/0/1/dd", "0/menu/1/1/t"]);
+        }
+
+        #[test]
+        fn a_dropped_category_press_is_retried_not_read_as_the_last_categorys_rows() {
+            // Instalações opens; the first press on Rede is dropped, so Instalações' rows stay
+            // on screen. They are never listed as Rede's: Rede is pressed again.
+            let (server, state) = server_with(None, |menu| menu.dropped = vec![(1, 0)]);
+            let _env = BridgeEnv::set(server.addr());
+            let reply = super::super::board_request_make(&json!({})).unwrap();
+            assert_eq!(
+                reply["categories"][1]["requests"],
+                json!([
+                    "Melhorar Recrutamento para Camadas Jovens",
+                    "Contratar Olheiros"
+                ])
+            );
+            let menu = state.lock().unwrap();
+            assert_eq!(
+                &menu.presses[..4],
+                [
+                    "0/cv/btn/t",
+                    "0/menu/0/0/dd",
+                    "0/menu/0/1/dd",
+                    "0/menu/0/1/dd"
+                ]
+            );
+        }
+
+        #[test]
+        fn a_category_whose_submenu_never_replaces_the_last_one_fails() {
+            // Rede's presses are all dropped: the scan fails rather than give Rede the rows of
+            // Instalações.
+            let (server, state) = server_with(None, |menu| {
+                menu.dropped = (0..10).map(|nth| (1, nth)).collect();
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let error = super::super::board_request_make(&json!({})).unwrap_err();
+            assert_eq!(error.code, Code::NotConfirmed);
+            let menu = state.lock().unwrap();
+            assert_eq!(
+                menu.presses,
+                [
+                    "0/cv/btn/t",
+                    "0/menu/0/0/dd",
+                    "0/menu/0/1/dd",
+                    "0/menu/0/1/dd"
+                ],
+                "pressed twice, never more"
+            );
+        }
+
+        #[test]
+        fn reopening_an_earlier_category_retries_a_dropped_press() {
+            // Instalações, then Rede; the first press going back to Instalações is dropped, so
+            // Rede's rows stay on screen and must not be searched for Instalações' request.
+            let (server, state) = server_with(None, |menu| menu.dropped = vec![(0, 1)]);
+            let _env = BridgeEnv::set(server.addr());
+            let reply =
+                super::super::board_request_make(&json!({"request": "Melhorar Estádio"})).unwrap();
+            assert_eq!(reply["submitted"], json!(true));
+            let menu = state.lock().unwrap();
+            assert_eq!(menu.submitted.as_deref(), Some("Melhorar Estádio"));
+            assert_eq!(
+                menu.presses,
+                [
+                    "0/cv/btn/t",
+                    "0/menu/0/0/dd",
+                    "0/menu/0/1/dd",
+                    "0/menu/0/0/dd", // dropped
+                    "0/menu/0/0/dd",
+                    "0/menu/1/1/t",
+                ]
             );
         }
 

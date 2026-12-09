@@ -2554,11 +2554,20 @@ fn wait_for_options(step: &str, anchor: &str) -> Result<(), ToolError> {
     })
 }
 
+/// The wizard's shown buttons, in one query scoped to it: an unscoped one stops at the bridge's
+/// match limit, which the tactics screen behind the wizard can fill before the wizard's footer.
+fn wizard_buttons() -> Result<Vec<Element>, ToolError> {
+    let Some(wizard) = first_named(TACTIC_WIZARD)? else {
+        return Ok(Vec::new());
+    };
+    shown(json!({ "type": "SIButton", "under": wizard.path }))
+}
+
 /// Press the enabled button under `anchor` that moves the wizard on.
 fn press_next(step: &str, anchor: &str) -> Result<(), ToolError> {
-    let button = shown_under(anchor, "SIButton")?
+    let button = wizard_buttons()?
         .into_iter()
-        .find(|button| button.enabled)
+        .find(|button| button.enabled && button.under(anchor))
         .ok_or_else(|| {
             not_confirmed(
                 step,
@@ -2693,32 +2702,63 @@ fn wizard_page() -> Result<Option<usize>, ToolError> {
         .position(|(_, options, _)| radios.iter().any(|radio| radio.under(options))))
 }
 
+/// Whether a name reads "back" (or "prev"/"previous") as a word of its own: `Back`,
+/// `back-button`, `BackButton`, `btn_prev`; not `Background`, `feedback`, `fallback` or
+/// `playback`.
+fn says_back(name: &str) -> bool {
+    // Split on separators and on lower-to-upper case changes, so camel case names split too.
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut previous_lower = false;
+    for ch in name.chars() {
+        if !ch.is_alphanumeric() {
+            words.push(std::mem::take(&mut word));
+            previous_lower = false;
+            continue;
+        }
+        if ch.is_uppercase() && previous_lower {
+            words.push(std::mem::take(&mut word));
+        }
+        previous_lower = ch.is_lowercase();
+        word.extend(ch.to_lowercase());
+    }
+    words.push(word);
+    words
+        .iter()
+        .any(|word| matches!(word.as_str(), "back" | "prev" | "previous"))
+}
+
 /// The wizard's back button ("<", beside the next or confirm button) on page `page`: an enabled
 /// button inside the wizard that is neither a page's next button nor in its option list. One
-/// whose name or an ancestor's reads "back" wins; otherwise the one nearest the page's next
-/// button in the tree. The pick is confirmed by the previous page showing, never trusted.
+/// whose name, or the name of an ancestor inside the wizard, reads "back" wins; otherwise the
+/// one nearest the page's next button in the tree. The pick is confirmed by the previous page
+/// showing, never trusted.
 fn wizard_back_button(page: usize) -> Result<Option<Element>, ToolError> {
-    let Some(wizard) = first_named(TACTIC_WIZARD)? else {
-        return Ok(None);
-    };
-    let next = shown_under(WIZARD_PAGES[page].2, "SIButton")?
+    let (next, buttons): (Vec<Element>, Vec<Element>) = wizard_buttons()?
         .into_iter()
-        .next();
-    let buttons: Vec<Element> = shown(json!({ "type": "SIButton" }))?
+        .partition(|button| button.under(WIZARD_PAGES[page].2));
+    let next = next.into_iter().next();
+    let buttons: Vec<Element> = buttons
         .into_iter()
         .filter(|button| {
             button.enabled
-                && wizard.contains(button)
                 && !WIZARD_PAGES
                     .iter()
                     .any(|(_, options, next)| button.under(options) || button.under(next))
         })
         .collect();
-    let says_back = |text: &str| text.to_lowercase().contains("back");
-    if let Some(back) = buttons.iter().find(|button| {
-        button.name.as_deref().is_some_and(says_back)
-            || button.ancestors.iter().any(|name| says_back(name))
-    }) {
+    // Ancestors above the wizard are the screen's, not the wizard's.
+    let ancestor_says_back = |button: &Element| {
+        button
+            .ancestors
+            .iter()
+            .take_while(|name| name.as_str() != TACTIC_WIZARD)
+            .any(|name| says_back(name))
+    };
+    if let Some(back) = buttons
+        .iter()
+        .find(|button| button.name.as_deref().is_some_and(says_back) || ancestor_says_back(button))
+    {
         return Ok(Some(back.clone()));
     }
     let Some(next) = next else {

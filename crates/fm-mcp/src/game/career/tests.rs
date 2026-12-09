@@ -807,11 +807,30 @@ fn tactic_server() -> ScriptedServer {
 /// [`tactic_server`] starting at stage -1: the tactics screen on an existing tactic, whose
 /// picker's Add dropdown opens a floating menu; its first row opens the wizard.
 fn tactic_server_from(start: i32) -> ScriptedServer {
+    tactic_server_with(start, false)
+}
+
+/// [`tactic_server_from`]; `cluttered` puts the wizard the way the live tree can: behind more
+/// shown buttons than one `ui_find` returns, inside a container named `Background`, with its
+/// formation tabs as buttons under a `BackgroundStyleSetter` and named `tab-no-background`.
+fn tactic_server_with(start: i32, cluttered: bool) -> ScriptedServer {
+    const WIZARD: &str = "TacticalPlannerCreateNewTactic";
     let (mut stage, mut offset, mut chosen, mut menu, mut all) =
         (start, 0.0_f64, false, false, false);
     ScriptedServer::start(move |line| {
         let request: Value = serde_json::from_str(line).unwrap();
         let mut elements = Vec::new();
+        if cluttered && (0..3).contains(&stage) {
+            for button in 0..250 {
+                elements.push(el(
+                    &format!("0/1/{button}"),
+                    "SIButton",
+                    "",
+                    "",
+                    &["TacticalPlannerTool", "Background"],
+                ));
+            }
+        }
         if stage < 0 {
             let mut add = el("0/7/0", "VisualElement", "Add", "", &["tactics-picker"]);
             // Stage -2: every slot used, the Add control hidden.
@@ -862,7 +881,23 @@ fn tactic_server_from(start: i32) -> ScriptedServer {
         if (1..3).contains(&stage) {
             elements.push(el("0/2/5/0", "SIText", "", "Todos", &[]));
             elements.push(el("0/2/5/1", "SIText", "", "Sugerido", &[]));
-            elements.push(el("0/2/8", "SIButton", "", "", &[]));
+            if cluttered {
+                for tab in ["0/2/5/2", "0/2/5/3"] {
+                    elements.push(el(
+                        tab,
+                        "SIButton",
+                        "tab-no-background",
+                        "",
+                        &["BackgroundStyleSetter", WIZARD, "Background"],
+                    ));
+                }
+            }
+            let ancestors: &[&str] = if cluttered {
+                &[WIZARD, "Background"]
+            } else {
+                &[]
+            };
+            elements.push(el("0/2/8", "SIButton", "", "", ancestors));
         }
         let (anchor, base, next) = match stage {
             0 => ("tac-styles-options", "0/2/0/0", "ip-vis"),
@@ -1034,6 +1069,42 @@ fn the_tactic_wizard_left_on_a_formation_page_is_walked_back_to_the_style_first(
             "0/2/9",
         ]
     );
+}
+
+#[test]
+fn the_back_button_is_found_among_tab_buttons_under_background_containers() {
+    // "Background" holds "back" but is not the back button; and the screen behind the wizard
+    // holds more shown buttons than one unscoped `ui_find` returns.
+    let server = tactic_server_with(2, true);
+    let _env = BridgeEnv::set(server.addr());
+    let reply = tactic_create(&json!({"style": "Style 1"})).unwrap();
+    assert_eq!(reply["created"], json!(true));
+    assert_eq!(&presses(&server.requests())[..2], ["0/2/8", "0/2/8"]);
+}
+
+#[test]
+fn says_back_reads_words_not_substrings() {
+    for name in [
+        "Back",
+        "back-button",
+        "BackButton",
+        "btn_prev",
+        "PreviousStep",
+        "<back>",
+    ] {
+        assert!(says_back(name), "{name}");
+    }
+    for name in [
+        "Background",
+        "BackgroundStyleSetter",
+        "tab-no-background",
+        "feedback",
+        "fallback",
+        "playback",
+        "Preview",
+    ] {
+        assert!(!says_back(name), "{name}");
+    }
 }
 
 #[test]

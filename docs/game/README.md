@@ -371,9 +371,11 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   "Gravar", "Carregar…"); it is not the add control.
   The game keeps the wizard on the page it was left on, even across screens (live 2026-12-09,
   #171), so every call first walks it back to the style page with its back button ("<" beside
-  "Confirmar"): the enabled `SIButton` inside the wizard that is no page's next button and not in
-  an option list, one named "back" first, else the one nearest the next button; each step back is
-  confirmed by the previous page's options showing. A label a formation page refuses walks the
+  "Confirmar"): the enabled `SIButton` inside the wizard (one `ui_find` scoped to it, since the
+  tactics screen behind can fill the 200-match limit) that is no page's next button and not in
+  an option list. One whose name, or an ancestor's below the wizard, has "back"/"prev" as a word
+  wins (never `Background` or `*-no-background`), else the one nearest the next button; each step
+  back is confirmed by the previous page's options showing. A label a formation page refuses walks the
   wizard back too (`wizard_rewound` in the error). A formation page opens on its "Sugerido" tab;
   a label missing there is looked for again under "Todos" (the tab's text, by label id).
 - `game_tactic_choose` makes one of the three tactic slots the **active tactic** by pressing its
