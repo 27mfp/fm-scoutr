@@ -8,7 +8,7 @@ use crate::staff_profile::{Detail, Group};
 use Glyph as G;
 
 fn ftrunc(d: Div) -> Div {
-    d.flex_1().min_w(px(0.)).truncate()
+    ellipsis(d.flex_1().min_w(px(0.)))
 }
 fn any(e: impl IntoElement) -> AnyElement {
     e.into_any_element()
@@ -33,16 +33,21 @@ impl FmScoutr {
         let Some(p) = self.staff_profile.clone() else {
             return div().into_any_element();
         };
-        let sw = sidebar_width(w, self.sidebar_collapsed);
-        let (dw, full) = drawer_width(w, sw, 500.);
+        let (dw, full) = drawer_width_for(self.table_room(w, cx), 500.);
         let fc = on!(cx, |t, cx| t.close_staff_profile(cx));
-        let b = ibtn("close-staff-profile", G::ArrowLeft, "Back", CGhost, fc);
-        let b = b.tooltip("Return to the staff table");
+        let b = ibtn(
+            "close-staff-profile",
+            G::ArrowLeft,
+            self.tr("Back"),
+            CGhost,
+            fc,
+        );
+        let b = b.tooltip(self.tr("Return to the staff table"));
         let back = tagged("staff-profile-close", b).flex_shrink_0();
         let nm = ftrunc(title_sm(p.name.clone()));
         let left = h_flex().flex_1().min_w(px(0.)).gap_1p5();
         let left = left.items_center().children([back, nm]);
-        let stf = muted_xs("STAFF", cx).flex_shrink_0();
+        let stf = muted_xs(self.tr("STAFF"), cx).flex_shrink_0();
         let top = h_flex().gap_2().items_center().justify_between();
         let top = top.children([left, stf]);
 
@@ -89,10 +94,10 @@ impl FmScoutr {
             let s = |v: &Option<String>| v.clone().unwrap_or_else(|| "—".into());
             let t1 = kpi_tile(None, "CA", d(p.ca), tier(p.ca, 150, 125, 100), cx);
             let t2 = kpi_tile(None, "PA", d(p.pa), tier(p.pa, 160, 135, i64::MAX), cx);
-            let t3 = kpi_tile(Some(G::Money), "Wage", s(&p.wage), None, cx);
+            let t3 = kpi_tile(Some(G::Money), self.tr("Wage"), s(&p.wage), None, cx);
             let t4 = kpi_tile(
                 Some(G::CalendarClock),
-                "Contract end",
+                self.tr("Contract end"),
                 s(&p.contract_end),
                 None,
                 cx,
@@ -106,8 +111,9 @@ impl FmScoutr {
             ("Responsibilities", "game_staff_responsibility_assign"),
         ];
         let mut live = ds("staff-live-actions", h_flex().gap_1().items_center());
-        live = live.flex_wrap().child(muted_xs("Live:", cx));
+        live = live.flex_wrap().child(muted_xs(self.tr("Live:"), cx));
         for (i, (lbl, act)) in acts.into_iter().enumerate() {
+            let lbl = self.tr(lbl);
             let n = p.name.clone();
             let tip = format!("Open {lbl} for {n} in Manage");
             let f = on_w!(cx, move |t, w, cx| t
@@ -117,7 +123,7 @@ impl FmScoutr {
         }
 
         let details = match &p.detail {
-            Detail::Loading => any(muted_sm("Reading this staff member's fields…", cx)),
+            Detail::Loading => any(muted_sm(self.tr("Reading this staff member's fields…"), cx)),
             Detail::Failed(e) => {
                 let d = danger_xs(format!("Could not read the profile: {e}"), cx).text_sm();
                 any(ds("staff-profile-error", d))
@@ -135,7 +141,7 @@ impl FmScoutr {
         let body = body.children([live, h_rule(cx)]).child(details);
         let sc = div().id("staff-profile-scroll").flex_1().min_h(px(0.));
         let sc = sc.overflow_y_scroll().pr_1().child(body);
-        let foot = muted_xs("From the selected imported snapshot", cx);
+        let foot = muted_xs(self.tr("From the selected imported snapshot"), cx);
         let kids = [any(top), any(h_rule(cx)), any(sc), any(foot)];
         let on_bg = cx.listener(|t, _, _, cx| t.close_staff_profile(cx));
         let (bd, pop) = ("staff-profile-backdrop", "staff-profile-popup");

@@ -31,9 +31,19 @@ impl FmScoutr {
         };
         let ic = [G::ChevronRight, G::ChevronDown][usize::from(open)];
         let ft = on!(cx, |t, cx| (t.tables.toggle_picker(), cx.notify()));
-        let tgl = ibtn("toggle-table-picker", ic, tv::PICKER_LABEL, Outline, ft);
+        let tgl = ibtn(
+            "toggle-table-picker",
+            ic,
+            self.tr(tv::PICKER_LABEL),
+            Outline,
+            ft,
+        );
         let tg = tagged("tables-picker-toggle", tgl.selected(open));
-        let cnt = format!("{} tables available", fm_core::tables::IMPLEMENTED.len());
+        let n_tbls = fm_core::tables::IMPLEMENTED.len();
+        let cnt = match self.display_preferences.language {
+            Language::English => format!("{n_tbls} tables available"),
+            Language::Portuguese => format!("{n_tbls} tabelas disponíveis"),
+        };
         let (t1, t2) = (title_sm(labels::label(tbl)), muted_xs(cnt, cx));
         let mut pkr = v_flex().w_full().min_w(px(0.)).gap_2();
         pkr = pkr.child(h2().flex_wrap().children([t1, t2, tg]));
@@ -51,23 +61,43 @@ impl FmScoutr {
             pkr = pkr.child(b.border_1().border_color(bdr).p_2());
         }
         let ssn = (tbl == tv::SEASON_TABLE).then(|| self.render_season_picker(rd, cx));
+        let lang = self.display_preferences.language;
         let body = match self.tables.state() {
             TableState::Idle => pmsg(muted_sm(
-                format!("No {tbl} rows read from this save yet."),
+                match lang {
+                    Language::English => format!("No {tbl} rows read from this save yet."),
+                    Language::Portuguese => {
+                        format!("Ainda não foram lidas linhas de {tbl} desta gravação.")
+                    }
+                },
                 cx,
             )),
             TableState::Reading { table: t } => {
                 let l = labels::label(t);
-                pmsg(muted_sm(format!("Reading {l} from the save file…"), cx))
+                pmsg(muted_sm(
+                    match lang {
+                        Language::English => format!("Reading {l} from the save file…"),
+                        Language::Portuguese => format!("A ler {l} do ficheiro da gravação…"),
+                    },
+                    cx,
+                ))
             }
-            TableState::Failed { error: e, .. } => {
-                pmsg(danger_xs(format!("Table read stopped: {e}"), cx).text_sm())
-            }
+            TableState::Failed { error: e, .. } => pmsg(
+                danger_xs(
+                    match lang {
+                        Language::English => format!("Table read stopped: {e}"),
+                        Language::Portuguese => format!("Leitura da tabela interrompida: {e}"),
+                    },
+                    cx,
+                )
+                .text_sm(),
+            ),
             TableState::Ready { data } => self.render_table_rows(w, data.clone(), cx),
         };
-        let sub = muted_xs("Read directly from the save file", cx);
-        let sub = sub.truncate().flex_1().min_w(px(0.));
-        let hdr = h2().gap_3().children([title_lg("Tables"), sub]);
+        let sub = ellipsis(muted_xs(self.tr("Read directly from the save file"), cx))
+            .flex_1()
+            .min_w(px(0.));
+        let hdr = h2().gap_3().children([title_lg(self.tr("Tables")), sub]);
         let sum_el = sum.map(|s| muted_xs(s, cx));
         let root = ds("tables-pane", v_flex().flex_1().min_h(px(0.)));
         let root = root.gap_2().children([hdr, ds("tables-picker", pkr)]);
@@ -84,10 +114,10 @@ impl FmScoutr {
         }
         cs.push(None);
         let mut row = h_flex().gap_1().items_center().flex_wrap();
-        row = row.child(muted_xs("Season", cx));
+        row = row.child(muted_xs(self.tr("Season"), cx));
         for (i, c) in cs.into_iter().enumerate() {
             let sel = c.map_or_else(|| "season-all".into(), |y| format!("season-{y}"));
-            let lbl = c.map_or_else(|| tv::ALL_SEASONS.into(), |y| y.to_string());
+            let lbl = c.map_or_else(|| self.tr(tv::ALL_SEASONS).into(), |y| y.to_string());
             let f = on!(cx, move |t, cx| t.pick_season(c, cx));
             let st = if c == picked { Primary } else { Ghost };
             let b = btn(("pick-season", i), lbl, st, f).disabled(rd);
@@ -151,7 +181,7 @@ impl FmScoutr {
         let cap = tv::cap_note(data.rows.len(), tv::ROW_CAP, data.counted());
         let detail = match sel.and_then(|i| data.row(i)) {
             None => {
-                let m = muted_xs("Click a row to see every field it holds.", cx);
+                let m = muted_xs(self.tr("Click a row to see every field it holds."), cx);
                 div().p_3().child(m)
             }
             Some(row) => {

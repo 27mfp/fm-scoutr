@@ -51,7 +51,9 @@ impl FmScoutr {
             .into_any_element()
     }
     fn render_manage_live_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (st_txt, conn) = self.manage.connection_summary();
+        let (st_txt, conn) = self
+            .manage
+            .connection_summary_in(self.display_preferences.language);
         let is_live = self.manage.live.as_ref().and_then(|s| s.is_live_match) == Some(true);
         let running = self.manage.running_action.clone();
         let (busy, has_save) = (running.is_some(), self.selected_entry().is_some());
@@ -64,7 +66,7 @@ impl FmScoutr {
         let p_lbl = self.tr(yn(probing, "Checking…", "Check State"));
         let probe = b("manage-probe-live", p_lbl, O, p_cb).icon(Glyph::Refresh);
         let poll_cb = on!(cx, move |t, cx| t.set_auto_poll_live(!poll, cx));
-        let tip = "Automatically poll live game state every 5 seconds";
+        let tip = self.tr("Automatically poll live game state every 5 seconds");
         let st = Btn::toggle(poll);
         let poll_b = b("manage-autopoll-toggle", poll_lbl, st, poll_cb);
         let mut ctrls = hrow(false).child(probe.disabled(probing || busy));
@@ -95,12 +97,12 @@ impl FmScoutr {
         }
         let f_lbl = self.tr(yn(fog, "Fog of War · On", "Fog of War · Off"));
         let f_cb = on!(cx, move |t, cx| t.set_fog_of_war(!fog, cx));
-        let f_tip = "When On, save queries hide CA/PA and other clubs' private data";
+        let f_tip = self.tr("When On, save queries hide CA/PA and other clubs' private data");
         let fog_b = b("manage-fog-toggle", f_lbl, G, f_cb).tooltip(f_tip);
         ctrls = ctrls.child(tg("manage-fog-toggle", fog_b));
         let st_el = ui::title_sm(st_txt).debug_selector(|| "manage-connection-status".into());
         let (wb, fg) = (cx.theme().warning.opacity(0.2), cx.theme().foreground);
-        let lp = is_live.then(|| ui::tinted_pill("Live match active", wb, fg));
+        let lp = is_live.then(|| ui::tinted_pill(self.tr("Live match active"), wb, fg));
         let left = h2().children([ui::status_dot(conn, cx), st_el]);
         let top = hrow(true).justify_between();
         let mut bar = lg_card("manage-live-bar", cx);
@@ -119,8 +121,9 @@ impl FmScoutr {
             }
         } else {
             let (run, addr) = (self.manage.doctor_running, &st.addr);
-            let m =
-                "Start FM with the FmAgent plugin to run live actions, or use Save Tools offline.";
+            let m = self.tr(
+                "Start FM with the FmAgent plugin to run live actions, or use Save Tools offline.",
+            );
             let msg = format!("Game bridge offline ({addr}). {m}");
             let lbl = self.tr(yn(run, "Checking…", "Check Bridge Setup"));
             let cb = on!(cx, |t, cx| t.start_bridge_doctor(cx));
@@ -179,9 +182,9 @@ impl FmScoutr {
             t.select_manage_action("game_continue", None, true, w, cx)
         });
         let bs = [
-            b("blocker-open-inbox", "Open Inbox", O, cb1).disabled(busy),
-            b("blocker-open-tactics", "Open Tactics", O, cb2),
-            b("blocker-open-matchday", "Open Match Day", O, cb3),
+            b("blocker-open-inbox", self.tr("Open Inbox"), O, cb1).disabled(busy),
+            b("blocker-open-tactics", self.tr("Open Tactics"), O, cb2),
+            b("blocker-open-matchday", self.tr("Open Match Day"), O, cb3),
             b("blocker-continue", self.tr("Continue"), P, cb4).disabled(busy),
         ];
         let hl_el = ui::bold_xs(hl).flex_1().min_w(px(180.));
@@ -226,7 +229,9 @@ impl FmScoutr {
             let n = self.manage.actions_for_tab(ManageTab::AllActions).len();
             let inp = tg("manage-all-search", Input::new(&self.manage_search_input));
             let cnt = ui::muted_xs(format!("{n} matching actions"), cx);
-            return h2().children([inp.w(px(360.)), cnt]).into_any_element();
+            return hrow(true)
+                .children([inp.flex_1().min_w(px(180.)).max_w(px(360.)), cnt])
+                .into_any_element();
         }
         let scs = manage_view::shortcuts_for(self.manage.tab);
         if scs.is_empty() {
@@ -259,14 +264,16 @@ impl FmScoutr {
             let (idx, on) = (m.index, sel == Some(m.index));
             let s_d = [m.sender.as_deref(), m.date.as_deref()];
             let meta = s_d.into_iter().flatten().collect::<Vec<_>>().join(" · ");
-            let ttl = flex_el(ui::text_xs(format!("#{idx} {}", m.title))).truncate();
+            let ttl = ui::ellipsis(flex_el(ui::text_xs(format!("#{idx} {}", m.title))));
             let ttl = ttl.when(m.unread || on, |t| t.font_weight(FW::SEMIBOLD));
             let cb = on_w!(cx, move |t, w, cx| t.select_inbox_message(idx, w, cx));
             let r = h_flex().id(("inbox-row", idx as usize)).gap_2();
             let r = r.px_2().py_1().rounded_sm().cursor_pointer();
             let r = r.when(on, |r| r.bg(la)).hover(move |r| r.bg(lh));
             let m_el = (!meta.is_empty()).then(|| ui::muted_xs(meta, cx));
-            let d_el = m.is_blocker.then(|| ui::tinted_pill("Decision", wb, fg));
+            let d_el = m
+                .is_blocker
+                .then(|| ui::tinted_pill(self.tr("Decision"), wb, fg));
             r.on_click(cb).child(ttl).children(m_el).children(d_el)
         });
         let load = sel.map(|idx| {
@@ -277,7 +284,7 @@ impl FmScoutr {
         let r_cb = on!(cx, |t, cx| {
             t.run_manage_action("game_inbox_list", json!({}), false, cx)
         });
-        let rfr = b("inbox-strip-refresh", "Refresh", G, r_cb).icon(Glyph::Refresh);
+        let rfr = b("inbox-strip-refresh", self.tr("Refresh"), G, r_cb).icon(Glyph::Refresh);
         let hdr = h_flex().gap_1p5().items_center().children(load);
         let hdr = hdr.child(rfr.disabled(busy)).into_any_element();
         let list = ui::scroll_box("manage-inbox-scroll", 240., v_flex().gap_1().children(rows));
@@ -297,7 +304,10 @@ impl FmScoutr {
                 })
                 .collect();
             let r = h_flex().gap_1p5().flex_wrap().items_center();
-            card = card.child(r.child(ui::muted_xs("Reply options:", cx)).children(btns));
+            card = card.child(
+                r.child(ui::muted_xs(self.tr("Reply options:"), cx))
+                    .children(btns),
+            );
         }
         card.into_any_element()
     }
@@ -305,7 +315,7 @@ impl FmScoutr {
         let raw = self.manage.actions_for_tab(self.manage.tab);
         let actions: Vec<_> = raw.into_iter().cloned().collect();
         let sel_name = self.manage.form.as_ref().map(|f| f.spec.name);
-        let narrow = w.viewport_size().width < px(980.);
+        let narrow = self.table_room(w, cx) < 680.;
         let tl = self.tr(self.manage.tab.label());
         let hdr = format!("{tl} · {} action(s)", actions.len());
         let t = cx.theme();
@@ -318,14 +328,18 @@ impl FmScoutr {
         let mut list = list.when(!narrow, |d| d.w(px(270.)).flex_shrink_0().h_full());
         for (i, sp) in actions.into_iter().enumerate() {
             let (on, name) = (sel_name == Some(sp.name), sp.name);
-            let wb = yn(sp.destructive, ("Write !", wn), ("Write", pr));
-            let (bg, col) = yn(sp.read_only, ("Read", mf), wb);
+            let wb = yn(
+                sp.destructive,
+                (self.tr("Write !"), wn),
+                (self.tr("Write"), pr),
+            );
+            let (bg, col) = yn(sp.read_only, (self.tr("Read"), mf), wb);
             let fw = yn(on, FW::SEMIBOLD, FW::MEDIUM);
-            let ttl = flex_el(ui::text_xs(sp.title)).truncate().font_weight(fw);
+            let ttl = ui::ellipsis(flex_el(ui::text_xs(sp.title))).font_weight(fw);
             let top = h_flex().gap_1().justify_between().items_center();
             let top = top.children([ttl, ui::text_xs(bg).text_color(col)]);
             let bk = manage_view::ManageView::backend_label(sp.backend);
-            let sub = ui::muted_xs(format!("{bk} · {name}"), cx).truncate();
+            let sub = ui::ellipsis(ui::muted_xs(format!("{bk} · {name}"), cx));
             let bc = yn(on, pr, gpui::transparent_black());
             let cb = on_w!(cx, move |t, w, cx| {
                 t.select_manage_action(name, None, false, w, cx)
@@ -348,7 +362,7 @@ impl FmScoutr {
     }
     fn render_manage_form(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(form) = self.manage.form.clone() else {
-            let msg = "Choose an action on the left to inspect its parameters and run it.";
+            let msg = self.tr("Choose an action on the left to inspect its parameters and run it.");
             let el = div().p_3().rounded_md().bg(cx.theme().group_box);
             return el.child(ui::muted_sm(msg, cx)).into_any_element();
         };
@@ -361,10 +375,13 @@ impl FmScoutr {
         let sum = concise_action_summary(&full);
         let trunc = sum != full.split_whitespace().collect::<Vec<_>>().join(" ");
         let t = cx.theme();
-        let m_p = (t.warning.opacity(0.2), "Mutates game · Dry-run guarded");
-        let w_p = (t.primary.opacity(0.16), "Write · Dry-run guarded");
+        let m_p = (
+            t.warning.opacity(0.2),
+            self.tr("Mutates game · Dry-run guarded"),
+        );
+        let w_p = (t.primary.opacity(0.16), self.tr("Write · Dry-run guarded"));
         let wr = yn(sp.destructive, m_p, w_p);
-        let (m_bg, m_lbl) = yn(sp.read_only, (t.secondary, "Read-only"), wr);
+        let (m_bg, m_lbl) = yn(sp.read_only, (t.secondary, self.tr("Read-only")), wr);
         let ttl = div().text_base().font_weight(FW::SEMIBOLD).child(sp.title);
         let bk = ui::pill(manage_view::ManageView::backend_label(sp.backend), cx);
         let pill = ui::tinted_pill(m_lbl, m_bg, t.foreground);
@@ -376,7 +393,10 @@ impl FmScoutr {
         let hdr = v_flex().gap_1().child(top).child(desc);
         let mut card = lg_card("manage-action-form", cx).gap_3().child(hdr);
         if sp.params.is_empty() {
-            card = card.child(ui::muted_xs("This action takes no parameters.", cx));
+            card = card.child(ui::muted_xs(
+                self.tr("This action takes no parameters."),
+                cx,
+            ));
         } else {
             let fields = sp.params.iter().enumerate().map(|(i, p)| {
                 let (pn, l) = (&p.name, labels::label(&p.name));
@@ -394,13 +414,16 @@ impl FmScoutr {
             .map(|e| ui::danger_xs(e.to_owned(), cx).debug_selector(|| "manage-form-error".into()));
         let mut btns = hrow(true);
         let p_cb = on!(cx, |t, cx| t.submit_manage_form(false, cx));
-        let r_t = ("manage-run-action", yn(busy, "Running…", "Run"), P);
-        let p_t = ("manage-preview-action", "Preview (Dry Run)", O);
+        let r_t = ("manage-run-action", self.tr(yn(busy, "Running…", "Run")), P);
+        let p_t = ("manage-preview-action", self.tr("Preview (Dry Run)"), O);
         let (id, lbl, st) = yn(sp.read_only, r_t, p_t);
         btns = btns.child(tg(id, b(id, lbl, st, p_cb).disabled(busy)));
         if !sp.read_only {
             let pl = planned.filter(|_| sp.has_expect_guard);
-            let al = pl.map_or_else(|| "Apply Change".into(), |c| format!("Apply ({c} planned)"));
+            let al = pl.map_or_else(
+                || self.tr("Apply Change").into(),
+                |c| format!("{} ({c})", self.tr("Apply")),
+            );
             let a_cb = on!(cx, |t, cx| t.submit_manage_form(true, cx));
             let ab = b("manage-apply-action", al, yn(sp.destructive, D, P), a_cb);
             btns = btns.child(tg(
@@ -430,9 +453,9 @@ impl FmScoutr {
                 let cur = f.bool_values.get(pn).copied().flatten();
                 let mut row = h_flex().gap_1();
                 let opts = [
-                    ("bool-unset", "Default", None),
-                    ("bool-true", "Yes (true)", Some(true)),
-                    ("bool-false", "No (false)", Some(false)),
+                    ("bool-unset", self.tr("Default"), None),
+                    ("bool-true", self.tr("Yes (true)"), Some(true)),
+                    ("bool-false", self.tr("No (false)"), Some(false)),
                 ];
                 for &(id, l, v) in &opts[usize::from(p.required)..] {
                     let n = pn.clone();
@@ -453,7 +476,7 @@ impl FmScoutr {
                         let _ = t.manage.form.as_mut().map(|f| f.set_text(&n, val.clone()));
                         cx.notify();
                     });
-                    let lbl = v.map_or_else(|| "Default".into(), labels::label);
+                    let lbl = v.map_or_else(|| self.tr("Default").into(), labels::label);
                     b(id, lbl, Btn::toggle(cur == v), cb)
                 };
                 if !p.required {
@@ -489,11 +512,11 @@ impl FmScoutr {
                     t.manage_raw_json_params.remove(&pt);
                     cx.notify();
                 });
-                b(("struct-back-toggle", i), "Structured", CO, cb)
+                b(("struct-back-toggle", i), self.tr("Structured"), CO, cb)
             });
             let inp_el = flex_el(div()).child(Input::new(inp));
             let top = h_flex().gap_1p5().items_center().child(inp_el);
-            let err = (!ok).then(|| ui::danger_xs("Invalid JSON syntax", cx));
+            let err = (!ok).then(|| ui::danger_xs(self.tr("Invalid JSON syntax"), cx));
             let el = v_flex().w_full().max_w(px(560.)).gap_1();
             let el = el.child(top.children(back)).children(err);
             return el.into_any_element();
@@ -512,7 +535,7 @@ impl FmScoutr {
             t.manage_raw_json_params.insert(p_tog.clone());
             cx.notify();
         });
-        let tog = b(("struct-raw-toggle", i), "Raw JSON", CG, t_cb);
+        let tog = b(("struct-raw-toggle", i), self.tr("Raw JSON"), CG, t_cb);
         let hdr = h2().justify_between().child(ui::muted_xs(hint, cx));
         let el = inset_box(cx).gap_1p5().w_full().max_w(px(560.));
         let sel = move || format!("manage-struct-param-{sel_n}");
@@ -548,7 +571,7 @@ impl FmScoutr {
                 kids.push(c.child(rm_btn(ii, cx)));
             }
         }
-        let m = yn(is_kv, "No entries added yet.", "No items added yet.");
+        let m = self.tr(yn(is_kv, "No entries added yet.", "No items added yet."));
         let empty = kids.is_empty();
         let l = yn(is_kv, v_flex().gap_1(), h_flex().gap_1().flex_wrap());
         el = el.child(yn(empty, ui::muted_xs(m, cx), l.children(kids)));
@@ -557,7 +580,7 @@ impl FmScoutr {
             let v_el = is_kv.then(|| flex_el(div()).child(Input::new(vi)));
             let cb = on_w!(cx, move |t, w, cx| t
                 .add_structured_param_item(&p_add, sk, w, cx));
-            let add = b(("struct-add", i), "+ Add", O, cb);
+            let add = b(("struct-add", i), self.tr("+ Add"), O, cb);
             let r = h_flex().gap_1p5().items_center().child(k_el);
             el = el.child(r.children(v_el).child(add));
         }
@@ -565,7 +588,7 @@ impl FmScoutr {
     }
     fn render_manage_result(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(run) = self.manage.last_run.clone() else {
-            let m = "Action results appear here as structured cards and tables.";
+            let m = self.tr("Action results appear here as structured cards and tables.");
             let el = div().p_3().rounded_md().bg(cx.theme().group_box);
             let el = el.debug_selector(|| "manage-result-empty".into());
             return el.child(ui::muted_xs(m, cx)).into_any_element();
@@ -585,7 +608,7 @@ impl FmScoutr {
         };
         let fmt = manage_view::format_result(value);
         let raw = fmt.raw_json.clone();
-        let c_lbl = yn(self.manage.copied_notice, "Copied JSON", "Copy JSON");
+        let c_lbl = self.tr(yn(self.manage.copied_notice, "Copied JSON", "Copy JSON"));
         let c_cb = on!(cx, move |t, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(raw.clone()));
             t.manage.copied_notice = true;
@@ -598,12 +621,12 @@ impl FmScoutr {
             let current = self.manage.current_preview().is_some();
             let busy = self.manage.running_action.is_some();
             let cb = on!(cx, |t, cx| t.submit_manage_form(true, cx));
-            let apply = b("manage-apply-from-preview", "Apply Now", P, cb).disabled(busy);
-            let msg = if current {
+            let apply = b("manage-apply-from-preview", self.tr("Apply Now"), P, cb).disabled(busy);
+            let msg = self.tr(if current {
                 "Review this preview before applying."
             } else {
                 "Run a new preview to apply the current form."
-            };
+            });
             let banner = warn_banner("manage-dry-run-banner", cx);
             card = card.child(
                 banner
@@ -664,7 +687,11 @@ impl FmScoutr {
             let r = r.hover(move |r| r.bg(lh)).on_click(cb);
             r.children([ui::medium_xs(run.action_title.clone()), sum.text_color(col)])
         });
-        let s = format!("Recent Actions ({})", self.manage.history.len());
+        let s = format!(
+            "{} ({})",
+            self.tr("Recent Actions"),
+            self.manage.history.len()
+        );
         let ttl = ui::muted_xs(s, cx).font_weight(FW::SEMIBOLD);
         let c = lg_card("manage-history", cx).gap_1().child(ttl);
         c.children(rows).into_any_element()

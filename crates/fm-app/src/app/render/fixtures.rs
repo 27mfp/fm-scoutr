@@ -38,7 +38,10 @@ impl FmScoutr {
                 FF::Played => pl_n,
             };
             let f = on!(cx, move |t, cx| (t.fixtures.set_filter(flt), cx.notify()));
-            let (lbl, st) = (format!("{} ({n})", flt.label()), Btn::toggle(active == flt));
+            let (lbl, st) = (
+                format!("{} ({n})", self.tr(flt.label())),
+                Btn::toggle(active == flt),
+            );
             let b = btn(("fixtures-filter", i), lbl, st, f);
             let sel = format!("fixtures-filter-{}", flt.label().to_ascii_lowercase());
             chips = chips.child(div().debug_selector(move || sel.clone()).child(b));
@@ -49,15 +52,21 @@ impl FmScoutr {
         let club_el = self.fixtures.club_name.clone().map(|c| muted_xs(c, cx));
         let ic = small_icon(G::CalendarClock, cx.theme().primary);
         let top_l = hc().child(ic).child(title_lg(self.tr("Fixtures")));
-        let sub =
-            format!("{up_n} upcoming · {pl_n} played · Click any played match for player stats");
+        let sub = match self.display_preferences.language {
+            Language::English => {
+                format!("{up_n} upcoming · {pl_n} played · Click any played match for player stats")
+            }
+            Language::Portuguese => format!(
+                "{up_n} próximos · {pl_n} jogados · Clica num jogo disputado para ver estatísticas"
+            ),
+        };
         let left = v_flex().gap_0p5().min_w(px(0.));
         let left = left.children([top_l.children(club_el), muted_xs(sub, cx)]);
         let right = hc().flex_wrap().child(chips).child(ref_b.disabled(reading));
         let hdr = h_flex().w_full().gap_3().items_center();
         let hdr = hdr.justify_between().flex_wrap().children([left, right]);
         let body: AnyElement = if reading {
-            pad_m("Reading fixtures from the save file…", cx)
+            pad_m(self.tr("Reading fixtures from the save file…"), cx)
         } else if let Some(err) = self.fixtures.error.clone() {
             let rb = ibtn("fixtures-retry", G::Refresh, rlbl, Outline, mk_ref());
             let msg = danger_xs(format!("Fixtures read stopped: {err}"), cx).text_sm();
@@ -67,7 +76,7 @@ impl FmScoutr {
             let vis: Vec<_> = vis.into_iter().cloned().collect();
             if vis.is_empty() {
                 let ea = "No fixtures found for the managed club in this save.";
-                let m = pick(up_n + pl_n == 0, ea, "No fixtures match this filter.");
+                let m = self.tr(pick(up_n + pl_n == 0, ea, "No fixtures match this filter."));
                 pad_m(m, cx)
             } else {
                 let sel_ix = self.fixtures.selected_fixture;
@@ -79,8 +88,7 @@ impl FmScoutr {
                 }
                 match sel_pl {
                     Some(sel) => {
-                        let sw = sidebar_width(w, self.sidebar_collapsed);
-                        let wide = f32::from(w.viewport_size().width) - sw >= 860.;
+                        let wide = self.table_room(w, cx) >= 860.;
                         let depth = self.fixture_depth(&sel, wide, cx);
                         let bx = pick(wide, h_flex().items_start(), v_flex());
                         let bx = bx.flex_1().min_h(px(0.)).w_full().gap_3();
@@ -123,7 +131,7 @@ impl FmScoutr {
                 });
                 let b1 = btn(("fixture-match-day", i), self.tr("Match Day"), COutline, fm);
                 let id2 = ("fixture-opp-report", i);
-                let b2 = btn(id2, "Opposition Report", CGhost, fo);
+                let b2 = btn(id2, self.tr("Opposition Report"), CGhost, fo);
                 let rh = h_flex().gap_1().items_center().flex_shrink_0();
                 rh.children([b1, b2])
             }
@@ -134,16 +142,24 @@ impl FmScoutr {
         let comp = h_flex().gap_1().items_center().min_w(px(0.));
         let comp = comp.child(comp_chip(&row.competition, cx));
         let opp = fl1(v_flex().gap_0p5());
-        let opp = opp.children([title_sm(row.opponent.clone()).truncate(), comp]);
+        let opp = opp.children([ellipsis(title_sm(row.opponent.clone())), comp]);
         let d_el = fx(muted_xs(date, cx), 88.);
-        let left = fl1(hc()).children([d_el, vchip.child(vc), opp]);
+        let left = fl1(hc())
+            .min_w(px(180.))
+            .children([d_el, vchip.child(vc), opp]);
         let t = cx.theme();
         let bg = pick(sel, t.list_active, t.group_box);
         let (bdr, hov) = (pick(sel, t.primary, t.border), t.list_hover);
         let mut line = h_flex().id(("fixture-row", i));
         line = line.debug_selector(move || format!("fixture-row-{i}"));
-        line = line.w_full().gap_3().px_3().py_2().rounded_md();
-        line = line.items_center().justify_between().bg(bg);
+        line = line
+            .w_full()
+            .gap_x_3()
+            .gap_y_1p5()
+            .px_3()
+            .py_2()
+            .rounded_md();
+        line = line.items_center().justify_between().flex_wrap().bg(bg);
         line = line.border_1().border_color(bdr).children([left, right]);
         if row.played {
             let fs = on!(cx, move |t, cx| t.select_fixture_row(i, cx));
@@ -168,7 +184,7 @@ impl FmScoutr {
         let bsm = |s: String| div().text_sm().font_weight(FW::BOLD).child(s);
         let k_hdr = h_flex().gap_1p5().items_center();
         let k_hdr = k_hdr.child(small_icon(G::Activity, pri));
-        let k_hdr = k_hdr.child(bold_xs("MATCH PLAYER STATS").text_color(mf));
+        let k_hdr = k_hdr.child(bold_xs(self.tr("MATCH PLAYER STATS")).text_color(mf));
         let sc = sel.score.as_deref().unwrap_or("—").to_owned();
         let opp = bsm(format!("vs {}", sel.opponent));
         let p = tinted_pill(tag, tbg, tfg);
@@ -180,7 +196,7 @@ impl FmScoutr {
         let hdr = h_flex().w_full().gap_2().items_start().justify_between();
         let body: AnyElement = match stats.is_empty() {
             true => {
-                let m = "No per-player match stats available for this fixture.";
+                let m = self.tr("No per-player match stats available for this fixture.");
                 div().py_3().child(muted_xs(m, cx)).into_any_element()
             }
             false => {
@@ -195,7 +211,7 @@ impl FmScoutr {
                 });
                 let th = h_flex().w_full().gap_2().px_2().py_1().border_b_1();
                 let th = th.border_color(bdr).text_xs().font_weight(FW::SEMIBOLD);
-                let th = th.text_color(mf).child(fl1(div()).child("Player"));
+                let th = th.text_color(mf).child(fl1(div()).child(self.tr("Player")));
                 let rows = stats.iter().map(|s| {
                     let top = top_r.is_some_and(|b| s.rating.is_some_and(|r| (r - b).abs() < 1e-4));
                     stat_row(s, top, cx)

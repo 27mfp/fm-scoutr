@@ -66,8 +66,8 @@ fn hit(
     let (hov, gb) = (t.list_hover, t.group_box);
     let m = div().text_sm().font_weight(gpui::FontWeight::MEDIUM);
     let mut lhs = v_flex().flex_1().min_w(px(0.)).gap_0p5();
-    lhs = lhs.child(m.truncate().child(ls.0));
-    lhs = lhs.children(ls.1.map(|s| muted_xs(s, cx).truncate()));
+    lhs = lhs.child(ellipsis(m).child(ls.0));
+    lhs = lhs.children(ls.1.map(|s| ellipsis(muted_xs(s, cx))));
     let r = rhs.map(|(txt, p)| {
         let d = muted_xs(txt, cx).flex_shrink_0();
         d.when(p, |d| d.px_1p5().py_0p5().rounded_sm().bg(gb))
@@ -111,7 +111,7 @@ impl FmScoutr {
         let sl = self.tr("Settings");
         if q.is_empty() || mq("Settings", &q) || mq(sl, &q) {
             let f = on!(cx, |t, cx| t.pal_close(true, cx));
-            let r = Some(("Preferences".into(), false));
+            let r = Some((self.tr("Preferences").into(), false));
             tabs.push(hit("palette-settings", (sl.into(), None), r, f, cx));
         }
         let cat = &self.manage.catalog;
@@ -147,7 +147,10 @@ impl FmScoutr {
         };
         let mut p_items = Vec::new();
         for (i, (ord, row)) in ps.into_iter().enumerate() {
-            let (base, pos) = (row.club.as_deref().unwrap_or("Free agent"), row.position());
+            let (base, pos) = (
+                row.club.as_deref().unwrap_or(self.tr("Free agent")),
+                row.position(),
+            );
             let sub = match pos.is_empty() {
                 true => base.to_owned(),
                 false => format!("{base} · {pos}"),

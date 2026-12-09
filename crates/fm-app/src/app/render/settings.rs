@@ -20,14 +20,18 @@ fn err_sm(e: &Option<String>, cx: &App) -> Option<Div> {
 fn scard_r(ic: G, t: impl Into<SharedString>, sub: &'static str, r: Option<Div>, cx: &App) -> Div {
     let i = Icon::new(ic).with_size(Sz::Large);
     let hl = h_flex().gap_2().items_center().child(i).child(title_lg(t));
-    let hdr = h_flex().gap_2().items_center().justify_between();
+    let hdr = h_flex()
+        .gap_2()
+        .items_center()
+        .justify_between()
+        .flex_wrap();
     let c = v_flex().w_full().gap_3().p_4().rounded_lg().border_1();
     let c = c.border_color(cx.theme().border);
     c.children([hdr.child(hl).children(r), muted_sm(sub, cx)])
 }
-fn preview(sel: &'static str, lines: Vec<String>, cx: &App) -> Div {
+fn preview(sel: &'static str, lbl: &'static str, lines: Vec<String>, cx: &App) -> Div {
     let b = v_flex().gap_1().p_3().rounded_md().bg(cx.theme().group_box);
-    ds(sel, b).child(muted_xs("Preview", cx)).children(lines)
+    ds(sel, b).child(muted_xs(lbl, cx)).children(lines)
 }
 macro_rules! blk {
     ($t:expr; $c:expr) => {
@@ -66,15 +70,15 @@ macro_rules! orow {
         v_flex().gap_2().children([h, btns])
     }};
     ($p:expr; $cx:expr; $T:ty => $l:expr; $id:expr; $a:expr; $f:ident) => {
-        orow!($cx; $l; $id; $a; <$T>::ALL.map(|v| (v.label(), $p.$f == v, v)); |p: &mut P, v| p.$f = v)
+        orow!($cx; i18n::tr($p.language, $l); $id; $a; <$T>::ALL.map(|v| (i18n::tr($p.language, v.label()), $p.$f == v, v)); |p: &mut P, v| p.$f = v)
     };
     ($p:expr; $cx:expr; b => $l:expr; $id:expr; $a0:expr; $a1:expr; $f:ident) => {
-        orow!($cx; $l; $id; false; [($a0, !$p.$f, false), ($a1, $p.$f, true)]; |p: &mut P, v| p.$f = v)
+        orow!($cx; i18n::tr($p.language, $l); $id; false; [(i18n::tr($p.language, $a0), !$p.$f, false), (i18n::tr($p.language, $a1), $p.$f, true)]; |p: &mut P, v| p.$f = v)
     };
 }
 impl FmScoutr {
     fn scard(&self, ic: G, k: &'static str, sub: &'static str, cx: &App) -> Div {
-        scard_r(ic, self.tr(k), sub, None, cx)
+        scard_r(ic, self.tr(k), self.tr(sub), None, cx)
     }
     fn sp(&mut self, a: bool, w: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut P)) {
         let was = self.display_preferences.auto_import;
@@ -90,17 +94,27 @@ impl FmScoutr {
     pub(crate) fn render_date_time_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.display_preferences.clone();
         let ps = p.preview();
-        let ex = format!("Data imported {ps}");
+        let ex = format!("{} {ps}", self.tr("Data imported"));
         let exact = p.import_time == ImportTime::Exact;
-        let imp = ["Data imported 2 days ago", &ex][usize::from(exact)].to_owned();
+        let imp = [self.tr("Data imported 2 days ago"), &ex][usize::from(exact)].to_owned();
         let (l1, l2) = (
-            format!("In-game: {}", p.game_date_text("2028-07-25")),
-            format!("Last saved: {ps}"),
+            format!("{}: {}", self.tr("In-game"), p.game_date_text("2028-07-25")),
+            format!("{}: {ps}", self.tr("Last saved")),
         );
-        let prev = preview("date-time-preview", vec![l1, l2, imp], cx).gap_2();
-        let rst = act!(cx; "reset-date-time"; "Restore defaults"; Ghost; |t, w, cx| t.sp(true, w, cx, |p| *p = P::default()));
-        let n = muted_xs("Changes are saved automatically.", cx);
-        let foot = h_flex().gap_2().items_center().justify_between();
+        let prev = preview(
+            "date-time-preview",
+            self.tr("Preview"),
+            vec![l1, l2, imp],
+            cx,
+        )
+        .gap_2();
+        let rst = act!(cx; "reset-date-time"; self.tr("Restore defaults"); Ghost; |t, w, cx| t.sp(true, w, cx, |p| *p = P::default()));
+        let n = muted_xs(self.tr("Changes are saved automatically."), cx);
+        let foot = h_flex()
+            .gap_2()
+            .items_center()
+            .justify_between()
+            .flex_wrap();
         let foot = foot.child(n).child(rst);
         let r1 = orow!(p; cx; DateStyle => "Date format"; "date-format"; false; date_style);
         let r2 = orow!(p; cx; TimeStyle => "Time format"; "time-format"; false; time_style);
@@ -120,30 +134,33 @@ impl FmScoutr {
             (l, (p.ui_scale - s).abs() < 0.001, s)
         });
         let r1 = orow!(p; cx; ThemeChoice => "Theme"; "theme-choice"; true; theme);
-        let r2 = orow!(cx; "Interface scale"; "ui-scale"; true; sv; |p: &mut P, v: f64| p.ui_scale = v.clamp(MIN_UI_SCALE, MAX_UI_SCALE));
+        let r2 = orow!(cx; self.tr("Interface scale"); "ui-scale"; true; sv; |p: &mut P, v: f64| p.ui_scale = v.clamp(MIN_UI_SCALE, MAX_UI_SCALE));
         let r3 = orow!(p; cx; b => "Automatic import"; "auto-import"; "Off"; "On"; auto_import);
         let s =
             "Choose how Scoutr looks and whether a save the game writes is imported automatically.";
-        let note = "Automatic import reads the save in the background and adds a snapshot. It can take up to a minute and about 400 MB per snapshot.";
+        let note = self.tr("Automatic import reads the save in the background and adds a snapshot. It can take up to a minute and about 400 MB per snapshot.");
         let c = self.scard(G::Settings, "Appearance & updates", s, cx);
         let c = c.gap_4().children([r1, r2, r3, muted_xs(note, cx)]);
         c.into_any_element()
     }
     pub(crate) fn render_money_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.display_preferences.clone();
+        let raw_lbl = self.tr("Raw save units");
         let curs = ["", "€", "£", "$", "EUR"].map(|c| {
-            let l = [c, "Raw save units"][usize::from(c.is_empty())];
+            let l = [c, raw_lbl][usize::from(c.is_empty())];
             (l, p.currency_code == c, c)
         });
         let (ms, a) = (p.money_scale, [1.0, 0.1, 0.01, 0.001]);
-        let dv = a.into_iter().zip(["1 · as stored", "10", "100", "1,000"]);
+        let dv = a
+            .into_iter()
+            .zip([self.tr("1 · as stored"), "10", "100", "1,000"]);
         let dv = dv.map(|(s, l)| (l, (ms - s).abs() < f64::EPSILON, s));
-        let r1 = orow!(cx; "Currency"; "currency-choice"; false; curs; |p: &mut P, v: &str| p.currency_code = v.to_owned());
-        let r2 = orow!(cx; "Divide raw values by (with a currency chosen)"; "money-scale"; false; dv; |p: &mut P, v: f64| p.money_scale = v);
+        let r1 = orow!(cx; self.tr("Currency"); "currency-choice"; false; curs; |p: &mut P, v: &str| p.currency_code = v.to_owned());
+        let r2 = orow!(cx; self.tr("Divide raw values by (with a currency chosen)"); "money-scale"; false; dv; |p: &mut P, v: f64| p.money_scale = v);
         let r3 = orow!(p; cx; WagePeriod => "Wage period"; "wage-period"; false; wage_period);
-        let l1 = format!("Transfer value: {}", p.money(12_000_000));
-        let l2 = format!("Wage: {}", p.wage(95_000));
-        let prev = preview("money-preview", vec![l1, l2], cx);
+        let l1 = format!("{}: {}", self.tr("Transfer value"), p.money(12_000_000));
+        let l2 = format!("{}: {}", self.tr("Wage"), p.wage(95_000));
+        let prev = preview("money-preview", self.tr("Preview"), vec![l1, l2], cx);
         let sub = "Display only. Scoutr never converts or rewrites the raw values in your save.";
         let c = self.scard(G::Money, "Money & wages", sub, cx);
         c.gap_4().children([r1, r2, r3, prev]).into_any_element()
@@ -185,10 +202,12 @@ impl FmScoutr {
     }
     pub(crate) fn render_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let rdy = self.graphics_ready;
-        let def_a = || "Checking installed graphics…".into();
-        let art = rdy.then(|| self.graphics.summary()).unwrap_or_else(def_a);
-        let b1 = act!(cx; "choose-graphics-folder"; G::FolderOpen; "Choose folder"; Outline; |t, cx| t.choose_graphics_folder(cx));
-        let b2 = act!(cx; "rescan-graphics"; G::Refresh; "Rescan"; Ghost; |t, cx| (t.graphics_ready = false, t.start_graphics_scan(), cx.notify()));
+        let checking = self.tr("Checking installed graphics…");
+        let art = rdy
+            .then(|| self.graphics.summary())
+            .unwrap_or_else(|| checking.into());
+        let b1 = act!(cx; "choose-graphics-folder"; G::FolderOpen; self.tr("Choose folder"); Outline; |t, cx| t.choose_graphics_folder(cx));
+        let b2 = act!(cx; "rescan-graphics"; G::Refresh; self.tr("Rescan"); Ghost; |t, cx| (t.graphics_ready = false, t.start_graphics_scan(), cx.notify()));
         let t = cx.theme();
         let ac = [t.foreground, t.muted_foreground][usize::from(rdy && art.starts_with("No "))];
         let g_sub = "Scoutr uses graphics already installed on your computer. Missing images are shown as initials.";
@@ -197,14 +216,19 @@ impl FmScoutr {
         let gfx = gfx.children([art_el, hw().children([b1, b2.disabled(!rdy)])]);
         let gfx = gfx.children(err_sm(&self.graphics_error, cx));
         let adv = self.show_advanced_settings;
-        let ab = act!(cx; "settings-details-toggle" => "settings-advanced"; G::Info; ["Show technical details", "Hide technical details"][usize::from(adv)]; Ghost; false; |t, cx| (t.show_advanced_settings = !t.show_advanced_settings, cx.notify()));
+        let adv_lbl =
+            self.tr(["Show technical details", "Hide technical details"][usize::from(adv)]);
+        let ab = act!(cx; "settings-details-toggle" => "settings-advanced"; G::Info; adv_lbl; Ghost; false; |t, cx| (t.show_advanced_settings = !t.show_advanced_settings, cx.notify()));
         let s_sub = "Your saves stay on your computer. Imported player data is stored locally for faster browsing.";
         let stg = self.scard(G::Database, "Local data", s_sub, cx);
         let mut stg = stg.gap_2().child(ab);
         if adv {
-            let def_d = || "Searching standard Football Manager folders automatically".into();
+            let def_s = self.tr("Searching standard Football Manager folders automatically");
             let fp = |p: &PathBuf| format!("Using folder: {}", p.display());
-            let detail = self.graphics_folder.as_ref().map_or_else(def_d, fp);
+            let detail = self
+                .graphics_folder
+                .as_ref()
+                .map_or_else(|| def_s.into(), fp);
             let l1 = muted_xs(format!("{} imported snapshots", self.snapshots.len()), cx);
             let l2 = muted_xs(format!("Catalog: {}", self.catalog_path.display()), cx);
             let ce = err_sm(&self.catalog_error, cx);
@@ -215,7 +239,10 @@ impl FmScoutr {
         let hdr = h_flex().items_center().gap_3().child(back);
         let hdr = hdr.child(ttl.child(self.tr("Settings")));
         let v = env!("CARGO_PKG_VERSION");
-        let m = muted_xs(format!("Scoutr v{v} · All processing is local"), cx);
+        let m = muted_xs(
+            format!("Scoutr v{v} · {}", self.tr("All processing is local")),
+            cx,
+        );
         let ic = small_icon(G::Shield, cx.theme().muted_foreground);
         let foot = h_flex().gap_2().items_center().child(ic).child(m);
         let body = v_flex().max_w(px(760.)).gap_3();
@@ -285,7 +312,9 @@ impl FmScoutr {
                 t.set_chat_preferences(cx, |c| c.custom_command = v);
             });
             let inp = div()
-                .w(px(420.))
+                .flex_1()
+                .min_w(px(200.))
+                .max_w(px(420.))
                 .child(gpui_component::input::Input::new(&self.chat_command_input));
             let warn = danger_xs(self.tr("This custom agent has no fence of its own: only Scoutr's refusal keeps it to Scoutr's tools."), cx);
             blk!(self.tr("Command"); v_flex().gap_2().child(hw().child(inp).child(save)).child(warn))
@@ -346,32 +375,32 @@ impl FmScoutr {
         let (fog, poll, prob) = (dp.fog_of_war, dp.auto_poll_live, m.probing_live);
         let (doc, setup, copied) = (m.doctor_running, m.setup_running, m.launch_option_copied);
         let (ok_c, mf, gb) = (t.success, t.muted_foreground, t.group_box);
-        let (st_txt, conn) = m.connection_summary();
+        let (st_txt, conn) = m.connection_summary_in(dp.language);
         let outcome = m.setup_outcome.clone();
         let status = medium_xs(st_txt).text_color([mf, ok_c][usize::from(conn)]);
         let b_sv = act!(cx; "save-bridge-addr"; self.tr("Save & Test"); Outline; |t, cx| t.save_bridge_addr_setting(cx));
         let b_df = act!(cx; "reset-bridge-addr"; self.tr("Use default"); Ghost; |t, w, cx| (t.bridge_addr_input.update(cx, |i, cx| i.set_value("", w, cx)), t.save_bridge_addr_setting(cx)));
-        let addr = blk!("Bridge address (blank uses FM_BRIDGE_ADDR or 127.0.0.1:27127)"; hw().child(div().w(px(260.)).child(gpui_component::input::Input::new(&self.bridge_addr_input))).children([b_sv.disabled(prob), b_df]));
-        let fb0 = act!(cx; "settings-fog-off"; "Off · Full save data"; Btn::toggle(!fog); |t, cx| t.set_fog_of_war(false, cx));
-        let fb1 = act!(cx; "settings-fog-on"; "On · Hide CA/PA & rivals"; Btn::toggle(fog); |t, cx| t.set_fog_of_war(true, cx));
-        let fog =
-            blk!("Fog of War for save actions in Manage"; h_flex().gap_2().children([fb0, fb1]));
+        let addr = blk!(self.tr("Bridge address (blank uses FM_BRIDGE_ADDR or 127.0.0.1:27127)"); hw().child(div().w(px(260.)).max_w_full().child(gpui_component::input::Input::new(&self.bridge_addr_input))).children([b_sv.disabled(prob), b_df]));
+        let fb0 = act!(cx; "settings-fog-off"; self.tr("Off · Full save data"); Btn::toggle(!fog); |t, cx| t.set_fog_of_war(false, cx));
+        let fb1 = act!(cx; "settings-fog-on"; self.tr("On · Hide CA/PA & rivals"); Btn::toggle(fog); |t, cx| t.set_fog_of_war(true, cx));
+        let fog = blk!(self.tr("Fog of War for save actions in Manage"); hw().children([fb0, fb1]));
         let pb = act!(cx; "settings-autopoll-toggle" => "settings-autopoll-toggle"; self.tr(["Auto-poll · Off", "Auto-poll · On"][usize::from(poll)]); Btn::toggle(poll); false; |t, cx| t.set_auto_poll_live(!poll, cx));
-        let poll_b = blk!("Auto-poll Live Bridge (5s)"; hw().children([pb, muted_xs("Refreshes live game connection state every 5 seconds on Manage and Home.", cx)]));
+        let poll_b = blk!(self.tr("Auto-poll Live Bridge (5s)"); hw().children([pb, muted_xs(self.tr("Refreshes live game connection state every 5 seconds on Manage and Home."), cx)]));
         let opt = fm_mcp::setup::LAUNCH_OPTION;
         let code = div().px_2().py_1().rounded_sm().bg(gb).text_xs().child(opt);
-        let cb = act!(cx; "settings-copy-launch-opt"; ["Copy launch option", "Copied"][usize::from(copied)]; Ghost; |t, cx| (cx.write_to_clipboard(gpui::ClipboardItem::new_string(opt.to_owned())), t.manage.launch_option_copied = true, cx.notify()));
-        let launch_b = blk!("Steam launch option (Linux / Proton)"; hw().child(code).child(cb));
+        let cb = act!(cx; "settings-copy-launch-opt"; self.tr(["Copy launch option", "Copied"][usize::from(copied)]); Ghost; |t, cx| (cx.write_to_clipboard(gpui::ClipboardItem::new_string(opt.to_owned())), t.manage.launch_option_copied = true, cx.notify()));
+        let launch_b =
+            blk!(self.tr("Steam launch option (Linux / Proton)"); hw().child(code).child(cb));
         let busy = doc || setup;
-        let a1 = act!(cx; "settings-bridge-doctor" => "settings-run-doctor"; G::Refresh; ["Check Bridge Setup (Doctor)", "Checking setup…"][usize::from(doc)]; Outline; busy; |t, cx| t.start_bridge_doctor(cx));
-        let a2 = act!(cx; "settings-setup-preview" => "settings-setup-preview"; "Preview Plugin Setup"; Outline; busy; |t, cx| t.start_bridge_setup(true, cx));
-        let a3 = act!(cx; "settings-setup-install" => "settings-setup-install"; ["Install / Update Plugin", "Installing…"][usize::from(setup)]; Primary; busy; |t, cx| t.start_bridge_setup(false, cx));
-        let a4 = act!(cx; "settings-open-manage"; "Open Manage Workspace"; Ghost; |t, cx| t.open_manage_view(cx));
+        let a1 = act!(cx; "settings-bridge-doctor" => "settings-run-doctor"; G::Refresh; self.tr(["Check Bridge Setup (Doctor)", "Checking setup…"][usize::from(doc)]); Outline; busy; |t, cx| t.start_bridge_doctor(cx));
+        let a2 = act!(cx; "settings-setup-preview" => "settings-setup-preview"; self.tr("Preview Plugin Setup"); Outline; busy; |t, cx| t.start_bridge_setup(true, cx));
+        let a3 = act!(cx; "settings-setup-install" => "settings-setup-install"; self.tr(["Install / Update Plugin", "Installing…"][usize::from(setup)]); Primary; busy; |t, cx| t.start_bridge_setup(false, cx));
+        let a4 = act!(cx; "settings-open-manage"; self.tr("Open Manage Workspace"); Ghost; |t, cx| t.open_manage_view(cx));
         let acts = hw().children([a1, a2, a3]).child(a4);
         let out_el = outcome.map(|(dry, res)| match res {
             Ok(steps) => {
-                let h0 = "Plugin Setup Completed";
-                let h1 = "Plugin Setup Preview (no files written)";
+                let h0 = self.tr("Plugin Setup Completed");
+                let h1 = self.tr("Plugin Setup Preview (no files written)");
                 let ls = steps.into_iter().map(|s| {
                     let (ch, c) = [("•", mf), ("✓", ok_c)][usize::from(s.done)];
                     text_xs(format!("{ch} {}", s.what)).text_color(c)
@@ -384,7 +413,7 @@ impl FmScoutr {
         });
         let has_d = !self.manage.doctor_checks.is_empty();
         let doc_el = has_d.then(|| self.render_doctor_checks_list(cx));
-        let sub = "Connect directly to Football Manager through the FmAgent BepInEx plugin — no MCP client needed.";
+        let sub = self.tr("Connect directly to Football Manager through the FmAgent BepInEx plugin — no MCP client needed.");
         let ttl = self.tr("Live game bridge");
         let c = scard_r(G::Shield, ttl, sub, Some(status), cx);
         let c = ds("settings-live-bridge", c).children([addr, fog, poll_b, launch_b, acts]);

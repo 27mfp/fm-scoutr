@@ -24,24 +24,33 @@ impl FmScoutr {
         let hint = matches!(&s.table, Some(t) if t.read(cx).delegate().overflows(avail));
         let ready = matches!(state, LoadState::Ready);
         let mut sum = catalog_table::count_label(vis, total, self.view.noun());
-        hint.then(|| sum += " · Scroll sideways for more columns");
+        hint.then(|| sum += self.tr(" · Scroll sideways for more columns"));
         sum += match self.view {
-            View::Catalog(CatalogView::Clubs) if vis > 0 => " · Click a club for its profile",
-            View::Catalog(CatalogView::Staff) if vis > 0 => " · Click a row for the profile",
+            View::Catalog(CatalogView::Clubs) if vis > 0 => {
+                self.tr(" · Click a club for its profile")
+            }
+            View::Catalog(CatalogView::Staff) if vis > 0 => {
+                self.tr(" · Click a row for the profile")
+            }
             _ => "",
         };
         let status = match (&self.search_error, self.name_query_pending(), &self.export) {
             (Some(e), _, _) => ui::danger_xs(e.clone(), cx),
-            (_, true, _) => ui::muted_xs("Searching names…", cx),
+            (_, true, _) => ui::muted_xs(self.tr("Searching names…"), cx),
             (_, _, Some(Ok(m))) => ui::muted_xs(m.clone(), cx),
             (_, _, Some(Err(e))) => ui::danger_xs(e.clone(), cx),
             _ => div(),
         };
         let snap = self.selected_snapshot_id();
         let body = match state {
-            LoadState::Empty if snap.is_some() => pad_muted("Reading the imported rows…", cx),
-            LoadState::Empty => pad_muted("Import this save to browse its clubs and staff.", cx),
-            LoadState::Loading => pad_muted("Loading records…", cx),
+            LoadState::Empty if snap.is_some() => {
+                pad_muted(self.tr("Reading the imported rows…"), cx)
+            }
+            LoadState::Empty => pad_muted(
+                self.tr("Import this save to browse its clubs and staff."),
+                cx,
+            ),
+            LoadState::Loading => pad_muted(self.tr("Loading records…"), cx),
             LoadState::Failed(e) => {
                 let d = ui::danger_xs(format!("Could not read the rows: {e}"), cx);
                 d.text_sm().p_3().into_any_element()
@@ -55,10 +64,12 @@ impl FmScoutr {
             View::Catalog(CatalogView::Clubs) if c_ok => Some(self.render_club_profile(w, cx)),
             _ => None,
         };
-        let title = v_flex().gap_1().child(ui::title_lg(self.view.label()));
+        let title = v_flex()
+            .gap_1()
+            .child(ui::title_lg(self.tr(self.view.label())));
         let title = title.when(ready && !sum.is_empty(), |h| h.child(ui::muted_xs(sum, cx)));
         let on_e = on!(cx, |t, cx| t.export_csv(cx));
-        let exp = ui::btn("catalog-export", "Export CSV", Btn::Outline, on_e);
+        let exp = ui::btn("catalog-export", self.tr("Export CSV"), Btn::Outline, on_e);
         let exp = exp.disabled(!ready || vis == 0);
         let hdr = h_flex().gap_3().items_center().flex_wrap();
         let hdr = hdr.justify_between().child(title).child(exp);
@@ -66,7 +77,8 @@ impl FmScoutr {
         let mf = cx.theme().muted_foreground;
         let field = gpui_component::input::Input::new(&input)
             .small()
-            .w(px(260.));
+            .w(px(260.))
+            .max_w_full();
         let field = field
             .prefix(ui::small_icon(Glyph::Search, mf))
             .cleanable(true);
@@ -89,11 +101,11 @@ impl FmScoutr {
         let s = self.catalog(cv);
         let (re, ve, table) = (s.rows.is_empty(), s.visible.is_empty(), s.table.clone());
         if ve {
-            let msg = match (re, self.search_error.is_some()) {
+            let msg = self.tr(match (re, self.search_error.is_some()) {
                 (true, _) => "This snapshot contains no records.",
                 (_, true) => "Check the search or filter error above.",
                 _ => "No records match this name. Try a different name or clear the search.",
-            };
+            });
             let empty = pad_muted(msg, cx);
             return div().flex_1().min_h(px(0.)).child(empty).into_any_element();
         }

@@ -364,8 +364,11 @@ impl FmScoutr {
         subs.extend(chat_subs);
         let mut inp = |ph, v| new_input(ph, v, w, cx);
         let saved_filter_name = inp(i18n::tr(lang, "Name this filter"), None);
-        let manage_search_input = inp("Search all actions (name, domain, description)…", None);
-        let custom_field_filter = inp("Filter 63 writable fields…", None);
+        let manage_search_input = inp(
+            i18n::tr(lang, "Search all actions (name, domain, description)…"),
+            None,
+        );
+        let custom_field_filter = inp(i18n::tr(lang, "Filter 63 writable fields…"), None);
         let pal_ph = i18n::tr(
             lang,
             "Jump to tab, player, club, or any of the 158 actions…",
@@ -373,8 +376,11 @@ impl FmScoutr {
         let palette_input = inp(pal_ph, None);
         let addr = fm_mcp::game::bridge::DEFAULT_ADDR;
         let bridge_addr_input = inp(addr, Some(dp.bridge_addr.clone()));
-        let custom_bulk_value = inp("Value (e.g. 10000, 180, or 1)", Some("10000".into()));
-        let custom_preset_name = inp("Preset name (e.g. Match Ready)", None);
+        let custom_bulk_value = inp(
+            i18n::tr(lang, "Value (e.g. 10000, 180, or 1)"),
+            Some("10000".into()),
+        );
+        let custom_preset_name = inp(i18n::tr(lang, "Preset name (e.g. Match Ready)"), None);
         let note_input = inp(i18n::tr(lang, "Add a career note…"), None);
         let s_br = cx.subscribe_in(&bridge_addr_input, w, |t, _, ev: &InputEvent, _, cx| {
             let enter = matches!(ev, InputEvent::PressEnter { .. });
@@ -532,13 +538,20 @@ impl FmScoutr {
         }
         self.placeholders_language = lang;
         self.inputs.apply_language(lang, w, cx);
-        let pairs: [(&Inp, &'static str); 4] = [
+        let pairs: [(&Inp, &'static str); 8] = [
             (&self.chat_input, "Ask about your save…"),
             (&self.saved_filter_name, "Name this filter"),
+            (
+                &self.manage_search_input,
+                "Search all actions (name, domain, description)…",
+            ),
+            (&self.custom_field_filter, "Filter 63 writable fields…"),
             (
                 &self.palette_input,
                 "Jump to tab, player, club, or any of the 158 actions…",
             ),
+            (&self.custom_bulk_value, "Value (e.g. 10000, 180, or 1)"),
+            (&self.custom_preset_name, "Preset name (e.g. Match Ready)"),
             (&self.note_input, "Add a career note…"),
         ];
         for (input, key) in pairs {
