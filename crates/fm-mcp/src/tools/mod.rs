@@ -1733,3 +1733,39 @@ mod tests {
         assert_eq!(dialog_accept["default"], json!(true));
     }
 }
+
+/// Test support: assert that a tool's successful `reply` fits its advertised `outputSchema`,
+/// and that every top-level field it carries is declared there (the schema stays open to the
+/// plugin's extra fields, so this is what keeps a new field from going undocumented).
+#[cfg(test)]
+pub(crate) fn assert_reply_declared(tool: &str, reply: &Value) {
+    let declared = schema::output(tool);
+    let schema = crate::reply::output_schema(declared.clone());
+    crate::validate::check(tool, &schema, reply)
+        .unwrap_or_else(|error| panic!("{tool} reply does not fit its outputSchema: {error:?}"));
+    for key in reply.as_object().expect("a reply object").keys() {
+        assert!(
+            declared.get(key).is_some(),
+            "{tool} replies with {key:?}, which its outputSchema does not declare"
+        );
+    }
+}
+
+/// Test support: check `arguments` against a tool's advertised `inputSchema`.
+#[cfg(test)]
+pub(crate) fn check_arguments(
+    tool: &str,
+    arguments: &Value,
+) -> Result<(), crate::reply::ToolError> {
+    let listed = describe()
+        .into_iter()
+        .find(|listed| listed["name"] == tool)
+        .unwrap_or_else(|| panic!("no tool {tool}"));
+    crate::validate::check(tool, &listed["inputSchema"], arguments)
+}
+
+/// Test support: a tool's declared output fields.
+#[cfg(test)]
+pub(crate) fn schema_output_for_test(tool: &str) -> Value {
+    schema::output(tool)
+}

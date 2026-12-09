@@ -2665,9 +2665,11 @@ fn close_job_advert_menu(root: &str) -> Result<(), ToolError> {
 ///
 /// `expect_change` says another department's submenu is the open one, so the rows must change:
 /// rows that stay the same are never taken as this department's; the press is tried once more,
-/// then the call fails. Without it, the open submenu may be this department's own (left open by
-/// an earlier call): the press toggles it closed, so unchanged rows are taken, or a closed
-/// submenu is pressed once more (#186).
+/// then the call fails. Without it, a submenu an earlier call left open may be this department's
+/// own or another's: the press toggles its own closed, so a submenu that closes is pressed open
+/// again (#186). Rows that stay as they were are never taken either: they may be another
+/// department's under a dropped press. The press is tried once more, and the call fails when
+/// they still have not changed.
 fn open_job_advert_department(
     dd: &Element,
     expect_change: bool,
@@ -2677,20 +2679,38 @@ fn open_job_advert_department(
     };
     let before = job_advert_submenu()?.map(|(_, rows)| labels(&rows));
     let changed = || Ok(job_advert_submenu()?.filter(|(_, rows)| Some(labels(rows)) != before));
+    let unchanged = || {
+        not_confirmed(
+            JOB_CENTRE_CARD,
+            "job advert department submenu did not replace the one open before it",
+        )
+    };
     press(dd)?;
     if let Some(found) = poll_for(MENU_TRIES, changed)? {
         return Ok(found);
     }
     if expect_change {
         press(dd)?;
-        return poll_for(MENU_TRIES, changed)?.ok_or_else(|| {
-            not_confirmed(
-                JOB_CENTRE_CARD,
-                "job advert department submenu did not replace the one open before it",
-            )
-        });
+        return poll_for(MENU_TRIES, changed)?.ok_or_else(unchanged);
     }
-    if let Some(found) = job_advert_submenu()? {
+    if before.is_some() && job_advert_submenu()?.is_some() {
+        // The rows open before still show: the press was dropped, or met this department's own
+        // submenu without closing it. One more press either opens this department's rows or
+        // closes its own submenu, which is then opened below.
+        press(dd)?;
+        let changed_or_closed = || {
+            Ok(match job_advert_submenu()? {
+                None => Some(None),
+                Some((_, rows)) if Some(labels(&rows)) == before => None,
+                found => Some(found),
+            })
+        };
+        match poll_for(MENU_TRIES, changed_or_closed)? {
+            Some(Some(found)) => return Ok(found),
+            Some(None) => {}
+            None => return Err(unchanged()),
+        }
+    } else if let Some(found) = job_advert_submenu()? {
         return Ok(found);
     }
     press(dd)?;
@@ -12013,6 +12033,7 @@ mod tests {
             }))
             .unwrap();
             assert_eq!(reply["placed"], json!(true));
+            crate::tools::assert_reply_declared("game_staff_advert_place", &reply);
             let menu = state.lock().unwrap();
             assert_eq!(menu.placed.as_deref(), Some("Analista de Recrutamento"));
             assert_eq!(
@@ -12035,6 +12056,7 @@ mod tests {
                 !state.lock().unwrap().open,
                 "the listing left the menu open"
             );
+            crate::tools::assert_reply_declared("game_staff_advert_place", &reply);
         }
 
         #[test]
@@ -12075,6 +12097,41 @@ mod tests {
                     "0/menu/1/1/t",
                 ]
             );
+        }
+
+        #[test]
+        fn a_dropped_press_under_another_departments_submenu_left_open_is_retried() {
+            // An earlier call left Treino's submenu open; the first press on Observação is
+            // dropped, so Treino's rows still show and must not be read as Observação's.
+            let (server, state) = server_with(Some(Some(0)), |menu| menu.dropped = vec![(1, 0)]);
+            let _env = BridgeEnv::set(server.addr());
+            let reply = super::super::staff_advert_place(&json!({
+                "department": "Observação", "role": "Olheiro", "apply": true,
+            }))
+            .unwrap();
+            assert_eq!(reply["placed"], json!(true));
+            let menu = state.lock().unwrap();
+            assert_eq!(menu.placed.as_deref(), Some("Olheiro"));
+            assert_eq!(
+                menu.presses,
+                ["0/menu/0/1/dd", "0/menu/0/1/dd", "0/menu/1/1/t"]
+            );
+        }
+
+        #[test]
+        fn another_departments_submenu_left_open_is_never_listed_as_this_ones() {
+            // Every press on Observação is dropped: Treino's rows stay, and the listing fails
+            // rather than give them as Observação's roles.
+            let (server, state) = server_with(Some(Some(0)), |menu| {
+                menu.dropped = (0..10).map(|nth| (1, nth)).collect();
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let error =
+                super::super::staff_advert_place(&json!({"department": "Observação"})).unwrap_err();
+            assert_eq!(error.code, Code::NotConfirmed);
+            let menu = state.lock().unwrap();
+            assert!(menu.placed.is_none());
+            assert_eq!(menu.presses, ["0/menu/0/1/dd", "0/menu/0/1/dd"]);
         }
 
         #[test]

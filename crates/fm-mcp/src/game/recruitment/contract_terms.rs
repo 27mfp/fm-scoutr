@@ -654,7 +654,7 @@ fn menu_types_with_choices(menu: AddMenu, choices: bool) -> Result<Vec<MenuType>
         };
         let enabled = entries[at].enabled;
         let submenu = if choices && enabled && child_dropdown(&entries[at])?.is_some() {
-            match type_tree(&entries[at]) {
+            match type_tree(menu, &opener, &entries[at]) {
                 Ok(tree) => tree,
                 Err(error) if error.code == Code::NotConfirmed => {
                     // The submenu showed the same panel as the type before it: start over on a
@@ -667,7 +667,7 @@ fn menu_types_with_choices(menu: AddMenu, choices: bool) -> Result<Vec<MenuType>
                         .find(|entry| plain(entry).is_some_and(|shown| same_label(&shown, &label)))
                         .ok_or(error)?
                         .clone();
-                    type_tree(&entry)?
+                    type_tree(menu, &opener, &entry)?
                 }
                 Err(error) => return Err(error),
             }
@@ -681,25 +681,81 @@ fn menu_types_with_choices(menu: AddMenu, choices: bool) -> Result<Vec<MenuType>
 }
 
 /// The submenu of the type `entry`, with each of its entries' own further level.
-fn type_tree(entry: &Element) -> Result<Option<TypeChoices>, ToolError> {
+///
+/// A disabled entry (a competition already on the card) is listed but not hovered: it opens no
+/// further level. An entry whose further level never shows as new (an earlier sibling's panel
+/// may sit at the same path with the same entries) is read once more on a freshly opened menu,
+/// with no sibling hovered before it.
+fn type_tree(
+    menu: AddMenu,
+    opener: &Element,
+    entry: &Element,
+) -> Result<Option<TypeChoices>, ToolError> {
     let Some(toggle) = child_dropdown(entry)? else {
         return Ok(None);
     };
+    let kind = plain(entry).unwrap_or_default();
     let level = open_choices(STEP, entry, &toggle)?;
     let mut nested = Vec::new();
     for choice in &level {
         let Some(label) = plain(choice) else {
             continue;
         };
-        if let Some(toggle) = child_dropdown(choice)? {
-            let further = open_choices(STEP, choice, &toggle)?
-                .iter()
-                .filter_map(plain)
-                .collect();
-            nested.push((label, further));
+        if !choice.enabled {
+            continue;
         }
+        let Some(toggle) = child_dropdown(choice)?.filter(|toggle| toggle.enabled) else {
+            continue;
+        };
+        let further = match open_choices(STEP, choice, &toggle) {
+            Ok(further) => further,
+            Err(error) if error.code == Code::NotConfirmed => {
+                further_on_fresh_menu(menu, opener, &kind, &label)?
+            }
+            Err(error) => return Err(error),
+        };
+        nested.push((label, further.iter().filter_map(plain).collect()));
     }
     Ok(Some((level.iter().filter_map(plain).collect(), nested)))
+}
+
+/// The further level of `choice` in the submenu of the type `kind`, read on a freshly opened
+/// menu where only that type and that choice are hovered, so any new panel is the choice's own.
+fn further_on_fresh_menu(
+    menu: AddMenu,
+    opener: &Element,
+    kind: &str,
+    choice: &str,
+) -> Result<Vec<Element>, ToolError> {
+    let find = |entries: &[Element], want: &str| {
+        entries
+            .iter()
+            .find(|entry| plain(entry).is_some_and(|shown| same_label(&shown, want)))
+            .cloned()
+            .ok_or_else(|| {
+                not_confirmed(
+                    STEP,
+                    format!("{want:?} is not in the {} menu once reopened", menu.key()),
+                )
+            })
+    };
+    let toggle_of = |entry: &Element| {
+        child_dropdown(entry)?.ok_or_else(|| {
+            not_confirmed(
+                STEP,
+                format!(
+                    "{:?} shows no submenu toggle once reopened",
+                    plain(entry).unwrap_or_default()
+                ),
+            )
+        })
+    };
+    close_dropdown(menu.key(), opener)?;
+    press(opener)?;
+    let entry = find(&menu_entries(menu.key())?, kind)?;
+    let level = open_choices(STEP, &entry, &toggle_of(&entry)?)?;
+    let choice = find(&level, choice)?;
+    open_choices(STEP, &choice, &toggle_of(&choice)?)
 }
 
 /// From the type `entry` of an open add menu, hover down the submenus `path` names, one level per
@@ -1095,7 +1151,7 @@ fn out_of_range(term: &str, index: usize, options: &[String]) -> ToolError {
 }
 
 /// Give a row a value and read it back: the row as it then shows.
-fn set_value(row: &Row, value: &TermValue) -> Result<Row, ToolError> {
+pub(crate) fn set_value(row: &Row, value: &TermValue) -> Result<Row, ToolError> {
     match value {
         TermValue::Amount(euros) => {
             // The field draws hidden behind its preview, so it is found without the shown filter.
@@ -1109,14 +1165,19 @@ fn set_value(row: &Row, value: &TermValue) -> Result<Row, ToolError> {
                         "Pass option for a row that shows a choice.",
                     )
                 })?;
-            let before: Vec<i64> = row
-                .amount()
-                .as_deref()
-                .and_then(parse_money)
-                .into_iter()
-                .collect();
-            bridge::ui_set_value(&field.path, json!(euros))?;
             let shown_amount = |row: &Row| row.amount().as_deref().and_then(parse_money);
+            // The amount the row shows before the write. A row just added may not show its
+            // amount yet: it is read once more, so a default that binds in later is not taken
+            // for a value the game kept from this write.
+            let before: Vec<i64> = match shown_amount(row) {
+                Some(amount) => vec![amount],
+                None => reread(&row.path, &row.label)?
+                    .as_ref()
+                    .and_then(shown_amount)
+                    .into_iter()
+                    .collect(),
+            };
+            bridge::ui_set_value(&field.path, json!(euros))?;
             let (set, last) = read_until(
                 READ_BACK_TRIES,
                 || reread(&row.path, &row.label),
@@ -1129,8 +1190,13 @@ fn set_value(row: &Row, value: &TermValue) -> Result<Row, ToolError> {
             match last {
                 Some(read) if set => Ok(read),
                 // The game took a value, but not the one asked: it clamps or steps some
-                // amounts to its own range (#187). The row shows what it kept.
-                Some(read) if shown_amount(&read).is_some_and(|shown| !before.contains(&shown)) => {
+                // amounts to its own range (#187). The row shows what it kept. Only an amount
+                // that moved away from a known one counts: with no amount before the write, an
+                // ignored write and a clamped one look the same, and neither is confirmed.
+                Some(read)
+                    if !before.is_empty()
+                        && shown_amount(&read).is_some_and(|shown| !before.contains(&shown)) =>
+                {
                     Ok(read)
                 }
                 last => Err(
@@ -1308,11 +1374,15 @@ fn add(
                     Some(delete) => press(delete).is_ok(),
                     None => false,
                 };
-                return Err(error.with_details(json!({
-                    "step": menu.key(),
-                    "added": row.label,
-                    "removed_again": removed,
-                })));
+                // Keep what set_value said ({asked, shows, before}) beside where it happened.
+                let mut details = match error.details.as_deref() {
+                    Some(Value::Object(details)) => details.clone(),
+                    _ => serde_json::Map::new(),
+                };
+                details.insert("step".into(), json!(menu.key()));
+                details.insert("added".into(), json!(row.label));
+                details.insert("removed_again".into(), json!(removed));
+                return Err(error.with_details(Value::Object(details)));
             }
         },
     };

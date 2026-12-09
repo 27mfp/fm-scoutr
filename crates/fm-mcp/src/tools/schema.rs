@@ -831,8 +831,8 @@ pub fn list() -> Vec<Value> {
                 "wage": {"type": "integer", "minimum": 0, "description": "The weekly wage in euros to offer, set before the action."},
                 "set_terms": {"type": "array", "description": "Rows to change, by label or 0-based index from term_rows (pass occurrence or index to disambiguate duplicate labels): {term?, index?, occurrence?, amount} in euros, or {term?, index?, occurrence?, option} with a 0-based choice index.", "items": {"type": "object", "properties": {"term": {"type": "string"}, "index": {"type": "integer", "minimum": 0}, "occurrence": {"type": "integer", "minimum": 0}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}}},
                 "promises": {"type": "array", "description": "At the promises stage: promises to add, each {type} exactly as promise_types lists it, with an optional amount or option for the new row.", "items": {"type": "object", "properties": {"type": {"type": "string"}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}, "required": ["type"]}},
-                "bonuses": {"type": "array", "description": "At the contract stage: bonuses to add, each {type} exactly as bonus_types lists it, with an optional amount or option for the new row. A type that asks a further choice in a submenu (bonus_types lists its choices) needs choice, one of those entries; without it the call is refused and lists them. A choice that opens one more level (listed under further_choices, e.g. a competition's stage) is passed as an array, one entry per level: [\"UEFA Champions League\", \"<stage>\"].", "items": {"type": "object", "properties": {"type": {"type": "string"}, "choice": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "minItems": 1}]}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}, "required": ["type"]}},
-                "clauses": {"type": "array", "description": "Contract clauses to add, each {type} exactly as clause_types lists it, with an optional amount or option for the new row. A type that asks a further choice in a submenu needs choice, one of the entries clause_types lists for it (an array, one entry per level, for a choice listed under further_choices).", "items": {"type": "object", "properties": {"type": {"type": "string"}, "choice": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "minItems": 1}]}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}, "required": ["type"]}},
+                "bonuses": {"type": "array", "description": "At the contract stage: bonuses to add, each {type} exactly as bonus_types lists it, with an optional amount or option for the new row. A type that asks a further choice in a submenu (bonus_types lists its choices) needs choice, one of those entries; without it the call is refused and lists them. A choice that opens one more level (listed under further_choices, e.g. a competition's stage) is passed as an array, one entry per level: [\"UEFA Champions League\", \"<stage>\"].", "items": {"type": "object", "properties": {"type": {"type": "string"}, "choice": {"type": ["string", "array"], "minLength": 1, "items": {"type": "string", "minLength": 1}, "minItems": 1, "description": "One submenu entry, or an array naming one entry per level."}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}, "required": ["type"]}},
+                "clauses": {"type": "array", "description": "Contract clauses to add, each {type} exactly as clause_types lists it, with an optional amount or option for the new row. A type that asks a further choice in a submenu needs choice, one of the entries clause_types lists for it (an array, one entry per level, for a choice listed under further_choices).", "items": {"type": "object", "properties": {"type": {"type": "string"}, "choice": {"type": ["string", "array"], "minLength": 1, "items": {"type": "string", "minLength": 1}, "minItems": 1, "description": "One submenu entry, or an array naming one entry per level."}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}, "required": ["type"]}},
                 "remove_terms": {"type": "array", "items": {"oneOf": [{"type": "string"}, {"type": "integer", "minimum": 0}, {"type": "object", "properties": {"term": {"type": "string"}, "index": {"type": "integer", "minimum": 0}, "occurrence": {"type": "integer", "minimum": 0}}}]}, "description": "Rows to remove (only rows term_rows marks removable): each entry may be a label string, a 0-based row index integer, or {term?, index?, occurrence?} to target a specific duplicate row."}
             }),
         ),
@@ -3424,9 +3424,9 @@ pub fn output(name: &str) -> Value {
             "wage": {"type": ["object", "null"], "description": "{euros, shows}."},
             "term_rows": {"type": ["array", "null"], "items": {"type": "object"}, "description": "One per contract term row, after any edits: {term, section (main or add_on), value as shown, euros, choice, removable, notes}; on a plain read also options for a choice row. null when the rows could not be read (term_rows_error says why)."},
             "term_rows_error": {"type": ["string", "null"]},
-            "terms_set": {"type": ["array", "null"], "items": {"type": "object"}, "description": "Each edit's row as read back, or {term, removed}."},
-            "bonus_types": {"type": "array", "items": {"type": "object"}, "description": "On a read of a player's contract at the contract stage: {type, available} per bonus its add menu lists; a type already on the card is not available."},
-            "clause_types": {"type": "array", "items": {"type": "object"}, "description": "As bonus_types, for contract clauses."},
+            "terms_set": {"type": ["array", "null"], "items": {"type": "object", "properties": {"term": {"type": "string"}, "euros": {"type": ["integer", "null"]}, "added": {"type": "boolean"}, "removed": {"type": "boolean"}, "asked": {"type": "integer"}, "clamped": {"type": "boolean"}}}, "description": "Each edit's row as read back (as term_rows; an add also carries added: true), or {term, removed}. When the game kept another amount than the one asked, the row also carries asked (the amount passed) and clamped: true; euros is what it kept."},
+            "bonus_types": {"type": "array", "items": {"type": "object", "properties": {"type": {"type": "string"}, "available": {"type": "boolean"}, "choices": {"type": "array", "items": {"type": "string"}}, "further_choices": {"type": "array", "items": {"type": "object", "properties": {"choice": {"type": "string"}, "choices": {"type": "array", "items": {"type": "string"}}}}}}}, "description": "On a read of a player's contract at the contract stage: {type, available} per bonus its add menu lists; a type already on the card is not available. A type that asks a further choice in a submenu also lists choices, and further_choices [{choice, choices}] for each choice that opens one more level."},
+            "clause_types": {"type": "array", "items": {"type": "object"}, "description": "As bonus_types, for contract clauses, with the same choices and further_choices."},
             "promise_types": {"type": "array", "items": {"type": "object"}, "description": "On a read at the promises stage, in place of bonus_types and clause_types: {type, available} per promise its add menu lists."},
             "pressed": {"type": "string"},
             "dialog": {"type": ["object", "null"]},
@@ -3723,7 +3723,12 @@ pub fn output(name: &str) -> Value {
         }),
         "game_penalties_manage" => json!({
             "changed": {"type": "boolean"},
-            "takers": {"type": "array", "items": {"type": "object"}}
+            "takers": {"type": "array", "items": {"type": "object", "properties": {"rank": {"type": "string"}, "player": {"type": "string"}}}, "description": "The takers in order once the list settled on the whole list, each {rank, player}. A list that never settles is not_confirmed, with before, takers and expected (or player_listed for an add) in its details."},
+            "before": {"type": "array", "items": {"type": "object"}, "description": "After an action: the takers before it."},
+            "player": {"type": "string"},
+            "action": {"type": "string"},
+            "add_enabled": {"type": "boolean", "description": "An add preview: whether the add button is enabled for the selected player."},
+            "note": {"type": "string"}
         }),
         "game_set_piece_takers_manage" => json!({
             "changed": {"type": "boolean"},
@@ -4002,7 +4007,16 @@ pub fn output(name: &str) -> Value {
             "list_closed": {"type": "boolean"}
         }),
         "game_staff_advert_place" => json!({
-            "placed": {"type": "boolean"}
+            "placed": {"type": "boolean"},
+            "count": {"type": "integer", "description": "A listing: how many roles the menu offers."},
+            "departments": {"type": "array", "items": {"type": "object"}, "description": "A listing: {department, roles} per department submenu, or {department: null, role} for a role at the top level."},
+            "roles": {"type": "array", "items": {"type": "object"}, "description": "A listing: {department, role} per role."},
+            "department": {"type": ["string", "null"]},
+            "role": {"type": "string"},
+            "dialog_title": {"type": ["string", "null"]},
+            "dialog_message": {"type": ["string", "null"]},
+            "dialog_confirmed": {"type": "boolean"},
+            "note": {"type": "string"}
         }),
         "game_player_action" => json!({
             "player": {"type": "string"},
