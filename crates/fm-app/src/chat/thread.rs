@@ -308,9 +308,26 @@ impl Thread {
         tool: &str,
     ) -> Splice {
         let id = params.tool_call.tool_call_id.0.to_string();
-        let seen = self.seen.entry(id).or_default();
+        let seen = self.seen.entry(id.clone()).or_default();
         seen.merge(&params.tool_call);
+        let seen = seen.clone();
         let detail = detail(seen.raw_input.as_ref());
+        let old_len = self.entries.len();
+        let reclass = match self.slots.get(&id).copied() {
+            Some(Slot::Foreign { entry }) => match &self.entries[entry] {
+                Entry::Foreign { state, .. } => {
+                    let state = params
+                        .tool_call
+                        .fields
+                        .status
+                        .map(call_state)
+                        .unwrap_or_else(|| foreign_to_call_state(*state));
+                    Some(self.reclassify_foreign(&id, entry, tool, &seen, state))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
         let options = params
             .options
             .iter()
@@ -325,14 +342,22 @@ impl Thread {
                 },
             })
             .collect();
-        self.push(Entry::Permission(Permission {
+        let pushed = self.push(Entry::Permission(Permission {
             request,
             tool: tool.to_owned(),
             title: tool_title(tool),
             detail,
             options,
             answer: None,
-        }))
+        }));
+        match reclass {
+            Some(splice) => Splice {
+                start: splice.start,
+                removed: old_len - splice.start,
+                inserted: self.entries.len() - splice.start,
+            },
+            None => pushed,
+        }
     }
 
     /// Record the user's answer to a permission request; `None` when the turn cancelled it.
@@ -433,13 +458,18 @@ impl Thread {
         let id = call.tool_call_id.0.to_string();
         if self.slots.contains_key(&id) {
             // Some agents send a call twice; treat the repeat as an update.
-            let update = ToolCallUpdate::new(
-                call.tool_call_id.clone(),
-                super::acp::ToolCallUpdateFields::new()
-                    .title(call.title.clone())
-                    .status(call.status)
-                    .raw_input(call.raw_input.clone()),
-            );
+            let mut fields = super::acp::ToolCallUpdateFields::new()
+                .title(call.title.clone())
+                .kind(call.kind)
+                .status(call.status)
+                .raw_input(call.raw_input.clone())
+                .raw_output(call.raw_output.clone());
+            if !call.content.is_empty() {
+                fields = fields.content(call.content.clone());
+            }
+            fields.name = call.name.clone();
+            let mut update = ToolCallUpdate::new(call.tool_call_id.clone(), fields);
+            update.meta = call.meta.clone();
             return self.tool_call_update(&update);
         }
         let seen = Seen::from_call(call);
@@ -495,6 +525,148 @@ impl Thread {
         splice
     }
 
+    /// Reclassify an `Entry::Foreign` at `entry` into a Scoutr [`Call`] inside `Entry::Tools`,
+    /// merging with adjacent `Entry::Tools` groups so consecutive Scoutr calls stay together.
+    fn reclassify_foreign(
+        &mut self,
+        id: &str,
+        entry: usize,
+        tool: &str,
+        seen: &Seen,
+        state: CallState,
+    ) -> Splice {
+        let call = Call {
+            id: id.to_owned(),
+            tool: tool.to_owned(),
+            title: tool_title(tool),
+            detail: detail(seen.raw_input.as_ref()),
+            state,
+        };
+        let prev_is_tools = entry > 0
+            && entry > self.turn_start
+            && matches!(self.entries[entry - 1], Entry::Tools { .. });
+        let next_is_tools = entry + 1 < self.entries.len()
+            && matches!(self.entries[entry + 1], Entry::Tools { .. });
+        match (prev_is_tools, next_is_tools) {
+            (false, false) => {
+                self.entries[entry] = Entry::Tools { calls: vec![call] };
+                self.slots
+                    .insert(id.to_owned(), Slot::Group { entry, call: 0 });
+                changed(entry)
+            }
+            (true, false) => {
+                let target = entry - 1;
+                let Entry::Tools { calls } = &mut self.entries[target] else {
+                    unreachable!();
+                };
+                let call_idx = calls.len();
+                calls.push(call);
+                self.entries.remove(entry);
+                for slot in self.slots.values_mut() {
+                    match slot {
+                        Slot::Group { entry: e, .. } | Slot::Foreign { entry: e } if *e > entry => {
+                            *e -= 1;
+                        }
+                        _ => {}
+                    }
+                }
+                self.slots.insert(
+                    id.to_owned(),
+                    Slot::Group {
+                        entry: target,
+                        call: call_idx,
+                    },
+                );
+                if self.turn_start > entry {
+                    self.turn_start -= 1;
+                }
+                Splice {
+                    start: target,
+                    removed: 2,
+                    inserted: 1,
+                }
+            }
+            (false, true) => {
+                let Entry::Tools { calls: next_calls } = self.entries.remove(entry + 1) else {
+                    unreachable!();
+                };
+                let mut calls = Vec::with_capacity(next_calls.len() + 1);
+                calls.push(call);
+                calls.extend(next_calls);
+                self.entries[entry] = Entry::Tools { calls };
+                for slot in self.slots.values_mut() {
+                    match slot {
+                        Slot::Group { entry: e, call: c } if *e == entry + 1 => {
+                            *e = entry;
+                            *c += 1;
+                        }
+                        Slot::Group { entry: e, .. } | Slot::Foreign { entry: e }
+                            if *e > entry + 1 =>
+                        {
+                            *e -= 1;
+                        }
+                        _ => {}
+                    }
+                }
+                self.slots
+                    .insert(id.to_owned(), Slot::Group { entry, call: 0 });
+                if self.turn_start > entry + 1 {
+                    self.turn_start -= 1;
+                }
+                Splice {
+                    start: entry,
+                    removed: 2,
+                    inserted: 1,
+                }
+            }
+            (true, true) => {
+                let target = entry - 1;
+                let Entry::Tools { calls: next_calls } = self.entries.remove(entry + 1) else {
+                    unreachable!();
+                };
+                self.entries.remove(entry);
+                let Entry::Tools { calls } = &mut self.entries[target] else {
+                    unreachable!();
+                };
+                let call_idx = calls.len();
+                calls.push(call);
+                let next_offset = calls.len();
+                calls.extend(next_calls);
+                for slot in self.slots.values_mut() {
+                    match slot {
+                        Slot::Group { entry: e, call: c } if *e == entry + 1 => {
+                            *e = target;
+                            *c += next_offset;
+                        }
+                        Slot::Group { entry: e, .. } | Slot::Foreign { entry: e }
+                            if *e > entry + 1 =>
+                        {
+                            *e -= 2;
+                        }
+                        _ => {}
+                    }
+                }
+                self.slots.insert(
+                    id.to_owned(),
+                    Slot::Group {
+                        entry: target,
+                        call: call_idx,
+                    },
+                );
+                if self.turn_start > entry + 1 {
+                    self.turn_start -= 2;
+                } else if self.turn_start > entry {
+                    self.turn_start -= 1;
+                }
+                Splice {
+                    start: target,
+                    removed: 3,
+                    inserted: 1,
+                }
+            }
+        }
+    }
+
     fn tool_call_update(&mut self, update: &ToolCallUpdate) -> Option<Splice> {
         let id = update.tool_call_id.0.to_string();
         let seen = self.seen.entry(id.clone()).or_default();
@@ -515,6 +687,33 @@ impl Thread {
         };
         match slot {
             Slot::Foreign { entry } => {
+                if let Some(tool) = seen.registered_tool_on(&self.server) {
+                    let old_len = self.entries.len();
+                    let Entry::Foreign {
+                        state: prev_state, ..
+                    } = &self.entries[entry]
+                    else {
+                        return None;
+                    };
+                    let state = update
+                        .fields
+                        .status
+                        .map(call_state)
+                        .unwrap_or_else(|| foreign_to_call_state(*prev_state));
+                    let splice = self.reclassify_foreign(&id, entry, &tool, &seen, state);
+                    let proposal = (state == CallState::Done && tool == propose::NAME)
+                        .then(|| result_text(update).and_then(|text| propose::parse_result(&text)))
+                        .flatten();
+                    if let Some(proposal) = proposal {
+                        self.entries.push(Entry::Proposal { call: id, proposal });
+                        return Some(Splice {
+                            start: splice.start,
+                            removed: old_len - splice.start,
+                            inserted: self.entries.len() - splice.start,
+                        });
+                    }
+                    return Some(splice);
+                }
                 let Entry::Foreign { title, state, .. } = &mut self.entries[entry] else {
                     return None;
                 };
@@ -587,6 +786,14 @@ fn foreign_state(status: ToolCallStatus) -> ForeignState {
         ToolCallStatus::Completed => ForeignState::Ran,
         ToolCallStatus::Failed => ForeignState::Blocked,
         _ => ForeignState::Attempted,
+    }
+}
+
+fn foreign_to_call_state(state: ForeignState) -> CallState {
+    match state {
+        ForeignState::Attempted => CallState::Running,
+        ForeignState::Ran => CallState::Done,
+        ForeignState::Blocked => CallState::Failed,
     }
 }
 
@@ -982,6 +1189,296 @@ mod tests {
         })));
         assert_eq!(kinds(&thread), ["question", "permission", "tools"]);
         let Entry::Tools { calls } = &thread.entries[2] else {
+            unreachable!()
+        };
+        assert_eq!(calls[0].tool, "game_tactics_set");
+        assert_eq!(calls[0].state, CallState::Done);
+    }
+
+    #[test]
+    fn a_foreign_call_revealed_as_scoutrs_on_update_is_reclassified_into_tools() {
+        let mut thread = Thread::new(SERVER);
+        thread.ask("q");
+        thread.apply(&update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "t1",
+            "title": "Tool",
+            "kind": "execute",
+            "status": "in_progress",
+        })));
+        assert_eq!(kinds(&thread), ["question", "foreign"]);
+
+        // Later update reveals server/tool identity while still running.
+        let splice = thread
+            .apply(&update(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "t1",
+                "rawInput": {"server": "scoutr-chat", "tool": "save_squad_list", "arguments": {"club": "Benfica"}},
+            })))
+            .unwrap();
+        assert_eq!(
+            splice,
+            Splice {
+                start: 1,
+                removed: 1,
+                inserted: 1,
+            }
+        );
+        assert_eq!(kinds(&thread), ["question", "tools"]);
+        let Entry::Tools { calls } = &thread.entries[1] else {
+            unreachable!()
+        };
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].tool, "save_squad_list");
+        assert_eq!(calls[0].detail, "Benfica");
+        assert_eq!(calls[0].state, CallState::Running);
+
+        // A subsequent update hits the Slot::Group path normally.
+        let done = thread
+            .apply(&update(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "t1",
+                "status": "completed",
+            })))
+            .unwrap();
+        assert_eq!(
+            done,
+            Splice {
+                start: 1,
+                removed: 1,
+                inserted: 1,
+            }
+        );
+        let Entry::Tools { calls } = &thread.entries[1] else {
+            unreachable!()
+        };
+        assert_eq!(calls[0].state, CallState::Done);
+    }
+
+    #[test]
+    fn reclassifying_merges_with_adjacent_tool_groups_and_keeps_slots_aligned() {
+        let mut thread = Thread::new(SERVER);
+        thread.ask("q");
+        // [Question(0), Tools([t0])(1), Foreign(t1)(2), Tools([t2])(3), Foreign(f3)(4)]
+        thread.apply(&update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "t0",
+            "title": "scoutr-chat: server_status",
+            "kind": "other",
+            "status": "completed",
+            "_meta": {"claudeCode": {"toolName": "mcp__scoutr-chat__server_status"}},
+        })));
+        thread.apply(&update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "t1",
+            "title": "Tool",
+            "kind": "execute",
+            "status": "in_progress",
+        })));
+        thread.apply(&update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "t2",
+            "title": "scoutr-chat: save_squad_list",
+            "kind": "other",
+            "status": "in_progress",
+            "_meta": {"claudeCode": {"toolName": "mcp__scoutr-chat__save_squad_list"}},
+        })));
+        thread.apply(&update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "f3",
+            "title": "ls /",
+            "kind": "execute",
+            "status": "in_progress",
+        })));
+        assert_eq!(
+            kinds(&thread),
+            ["question", "tools", "foreign", "tools", "foreign"]
+        );
+
+        // Revealing t1 merges Tools(1), Foreign(2), and Tools(3) into one Tools(1).
+        let splice = thread
+            .apply(&update(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "t1",
+                "status": "completed",
+                "rawInput": {"server": "scoutr-chat", "tool": "game_player_read", "arguments": {"id": 42}},
+            })))
+            .unwrap();
+        assert_eq!(
+            splice,
+            Splice {
+                start: 1,
+                removed: 3,
+                inserted: 1,
+            }
+        );
+        assert_eq!(kinds(&thread), ["question", "tools", "foreign"]);
+        let Entry::Tools { calls } = &thread.entries[1] else {
+            unreachable!()
+        };
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0].id, "t0");
+        assert_eq!(calls[1].id, "t1");
+        assert_eq!(calls[1].state, CallState::Done);
+        assert_eq!(calls[2].id, "t2");
+        assert_eq!(calls[2].state, CallState::Running);
+
+        // Subsequent updates to t2 and f3 hit their shifted slots cleanly.
+        thread.apply(&update(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "t2",
+            "status": "completed",
+        })));
+        thread.apply(&update(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "f3",
+            "status": "failed",
+        })));
+        let Entry::Tools { calls } = &thread.entries[1] else {
+            unreachable!()
+        };
+        assert_eq!(calls[2].state, CallState::Done);
+        assert!(matches!(
+            &thread.entries[2],
+            Entry::Foreign {
+                id,
+                state: ForeignState::Blocked,
+                ..
+            } if id == "f3"
+        ));
+    }
+
+    #[test]
+    fn a_proposal_revealed_and_completed_on_update_adds_its_card() {
+        let arguments = json!({
+            "tool": "game_advice_apply",
+            "arguments": {"index": 0},
+            "summary": "Apply the advice.",
+        });
+        let text = fm_mcp::chat_propose::run(&arguments).unwrap().to_string();
+
+        // Case 1: revealed and completed in the same tool_call_update.
+        let mut thread = Thread::new(SERVER);
+        thread.ask("q");
+        thread.apply(&update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "p1",
+            "title": "Tool",
+            "kind": "execute",
+            "status": "in_progress",
+        })));
+        assert_eq!(kinds(&thread), ["question", "foreign"]);
+
+        let splice = thread
+            .apply(&update(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "p1",
+                "status": "completed",
+                "rawInput": {"server": "scoutr-chat", "tool": "chat_propose", "arguments": arguments},
+                "rawOutput": {"result": {"content": [{"type": "text", "text": text}]}},
+            })))
+            .unwrap();
+        assert_eq!(
+            splice,
+            Splice {
+                start: 1,
+                removed: 1,
+                inserted: 2,
+            }
+        );
+        assert_eq!(kinds(&thread), ["question", "tools", "proposal"]);
+        let Entry::Tools { calls } = &thread.entries[1] else {
+            unreachable!()
+        };
+        assert_eq!(calls[0].tool, "chat_propose");
+        assert_eq!(calls[0].state, CallState::Done);
+        assert!(matches!(
+            &thread.entries[2],
+            Entry::Proposal { call, proposal }
+                if call == "p1"
+                    && proposal.tool == "game_advice_apply"
+                    && proposal.arguments == json!({"index": 0})
+        ));
+
+        // Case 2: already completed while still generic, then revealed with its result later.
+        let mut thread = Thread::new(SERVER);
+        thread.ask("q");
+        thread.apply(&update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "p2",
+            "title": "Tool",
+            "kind": "execute",
+            "status": "completed",
+        })));
+        assert!(matches!(
+            &thread.entries[1],
+            Entry::Foreign {
+                state: ForeignState::Ran,
+                ..
+            }
+        ));
+        let splice = thread
+            .apply(&update(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "p2",
+                "_meta": {"claudeCode": {"toolName": "mcp__scoutr-chat__chat_propose"}},
+                "content": [{"type": "content", "content": {"type": "text", "text": text}}],
+            })))
+            .unwrap();
+        assert_eq!(
+            splice,
+            Splice {
+                start: 1,
+                removed: 1,
+                inserted: 2,
+            }
+        );
+        assert_eq!(kinds(&thread), ["question", "tools", "proposal"]);
+    }
+
+    #[test]
+    fn a_permission_reclassifies_an_earlier_generic_call_into_tools() {
+        let mut thread = Thread::new(SERVER);
+        thread.ask("q");
+        thread.apply(&update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "m1",
+            "title": "Tool",
+            "kind": "execute",
+            "status": "pending",
+        })));
+        assert_eq!(kinds(&thread), ["question", "foreign"]);
+
+        let params: RequestPermissionRequest = serde_json::from_value(json!({
+            "sessionId": "s",
+            "toolCall": {
+                "toolCallId": "m1",
+                "_meta": {"claudeCode": {"toolName": "mcp__scoutr-chat__game_tactics_set"}},
+            },
+            "options": [
+                {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+            ],
+        }))
+        .unwrap();
+        let splice = thread.permission(RequestId::Number(8), &params, "game_tactics_set");
+        assert_eq!(
+            splice,
+            Splice {
+                start: 1,
+                removed: 1,
+                inserted: 2,
+            }
+        );
+        assert_eq!(kinds(&thread), ["question", "tools", "permission"]);
+
+        // Later update without `_meta` still updates the reclassified Tools call.
+        thread.apply(&update(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "m1",
+            "status": "completed",
+        })));
+        assert_eq!(kinds(&thread), ["question", "tools", "permission"]);
+        let Entry::Tools { calls } = &thread.entries[1] else {
             unreachable!()
         };
         assert_eq!(calls[0].tool, "game_tactics_set");

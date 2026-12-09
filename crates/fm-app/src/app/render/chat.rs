@@ -728,10 +728,7 @@ impl FmScoutr {
                     .on_click(f)
                     .child(div().text_sm().font_weight(FW::MEDIUM).child(name))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
+                        ellipsis(div().flex_1().min_w(px(0.)))
                             .text_xs()
                             .child(label),
                     )
@@ -1064,10 +1061,7 @@ fn entry_view(
                                     .child(c.tool),
                             )
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
+                                ellipsis(div().flex_1().min_w(px(0.)))
                                     .text_color(theme.muted_foreground)
                                     .child(c.detail),
                             ),
@@ -1194,10 +1188,7 @@ fn entry_view(
                         .child(mark_icon(Glyph::Lightbulb, accent))
                         .child(div().font_weight(FW::MEDIUM).child(t(lang, "Proposal")))
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
+                            ellipsis(div().flex_1().min_w(px(0.)))
                                 .text_right()
                                 .font_family(theme.mono_font_family.clone())
                                 .text_color(theme.muted_foreground)
