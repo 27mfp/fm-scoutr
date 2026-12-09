@@ -112,7 +112,8 @@ fn managed_club(save: &SaveFile) -> Result<Option<(String, u32)>, ToolError> {
 
 /// The club to answer about: the one asked for, or the managed club in the save summary.
 ///
-/// A uid is taken as given (named from the clubs table when it decodes). A name resolves through
+/// A uid is named from the clubs table, and refused when that table decodes without it (taken as
+/// given when it does not decode). A name resolves through
 /// the clubs table by [`pick_club`]; a name that matches no club is an `invalid_argument`, so a
 /// caller never gets an answer about every club when it asked about one.
 pub(crate) fn club(
@@ -126,7 +127,20 @@ pub(crate) fn club(
                 .as_deref()
                 .and_then(|clubs| clubs.iter().find(|club| club.uid == uid))
                 .map(|club| club.name.clone());
-            return Ok((named.unwrap_or_else(|| format!("club {uid}")), Some(uid)));
+            return match (clubs.as_deref(), named) {
+                (_, Some(named)) => Ok((named, Some(uid))),
+                // The clubs table decoded and has no such uid: refuse it rather than answer about
+                // nobody (or, in save_competition_rankings, about every club).
+                (Some(_), None) => Err(ToolError::new(
+                    Code::NotFound,
+                    Backend::SaveReader,
+                    format!("no club in this save has uid {uid}"),
+                    "Pass a club uid from save_squad_list or save_search_players, or the club's \
+                     name; omit club for the managed club.",
+                )
+                .with_details(json!({ "club_uid": uid }))),
+                (None, None) => Ok((format!("club {uid}"), Some(uid))),
+            };
         }
         let Some(clubs) = clubs else {
             // No clubs table to resolve against: match rows by name, as before.
@@ -215,6 +229,8 @@ pub fn tactics_json(path: &Path, requested: Option<&str>) -> Result<Value, ToolE
     }))
 }
 
+/// Whether a row is the club's: by uid when the caller and the row both carry one, otherwise by
+/// name (equal, or contained in the row's name).
 pub(crate) fn belongs_to(
     row: &Value,
     name_key: &str,
@@ -222,10 +238,12 @@ pub(crate) fn belongs_to(
     name: &str,
     uid: Option<u32>,
 ) -> bool {
+    // A uid on both sides decides alone: "Chelsea" is a substring of "Chelsea Women" and
+    // "Berekum Chelsea", and the name match below would take their rows for Chelsea's.
     if let Some(uid) = uid
-        && row.get(uid_key).and_then(Value::as_u64) == Some(u64::from(uid))
+        && let Some(row_uid) = row.get(uid_key).and_then(Value::as_u64)
     {
-        return true;
+        return row_uid == u64::from(uid);
     }
     row.get(name_key)
         .and_then(Value::as_str)
@@ -235,6 +253,32 @@ pub(crate) fn belongs_to(
                     .to_ascii_lowercase()
                     .contains(&name.to_ascii_lowercase())
         })
+}
+
+/// Whether a fixture's `side` ("home" or "away") is the club's team in `team_slot`: the club by
+/// uid (by exact name when it has none), and the slot, so an intra-club friendly or a reserve
+/// team's match is told apart from the first team's. A side whose slot did not decode is slot 0.
+fn side_is_ours(
+    row: &Value,
+    side: &str,
+    club_name: &str,
+    club_uid: Option<u32>,
+    team_slot: u64,
+) -> bool {
+    let ours = match club_uid {
+        Some(uid) => {
+            row.get(format!("{side}_club_uid")).and_then(Value::as_u64) == Some(u64::from(uid))
+        }
+        None => row
+            .get(format!("{side}_club_name"))
+            .and_then(Value::as_str)
+            .is_some_and(|name| name.eq_ignore_ascii_case(club_name)),
+    };
+    let slot = row
+        .get(format!("{side}_team_slot"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    ours && slot == team_slot
 }
 
 /// The unplayed fixtures of one of the club's teams from `today` on, soonest first.
@@ -250,22 +294,8 @@ pub(crate) fn upcoming_fixtures<'a>(
     team_slot: u64,
     today: Option<&str>,
 ) -> Vec<&'a Value> {
-    let side_is_ours = |row: &Value, side: &str| {
-        let ours = match club_uid {
-            Some(uid) => {
-                row.get(format!("{side}_club_uid")).and_then(Value::as_u64) == Some(u64::from(uid))
-            }
-            None => row
-                .get(format!("{side}_club_name"))
-                .and_then(Value::as_str)
-                .is_some_and(|name| name.eq_ignore_ascii_case(club_name)),
-        };
-        let slot = row
-            .get(format!("{side}_team_slot"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        ours && slot == team_slot
-    };
+    let side_is_ours =
+        |row: &Value, side: &str| side_is_ours(row, side, club_name, club_uid, team_slot);
     let mut upcoming: Vec<&Value> = fixtures
         .iter()
         .filter(|row| row.get("played").and_then(Value::as_bool) == Some(false))
@@ -288,6 +318,40 @@ pub(crate) fn upcoming_fixtures<'a>(
     upcoming
 }
 
+/// One fixture as `save_next_match` reports it, seen from the club's team in `team_slot`.
+fn describe_fixture(row: &Value, club_name: &str, club_uid: Option<u32>, team_slot: u64) -> Value {
+    let ours = |side: &str| side_is_ours(row, side, club_name, club_uid, team_slot);
+    let home = row
+        .get("home_club_name")
+        .and_then(Value::as_str)
+        .unwrap_or("?");
+    let away = row
+        .get("away_club_name")
+        .and_then(Value::as_str)
+        .unwrap_or("?");
+    let venue = if ours("home") {
+        "home"
+    } else if ours("away") {
+        "away"
+    } else {
+        "unknown"
+    };
+    // Competition names are not in the save: the game resolves them from its own data files,
+    // so the id is what a caller can rely on here.
+    json!({
+        "date": row.get("date"),
+        "kick_off": row.get("kick_off_time"),
+        "competition_id": row.get("competition_id"),
+        "stage_id": row.get("stage_id"),
+        "round": row.get("round"),
+        "home": home,
+        "away": away,
+        "opponent": if venue == "home" { away } else { home },
+        "venue": venue,
+        "stadium": row.get("stadium_name"),
+    })
+}
+
 /// The club's next match, and the one after it, with the competition named where the save knows it.
 pub fn next_match_json(
     path: &Path,
@@ -307,38 +371,7 @@ pub fn next_match_json(
         game_date.as_deref(),
     );
 
-    let describe = |row: &Value| {
-        let home = row
-            .get("home_club_name")
-            .and_then(Value::as_str)
-            .unwrap_or("?");
-        let away = row
-            .get("away_club_name")
-            .and_then(Value::as_str)
-            .unwrap_or("?");
-        let uid = club_uid.map(u64::from);
-        let venue = if row.get("home_club_uid").and_then(Value::as_u64) == uid {
-            "home"
-        } else if row.get("away_club_uid").and_then(Value::as_u64) == uid {
-            "away"
-        } else {
-            "unknown"
-        };
-        // Competition names are not in the save: the game resolves them from its own data files,
-        // so the id is what a caller can rely on here.
-        json!({
-            "date": row.get("date"),
-            "kick_off": row.get("kick_off_time"),
-            "competition_id": row.get("competition_id"),
-            "stage_id": row.get("stage_id"),
-            "round": row.get("round"),
-            "home": home,
-            "away": away,
-            "opponent": if venue == "home" { away } else { home },
-            "venue": venue,
-            "stadium": row.get("stadium_name"),
-        })
-    };
+    let describe = |row: &Value| describe_fixture(row, &club_name, club_uid, team_slot);
 
     Ok(json!({
         "save": path.display().to_string(),
@@ -816,5 +849,82 @@ mod tests {
         let u21 = upcoming_fixtures(&fixtures, "Arsenal FC", Some(602), 1, Some("2026-09-01"));
         assert_eq!(u21.len(), 1);
         assert_eq!(u21[0]["date"], "2026-09-04");
+    }
+
+    #[test]
+    fn the_venue_is_the_asked_teams_side() {
+        // An intra-club friendly: the first team at home to the U21, both under uid 602.
+        let friendly = fixture("2026-09-10", "15:00:00", (602, 0), (602, 1), false);
+        let first = describe_fixture(&friendly, "Arsenal FC", Some(602), 0);
+        assert_eq!(first["venue"], "home");
+        let u21 = describe_fixture(&friendly, "Arsenal FC", Some(602), 1);
+        assert_eq!(u21["venue"], "away", "the U21 is the away side");
+        assert_eq!(u21["opponent"], "club 602");
+
+        // No uid (the clubs table did not decode) and a row without uids: the name decides, and
+        // a missing uid on both sides is not a match.
+        let mut row = fixture("2026-09-12", "15:00:00", (93, 0), (602, 0), false);
+        let object = row.as_object_mut().unwrap();
+        object.remove("home_club_uid");
+        object.remove("away_club_uid");
+        object.insert("away_club_name".into(), json!("Arsenal FC"));
+        let away = describe_fixture(&row, "Arsenal FC", None, 0);
+        assert_eq!(away["venue"], "away");
+        assert_eq!(away["opponent"], "club 93");
+    }
+
+    #[test]
+    fn a_uid_decides_a_row_whose_name_contains_another_clubs() {
+        let row = |uid: u64, name: &str| json!({ "club_uid": uid, "club_name": name });
+        // Chelsea (667) is in "Chelsea Women" and "Berekum Chelsea".
+        assert!(belongs_to(
+            &row(667, "Chelsea"),
+            "club_name",
+            "club_uid",
+            "Chelsea",
+            Some(667)
+        ));
+        for (uid, name) in [(1001, "Chelsea Women"), (1002, "Berekum Chelsea")] {
+            assert!(
+                !belongs_to(
+                    &row(uid, name),
+                    "club_name",
+                    "club_uid",
+                    "Chelsea",
+                    Some(667)
+                ),
+                "{name}'s row is not Chelsea's"
+            );
+        }
+        // Arsenal women (2000104098) is named plain "Arsenal".
+        for (uid, name) in [
+            (602, "Arsenal FC"),
+            (130501, "Arsenal Tula"),
+            (102475, "Arsenal Fútbol Club de Sarandí"),
+        ] {
+            assert!(!belongs_to(
+                &row(uid, name),
+                "club_name",
+                "club_uid",
+                "Arsenal",
+                Some(2000104098)
+            ));
+        }
+        // A row with no uid still matches by name.
+        let unnamed = json!({ "club_name": "Arsenal FC" });
+        assert!(belongs_to(
+            &unnamed,
+            "club_name",
+            "club_uid",
+            "Arsenal",
+            Some(602)
+        ));
+        assert!(belongs_to(
+            &row(602, "Arsenal FC"),
+            "club_name",
+            "club_uid",
+            "Arsenal",
+            None
+        ));
     }
 }

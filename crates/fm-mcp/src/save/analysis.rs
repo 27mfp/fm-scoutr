@@ -289,6 +289,18 @@ pub fn competition_rankings_json(
                 "Pick a competition_id from available_competitions, or omit competition_id to rank the managed club's league.",
             )
             .with_details(json!({ "available_competitions": available })));
+        } else {
+            // No league table holds the club: ranking every player in the save instead would
+            // answer a question nobody asked.
+            let club_name = anchor_club_name.as_deref().unwrap_or_default();
+            return Err(ToolError::new(
+                Code::NotFound,
+                Backend::SaveReader,
+                format!("no league table in this save holds {club_name}"),
+                "Pass club_only: true to rank the club's own players, or a competition_id to rank \
+                 a league; the save loads league tables only for the leagues it runs.",
+            )
+            .with_details(json!({ "club": club_name, "club_uid": anchor_club_uid })));
         }
     }
 

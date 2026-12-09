@@ -1,6 +1,8 @@
 //! Live club screens composed in Rust on the UI bridge primitives (ADR 0011): club vision and
 //! board objectives (`ClubVisionCard`).
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 
 use crate::game::bridge;
@@ -5334,7 +5336,7 @@ fn job_market_summary(root: &str) -> Result<Option<String>, ToolError> {
     Ok(
         shown(json!({ "type": "SIText", "under": root, "name": "text", "limit": 40 }))?
             .iter()
-            .find(|el| el.under("header") && el.under("JobMarketTableBlock"))
+            .find(|el| el.under("header") && el.under(JOB_TABLE_BLOCK))
             .and_then(plain),
     )
 }
@@ -5400,6 +5402,8 @@ const JOB_FILTER_POPOVER: &str = "FloatingElement";
 const JOB_FILTER_LIST: &str = "filterobjectlist";
 /// The `Filtrar` button sits alone in the table header's actions.
 const JOB_TABLE_ACTIONS: &str = "header-actions";
+/// The job table, which holds the header the `Filtrar` button is in.
+const JOB_TABLE_BLOCK: &str = "JobMarketTableBlock";
 const JOB_TYPE_SECTION: usize = 0;
 /// `Clube`, `Internacional`, `Internacional (Camadas Jovens)`. Box 0 (`Emprego`) is left as the
 /// player set it: clearing `Clube` alone took every club off the table with it still ticked.
@@ -5409,52 +5413,92 @@ const JOB_TYPE_BOXES: [usize; 3] = [1, 2, 3];
 const JOB_TABLE_STEP: f64 = 520.0;
 const JOB_TABLE_VIEWS: u32 = 80;
 
-/// The popover's checkboxes grouped by section, each in drawing order. A box's section and place
-/// are the path segments right after what all boxes, then all boxes of its section, share.
-fn filter_sections(boxes: &[Element]) -> Vec<Vec<Element>> {
+/// The scroll content containers the popover's list nests: the outermost holds one child per
+/// section, and each section's own holds one child per entry (live 2026-12-09).
+const JOB_FILTER_CONTENT: &str = "unity-content-container";
+
+/// The open `Filtrar` popover's list: its content containers' paths and its shown checkboxes.
+struct FilterList {
+    containers: Vec<String>,
+    boxes: Vec<Element>,
+}
+
+/// The popover's checkboxes by section and by place in it, both read from the box's path
+/// against its own content containers: the section is the segment after the outermost one and
+/// the place the segment after the innermost one. A section scrolled off or a lone box on show
+/// keeps its keys, since neither depends on which other boxes are shown.
+fn filter_sections(list: &FilterList) -> BTreeMap<usize, BTreeMap<usize, Element>> {
     fn segment_after(path: &str, prefix: &str) -> Option<usize> {
         path.strip_prefix(prefix)?
-            .trim_start_matches('/')
+            .strip_prefix('/')?
             .split('/')
             .next()?
             .parse()
             .ok()
     }
-    let root = common_prefix(boxes.iter().map(|el| el.path.as_str()));
-    let mut sections: std::collections::BTreeMap<usize, Vec<Element>> = Default::default();
-    for el in boxes {
-        if let Some(section) = segment_after(&el.path, &root) {
-            sections.entry(section).or_default().push(el.clone());
+    let mut sections: BTreeMap<usize, BTreeMap<usize, Element>> = BTreeMap::new();
+    for el in &list.boxes {
+        let holding: Vec<&String> = list
+            .containers
+            .iter()
+            .filter(|container| el.path.starts_with(&format!("{container}/")))
+            .collect();
+        let (Some(outer), Some(inner)) = (
+            holding.iter().min_by_key(|path| path.len()),
+            holding.iter().max_by_key(|path| path.len()),
+        ) else {
+            continue;
+        };
+        if outer == inner {
+            continue;
+        }
+        if let (Some(section), Some(slot)) = (
+            segment_after(&el.path, outer),
+            segment_after(&el.path, inner),
+        ) {
+            sections
+                .entry(section)
+                .or_default()
+                .insert(slot, el.clone());
         }
     }
     sections
-        .into_values()
-        .map(|mut section| {
-            let prefix = common_prefix(section.iter().map(|el| el.path.as_str()));
-            section.sort_by_key(|el| segment_after(&el.path, &prefix).unwrap_or(usize::MAX));
-            section
-        })
-        .collect()
 }
 
-fn filter_boxes() -> Result<Vec<Element>, ToolError> {
-    let Some(popover) = find(json!({ "name": JOB_FILTER_POPOVER, "limit": 3 }))?
-        .into_iter()
-        .next()
-    else {
-        return Ok(Vec::new());
-    };
-    Ok(
-        shown(json!({ "type": "SICheckBox", "under": popover.path, "limit": 60 }))?
-            .into_iter()
-            .filter(|el| el.under(JOB_FILTER_LIST))
-            .collect(),
-    )
+/// The `filterobjectlist` of the shown `FloatingElement` that holds one: a tooltip or another
+/// overlay is a `FloatingElement` too, and may come first.
+fn filter_list() -> Result<Option<FilterList>, ToolError> {
+    for host in find(json!({ "name": JOB_FILTER_POPOVER, "limit": 10 }))? {
+        if !host.shown || host.children == 0 {
+            continue;
+        }
+        for list in shown(json!({ "name": JOB_FILTER_LIST, "under": host.path, "limit": 3 }))? {
+            let boxes = shown(json!({ "type": "SICheckBox", "under": list.path, "limit": 60 }))?;
+            if boxes.is_empty() {
+                continue;
+            }
+            let containers =
+                find(json!({ "name": JOB_FILTER_CONTENT, "under": list.path, "limit": 80 }))?
+                    .into_iter()
+                    .map(|el| el.path)
+                    .collect();
+            return Ok(Some(FilterList { containers, boxes }));
+        }
+    }
+    Ok(None)
 }
 
+fn filter_open() -> Result<bool, ToolError> {
+    Ok(filter_list()?.is_some())
+}
+
+/// The `Filtrar` button: the one text in the job table header's actions.
 fn filter_button(root: &str) -> Result<Element, ToolError> {
-    let actions = find(json!({ "name": JOB_TABLE_ACTIONS, "under": root, "limit": 3 }))?;
-    for container in actions {
+    let actions = find(json!({ "name": JOB_TABLE_ACTIONS, "under": root, "limit": 5 }))?;
+    for container in actions
+        .into_iter()
+        .filter(|container| container.under(JOB_TABLE_BLOCK))
+    {
         if let Some(button) =
             shown(json!({ "type": "SIText", "under": container.path, "limit": 5 }))?
                 .into_iter()
@@ -5471,11 +5515,14 @@ fn filter_button(root: &str) -> Result<Element, ToolError> {
 
 /// The `Tipo de Cargo` boxes [`JOB_TYPE_BOXES`] with the popover open.
 fn job_type_boxes() -> Result<Option<[Element; 3]>, ToolError> {
-    let sections = filter_sections(&filter_boxes()?);
-    let Some(section) = sections.get(JOB_TYPE_SECTION) else {
+    let Some(list) = filter_list()? else {
         return Ok(None);
     };
-    let pick = |slot: usize| section.get(slot).cloned();
+    let sections = filter_sections(&list);
+    let Some(section) = sections.get(&JOB_TYPE_SECTION) else {
+        return Ok(None);
+    };
+    let pick = |slot: usize| section.get(&slot).cloned();
     Ok(match JOB_TYPE_BOXES.map(pick) {
         [Some(club), Some(international), Some(youth)] => Some([club, international, youth]),
         _ => None,
@@ -5486,47 +5533,74 @@ fn ticked(el: &Element) -> bool {
     el.value.as_deref() == Some("true")
 }
 
-/// Tick the `Tipo de Cargo` boxes to `wanted` and close the popover again, returning how they
-/// were before. Each press is read back.
-fn set_job_type_boxes(root: &str, wanted: [bool; 3]) -> Result<[bool; 3], ToolError> {
-    let button = filter_button(root)?;
-    if filter_boxes()?.is_empty() {
-        press(&button)?;
-    }
-    let (opened, boxes) = read_until(MENU_TRIES, job_type_boxes, Option::is_some)?;
-    let boxes = match (opened, boxes) {
-        (true, Some(boxes)) => boxes,
-        _ => {
-            return Err(not_confirmed(
-                JOB_MARKET_REPORT,
-                "the job market's filter did not show its job type boxes",
-            ));
-        }
-    };
-    let before = [ticked(&boxes[0]), ticked(&boxes[1]), ticked(&boxes[2])];
-    for (index, el) in boxes.iter().enumerate() {
-        if before[index] != wanted[index] {
-            press(el)?;
+fn ticks(boxes: &[Element; 3]) -> [bool; 3] {
+    [ticked(&boxes[0]), ticked(&boxes[1]), ticked(&boxes[2])]
+}
+
+/// Press the boxes whose state differs from `wanted`, ticking before unticking so the table is
+/// never asked for no job type at all, and read the result back.
+fn tick_job_type_boxes(boxes: &[Element; 3], wanted: [bool; 3]) -> Result<(), ToolError> {
+    let now = ticks(boxes);
+    for tick in [true, false] {
+        for (index, el) in boxes.iter().enumerate() {
+            if now[index] != wanted[index] && wanted[index] == tick {
+                press(el)?;
+            }
         }
     }
     let (landed, _) = read_until(READ_BACK_TRIES, job_type_boxes, |boxes| {
-        boxes.as_ref().is_some_and(|boxes| {
-            boxes
-                .iter()
-                .zip(wanted)
-                .all(|(el, want)| ticked(el) == want)
-        })
+        boxes.as_ref().is_some_and(|boxes| ticks(boxes) == wanted)
     })?;
-    if !filter_boxes()?.is_empty() {
-        press(&button)?;
-        pause();
-    }
-    if !landed {
-        return Err(not_confirmed(
+    if landed {
+        Ok(())
+    } else {
+        Err(not_confirmed(
             JOB_MARKET_REPORT,
             "the job market's job type boxes did not take the asked state",
-        ));
+        ))
     }
+}
+
+/// Close the popover if it is open.
+fn close_filter(button: &Element) -> Result<(), ToolError> {
+    if filter_open()? {
+        press(button)?;
+        pause();
+    }
+    Ok(())
+}
+
+/// Tick the `Tipo de Cargo` boxes to `wanted` and close the popover again, returning how they
+/// were before. Each press is read back. `game_job_market_read` is a read: when a step fails
+/// the boxes are put back as they were, as far as the game lets them, and the popover closed.
+fn set_job_type_boxes(root: &str, wanted: [bool; 3]) -> Result<[bool; 3], ToolError> {
+    let button = filter_button(root)?;
+    if !filter_open()? {
+        press(&button)?;
+    }
+    let set = (|| {
+        let (opened, boxes) = read_until(MENU_TRIES, job_type_boxes, Option::is_some)?;
+        let boxes = match (opened, boxes) {
+            (true, Some(boxes)) => boxes,
+            _ => {
+                return Err(not_confirmed(
+                    JOB_MARKET_REPORT,
+                    "the job market's filter did not show its job type boxes",
+                ));
+            }
+        };
+        let before = ticks(&boxes);
+        if let Err(error) = tick_job_type_boxes(&boxes, wanted) {
+            if let Ok(Some(now)) = job_type_boxes() {
+                let _ = tick_job_type_boxes(&now, before);
+            }
+            return Err(error);
+        }
+        Ok(before)
+    })();
+    let closed = close_filter(&button);
+    let before = set?;
+    closed?;
     Ok(before)
 }
 
@@ -5561,7 +5635,10 @@ fn all_job_rows(root: &str) -> Result<(Vec<JobRow>, bool), ToolError> {
         .transpose()?
         .flatten()
     else {
-        return Ok((first, true));
+        // Without the scroll view the rows on show are all this read has: complete only when
+        // there are none.
+        let complete = first.is_empty();
+        return Ok((first, complete));
     };
     let mut seen = std::collections::HashSet::new();
     let mut rows = Vec::new();
@@ -9645,29 +9722,73 @@ mod tests {
         assert!(!row.available());
     }
 
-    #[test]
-    fn the_filter_popover_groups_its_boxes_by_section_in_drawing_order() {
-        // The live paths of the Tipo de Cargo and Segurança do Emprego boxes (2026-12-09),
-        // handed over out of order.
-        let base = "0/19/0/0/1/0/0/0/0/0/0/0";
-        let path = |section: usize, slot: usize| {
-            format!("{base}/{section}/0/0/1/0/0/0/{slot}/0/0/0/0/0/0")
-        };
+    /// The live paths of the `Filtrar` popover (2026-12-09): the list's outer content container
+    /// holds the sections, and each section's inner one its boxes.
+    const FILTER_OUTER: &str = "0/19/0/0/1/0/0/0/0/0/0/0";
+
+    fn filter_inner(section: usize) -> String {
+        format!("{FILTER_OUTER}/{section}/0/0/1/0/0/0")
+    }
+
+    fn filter_box(section: usize, slot: usize) -> Element {
+        let mut el = el(Some("CheckboxDefault"), "", &["filterobjectlist"]);
+        el.path = format!("{}/{slot}/0/0/0/0/0/0", filter_inner(section));
+        el
+    }
+
+    fn filter_list(shown: &[(usize, std::ops::Range<usize>)]) -> super::FilterList {
+        let mut containers = vec![FILTER_OUTER.to_string()];
         let mut boxes = Vec::new();
-        for (section, count) in [(1, 3), (0, 4), (3, 5), (2, 2)] {
-            for slot in (0..count).rev() {
-                let mut el = el(Some("CheckboxDefault"), "", &["filterobjectlist"]);
-                el.path = path(section, slot);
-                boxes.push(el);
+        for (section, slots) in shown {
+            containers.push(filter_inner(*section));
+            for slot in slots.clone().rev() {
+                boxes.push(filter_box(*section, slot));
             }
         }
-        let sections = super::filter_sections(&boxes);
+        super::FilterList { containers, boxes }
+    }
+
+    #[test]
+    fn the_filter_popover_groups_its_boxes_by_section_in_drawing_order() {
+        // Handed over out of order.
+        let list = filter_list(&[(1, 0..3), (0, 0..4), (3, 0..5), (2, 0..2)]);
+        let sections = super::filter_sections(&list);
         assert_eq!(
-            sections.iter().map(Vec::len).collect::<Vec<_>>(),
+            sections.values().map(|s| s.len()).collect::<Vec<_>>(),
             [4, 3, 2, 5]
         );
-        assert_eq!(sections[0][2].path, path(0, 2), "Internacional");
-        assert_eq!(sections[1][0].path, path(1, 0), "Livre");
+        assert_eq!(
+            sections[&0][&2].path,
+            filter_box(0, 2).path,
+            "Internacional"
+        );
+        assert_eq!(sections[&1][&0].path, filter_box(1, 0).path, "Livre");
+    }
+
+    #[test]
+    fn a_filter_section_keeps_its_place_when_others_are_off_screen() {
+        // Tipo de Cargo scrolled off: the nations (section 2) are not taken for it.
+        let list = filter_list(&[(2, 0..5), (3, 0..4)]);
+        let sections = super::filter_sections(&list);
+        assert!(!sections.contains_key(&super::JOB_TYPE_SECTION));
+        assert_eq!(sections[&2].len(), 5);
+        // Only Tipo de Cargo on show: its four boxes stay one section, in their places.
+        let list = filter_list(&[(0, 0..4)]);
+        let sections = super::filter_sections(&list);
+        assert_eq!(sections.len(), 1);
+        assert_eq!(
+            sections[&0].keys().copied().collect::<Vec<_>>(),
+            [0, 1, 2, 3]
+        );
+        // A lone box keeps its place too.
+        let list = filter_list(&[(0, 2..3)]);
+        assert_eq!(
+            super::filter_sections(&list)[&0]
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            [2]
+        );
     }
 
     #[test]
@@ -9701,6 +9822,7 @@ mod tests {
         const SCROLL: &str = "0/jm/table/scroll";
         const BUTTON: &str = "0/jm/header/actions/filter";
         const POPOVER: &str = "0/19";
+        const TOOLTIP: &str = "0/18";
         const ROW_HEIGHT: f64 = 60.0;
         const ON_SHOW: usize = 21;
 
@@ -9708,6 +9830,10 @@ mod tests {
             popover: bool,
             /// Emprego, Clube, Internacional, Internacional (Camadas Jovens).
             job_type: [bool; 4],
+            /// A box the game does not toggle when pressed.
+            stuck: Option<usize>,
+            /// Whether the table was ever asked for no club or international job.
+            emptied: bool,
             offset: f64,
             presses: Vec<String>,
             offsets: Vec<f64>,
@@ -9774,6 +9900,21 @@ mod tests {
                     "",
                     &[],
                 ),
+                // The advert pane's own actions, outside the table: not the filter's.
+                element(
+                    "0/jm/advert/actions".into(),
+                    "VisualElement",
+                    Some("header-actions"),
+                    "",
+                    &["header", "JobAdvertBlock"],
+                ),
+                element(
+                    "0/jm/advert/actions/share".into(),
+                    "SIText",
+                    None,
+                    "Partilhar",
+                    &["header-actions", "header", "JobAdvertBlock"],
+                ),
                 element(
                     "0/jm/header/actions".into(),
                     "VisualElement",
@@ -9795,6 +9936,21 @@ mod tests {
                     "",
                     &["JobMarketTableBlock"],
                 ),
+                // A tooltip is a FloatingElement too, and comes first.
+                element(
+                    TOOLTIP.into(),
+                    "VisualElement",
+                    Some("FloatingElement"),
+                    "",
+                    &[],
+                ),
+                element(
+                    format!("{TOOLTIP}/0"),
+                    "SIText",
+                    None,
+                    "Filtrar a lista",
+                    &["FloatingElement"],
+                ),
                 element(
                     POPOVER.into(),
                     "VisualElement",
@@ -9803,6 +9959,11 @@ mod tests {
                     &[],
                 ),
             ];
+            for el in &mut out {
+                if el["path"] == TOOLTIP || el["path"] == POPOVER {
+                    el["children"] = json!(1);
+                }
+            }
             let jobs = jobs(state);
             let vacant = jobs.iter().filter(|job| job.manager == "-").count();
             out.push(element(
@@ -9876,8 +10037,30 @@ mod tests {
                 ));
             }
             if state.popover {
-                let base = format!("{POPOVER}/0/0/1/0/0/0/0/0/0/0");
+                let list = format!("{POPOVER}/0/0/1/0/0/0/0");
+                let base = format!("{list}/0/0/0");
+                out.push(element(
+                    list.clone(),
+                    "VisualElement",
+                    Some("filterobjectlist"),
+                    "",
+                    &["floating-element-root", "FloatingElement"],
+                ));
+                out.push(element(
+                    base.clone(),
+                    "VisualElement",
+                    Some("unity-content-container"),
+                    "",
+                    &["filterobjectlist", "FloatingElement"],
+                ));
                 for (section, count) in [(0, 4), (1, 3), (2, 2)] {
+                    out.push(element(
+                        format!("{base}/{section}/0/0/1/0/0/0"),
+                        "VisualElement",
+                        Some("unity-content-container"),
+                        "",
+                        &["filterobjectlist", "FloatingElement"],
+                    ));
                     for slot in 0..count {
                         let ticked = if section == 0 {
                             state.job_type[slot]
@@ -9943,7 +10126,12 @@ mod tests {
                             let slot: usize = path.split('/').nth(19).unwrap().parse().unwrap();
                             let section: usize = path.split('/').nth(12).unwrap().parse().unwrap();
                             assert_eq!(section, 0, "only the job type boxes are pressed");
-                            st.job_type[slot] = !st.job_type[slot];
+                            if st.stuck != Some(slot) {
+                                st.job_type[slot] = !st.job_type[slot];
+                            }
+                            if !st.job_type[1..].contains(&true) {
+                                st.emptied = true;
+                            }
                         }
                         st.presses.push(path);
                         json!({ "pressed": true })
@@ -9955,9 +10143,15 @@ mod tests {
         }
 
         fn market() -> Arc<Mutex<Market>> {
+            market_with([true, true, true, true], None)
+        }
+
+        fn market_with(job_type: [bool; 4], stuck: Option<usize>) -> Arc<Mutex<Market>> {
             Arc::new(Mutex::new(Market {
                 popover: false,
-                job_type: [true, true, true, true],
+                job_type,
+                stuck,
+                emptied: false,
                 offset: 0.0,
                 presses: Vec::new(),
                 offsets: Vec::new(),
@@ -10011,6 +10205,45 @@ mod tests {
                 st.job_type,
                 [true, true, true, true],
                 "the filter is put back"
+            );
+            assert!(!st.popover, "the popover is closed");
+        }
+
+        #[test]
+        fn switching_job_type_ticks_before_it_unticks() {
+            // Only Clube ticked, then international: Internacional is ticked before Clube is
+            // cleared, so the table is never asked for no job type.
+            let state = market_with([true, true, false, false], None);
+            let server = server(state.clone());
+            let _env = BridgeEnv::set(server.addr());
+            let read =
+                super::super::job_market_read(&json!({ "job_type": "international" })).unwrap();
+            assert_eq!(read["rows_read"], 6);
+            let st = state.lock().unwrap();
+            assert!(!st.emptied, "the table was asked for no job type");
+            assert_eq!(
+                st.job_type,
+                [true, true, false, false],
+                "the filter is put back"
+            );
+            assert!(!st.popover);
+        }
+
+        #[test]
+        fn a_box_that_does_not_take_is_rolled_back_and_the_popover_closed() {
+            // Clube and Internacional ticked; Internacional (Camadas Jovens) ignores the press.
+            let state = market_with([true, true, true, false], Some(3));
+            let server = server(state.clone());
+            let _env = BridgeEnv::set(server.addr());
+            let error =
+                super::super::job_market_read(&json!({ "job_type": "international_youth" }))
+                    .unwrap_err();
+            assert_eq!(error.code, crate::reply::Code::NotConfirmed);
+            let st = state.lock().unwrap();
+            assert_eq!(
+                st.job_type,
+                [true, true, true, false],
+                "the boxes pressed before the failure are put back"
             );
             assert!(!st.popover, "the popover is closed");
         }

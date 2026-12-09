@@ -935,7 +935,10 @@ the ids for a new label.
 The job market's `Filtrar` popover has no label ids and no names on its entries, so
 `game_job_market_read` finds a job type box by its section and place in `filterobjectlist`
 (section 0, boxes 1 to 3 for club, international and international youth jobs), and leaves box 0
-(`Emprego`) as the player set it.
+(`Emprego`) as the player set it. Section and place are read against the list's own
+`unity-content-container`s, so a section scrolled off does not shift the others; the list is
+looked for in every shown `FloatingElement`, since a tooltip is one too. Boxes are ticked before
+others are cleared, and a failed step puts them back and closes the popover.
 
 Confirmation dialogs are answered by their structure, not their words: `career::dialog_button`
 presses the button under `si-visible-primary` to confirm and `si-visible-secondary` to decline.
