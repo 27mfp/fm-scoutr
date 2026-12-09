@@ -119,10 +119,13 @@ pub(crate) fn parse_candidates(texts: &[Element]) -> Value {
         } else if after_recommendations {
             recommended = Some(text);
             after_recommendations = false;
-        } else if el.text.as_deref().is_some_and(|raw| raw.contains("<link=")) {
-            if !candidates.contains(&text) {
-                candidates.push(text);
-            }
+        } else if !el.under("NationLink")
+            && el.text.as_deref().is_some_and(|raw| raw.contains("<link="))
+            && !candidates.contains(&text)
+        {
+            // Nation cells and player cells can both bind primary-text with the same link index.
+            // Exclude the nation by structure; player links need not have a named parent.
+            candidates.push(text);
         }
     }
 
@@ -248,6 +251,79 @@ mod tests {
             json!([{ "team": "Houston 2", "level": "Abaixo da Média" }])
         );
         assert_eq!(reply["staff_recommendations"], json!("17 jogadores"));
+    }
+
+    #[test]
+    fn intake_day_returns_the_sixteen_players_not_their_nationalities() {
+        // Names and first-seen country order from #206; SIText elements model the two cells.
+        let players = [
+            ("Adam Carter", 0),
+            ("Jacob Jones", 0),
+            ("Tommy Longstaff", 0),
+            ("Shudai Takamine", 0),
+            ("Luke Bowles", 1),
+            ("Charlie Acton", 2),
+            ("Raddy Mvouama-Makouana", 0),
+            ("Richard Hylton", 0),
+            ("Thomas Devine", 3),
+            ("René Roche", 0),
+            ("Jiří Lužný", 4),
+            ("Jake Angus", 0),
+            ("Sam Avraam", 0),
+            ("Kingsley Antwi", 0),
+            ("Shaquille Williams", 0),
+            ("Jared Lee", 0),
+        ];
+        for countries in [
+            [
+                "Inglaterra",
+                "País de Gales",
+                "Austrália",
+                "Irlanda do Norte",
+                "Chéquia",
+            ],
+            [
+                "England",
+                "Wales",
+                "Australia",
+                "Northern Ireland",
+                "Czechia",
+            ],
+        ] {
+            let mut cells = Vec::new();
+            for (name, country) in players {
+                for (value, ancestor) in [
+                    (name, "player-name-button-template"),
+                    (countries[country], "NationLink"),
+                ] {
+                    cells.push(text(
+                        Some("primary-text"),
+                        &format!("<link=\"0\">{value}</link>"),
+                        &["content-container", ancestor, "View"],
+                    ));
+                }
+            }
+            let reply = parse_candidates(&cells);
+            assert_eq!(reply["stage"], json!("candidates"));
+            assert_eq!(reply["candidates"], json!(players.map(|(name, _)| name)));
+        }
+    }
+
+    #[test]
+    fn a_nation_link_cannot_set_the_stage_or_shadow_a_player_with_the_same_name() {
+        let nation = text(
+            Some("primary-text"),
+            "<link=\"0\">Jordan</link>",
+            &["NationLink"],
+        );
+        let player = text(None, "<link=\"0\">Jordan</link>", &["View"]);
+        let reply = parse_candidates(std::slice::from_ref(&nation));
+        assert_eq!(reply["stage"], json!("unknown"));
+        assert_eq!(reply["candidates"], json!([]));
+        assert_eq!(
+            parse_candidates(&[nation, player])["candidates"],
+            json!(["Jordan"])
+        );
     }
 
     #[test]
