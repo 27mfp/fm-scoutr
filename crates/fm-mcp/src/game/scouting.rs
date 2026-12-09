@@ -3520,13 +3520,34 @@ pub fn player_search(arguments: &Value) -> ToolResult {
                 )
             })?;
         press(&dropdown)?;
-        let menu = wait_for(PLAYER_SEARCH_REPORT, "Quick Filters menu opening", || {
-            Ok(find(json!({ "name": MENU, "limit": 5 }))?
+        // `FloatingElement` can be shown a frame before the Quick Filters rows bind, so wait for
+        // a menu that holds children and labels, not just one that is shown.
+        let items = wait_for(PLAYER_SEARCH_REPORT, "Quick Filters menu opening", || {
+            let Some(menu) = find(json!({ "name": MENU, "limit": 5 }))?
                 .into_iter()
-                .find(|el| el.shown)
-                .map(|el| el.path))
+                .find(|el| el.shown && el.children > 0)
+            else {
+                return Ok(None);
+            };
+            let items = shown(json!({ "type": "SIText", "under": menu.path, "limit": 40 }))?;
+            Ok((!items.is_empty()).then_some(items))
         })?;
-        let items = shown(json!({ "type": "SIText", "under": menu, "limit": 40 }))?;
+        if items.len() < QUICK_FILTER_HEAD + QUICK_FILTER_TAIL {
+            // Not a Quick Filters menu (every league's has at least the shared head and tail):
+            // another popup, or one still binding. Close it and report, rather than blaming the
+            // filter the caller asked for.
+            let offered: Vec<String> = items.iter().filter_map(plain).collect();
+            let _ = press(&dropdown);
+            return Err(not_confirmed(
+                PLAYER_SEARCH_REPORT,
+                format!(
+                    "the menu opened by quick-filters-dropdown holds {} entries ({}), fewer than any Quick Filters menu ({})",
+                    offered.len(),
+                    offered.join(", "),
+                    QUICK_FILTER_HEAD + QUICK_FILTER_TAIL
+                ),
+            ));
+        }
         let Some(choice) =
             quick_filter_index(canonical, items.len()).and_then(|idx| items.get(idx))
         else {
@@ -4308,28 +4329,43 @@ mod tests {
         crate::game::bridge::tests::ScriptedServer,
         std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     ) {
+        player_search_server_with(clear_enabled, &ENGLAND, 0)
+    }
+
+    const ENGLAND: [&str; 13] = [
+        "Colocado na Lista de Transferências",
+        "Colocado na Lista de Empréstimos",
+        "Licença de trabalho desnecessária",
+        "Contracto Expirado",
+        "Contrato a Expirar",
+        "Formado Localmente",
+        "Descontente",
+        "Ambidextro",
+        "Guarda-Redes",
+        "Defesas",
+        "Médios",
+        "Avançados",
+        "Todos os Jogadores",
+    ];
+
+    /// [`player_search_server`] with the entries the menu holds, and how many `ui_find` polls of
+    /// the open menu report a shown `FloatingElement` with no children yet (rows not bound).
+    fn player_search_server_with(
+        clear_enabled: bool,
+        labels: &'static [&'static str],
+        unbound_polls: usize,
+    ) -> (
+        crate::game::bridge::tests::ScriptedServer,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
         use std::sync::{Arc, Mutex};
 
         use crate::game::bridge::tests::{ScriptedServer, id_of};
         use crate::game::ui::fake;
 
-        const ENGLAND: [&str; 13] = [
-            "Colocado na Lista de Transferências",
-            "Colocado na Lista de Empréstimos",
-            "Licença de trabalho desnecessária",
-            "Contracto Expirado",
-            "Contrato a Expirar",
-            "Formado Localmente",
-            "Descontente",
-            "Ambidextro",
-            "Guarda-Redes",
-            "Defesas",
-            "Médios",
-            "Avançados",
-            "Todos os Jogadores",
-        ];
         let pressed = Arc::new(Mutex::new(Vec::<String>::new()));
         let menu_open = Arc::new(Mutex::new(false));
+        let unbound = Arc::new(Mutex::new(unbound_polls));
         let log = pressed.clone();
         let server = ScriptedServer::start(move |line| {
             let req: Value = serde_json::from_str(line).unwrap();
@@ -4354,9 +4390,19 @@ mod tests {
                     &["quick-filters-dropdown"],
                 ),
             ];
-            if *open {
+            let mut unbound = unbound.lock().unwrap();
+            let binding = *open && *unbound > 0;
+            if binding && req["name"] == json!(MENU) {
+                *unbound -= 1;
+            }
+            if binding {
+                // Shown a frame before its rows bind (#178 review).
                 elements.push(fake::element("0/menu", Some(MENU), "View", None, &[]));
-                for (i, label) in ENGLAND.iter().enumerate() {
+            } else if *open {
+                let mut menu = fake::element("0/menu", Some(MENU), "View", None, &[]);
+                menu["children"] = json!(labels.len());
+                elements.push(menu);
+                for (i, label) in labels.iter().enumerate() {
                     elements.push(fake::element(
                         &format!("0/menu/{i}"),
                         None,
@@ -4384,6 +4430,9 @@ mod tests {
                     }
                     if path == "0/ps/qf/text" {
                         *open = !*open;
+                        if *open {
+                            *unbound = unbound_polls;
+                        }
                     } else if path.starts_with("0/menu/") {
                         *open = false;
                     }
@@ -4434,6 +4483,38 @@ mod tests {
         assert_eq!(
             *pressed.lock().unwrap(),
             vec!["0/ps/clear/label", "0/ps/qf/text", "0/ps/qf/text"]
+        );
+    }
+
+    #[test]
+    fn player_search_waits_for_the_quick_filters_rows_to_bind() {
+        use crate::game::bridge::tests::BridgeEnv;
+
+        // The menu is shown with no children for two polls before its rows bind.
+        let (server, pressed) = player_search_server_with(false, &ENGLAND, 2);
+        let _env = BridgeEnv::set(server.addr());
+        let reply = player_search(&json!({ "quick_filter": "all", "limit": 5 }))
+            .expect("an unbound menu is waited for, not misread as an empty one");
+        assert_eq!(reply["quick_filter_label"], json!("Todos os Jogadores"));
+        assert_eq!(*pressed.lock().unwrap(), vec!["0/ps/qf/text", "0/menu/12"]);
+    }
+
+    #[test]
+    fn player_search_reports_a_short_popup_as_not_confirmed() {
+        use crate::game::bridge::tests::BridgeEnv;
+
+        const POPUP: [&str; 3] = ["Guardar", "Carregar", "Apagar"];
+        let (server, pressed) = player_search_server_with(false, &POPUP, 0);
+        let _env = BridgeEnv::set(server.addr());
+        let err = player_search(&json!({ "quick_filter": "transfer_listed", "limit": 5 }))
+            .expect_err("a 3-entry popup is not a Quick Filters menu");
+        assert_eq!(err.code, Code::NotConfirmed);
+        assert_eq!(err.backend, crate::reply::Backend::GameBridge);
+        assert!(err.message.contains("3 entries"), "{}", err.message);
+        // Opened, then closed again: no entry pressed.
+        assert_eq!(
+            *pressed.lock().unwrap(),
+            vec!["0/ps/qf/text", "0/ps/qf/text"]
         );
     }
 
