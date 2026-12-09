@@ -44,6 +44,9 @@ struct Talk {
     category: Option<usize>,
     folder: Option<usize>,
     card: Option<&'static str>,
+    /// Whether a hover raises a tooltip: another shown `FloatingElement`, drawn before the menu.
+    tooltips: bool,
+    tooltip: bool,
 }
 
 fn node(path: String, name: &str, kind: &str, children: usize) -> Value {
@@ -85,6 +88,10 @@ fn screen(st: &Talk) -> Vec<Value> {
     }
     if st.depth == 0 {
         return all;
+    }
+    if st.tooltip {
+        all.push(node("0/tip".into(), super::MENU, "SIElement", 1));
+        all.push(text("0/tip/0/t".into(), "Abrir sub-tópicos", &[]));
     }
     all.push(node("0/menu".into(), super::MENU, "SIElement", st.depth));
     all.push(node(
@@ -158,14 +165,24 @@ fn screen(st: &Talk) -> Vec<Value> {
 /// (as on master), a folder topic opens its sub-topics when its `ChildDropdown` is hovered, and
 /// pressing a folder topic's label opens nothing (the press #198 waited on in vain).
 fn talk_server(opens: Opens) -> (ScriptedServer, Arc<Mutex<Talk>>) {
-    let state = Arc::new(Mutex::new(Talk::default()));
+    talk_server_with(opens, false)
+}
+
+fn talk_server_with(opens: Opens, tooltips: bool) -> (ScriptedServer, Arc<Mutex<Talk>>) {
+    let state = Arc::new(Mutex::new(Talk {
+        tooltips,
+        ..Talk::default()
+    }));
     let st = state.clone();
     let server = ScriptedServer::start(move |line| {
         let req: Value = serde_json::from_str(line).unwrap();
         let mut st = st.lock().unwrap();
         let result = match req["op"].as_str().unwrap() {
             "open_tab" => {
-                *st = Talk::default();
+                *st = Talk {
+                    tooltips: st.tooltips,
+                    ..Talk::default()
+                };
                 json!({"dispatched": true})
             }
             "game_state" => {
@@ -179,6 +196,7 @@ fn talk_server(opens: Opens) -> (ScriptedServer, Arc<Mutex<Talk>>) {
             "ui_find" => crate::game::ui::fake::find(&screen(&st), &req),
             "ui_hover" => {
                 let path = req["path"].as_str().unwrap();
+                st.tooltip = st.tooltips;
                 if let Some(i) = path
                     .strip_prefix("0/menu/2/t")
                     .and_then(|rest| rest.strip_suffix("/child"))
@@ -434,4 +452,43 @@ fn subtopic_without_topic_is_refused() {
         super::player_talk(&json!({"player": "Nico Williams", "subtopic": "Tempo de jogo"}))
             .unwrap_err();
     assert_eq!(error.code, crate::reply::Code::InvalidArgument);
+}
+
+/// Round 1 of #202: the hover that opens a folder also raises a tooltip, another shown
+/// `FloatingElement` drawn before the menu host. The sub-topic level is read from the host that
+/// draws the folder's label, not from the first shown `FloatingElement`.
+#[test]
+fn a_tooltip_before_the_menu_host_does_not_hide_a_subtopic() {
+    let (server, state) = talk_server_with(Opens::QuickChat, true);
+    let _env = BridgeEnv::set(server.addr());
+    let talked = super::player_talk(&json!({
+        "player": "Nico Williams",
+        "topic": "Discutir Preocupações",
+        "subtopic": "tempo de jogo",
+    }))
+    .unwrap();
+    assert_eq!(talked["started"], json!(true));
+    assert_eq!(talked["subtopic"], json!("Tempo de jogo"));
+    assert!(state.lock().unwrap().tooltips);
+    let presses = pressed(&server);
+    assert!(presses.contains(&"0/menu/3/s1/lbl".to_string()));
+    assert!(
+        !presses.contains(&"0/menu/2/t0/child".to_string()),
+        "the hover opened the folder; no fallback press"
+    );
+}
+
+#[test]
+fn a_tooltip_before_the_menu_host_does_not_hide_a_listed_folder() {
+    let (server, _state) = talk_server_with(Opens::QuickChat, true);
+    let _env = BridgeEnv::set(server.addr());
+    let listed = super::player_talk(&json!({
+        "player": "Nico Williams",
+        "category": "Preocupações / Insatisfação",
+    }))
+    .unwrap();
+    assert_eq!(
+        listed["categories"][0]["folders"][0]["subtopics"],
+        json!(["Promessa de reforço na defesa", "Tempo de jogo"])
+    );
 }

@@ -2949,13 +2949,18 @@ const TALK_CARDS: [&str; 2] = [QUICK_CHAT_CARD, TALK_MEETING_CARD];
 /// is a folder, its `ChildDropdown`.
 type TalkRow = (String, Element, Option<Element>);
 
-/// The deepest shown level of the player report's dropdown (the last child of the menu host),
-/// with its rows.
-fn deepest_talk_level() -> Result<Option<(String, Vec<TalkRow>)>, ToolError> {
-    let Some(menu) = find(json!({ "name": MENU, "limit": 3 }))?
+/// The shown menu host that draws `label`. Tooltips are `FloatingElement`s too (live
+/// 2026-12-04, `docs/game/README.md`), so the first shown one may not be the menu.
+fn talk_menu_host(label: &Element) -> Result<Option<Element>, ToolError> {
+    Ok(find(json!({ "name": MENU, "limit": 5 }))?
         .into_iter()
-        .find(|el| el.shown)
-    else {
+        .find(|el| el.shown && label.path.starts_with(&format!("{}/", el.path))))
+}
+
+/// The deepest shown level of the player report's dropdown that draws `label` (the last child
+/// of its menu host), with its rows.
+fn deepest_talk_level(label: &Element) -> Result<Option<(String, Vec<TalkRow>)>, ToolError> {
+    let Some(menu) = talk_menu_host(label)? else {
         return Ok(None);
     };
     if menu.children == 0 {
@@ -2973,10 +2978,7 @@ fn talk_labels(rows: &[TalkRow]) -> Vec<String> {
 /// The `ChildDropdown` of the menu row that draws `label`, when that row is a folder: a topic
 /// such as "Discutir Preocupações >" lists specific concerns instead of starting a chat (#198).
 fn talk_row_folder(label: &Element) -> Result<Option<Element>, ToolError> {
-    let Some(menu) = find(json!({ "name": MENU, "limit": 3 }))?
-        .into_iter()
-        .find(|el| el.shown && label.path.starts_with(&format!("{}/", el.path)))
-    else {
+    let Some(menu) = talk_menu_host(label)? else {
         return Ok(None);
     };
     let row = find(json!({ "type": "DropdownRow", "under": menu.path, "limit": 100 }))?
@@ -3003,10 +3005,10 @@ fn open_talk_folder(
     label: &Element,
     folder: &Element,
 ) -> Result<Option<(String, Vec<TalkRow>)>, ToolError> {
-    let before = deepest_talk_level()?.map(|(_, rows)| talk_labels(&rows));
+    let before = deepest_talk_level(label)?.map(|(_, rows)| talk_labels(&rows));
     let opened = || {
         poll_for(MENU_TRIES, || {
-            Ok(deepest_talk_level()?.filter(|(path, rows)| {
+            Ok(deepest_talk_level(label)?.filter(|(path, rows)| {
                 !rows.is_empty()
                     && !label.path.starts_with(&format!("{path}/"))
                     && Some(talk_labels(rows)) != before
