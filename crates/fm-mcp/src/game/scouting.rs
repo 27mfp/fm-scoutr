@@ -4278,8 +4278,7 @@ mod tests {
         let reply = scouting_focus_manage(&json!({ "action": "create", "apply": true }))
             .unwrap_or_else(|err| panic!("{button}: {err:?}"));
         assert_eq!(reply["action"], json!("create"));
-        let pressed = state.lock().unwrap().pressed.clone();
-        pressed
+        state.lock().unwrap().pressed.clone()
     }
 
     #[test]

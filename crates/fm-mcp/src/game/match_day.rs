@@ -237,7 +237,7 @@ fn leading_score(text: &str) -> Option<((u32, u32), &str)> {
     }
     let rest = text[left_end..]
         .trim_start()
-        .strip_prefix(['-', '\u{2013}', '\u{2212}'])?
+        .strip_prefix(DASHES)?
         .trim_start();
     let right_end = digits(rest);
     if right_end == 0 {
@@ -252,15 +252,42 @@ fn leading_score(text: &str) -> Option<((u32, u32), &str)> {
     ))
 }
 
-/// Every score printed in `text`, in order: a number that starts a "goals - goals" pair.
+/// The dashes the game prints between two goal counts.
+const DASHES: [char; 3] = ['-', '\u{2013}', '\u{2212}'];
+
+/// The most goals one side is taken to score: a larger number beside a dash is a year, a season
+/// or a fee, never a score.
+const MAX_GOALS: u32 = 30;
+
+/// Every score printed in `text`, in order: a "goals - goals" pair standing on its own. A pair
+/// glued to a letter, a digit, `:`, `/`, `.`, `,` or another dash is part of something else: a
+/// formation ("4-3-3"), a season ("2026-27"), a date ("2026-08-16", "11/08 - 16/08"), a time
+/// range ("18:00 - 20:00") or a fee range ("10-15M").
 fn scores_in(text: &str) -> Vec<(u32, u32)> {
+    let glued = |c: char| c.is_alphanumeric() || matches!(c, ':' | '/' | '.' | ',');
     let mut found = Vec::new();
     let mut at = 0;
     while at < text.len() {
         let rest = &text[at..];
+        let head = &text[..at];
         let starts_number = rest.starts_with(|c: char| c.is_ascii_digit())
-            && !text[..at].ends_with(|c: char| c.is_ascii_digit());
-        if let Some((goals, after)) = starts_number.then(|| leading_score(rest)).flatten() {
+            && !head.ends_with(|c: char| glued(c) || DASHES.contains(&c))
+            && !head.trim_end().ends_with(DASHES);
+        let score = starts_number.then(|| leading_score(rest)).flatten().filter(
+            |((left, right), after)| {
+                let mut next = after.chars();
+                let stands_alone = match next.next() {
+                    None => true,
+                    Some('.' | ',') => !next.next().is_some_and(|c| c.is_ascii_digit()),
+                    Some(c) => !(c.is_alphanumeric() || matches!(c, ':' | '/')),
+                };
+                *left <= MAX_GOALS
+                    && *right <= MAX_GOALS
+                    && stands_alone
+                    && !after.trim_start().starts_with(DASHES)
+            },
+        );
+        if let Some((goals, after)) = score {
             found.push(goals);
             at = text.len() - after.len();
             continue;
@@ -270,24 +297,22 @@ fn scores_in(text: &str) -> Vec<(u32, u32)> {
     found
 }
 
-/// A played fixture's score cell: the score, and the shoot-out's when the cell prints one after
-/// it. "1 - 1 (3 - 2)" and "1 - 1 g.p." are 1-1; "1 - 2 - 3" and "18:00" are no score.
+/// A played fixture's score cell: the score, and the shoot-out's when the cell prints a second,
+/// unequal pair. A note before or after the score is skipped: "1 - 1 p", "p 1 - 1",
+/// "a.p. 1 - 1", "1 - 1 g.p." and "1 - 1 (3 - 2)" are all 1-1. "1 - 2 - 3" and "18:00" are no
+/// score, and neither is a cell printing three pairs.
 ///
 /// Live (2026-12-09): after the FA Community Shield (1-1, won 3-2 on penalties) the fixtures
 /// list and the calendar gave the previous match, "0 - 1" at Strasbourg, as the latest result:
-/// only a bare "goals - goals" counted as a score, so today's cell was passed over.
+/// only a bare "goals - goals" counted as a score, so today's cell was passed over. The Agenda
+/// printed today's cell as "1 - 1 p".
 pub(crate) fn parse_result_cell(text: &str) -> Option<(Goals, Option<Goals>)> {
-    if let Some(goals) = parse_score(text) {
-        return Some((goals, None));
+    match scores_in(text)[..] {
+        [goals] => Some((goals, None)),
+        // A shoot-out never ends level: an equal pair is an aggregate or a half-time score.
+        [goals, (home, away)] => Some((goals, (home != away).then_some((home, away)))),
+        _ => None,
     }
-    let (goals, rest) = leading_score(text)?;
-    if rest
-        .trim_start()
-        .starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '\u{2013}' | '\u{2212}'))
-    {
-        return None;
-    }
-    Some((goals, scores_in(rest).first().copied()))
 }
 
 /// The first of `found` that is shown and enabled and sits under one of `prefer`, tried in order.
@@ -1081,9 +1106,9 @@ pub(crate) fn post_match_result(title: &[Element], rows: &[Element]) -> Option<P
         .find(|text| text.under(POST_MATCH_TEAM) && text.under(POST_MATCH_TOP_BAR))
         .and_then(plain)?;
     rows.iter().enumerate().find_map(|(at, score)| {
-        let goals = plain(score)
+        let (goals, penalties) = plain(score)
             .filter(|_| score.under(ROUND_SCORE))
-            .and_then(|s| parse_score(&s))?;
+            .and_then(|s| parse_result_cell(&s))?;
         let home = rows[..at]
             .iter()
             .rev()
@@ -1103,7 +1128,7 @@ pub(crate) fn post_match_result(title: &[Element], rows: &[Element]) -> Option<P
         Some(Played {
             score: plain(score)?,
             goals,
-            penalties: None,
+            penalties,
             opponent: Some(opponent.clone()),
             venue: Some(venue),
             score_path: None,
@@ -1143,7 +1168,11 @@ fn result_json(played: Played, source: &str) -> Value {
     });
     let shootout = played.penalties.and_then(|pens| {
         let (ours, theirs) = played.orient(pens)?;
-        Some(if ours > theirs { "win" } else { "loss" })
+        match ours.cmp(&theirs) {
+            std::cmp::Ordering::Greater => Some("win"),
+            std::cmp::Ordering::Less => Some("loss"),
+            std::cmp::Ordering::Equal => None,
+        }
     });
     json!({
         "score": played.score,
@@ -1163,8 +1192,13 @@ fn result_json(played: Played, source: &str) -> Value {
 /// it is today's result and not the one before (#192).
 #[derive(Debug, Default)]
 pub(crate) struct Before {
-    /// The latest played fixture a list on screen showed: its opponent and score.
+    /// The latest played fixture a list on screen showed: its opponent and score. Live, the
+    /// match-day entry screens (`PortalMessagesTool`, `TacticalPlannerTool`,
+    /// `FullScreenTeamSelection`) show no fixtures list, so this is often unknown.
     fixture: Option<(Option<String>, String)>,
+    /// The clubs the team selection named before kick-off: today's opponent is one of them.
+    /// Empty when the run never passed the team selection or none was found there.
+    clubs: Vec<String>,
     /// The ids of the inbox's messages; `None` when the inbox could not be read.
     inbox: Option<Vec<String>>,
 }
@@ -1178,6 +1212,7 @@ impl Before {
                 .ok()
                 .and_then(|texts| latest_result(&texts))
                 .map(|played| (played.opponent, played.score)),
+            clubs: Vec::new(),
             inbox: bridge::inbox_list(false, false).ok().map(|list| {
                 list["messages"]
                     .as_array()
@@ -1189,12 +1224,65 @@ impl Before {
         }
     }
 
-    /// The fixtures list still shows the result it showed before the match.
+    /// A fixtures row that is not today's result: the row the list showed before the match,
+    /// also while its club is still binding (the score alone matches), or, with no list seen
+    /// before, a row against a club the team selection did not name.
     fn is_previous(&self, played: &Played) -> bool {
-        self.fixture
-            .as_ref()
-            .is_some_and(|(opponent, score)| *opponent == played.opponent && *score == played.score)
+        match &self.fixture {
+            Some((opponent, score)) => {
+                *score == played.score
+                    && (played.opponent.is_none() || *opponent == played.opponent)
+            }
+            None => played.opponent.as_deref().is_some_and(|opponent| {
+                !self.clubs.is_empty() && !self.clubs.iter().any(|club| same_club(club, opponent))
+            }),
+        }
     }
+}
+
+/// Two names of one club, as two screens may print it ("Man City", "man city"): equal ignoring
+/// case, or one inside the other.
+fn same_club(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim().to_lowercase(), b.trim().to_lowercase());
+    !a.is_empty() && !b.is_empty() && (a == b || a.contains(&b) || b.contains(&a))
+}
+
+/// The clubs named on the team selection: the managed club and today's opponent.
+///
+/// Assumption to verify live: the opponent is printed as a `primary-text` under a `ClubLink`
+/// inside `FullScreenTeamSelection`, as on every fixtures row. When none is found the list is
+/// empty and the guard it feeds is off; a club named there that is not today's opponent only
+/// weakens the guard, it never rejects today's row.
+fn selection_clubs() -> Vec<String> {
+    let mut clubs: Vec<String> = Vec::new();
+    let Ok(panels) = find(json!({ "name": TEAM_SELECTION })) else {
+        return clubs;
+    };
+    for panel in panels
+        .iter()
+        .filter(|panel| panel.name.as_deref() == Some(TEAM_SELECTION))
+    {
+        let Ok(links) = find(json!({ "name": CLUB_LINK, "under": panel.path })) else {
+            continue;
+        };
+        for link in links
+            .iter()
+            .filter(|link| link.name.as_deref() == Some(CLUB_LINK))
+        {
+            let texts = shown(json!({ "type": "SIText", "under": link.path, "limit": 4 }))
+                .unwrap_or_default();
+            for name in texts
+                .iter()
+                .filter(|text| text.under(CLUB_LINK))
+                .filter_map(|text| text.text.as_deref().map(strip_markup))
+            {
+                if !name.is_empty() && !clubs.contains(&name) {
+                    clubs.push(name);
+                }
+            }
+        }
+    }
+    clubs
 }
 
 /// The inbox message that reports the match, from those that arrived with it: the newest that
@@ -1322,6 +1410,7 @@ fn read_result(log: &mut Log, before: &Before) -> Result<Value, ToolError> {
         );
     }
     drop(complete);
+    let previous_seen = previous.is_some();
     if let Some(previous) = previous {
         log.push(
             Stage::Finished,
@@ -1334,6 +1423,10 @@ fn read_result(log: &mut Log, before: &Before) -> Result<Value, ToolError> {
             log.push(Stage::Finished, "read the post-match news");
             return Ok(result_json(played, "post_match_news"));
         }
+    }
+    // A row the binding wait rejected as the previous match must not come back half-bound.
+    if previous_seen {
+        fallback = fallback.filter(Played::is_complete);
     }
     if let Some(mut played) = played.or(fallback) {
         orient_neutral_via_report(&mut played, log);
@@ -1413,8 +1506,10 @@ pub fn play(arguments: &Value) -> ToolResult {
             "Call game_match_play without until to go on from here.",
         ));
     }
-    // Only a run that reads the result needs to know what was there before the match.
-    let before = if options.until == Until::Result && screen.stage < Stage::Busy {
+    // Only a run that reads the result needs to know what was there before the match, and only
+    // from before kick-off: a run resumed mid-match has nothing to compare against.
+    let reads_result = options.until == Until::Result && !options.watch;
+    let mut before = if reads_result && screen.stage <= Stage::TeamSelection {
         Before::read()
     } else {
         Before::default()
@@ -1433,6 +1528,9 @@ pub fn play(arguments: &Value) -> ToolResult {
                 if options.until == Until::TeamSelection {
                     log.push(stage, "stopped on the team selection, as asked");
                     return finish(log, stage, &screen, json!({}));
+                }
+                if reads_result && before.clubs.is_empty() {
+                    before.clubs = selection_clubs();
                 }
                 pick_team(options.quick_pick, &mut log)?;
                 match selection_instant_result()? {
@@ -2484,7 +2582,9 @@ pub fn match_report_read(arguments: &Value) -> ToolResult {
             if !el.under(FIXTURE_CELL) {
                 continue;
             }
-            let Some(score) = plain(el).filter(|s| parse_result_cell(s).is_some()) else {
+            // Any cell printing a score is a played row, read or not: a newest score this
+            // parser cannot read must be opened, never passed over for the match before.
+            let Some(score) = plain(el).filter(|s| !scores_in(s).is_empty()) else {
                 continue;
             };
             let club_at = texts[..at].iter().rposition(|t| t.under(CLUB_LINK));
@@ -2536,7 +2636,7 @@ pub fn match_report_read(arguments: &Value) -> ToolResult {
             "could not read HomeTeam/AwayTeam on PastMatchTeamReport",
         )
     })?;
-    let goals = score.as_deref().and_then(parse_score);
+    let result = score.as_deref().and_then(parse_result_cell);
     let competition = texts
         .iter()
         .find(|el| el.name.as_deref() == Some("ClubText"))
@@ -2581,7 +2681,8 @@ pub fn match_report_read(arguments: &Value) -> ToolResult {
         "home_team": home_team,
         "away_team": away_team,
         "score": score,
-        "goals": goals.map(|(h, a)| json!([h, a])),
+        "goals": result.map(|((h, a), _)| json!([h, a])),
+        "penalties": result.and_then(|(_, pens)| pens).map(|(h, a)| json!([h, a])),
         "stadium": stadium,
         "ratings_count": ratings.len(),
         "ratings": ratings,
@@ -3916,6 +4017,88 @@ mod tests {
         assert_eq!(parse_result_cell("-"), None);
         assert_eq!(scores_in("Sub-21"), Vec::<(u32, u32)>::new());
         assert_eq!(scores_in("vitória por 5-0 sobre o Vitesse"), vec![(5, 0)]);
+        // Live (2026-12-09): the Agenda printed the Community Shield as "1 - 1 p".
+        for cell in ["1 - 1 p", "p 1 - 1", "a.p. 1 - 1", "1 - 1 g.p.", "1-1 a.p."] {
+            assert_eq!(parse_result_cell(cell), Some(((1, 1), None)), "{cell}");
+        }
+        assert_eq!(
+            parse_result_cell("1 - 1 (3 - 2)"),
+            Some(((1, 1), Some((3, 2))))
+        );
+        // An equal second pair is an aggregate or half-time score, never a shoot-out.
+        assert_eq!(parse_result_cell("1 - 0 (2 - 2)"), Some(((1, 0), None)));
+        assert_eq!(parse_result_cell("1 - 1 (3 - 2) (4 - 4)"), None);
+    }
+
+    #[test]
+    fn scores_in_skips_dashes_that_are_not_scores() {
+        for text in [
+            "4-3-3",
+            "Mudar para 4-2-3-1",
+            "Época 2026-27",
+            "2026-08-16",
+            "Treino 18:00 - 20:00",
+            "11/08 - 16/08",
+            "Valor 10-15M",
+            "1.5-2",
+            "31 - 0",
+            "1 - 2 - 3",
+        ] {
+            assert_eq!(scores_in(text), Vec::<(u32, u32)>::new(), "{text}");
+        }
+        assert_eq!(scores_in("venceu por 2-1."), vec![(2, 1)]);
+        assert_eq!(scores_in("(3 - 2)"), vec![(3, 2)]);
+        assert_eq!(
+            scores_in("empate 1-1, depois 4-3 g.p."),
+            vec![(1, 1), (4, 3)]
+        );
+    }
+
+    #[test]
+    fn a_tied_second_pair_is_no_shootout() {
+        let played = Played {
+            score: "1 - 0 (2 - 2)".into(),
+            goals: (1, 0),
+            penalties: Some((2, 2)),
+            opponent: Some("Benfica".into()),
+            venue: Some(Venue::Home),
+            score_path: None,
+            neutral_club_is_home: None,
+        };
+        assert_eq!(result_json(played, "fixtures")["shootout"], Value::Null);
+    }
+
+    #[test]
+    fn a_half_bound_previous_row_is_still_the_previous_match() {
+        let before = Before {
+            fixture: Some((Some("Strasbourg".into()), "0 - 1".into())),
+            ..Before::default()
+        };
+        let mut row = Played {
+            score: "0 - 1".into(),
+            goals: (0, 1),
+            penalties: None,
+            opponent: None,
+            venue: None,
+            score_path: None,
+            neutral_club_is_home: None,
+        };
+        assert!(before.is_previous(&row));
+        row.opponent = Some("Strasbourg".into());
+        assert!(before.is_previous(&row));
+        row.opponent = Some("Man City".into());
+        assert!(!before.is_previous(&row));
+
+        // No list before the match: the team selection's clubs decide.
+        let before = Before {
+            clubs: vec!["Arsenal".into(), "Man City".into()],
+            ..Before::default()
+        };
+        assert!(!before.is_previous(&row));
+        row.opponent = Some("Strasbourg".into());
+        assert!(before.is_previous(&row));
+        row.opponent = None;
+        assert!(!before.is_previous(&row));
     }
 
     fn row(path: &str, text: &str, ancestors: &[&str]) -> Element {
@@ -3950,9 +4133,18 @@ mod tests {
         assert_eq!(reply["outcome"], json!("draw"));
         assert_eq!(reply["shootout"], json!("loss"));
 
+        // A note around the score still reads as today's row ("1 - 1 p" live in the Agenda).
+        let mut noted = texts[..6].to_vec();
+        for cell in ["1 - 1 p", "a.p. 1 - 1"] {
+            noted[5] = row("0/2/score", cell, &[FIXTURE_CELL, "Row"]);
+            let played = latest_result(&noted).unwrap();
+            assert_eq!(played.opponent.as_deref(), Some("Man City"), "{cell}");
+            assert_eq!(played.goals, (1, 1), "{cell}");
+        }
+
         // A newest score this parser cannot read never lets the row before stand in for it.
         let mut unreadable = texts[..6].to_vec();
-        unreadable[5] = row("0/2/score", "a.p. 1 - 1", &[FIXTURE_CELL, "Row"]);
+        unreadable[5] = row("0/2/score", "1 - 1 (3 - 2) (4 - 4)", &[FIXTURE_CELL, "Row"]);
         assert_eq!(latest_result(&unreadable), None);
     }
 
@@ -4011,7 +4203,19 @@ mod tests {
             "SIText",
             &[INSTANT_RESULT_TOGGLE, "TeamSelectionTitleBar"],
         ));
-        selection.as_array_mut().unwrap().extend(previous.clone());
+        // The team selection shows no fixtures list (live): it names today's two clubs.
+        let club = |text: &str| {
+            json!({"path": "0/7/0", "type": "SIText", "name": "primary-text", "text": text,
+                   "shown": true, "enabled": true, "ancestors": [CLUB_LINK, TEAM_SELECTION]})
+        };
+        selection.as_array_mut().unwrap().extend([
+            json!({"path": "0/7", "type": "GameObject", "name": TEAM_SELECTION, "text": "",
+                   "shown": true, "enabled": true, "ancestors": []}),
+            json!({"path": "0/7/0", "type": "GameObject", "name": CLUB_LINK, "text": "",
+                   "shown": true, "enabled": true, "ancestors": [TEAM_SELECTION]}),
+            club("Arsenal"),
+            club("Man City"),
+        ]);
         let in_game = |panels: &[&str], flow: &str| json!({"phase": "in_game", "flow_state": flow, "open_panels": panels});
         let frames = [
             json!({"state": in_game(&[TEAM_SELECTION], "SubmitTeam"), "find": selection}),
