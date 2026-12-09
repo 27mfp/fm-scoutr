@@ -154,6 +154,47 @@ pub fn decode_time_slot(buf: &[u8], at: u64) -> Option<u16> {
     Some(packed >> TIME_SLOT_SHIFT)
 }
 
+/// Encode a calendar date into the game's 4-byte format, preserving `time_slot` in the high bits.
+pub fn encode_date(date: Date, time_slot: u16) -> Option<[u8; 4]> {
+    if !(EARLIEST_GAME_YEAR..=LATEST_GAME_YEAR).contains(&date.year)
+        || !(1..=12).contains(&date.month)
+    {
+        return None;
+    }
+    let max_day = days_in_month(date.year, date.month);
+    if date.day == 0 || u16::from(date.day) > max_day {
+        return None;
+    }
+    let mut day_of_year = u16::from(date.day);
+    for month in 1..date.month {
+        day_of_year += days_in_month(date.year, month);
+    }
+    let packed = (time_slot << TIME_SLOT_SHIFT) | (day_of_year & DAY_OF_YEAR_MASK);
+    let low = packed.to_le_bytes();
+    let year = date.year.to_le_bytes();
+    Some([low[0], low[1], year[0], year[1]])
+}
+
+/// Pack a [`Date`] into a `YYYYMMDD` integer (e.g. `2026-12-31` -> `20261231`).
+pub fn pack_yyyymmdd(date: Date) -> u32 {
+    u32::from(date.year) * 10_000 + u32::from(date.month) * 100 + u32::from(date.day)
+}
+
+/// Unpack a `YYYYMMDD` integer into a validated [`Date`].
+pub fn unpack_yyyymmdd(value: u32) -> Option<Date> {
+    let year = u16::try_from(value / 10_000).ok()?;
+    let month = ((value / 100) % 100) as u8;
+    let day = (value % 100) as u8;
+    if !(EARLIEST_GAME_YEAR..=LATEST_GAME_YEAR).contains(&year) || !(1..=12).contains(&month) {
+        return None;
+    }
+    let max_day = days_in_month(year, month);
+    if day == 0 || u16::from(day) > max_day {
+        return None;
+    }
+    Some(Date { year, month, day })
+}
+
 fn u16_at(buf: &[u8], at: u64) -> Option<u16> {
     let at = usize::try_from(at).ok()?;
     buf.get(at..at + 2)

@@ -251,5 +251,8 @@ International participation restrictions still need a confirmed write during a f
 call-up window. The [match scope decision](adr/0014-simulate-matches-defer-live-match-ui.md)
 keeps instant result as the default for career runs.
 
-The save patch writer handles fixed-width fields. Variable-length save edits include names,
-contracts and transfers between clubs.
+The save patch writer handles fixed-width player fields (abilities, attributes, condition,
+sharpness, value, height, reputations, feet) and fixed-width contract/loan fields (`contract.wage`,
+`contract.start`, `contract.end`, `contract.squad_status`, `loan.end` — live-verified in FM27 on
+2026-12-09). Variable-length and structural save edits (names, adding/removing contract clauses,
+scheduling future transfers, or moving players between clubs) remain open.

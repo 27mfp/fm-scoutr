@@ -215,8 +215,10 @@ A write that replaces bytes in place inside one section and changes no length; t
 project performs, because a variable-length edit moves every following byte of a 232 MB section.
 
 **Variable-length edit**:
-A write that would change a section's length — a name, a contract, a transfer between clubs — and
-is deliberately unsupported rather than attempted without a copy of the game to check against.
+A write that would change a section's length — a name, adding or removing contract clauses, a
+transfer between clubs — and is deliberately unsupported rather than attempted without a copy of
+the game to check against. Fixed-width contract and loan fields (`contract.wage`, `contract.start`,
+`contract.end`, `contract.squad_status`, `loan.end`) are **fixed-width edits**.
 
 **Rewrite**:
 The container write path: copy unedited frames verbatim, recompress the replaced section, patch the
@@ -630,10 +632,12 @@ _Avoid_: **loan clause**, setting
 _(`crates/fm-mcp/src/game/recruitment/offer_terms.rs`)_
 
 **Loan recall**:
-Ending early the loan of one of the club's players who is out on loan at another club, through
-"Retornar do Empréstimo" ("Recall From Loan") in his transfer menu. The menu enables it only for
-a loan that allows a recall. The player is back the next day. `game_loan_recall` runs it.
-_Avoid_: cancel loan, terminate loan, return
+Ending early a player's loan through his transfer menu — either recalling a player out on loan
+("Retornar do Empréstimo" / "Recall From Loan") or terminating a loan in ("Terminar Empréstimo" /
+"Terminate Loan"), both exposed under `PersonRecallPlayerFromLoan` (`ActionData["0x7265636c"]`
+distinguishes `loan_out` from `loan_in`). The menu enables it only when the loan can be ended now.
+`game_loan_recall` runs it.
+_Avoid_: cancel loan, return
 _(`crates/fm-mcp/src/game/player_actions.rs`)_
 
 **Offer to clubs**:
