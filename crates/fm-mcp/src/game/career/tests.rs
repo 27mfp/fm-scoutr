@@ -797,7 +797,9 @@ fn a_set_piece_step_that_does_not_advance_is_not_confirmed() {
 /// The tactic wizard. Stage 0 is the style page, a virtualised list of 11 rows in a scroll view
 /// that binds six rows at a time (rows 0 to 5 at the top, 5 to 10 at the bottom, offset 400);
 /// stage 1 and 2 are the formation pages, plain lists; stage 3 is the closed wizard. The next
-/// button is disabled until an option is chosen.
+/// button is disabled until an option is chosen. A formation page opens on its "Sugerido" tab
+/// (three rows) and has a "Todos" tab (six rows) and a nameless back button beside its next
+/// button, which goes back a page.
 fn tactic_server() -> ScriptedServer {
     tactic_server_from(0)
 }
@@ -805,7 +807,8 @@ fn tactic_server() -> ScriptedServer {
 /// [`tactic_server`] starting at stage -1: the tactics screen on an existing tactic, whose
 /// picker's Add dropdown opens a floating menu; its first row opens the wizard.
 fn tactic_server_from(start: i32) -> ScriptedServer {
-    let (mut stage, mut offset, mut chosen, mut menu) = (start, 0.0_f64, false, false);
+    let (mut stage, mut offset, mut chosen, mut menu, mut all) =
+        (start, 0.0_f64, false, false, false);
     ScriptedServer::start(move |line| {
         let request: Value = serde_json::from_str(line).unwrap();
         let mut elements = Vec::new();
@@ -848,12 +851,19 @@ fn tactic_server_from(start: i32) -> ScriptedServer {
                 let range = if offset == 0.0 { 0..6 } else { 5..11 };
                 range.map(|row| (row, format!("Style {row}"))).collect()
             }
-            1 => (0..3)
+            1 => (0..if all { 6 } else { 3 })
                 .map(|row| (row, format!("Formation {row}")))
                 .collect(),
-            2 => (0..3).map(|row| (row, format!("Defence {row}"))).collect(),
+            2 => (0..if all { 6 } else { 3 })
+                .map(|row| (row, format!("Defence {row}")))
+                .collect(),
             _ => Vec::new(),
         };
+        if (1..3).contains(&stage) {
+            elements.push(el("0/2/5/0", "SIText", "", "Todos", &[]));
+            elements.push(el("0/2/5/1", "SIText", "", "Sugerido", &[]));
+            elements.push(el("0/2/8", "SIButton", "", "", &[]));
+        }
         let (anchor, base, next) = match stage {
             0 => ("tac-styles-options", "0/2/0/0", "ip-vis"),
             1 => ("ip-formation", "0/2/1/0", "oop-vis"),
@@ -901,7 +911,12 @@ fn tactic_server_from(start: i32) -> ScriptedServer {
                     stage = 0;
                 } else if path == "0/2/9" {
                     stage += 1;
-                    chosen = false;
+                    (chosen, all) = (false, false);
+                } else if path == "0/2/8" {
+                    stage -= 1;
+                    (chosen, all) = (false, false);
+                } else if path == "0/2/5/0" {
+                    all = true;
                 } else {
                     chosen = true;
                 }
@@ -995,6 +1010,89 @@ fn the_tactic_wizard_refuses_a_label_it_does_not_offer_and_presses_nothing() {
     assert_eq!(details["options"].as_array().unwrap().len(), 11);
     assert_eq!(details["step"], json!("style"));
     assert!(presses(&server.requests()).is_empty());
+}
+
+#[test]
+fn the_tactic_wizard_left_on_a_formation_page_is_walked_back_to_the_style_first() {
+    // Live (2026-12-09): the game kept the wizard on page 3 after a refused call, even across
+    // screens, and every later call waited for the style page in vain.
+    let server = tactic_server_from(2);
+    let _env = BridgeEnv::set(server.addr());
+    let reply = tactic_create(&json!({"style": "Style 1"})).unwrap();
+    assert_eq!(reply["created"], json!(true));
+    assert_eq!(reply["style"], json!("Style 1"));
+    assert_eq!(
+        presses(&server.requests()),
+        [
+            "0/2/8",
+            "0/2/8", // back to page 2, back to page 1
+            "0/2/0/0/1",
+            "0/2/9",
+            "0/2/1/0/0",
+            "0/2/9",
+            "0/2/2/0/0",
+            "0/2/9",
+        ]
+    );
+}
+
+#[test]
+fn a_refused_formation_walks_the_wizard_back_so_the_retry_starts_clean() {
+    let server = tactic_server();
+    let _env = BridgeEnv::set(server.addr());
+    let error = tactic_create(&json!({"out_of_possession": "4-4-2"})).unwrap_err();
+    assert_eq!(error.code, Code::InvalidArgument);
+    let details = error.details.clone().unwrap();
+    assert_eq!(details["step"], json!("out_of_possession"));
+    assert_eq!(details["wizard_rewound"], json!(true));
+    assert_eq!(
+        details["options"],
+        json!([
+            "Defence 0",
+            "Defence 1",
+            "Defence 2",
+            "Defence 3",
+            "Defence 4",
+            "Defence 5"
+        ]),
+        "the refusal lists every formation, from the Todos tab"
+    );
+    assert_eq!(
+        &presses(&server.requests())[4..],
+        ["0/2/5/0", "0/2/8", "0/2/8"],
+        "Todos tried, then back twice; nothing chosen on page 3"
+    );
+
+    let reply = tactic_create(&json!({"out_of_possession": "Defence 1"})).unwrap();
+    assert_eq!(reply["created"], json!(true));
+    assert_eq!(reply["out_of_possession"], json!("Defence 1"));
+}
+
+#[test]
+fn a_formation_missing_from_the_suggested_tab_is_taken_from_todos() {
+    let server = tactic_server();
+    let _env = BridgeEnv::set(server.addr());
+    let reply = tactic_create(&json!({
+        "in_possession": "Formation 4", "out_of_possession": "Defence 2",
+    }))
+    .unwrap();
+    assert_eq!(reply["in_possession"], json!("Formation 4"));
+    assert_eq!(reply["out_of_possession"], json!("Defence 2"));
+    assert_eq!(
+        reply["options"]["in_possession"].as_array().unwrap().len(),
+        6,
+        "the options of the tab it was chosen from"
+    );
+    assert_eq!(
+        &presses(&server.requests())[2..],
+        [
+            "0/2/5/0",
+            "0/2/1/0/4",
+            "0/2/9", // Todos, formation 4, next
+            "0/2/2/0/2",
+            "0/2/9", // defence 2 is suggested: no tab press
+        ]
+    );
 }
 
 #[test]

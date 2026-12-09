@@ -2669,6 +2669,139 @@ fn open_wizard_from_picker() -> Result<(), ToolError> {
     Ok(())
 }
 
+/// The wizard's pages in order: the step name, the anchor of its options and the anchor of its
+/// next (or confirm) button.
+const WIZARD_PAGES: [(&str, &str, &str); 3] = [
+    ("style", STYLE_OPTIONS, STYLE_NEXT),
+    ("in_possession", IN_POSSESSION_OPTIONS, IN_POSSESSION_NEXT),
+    (
+        "out_of_possession",
+        OUT_OF_POSSESSION_OPTIONS,
+        TACTIC_CONFIRM,
+    ),
+];
+
+/// The "Todos" tab of a formation page, which lists every formation; the page opens on
+/// "Sugerido", which lists only the formations the staff suggest.
+const ALL_FORMATIONS_TAB: [&str; 2] = ["todos", "all"];
+
+/// The wizard page on screen (an index into [`WIZARD_PAGES`]): the one whose options are shown.
+fn wizard_page() -> Result<Option<usize>, ToolError> {
+    let radios = shown(json!({ "type": "SIRadioButton" }))?;
+    Ok(WIZARD_PAGES
+        .iter()
+        .position(|(_, options, _)| radios.iter().any(|radio| radio.under(options))))
+}
+
+/// The wizard's back button ("<", beside the next or confirm button) on page `page`: an enabled
+/// button inside the wizard that is neither a page's next button nor in its option list. One
+/// whose name or an ancestor's reads "back" wins; otherwise the one nearest the page's next
+/// button in the tree. The pick is confirmed by the previous page showing, never trusted.
+fn wizard_back_button(page: usize) -> Result<Option<Element>, ToolError> {
+    let Some(wizard) = first_named(TACTIC_WIZARD)? else {
+        return Ok(None);
+    };
+    let next = shown_under(WIZARD_PAGES[page].2, "SIButton")?
+        .into_iter()
+        .next();
+    let buttons: Vec<Element> = shown(json!({ "type": "SIButton" }))?
+        .into_iter()
+        .filter(|button| {
+            button.enabled
+                && wizard.contains(button)
+                && !WIZARD_PAGES
+                    .iter()
+                    .any(|(_, options, next)| button.under(options) || button.under(next))
+        })
+        .collect();
+    let says_back = |text: &str| text.to_lowercase().contains("back");
+    if let Some(back) = buttons.iter().find(|button| {
+        button.name.as_deref().is_some_and(says_back)
+            || button.ancestors.iter().any(|name| says_back(name))
+    }) {
+        return Ok(Some(back.clone()));
+    }
+    let Some(next) = next else {
+        return Ok(None);
+    };
+    Ok(buttons
+        .into_iter()
+        .max_by_key(|button| shared_segments(&button.path, &next.path)))
+}
+
+/// Walk the wizard back to its first page (the style) with its back button, one page at a time,
+/// each confirmed by the previous page's options showing.
+fn rewind_tactic_wizard() -> Result<(), ToolError> {
+    let mut page = wait_for("style", "its options appearing", wizard_page)?;
+    while page > 0 {
+        let step = WIZARD_PAGES[page].0;
+        let back = wizard_back_button(page)?.ok_or_else(|| {
+            not_confirmed(
+                step,
+                format!(
+                    "{step}: the new tactic wizard is on page {} of 3 and shows no back button",
+                    page + 1
+                ),
+            )
+        })?;
+        press(&back)?;
+        pause();
+        let previous = page - 1;
+        wait_for(step, "the wizard going back a page", || {
+            Ok((wizard_page()? == Some(previous)).then_some(()))
+        })?;
+        page = previous;
+    }
+    Ok(())
+}
+
+/// A formation page refused the label it was given: walk the wizard back to its first page so
+/// the next call starts there too, and say whether that worked.
+fn unwind_refused(error: ToolError) -> ToolError {
+    if error.code != Code::InvalidArgument {
+        return error;
+    }
+    let rewound = rewind_tactic_wizard().is_ok();
+    with_extra(error, vec![("wizard_rewound", json!(rewound))])
+}
+
+/// The formation pages' "Todos" tab, when it shows.
+fn all_formations_tab() -> Result<Option<Element>, ToolError> {
+    let Some(wizard) = first_named(TACTIC_WIZARD)? else {
+        return Ok(None);
+    };
+    Ok(shown(json!({ "type": "SIText", "under": wizard.path }))?
+        .into_iter()
+        .find(|text| plain(text).is_some_and(|label| labelled_as(&label, &ALL_FORMATIONS_TAB))))
+}
+
+/// [`choose_option`] on a formation page. A label missing from the suggested formations is
+/// looked for again under the "Todos" tab, which lists every formation.
+fn choose_formation(
+    step: &str,
+    anchor: &str,
+    pick: &Pick,
+    rng: &mut Rng,
+) -> Result<(String, Vec<String>), ToolError> {
+    let refused = match choose_option(step, anchor, pick, rng) {
+        Err(error) if error.code == Code::InvalidArgument && matches!(pick, Pick::Label(_)) => {
+            error
+        }
+        other => return other,
+    };
+    let Some(tab) = all_formations_tab()? else {
+        return Err(refused);
+    };
+    let (_, before) = option_rows(anchor)?;
+    press(&tab)?;
+    let _ = poll_for(OPTION_TRIES, || {
+        let (_, now) = option_rows(anchor)?;
+        Ok((!now.is_empty() && now != before).then_some(()))
+    })?;
+    wait_for_options(step, anchor)?;
+    choose_option(step, anchor, pick, rng)
+}
+
 /// The `game_tactic_create` tool: create a tactic through the wizard in three choices (style,
 /// in-possession formation, out-of-possession formation), each the label the game shows. A
 /// choice left out is the first option, or a random one with `random`.
@@ -2683,24 +2816,28 @@ pub fn tactic_create(arguments: &Value) -> ToolResult {
     let out_of_possession = Pick::of(text_arg(arguments, "out_of_possession"), random);
 
     ensure_tactic_wizard()?;
-    wait_for_options("style", STYLE_OPTIONS)?;
+    // The game keeps the wizard on the page it was left on, even across screens: a call refused
+    // on a formation page used to leave every later call waiting for the style page (#171).
+    rewind_tactic_wizard()?;
     let (style, style_options) = choose_option("style", STYLE_OPTIONS, &style, &mut rng)?;
     press_next("style", STYLE_NEXT)?;
     wait_for_options("in_possession", IN_POSSESSION_OPTIONS)?;
-    let (in_possession, in_possession_options) = choose_option(
+    let (in_possession, in_possession_options) = choose_formation(
         "in_possession",
         IN_POSSESSION_OPTIONS,
         &in_possession,
         &mut rng,
-    )?;
+    )
+    .map_err(unwind_refused)?;
     press_next("in_possession", IN_POSSESSION_NEXT)?;
     wait_for_options("out_of_possession", OUT_OF_POSSESSION_OPTIONS)?;
-    let (out_of_possession, out_of_possession_options) = choose_option(
+    let (out_of_possession, out_of_possession_options) = choose_formation(
         "out_of_possession",
         OUT_OF_POSSESSION_OPTIONS,
         &out_of_possession,
         &mut rng,
-    )?;
+    )
+    .map_err(unwind_refused)?;
     press_next("out_of_possession", TACTIC_CONFIRM)?;
     wait_for("confirm", "the new tactic wizard closing", || {
         Ok(first_named(TACTIC_WIZARD)?.is_none().then_some(()))

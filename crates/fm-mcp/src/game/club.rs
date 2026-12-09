@@ -2228,7 +2228,42 @@ pub(super) fn dropdown_rows_under(
     Ok(out)
 }
 
-fn open_board_request_menu(vision_root: &str) -> Result<Element, ToolError> {
+type MenuRow = (String, Element, Option<Element>);
+
+/// The open board request menu: a shown `Menu` whose first level lists dropdown rows (not the
+/// Club Vision navigation menu, whose entries are `NavEntry` texts).
+fn board_request_menu() -> Result<Option<Element>, ToolError> {
+    let Some(menu) = find(json!({ "name": MENU, "limit": 3 }))?
+        .into_iter()
+        .find(|el| el.shown && el.children > 0)
+    else {
+        return Ok(None);
+    };
+    let first = format!("{}/0", menu.path);
+    let nav = shown(json!({ "type": "SIText", "name": "NavEntry", "under": first, "limit": 1 }))?;
+    Ok((nav.is_empty() && !dropdown_rows_under(&first)?.is_empty()).then_some(menu))
+}
+
+/// The open menu's category submenu: its last level, when it has more than one, with its rows.
+fn board_request_submenu() -> Result<Option<(String, Vec<MenuRow>)>, ToolError> {
+    let Some(menu) = board_request_menu()? else {
+        return Ok(None);
+    };
+    if menu.children < 2 {
+        return Ok(None);
+    }
+    let path = format!("{}/{}", menu.path, menu.children - 1);
+    let rows = dropdown_rows_under(&path)?;
+    Ok((!rows.is_empty()).then_some((path, rows)))
+}
+
+fn row_labels(rows: &[MenuRow]) -> Vec<String> {
+    rows.iter().map(|(label, _, _)| label.clone()).collect()
+}
+
+/// The label inside `MakeBoardRequestButton`, the target that makes `SIDropdown.ShowDropdown`
+/// trigger cleanly. Pressing it toggles the menu: it opens a closed menu and closes an open one.
+fn board_request_button(vision_root: &str) -> Result<Element, ToolError> {
     let button = wait_for(CLUB_VISION_CARD, "MakeBoardRequestButton showing", || {
         Ok(find(json!({
             "name": MAKE_BOARD_REQUEST_BUTTON,
@@ -2238,22 +2273,70 @@ fn open_board_request_menu(vision_root: &str) -> Result<Element, ToolError> {
         .into_iter()
         .find(|el| el.shown))
     })?;
-    // Press the label inside MakeBoardRequestButton so SIDropdown.ShowDropdown triggers cleanly.
-    let target = shown(json!({ "type": "SIText", "under": button.path, "limit": 5 }))?
-        .into_iter()
-        .next()
-        .unwrap_or(button);
-    press(&target)?;
-    wait_for(CLUB_VISION_CARD, "board request menu opening", || {
-        Ok(find(json!({ "name": MENU, "limit": 3 }))?
+    Ok(
+        shown(json!({ "type": "SIText", "under": button.path, "limit": 5 }))?
             .into_iter()
-            .find(|el| el.shown && el.children > 0))
-    })
+            .next()
+            .unwrap_or(button),
+    )
+}
+
+/// Open the board request menu, or take it as it is when it is already open: the button toggles
+/// it, so a press would close a menu an earlier call left open (#170).
+fn open_board_request_menu(vision_root: &str) -> Result<Element, ToolError> {
+    if let Some(menu) = board_request_menu()? {
+        return Ok(menu);
+    }
+    press(&board_request_button(vision_root)?)?;
+    wait_for(
+        CLUB_VISION_CARD,
+        "board request menu opening",
+        board_request_menu,
+    )
+}
+
+/// Close the board request menu if it is open, so the card is left as it was found. Best effort:
+/// a menu that stays open is taken as it is by the next call.
+fn close_board_request_menu(vision_root: &str) -> Result<(), ToolError> {
+    if board_request_menu()?.is_none() {
+        return Ok(());
+    }
+    press(&board_request_button(vision_root)?)?;
+    let _ = poll_for(MENU_TRIES, || {
+        Ok(board_request_menu()?.is_none().then_some(()))
+    })?;
+    Ok(())
+}
+
+/// Open a category's submenu by pressing its `ChildDropdown`, and return the submenu's path and
+/// rows. A submenu already open for another category is replaced, which a read tells apart by
+/// its rows changing. Pressing the category whose submenu is already open toggles it closed
+/// (#135 for the player's Interacção menu); then it is pressed once more.
+fn open_board_request_category(dd: &Element) -> Result<(String, Vec<MenuRow>), ToolError> {
+    let before = board_request_submenu()?.map(|(_, rows)| row_labels(&rows));
+    press(dd)?;
+    if let Some(found) = poll_for(MENU_TRIES, || {
+        Ok(board_request_submenu()?.filter(|(_, rows)| Some(row_labels(rows)) != before))
+    })? {
+        return Ok(found);
+    }
+    // The rows did not change: either this category's submenu was the open one and is still
+    // shown, or the press toggled it closed.
+    if let Some(found) = board_request_submenu()? {
+        return Ok(found);
+    }
+    press(dd)?;
+    wait_for(
+        CLUB_VISION_CARD,
+        "board request submenu opening",
+        board_request_submenu,
+    )
 }
 
 /// The `game_board_request_make` tool: list available board requests under `ClubVisionCard` ->
 /// "Fazer Pedido à Direcção" (expanding each category's `ChildDropdown` submenu), or submit a
-/// matching request and confirm the resulting `GenericModalDialog`.
+/// matching request and confirm the resulting `GenericModalDialog`. A listing, or a request that
+/// matches nothing, closes the menu again.
 pub fn board_request_make(arguments: &Value) -> ToolResult {
     let want_request = arguments
         .get("request")
@@ -2276,6 +2359,8 @@ pub fn board_request_make(arguments: &Value) -> ToolResult {
 
     // Candidate to submit: (score, category_name, label_text, optional_child_dd_to_reopen, item_element)
     let mut best_match: Option<(u8, Option<String>, String, Option<Element>, Element)> = None;
+    // The category whose submenu is open now, with the submenu's path.
+    let mut last_opened: Option<(String, String)> = None;
 
     for (top_label, top_el, child_dd) in top_rows {
         if let Some(cat_filter) = want_category {
@@ -2285,21 +2370,8 @@ pub fn board_request_make(arguments: &Value) -> ToolResult {
         }
         if let Some(dd) = child_dd {
             // Category with nested submenu.
-            press(&dd)?;
-            let sub_menu = wait_for(CLUB_VISION_CARD, "board request submenu opening", || {
-                let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                    .into_iter()
-                    .find(|el| el.shown)
-                else {
-                    return Ok(None);
-                };
-                if m.children >= 2 {
-                    Ok(Some(format!("{}/{}", m.path, m.children - 1)))
-                } else {
-                    Ok(None)
-                }
-            })?;
-            let sub_rows = dropdown_rows_under(&sub_menu)?;
+            let (sub_menu, sub_rows) = open_board_request_category(&dd)?;
+            last_opened = Some((top_label.clone(), sub_menu));
             let mut sub_names = Vec::new();
             for (sub_label, sub_el, _) in sub_rows {
                 sub_names.push(sub_label.clone());
@@ -2346,6 +2418,7 @@ pub fn board_request_make(arguments: &Value) -> ToolResult {
     }
 
     let Some(want) = want_request else {
+        close_board_request_menu(&vision_root)?;
         return Ok(json!({
             "submitted": false,
             "count": flat_requests.len(),
@@ -2356,6 +2429,7 @@ pub fn board_request_make(arguments: &Value) -> ToolResult {
     };
 
     let Some((_, matched_cat, matched_req, reopen_dd, matched_el)) = best_match else {
+        close_board_request_menu(&vision_root)?;
         return Err(ToolError::invalid(
             format!("no board request matching \"{want}\""),
             format!(
@@ -2369,28 +2443,31 @@ pub fn board_request_make(arguments: &Value) -> ToolResult {
         ));
     };
 
-    // If the match was inside a submenu and we scanned other categories afterwards, re-open its
-    // submenu so the element path is live and shown before pressing.
+    // A request inside a category is pressed in its live submenu. When that submenu is the one
+    // still open (the category filter scanned only it, or it was scanned last), pressing its
+    // `ChildDropdown` again would toggle it closed (#170): its rows are re-read instead.
+    // Otherwise the category is opened again and its rows read once they replace the last
+    // category's, so a stale row at the same path is never pressed.
     let target_el = if let Some(dd) = reopen_dd {
-        press(&dd)?;
-        let sub_menu = wait_for(CLUB_VISION_CARD, "board request submenu reopening", || {
-            let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                .into_iter()
-                .find(|el| el.shown)
-            else {
-                return Ok(None);
-            };
-            if m.children >= 2 {
-                Ok(Some(format!("{}/{}", m.path, m.children - 1)))
-            } else {
-                Ok(None)
-            }
-        })?;
-        dropdown_rows_under(&sub_menu)?
-            .into_iter()
+        let open_path = last_opened
+            .filter(|(label, _)| matched_cat.as_deref() == Some(label.as_str()))
+            .map(|(_, path)| path);
+        let rows = match open_path {
+            Some(path) => dropdown_rows_under(&path)?,
+            None => open_board_request_category(&dd)?.1,
+        };
+        rows.into_iter()
             .find(|(label, _, _)| label == &matched_req)
             .map(|(_, el, _)| el)
-            .unwrap_or(matched_el)
+            .ok_or_else(|| {
+                not_confirmed(
+                    CLUB_VISION_CARD,
+                    format!(
+                        "board request {matched_req:?} is not in the {} submenu once reopened",
+                        matched_cat.as_deref().unwrap_or("category")
+                    ),
+                )
+            })?
     } else {
         matched_el
     };
@@ -11775,5 +11852,259 @@ mod tests {
         assert!(secs[1].high.is_none());
         assert_eq!(secs[2].key, "continental");
         assert_eq!(secs[2].high.as_ref().unwrap().0, "Alto (1M €)");
+    }
+
+    /// The board request menu on `ClubVisionCard`: `MakeBoardRequestButton`'s label toggles the
+    /// `FloatingElement` menu; its first level lists two categories (each a row with a
+    /// `ChildDropdown`) and one leaf; a category's `ChildDropdown` opens its submenu as the
+    /// menu's second level, replaces another category's, and toggles its own closed. Starts with
+    /// the menu closed, or open with `open_on` as the open submenu when given.
+    mod board_request {
+        use std::sync::{Arc, Mutex};
+
+        use serde_json::{Value, json};
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use crate::reply::Code;
+
+        const CATEGORIES: [(&str, &[&str]); 2] = [
+            (
+                "Instalações",
+                &["Melhorar Instalações de Treino", "Melhorar Estádio"],
+            ),
+            (
+                "Rede",
+                &[
+                    "Melhorar Recrutamento para Camadas Jovens",
+                    "Contratar Olheiros",
+                ],
+            ),
+        ];
+        const LEAF: &str = "Aumentar Orçamento";
+
+        #[derive(Default)]
+        struct Menu {
+            open: bool,
+            sub: Option<usize>,
+            presses: Vec<String>,
+            submitted: Option<String>,
+        }
+
+        fn el(path: &str, kind: &str, name: Option<&str>, text: Option<&str>) -> Value {
+            json!({
+                "path": path, "type": kind, "name": name, "text": text,
+                "shown": true, "enabled": true,
+            })
+        }
+
+        fn elements(menu: &Menu) -> Vec<Value> {
+            let mut out = vec![
+                el("0/cv", "VisualElement", Some("ClubVisionCard"), None),
+                el("0/cv/btn", "SIButton", Some("MakeBoardRequestButton"), None),
+                el(
+                    "0/cv/btn/t",
+                    "SIText",
+                    None,
+                    Some("Fazer Pedido à Direcção"),
+                ),
+            ];
+            if !menu.open {
+                return out;
+            }
+            let mut root = el("0/menu", "VisualElement", Some("FloatingElement"), None);
+            root["children"] = json!(1 + usize::from(menu.sub.is_some()));
+            out.push(root);
+            for (i, (label, _)) in CATEGORIES.iter().enumerate() {
+                let row = format!("0/menu/0/{i}");
+                out.push(el(&row, "DropdownRow", None, None));
+                out.push(el(&format!("{row}/t"), "SIText", None, Some(label)));
+                out.push(el(
+                    &format!("{row}/dd"),
+                    "SIDropdown",
+                    Some("ChildDropdown"),
+                    None,
+                ));
+            }
+            out.push(el("0/menu/0/2", "DropdownRow", None, None));
+            out.push(el("0/menu/0/2/t", "SIText", None, Some(LEAF)));
+            if let Some(cat) = menu.sub {
+                for (j, label) in CATEGORIES[cat].1.iter().enumerate() {
+                    let row = format!("0/menu/1/{j}");
+                    out.push(el(&row, "DropdownRow", None, None));
+                    out.push(el(&format!("{row}/t"), "SIText", None, Some(label)));
+                }
+            }
+            out
+        }
+
+        fn find_in(elements: &[Value], query: &Value) -> Value {
+            let matches: Vec<&Value> = elements
+                .iter()
+                .filter(|element| {
+                    let same = |key: &str| query.get(key).is_none_or(|want| &element[key] == want);
+                    let under_ok = query["under"].as_str().is_none_or(|under| {
+                        element["path"]
+                            .as_str()
+                            .is_some_and(|path| path.starts_with(&format!("{under}/")))
+                    });
+                    same("type") && same("name") && under_ok
+                })
+                .take(query["limit"].as_u64().unwrap_or(50) as usize)
+                .collect();
+            json!({ "matches": matches, "complete": true })
+        }
+
+        fn server(open_on: Option<Option<usize>>) -> (ScriptedServer, Arc<Mutex<Menu>>) {
+            let state = Arc::new(Mutex::new(Menu {
+                open: open_on.is_some(),
+                sub: open_on.flatten(),
+                ..Menu::default()
+            }));
+            let shared = state.clone();
+            let server = ScriptedServer::start(move |line| {
+                let request: Value = serde_json::from_str(line).unwrap();
+                let mut menu = shared.lock().unwrap();
+                let result = match request["op"].as_str().unwrap() {
+                    "game_state" => json!({"open_panels": ["ClubScreen", "ClubVisionCard"]}),
+                    "ui_find" => find_in(&elements(&menu), &request),
+                    "ui_press" => {
+                        let path = request["path"].as_str().unwrap().to_string();
+                        menu.presses.push(path.clone());
+                        if path == "0/cv/btn/t" {
+                            menu.open = !menu.open;
+                            menu.sub = None;
+                        } else if let Some(cat) = path
+                            .strip_prefix("0/menu/0/")
+                            .and_then(|rest| rest.strip_suffix("/dd"))
+                        {
+                            let cat: usize = cat.parse().unwrap();
+                            menu.sub = (menu.sub != Some(cat)).then_some(cat);
+                        } else if let Some(row) = path
+                            .strip_prefix("0/menu/1/")
+                            .and_then(|rest| rest.strip_suffix("/t"))
+                        {
+                            let row: usize = row.parse().unwrap();
+                            let cat = menu.sub.expect("a request pressed in a closed submenu");
+                            menu.submitted = Some(CATEGORIES[cat].1[row].to_string());
+                            menu.open = false;
+                            menu.sub = None;
+                        } else if path == "0/menu/0/2/t" {
+                            menu.submitted = Some(LEAF.to_string());
+                            menu.open = false;
+                        }
+                        json!({"pressed": true})
+                    }
+                    op => panic!("unexpected op {op}"),
+                };
+                json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+            });
+            (server, state)
+        }
+
+        #[test]
+        fn a_listing_reads_every_category_and_closes_the_menu() {
+            let (server, state) = server(None);
+            let _env = BridgeEnv::set(server.addr());
+            let reply = super::super::board_request_make(&json!({})).unwrap();
+            assert_eq!(reply["submitted"], json!(false));
+            assert_eq!(reply["count"], json!(5));
+            assert_eq!(
+                reply["categories"][1]["requests"],
+                json!([
+                    "Melhorar Recrutamento para Camadas Jovens",
+                    "Contratar Olheiros"
+                ]),
+                "the second category's own rows, not the first's still on screen"
+            );
+            let menu = state.lock().unwrap();
+            assert!(!menu.open, "the listing left the menu open");
+            assert_eq!(menu.presses.first().map(String::as_str), Some("0/cv/btn/t"));
+        }
+
+        #[test]
+        fn a_menu_left_open_is_taken_as_it_is_not_toggled_closed() {
+            // Live (2026-12-09): a listing left the menu open, and the next call's press on the
+            // button closed it ("board request menu opening did not happen").
+            let (server, state) = server(Some(None));
+            let _env = BridgeEnv::set(server.addr());
+            let reply = super::super::board_request_make(&json!({
+                "category": "Rede", "request": "Melhorar Recrutamento para Camadas Jovens",
+            }))
+            .unwrap();
+            assert_eq!(reply["submitted"], json!(true));
+            let menu = state.lock().unwrap();
+            assert_eq!(
+                menu.submitted.as_deref(),
+                Some("Melhorar Recrutamento para Camadas Jovens")
+            );
+            assert_eq!(menu.presses, ["0/menu/0/1/dd", "0/menu/1/0/t"]);
+        }
+
+        #[test]
+        fn a_request_in_the_only_scanned_category_is_pressed_in_its_open_submenu() {
+            // Live (2026-12-09): with `category`, only that submenu was opened, and pressing its
+            // ChildDropdown again to "reopen" it closed it.
+            let (server, state) = server(None);
+            let _env = BridgeEnv::set(server.addr());
+            super::super::board_request_make(&json!({
+                "category": "Rede", "request": "Contratar Olheiros",
+            }))
+            .unwrap();
+            let menu = state.lock().unwrap();
+            assert_eq!(menu.submitted.as_deref(), Some("Contratar Olheiros"));
+            assert_eq!(
+                menu.presses,
+                ["0/cv/btn/t", "0/menu/0/1/dd", "0/menu/1/1/t"]
+            );
+        }
+
+        #[test]
+        fn a_request_in_an_earlier_category_reopens_that_category_before_pressing() {
+            let (server, state) = server(None);
+            let _env = BridgeEnv::set(server.addr());
+            super::super::board_request_make(&json!({"request": "Melhorar Estádio"})).unwrap();
+            let menu = state.lock().unwrap();
+            assert_eq!(menu.submitted.as_deref(), Some("Melhorar Estádio"));
+            assert_eq!(
+                menu.presses,
+                [
+                    "0/cv/btn/t",
+                    "0/menu/0/0/dd",
+                    "0/menu/0/1/dd",
+                    "0/menu/0/0/dd", // back to Instalações
+                    "0/menu/1/1/t",
+                ]
+            );
+        }
+
+        #[test]
+        fn a_submenu_left_open_for_the_wanted_category_is_reopened_after_its_toggle() {
+            // The menu was left open on Rede's submenu: pressing Rede's ChildDropdown closes it,
+            // so it is pressed once more.
+            let (server, state) = server(Some(Some(1)));
+            let _env = BridgeEnv::set(server.addr());
+            super::super::board_request_make(&json!({
+                "category": "Rede", "request": "Contratar Olheiros",
+            }))
+            .unwrap();
+            let menu = state.lock().unwrap();
+            assert_eq!(menu.submitted.as_deref(), Some("Contratar Olheiros"));
+            assert_eq!(
+                menu.presses,
+                ["0/menu/0/1/dd", "0/menu/0/1/dd", "0/menu/1/1/t"]
+            );
+        }
+
+        #[test]
+        fn an_unknown_request_is_refused_and_the_menu_closed() {
+            let (server, state) = server(None);
+            let _env = BridgeEnv::set(server.addr());
+            let error = super::super::board_request_make(&json!({"request": "Novo Estádio Lunar"}))
+                .unwrap_err();
+            assert_eq!(error.code, Code::InvalidArgument);
+            let menu = state.lock().unwrap();
+            assert!(!menu.open);
+            assert!(menu.submitted.is_none());
+        }
     }
 }
