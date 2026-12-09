@@ -32,7 +32,11 @@ const POST_MATCH_NEWS: &str = "PostMatchNewsPanel";
 const MEETING: &str = "TeamSpeakToDynamicCard";
 const PLAYER_MEETING: &str = "PlayerAndAgentMeetingDynamicCard";
 const BOARD_MEETING: &str = "BoardMeetingDynamicCard";
-const MEETING_PANELS: [&str; 3] = [MEETING, PLAYER_MEETING, BOARD_MEETING];
+/// A one-on-one quick chat (an agent asked about a player's availability, an interaction from the
+/// player report): the same answer buttons as a meeting, ended by "Terminar conversa" under
+/// [`QUICK_CHAT_EXIT`] (live 2026-12-09, Nico Williams' agent).
+const QUICK_CHAT: &str = "QuickChatDynamicCard";
+const MEETING_PANELS: [&str; 4] = [MEETING, PLAYER_MEETING, BOARD_MEETING, QUICK_CHAT];
 const TACTIC_TOOL: &str = "TacticalPlannerTool";
 const SET_PIECES_TOOL: &str = "OnThePitchSetPiecesTool";
 const REGISTRATION_CARD: &str = "SquadRegistrationCard";
@@ -63,6 +67,8 @@ const OPTION_BUTTON: &str = "StandardButton";
 const OPTION_TEXT: &str = "text";
 const GROUP_TITLE: &str = "GroupTitle";
 const MEETING_EXIT: &str = "continue-text";
+/// The container holding a quick chat's "Terminar conversa" button once its options are spent.
+const QUICK_CHAT_EXIT: &str = "ExitButtonsVisible";
 const TACTIC_WIZARD: &str = "TacticalPlannerCreateNewTactic";
 const TACTICS_INTRO: &str = "TacticsIntroductionDynamicCard";
 const CLUB_TACTICS_BUTTON: &str = "ClubTacticsButton";
@@ -203,6 +209,26 @@ fn shown_named(name: &str) -> Result<Vec<Element>, ToolError> {
 
 fn first_named(name: &str) -> Result<Option<Element>, ToolError> {
     Ok(shown_named(name)?.into_iter().next())
+}
+
+/// The meeting card's exit and the label it reads: a meeting's `continue-text` ("Sair da
+/// reunião"), or a quick chat's button under [`QUICK_CHAT_EXIT`] ("Terminar conversa"), which ends
+/// the conversation rather than leaving it half held.
+fn meeting_exit() -> Result<Option<(String, Element)>, ToolError> {
+    if let Some(exit) = first_named(MEETING_EXIT)? {
+        return Ok(Some(("exit".to_string(), exit)));
+    }
+    let Some(container) = first_named(QUICK_CHAT_EXIT)? else {
+        return Ok(None);
+    };
+    Ok(
+        shown(json!({ "type": "SIText", "under": container.path, "limit": 20 }))?
+            .into_iter()
+            .find_map(|text| {
+                let label = strip_markup(text.text.as_deref()?).trim().to_string();
+                (!label.is_empty()).then_some((label, text))
+            }),
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2139,7 +2165,7 @@ fn read_card() -> Result<Card, ToolError> {
         if !groups.is_empty() {
             return Ok(Card::Options(groups));
         }
-        if first_named(MEETING_EXIT)?.is_some() {
+        if meeting_exit()?.is_some() {
             return Ok(Card::Exit);
         }
         pause();
@@ -2160,8 +2186,8 @@ fn end_meeting(panel: &str, groups: &[Group]) -> Result<String, ToolError> {
             option.label.clone(),
             Element::parse(&json!({ "path": option.path, "shown": true })),
         ),
-        None => match first_named(MEETING_EXIT)? {
-            Some(exit) => ("exit".to_string(), exit),
+        None => match meeting_exit()? {
+            Some(exit) => exit,
             None => {
                 return Err(not_confirmed(
                     "meeting",
@@ -2178,8 +2204,9 @@ fn end_meeting(panel: &str, groups: &[Group]) -> Result<String, ToolError> {
 
 /// The `game_meeting` tool: hold the team or player/agent meeting that is open, round by round.
 ///
-/// Supports both `TeamSpeakToDynamicCard` (team meetings) and `PlayerAndAgentMeetingDynamicCard`
-/// (1-on-1 player/agent meetings opened from the inbox). Each round picks `choices[round]`, or
+/// Supports `TeamSpeakToDynamicCard` (team meetings), `PlayerAndAgentMeetingDynamicCard`
+/// (1-on-1 player/agent meetings opened from the inbox), `BoardMeetingDynamicCard`, and
+/// `QuickChatDynamicCard` (quick chats such as asking an agent about availability). Each round picks `choices[round]`, or
 /// the first option when none is given; after the last given choice, or after [`MAX_ROUNDS`]
 /// rounds, the meeting is ended with its end option or its exit and the closing is confirmed.
 /// With no `choices` the meeting runs on first options until the game itself offers the end.
@@ -2191,7 +2218,7 @@ pub fn meeting(arguments: &Value) -> ToolResult {
             Code::PreconditionFailed,
             Backend::GameBridge,
             format!(
-                "no meeting is open (neither {MEETING}, {PLAYER_MEETING}, nor {BOARD_MEETING} is in open_panels)"
+                "no meeting is open (none of {MEETING}, {PLAYER_MEETING}, {BOARD_MEETING}, or {QUICK_CHAT} is in open_panels)"
             ),
             "Open it with game_inbox_open_action (the message's meeting action), then call game_meeting.",
         ));
@@ -2277,7 +2304,7 @@ pub fn meeting(arguments: &Value) -> ToolResult {
                 .into_iter()
                 .map(|option| (option.path.as_str(), option.label.as_str()))
                 .collect();
-            let exit = after.is_empty() && first_named(MEETING_EXIT)?.is_some();
+            let exit = after.is_empty() && meeting_exit()?.is_some();
             Ok((exit || (!after.is_empty() && after != before)).then_some(()))
         })
         .map_err(|error| with_extra(error, vec![("transcript", json!(transcript))]))?;

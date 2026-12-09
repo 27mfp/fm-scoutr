@@ -905,8 +905,9 @@ pub fn list() -> Vec<Value> {
         ),
         tool(
             "game_meeting",
-            "Hold the team, player/agent, or board meeting that is open (TeamSpeakToDynamicCard, \
-             PlayerAndAgentMeetingDynamicCard, BoardMeetingDynamicCard), round by round: each \
+            "Hold the team, player/agent, or board meeting or quick chat that is open \
+             (TeamSpeakToDynamicCard, PlayerAndAgentMeetingDynamicCard, BoardMeetingDynamicCard, \
+             QuickChatDynamicCard such as an agent's availability chat), round by round: each \
              round picks one option of the groups shown, then the meeting is ended with its end \
              option or its exit and the card's closing is confirmed. Returns the transcript: the \
              prompts, options seen and the one chosen in every round. First options may make \
@@ -4013,7 +4014,8 @@ pub fn output(name: &str) -> Value {
             "ran": {"type": "boolean"},
             "dialog_title": {"type": ["string", "null"]},
             "dialog_message": {"type": ["string", "null"]},
-            "dialog_confirmed": {"type": "boolean"},
+            "dialog_confirmed": {"type": "boolean", "description": "Whether every dialog the action showed closed, including an informational follow-up."},
+            "followup_dialog": {"type": ["object", "null"], "description": "The dialog that replaced the first once answered ({title, message, closed}); an informational one is acknowledged with its only button, a question is left open."},
             "opened_panels": {"type": "array", "items": {"type": "string"}}
         }),
         "game_youth_candidates_read" => json!({

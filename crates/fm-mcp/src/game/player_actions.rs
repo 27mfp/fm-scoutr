@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 
 use crate::game::bridge;
 use crate::game::club::{
-    MODAL_DIALOG, Modal, answer_modal, open_transfer_clauses_card, wait_for_modal,
-    wait_for_modal_and_handle,
+    MODAL_DIALOG, Modal, answer_modal, answer_modal_chain, open_transfer_clauses_card,
+    wait_for_modal, wait_for_modal_and_handle,
 };
 use crate::game::labels;
 use crate::game::recruitment::{open_player, same_player};
@@ -379,7 +379,19 @@ pub fn player_action(arguments: &Value) -> ToolResult {
                 format!("pressing {walked:?} went through {via:?}, which does not run an action"),
             ));
         }
-        let (dialog_title, dialog_message, dialog_closed) = wait_for_modal_and_handle(true)?;
+        // A Yes/No question may be replaced at once by an informational notice ("Período de
+        // Experiência?" then "Teste Proposto … [Ok]", live 2026-12-09); both are answered so no
+        // dialog is left on screen.
+        let (dialog_title, dialog_message, dialog_closed, followup) = match wait_for_modal()? {
+            None => (None, None, false, None),
+            Some(modal) => {
+                let (closed, followup) = answer_modal_chain(&modal, true)?;
+                (modal.title, modal.message, closed, followup)
+            }
+        };
+        let followup_dialog = followup.map(
+            |next| json!({ "title": next.title, "message": next.message, "closed": dialog_closed }),
+        );
         let after = open_panels()?;
         let opened: Vec<String> = after
             .iter()
@@ -394,6 +406,7 @@ pub fn player_action(arguments: &Value) -> ToolResult {
             "dialog_title": dialog_title,
             "dialog_message": dialog_message,
             "dialog_confirmed": dialog_closed,
+            "followup_dialog": followup_dialog,
             "opened_panels": opened,
         }));
     }

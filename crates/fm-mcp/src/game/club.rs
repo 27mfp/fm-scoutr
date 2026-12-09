@@ -2545,6 +2545,11 @@ pub(crate) fn wait_for_modal() -> Result<Option<Modal>, ToolError> {
     if !panel_opens(MODAL_DIALOG, 10)? {
         return Ok(None);
     }
+    read_modal()
+}
+
+/// Read the modal dialog on screen now, or `None` when there is none.
+fn read_modal() -> Result<Option<Modal>, ToolError> {
     let Some(modal) = find(json!({ "name": MODAL_DIALOG, "limit": 3 }))?
         .into_iter()
         .next()
@@ -2576,6 +2581,51 @@ pub(crate) fn answer_modal(modal: &Modal, confirm: bool) -> Result<bool, ToolErr
     };
     press(&button)?;
     panel_closes(MODAL_DIALOG, 10)
+}
+
+/// What a modal left behind once answered: a different dialog that replaced it.
+enum AfterAnswer {
+    Closed,
+    Replaced(Modal),
+}
+
+/// Answer `modal` like [`answer_modal`], and when the game swaps it for a second, informational
+/// dialog (one confirm button, no cancel: "Teste Proposto … [Ok]" after "Oferecer período de
+/// experiência a …?", live 2026-12-09) press that dialog's button too, so no modal is left on
+/// screen. Returns whether every dialog closed and the follow-up dialog's title and message. A
+/// follow-up that asks a question (it has a cancel button) is left open and reported unanswered.
+pub(crate) fn answer_modal_chain(
+    modal: &Modal,
+    confirm: bool,
+) -> Result<(bool, Option<Modal>), ToolError> {
+    let Some(button) = crate::game::career::dialog_button(&modal.texts, confirm) else {
+        return Ok((false, None));
+    };
+    press(&button)?;
+    let after = poll_for(10, || {
+        if !panel_open(MODAL_DIALOG)? {
+            return Ok(Some(AfterAnswer::Closed));
+        }
+        // A dialog still drawing its texts has no button yet; poll again until it does.
+        Ok(read_modal()?
+            .filter(|next| next.title != modal.title || next.message != modal.message)
+            .filter(|next| crate::game::career::dialog_button(&next.texts, true).is_some())
+            .map(AfterAnswer::Replaced))
+    })?;
+    let next = match after {
+        None => return Ok((false, None)),
+        Some(AfterAnswer::Closed) => return Ok((true, None)),
+        Some(AfterAnswer::Replaced(next)) => next,
+    };
+    let informational = crate::game::career::dialog_button(&next.texts, false).is_none();
+    let closed = match crate::game::career::dialog_button(&next.texts, true) {
+        Some(ok) if informational => {
+            press(&ok)?;
+            panel_closes(MODAL_DIALOG, 10)?
+        }
+        _ => false,
+    };
+    Ok((closed, Some(next)))
 }
 
 /// The `game_staff_advert_place` tool: open `JobCentreCard` (`RecruitmentScreen` -> Mais ->
@@ -3059,6 +3109,64 @@ fn read_quick_chat_state(
     Ok((body_language, bubbles, choices, exit_btn))
 }
 
+/// The deepest open level of the player report's dropdown when it is a topic level (the third
+/// child of the menu host or later), with its row labels.
+fn open_talk_topic_level() -> Result<Option<(String, Vec<String>)>, ToolError> {
+    let Some(menu) = find(json!({ "name": MENU, "limit": 3 }))?
+        .into_iter()
+        .find(|el| el.shown)
+    else {
+        return Ok(None);
+    };
+    if menu.children < 3 {
+        return Ok(None);
+    }
+    let path = format!("{}/{}", menu.path, menu.children - 1);
+    let labels = dropdown_rows_under(&path)?
+        .into_iter()
+        .map(|(label, _, _)| label)
+        .collect();
+    Ok(Some((path, labels)))
+}
+
+/// Open the topic level of an Interacção category (`label` is its row's text, `dd` its
+/// `ChildDropdown`) and return the level's path, or `None` when it would not open. A folder of
+/// the floating menu opens its level on hover, as the actions menu does (`player_actions.rs`);
+/// pressing the `ChildDropdown` only highlighted "Conselho" on Max Dowman's report (live
+/// 2026-12-09), so the row is hovered first and pressed only as a fallback, twice in case the
+/// first press toggled a level the hover had opened. A level counts as opened only when its rows
+/// differ from the ones open before.
+fn open_talk_category(
+    inter_menu: &str,
+    label: &Element,
+    dd: &Element,
+) -> Result<Option<String>, ToolError> {
+    let row = find(json!({ "type": "DropdownRow", "under": inter_menu, "limit": 50 }))?
+        .into_iter()
+        .find(|row| row.shown && label.path.starts_with(&format!("{}/", row.path)))
+        .map(|row| row.path)
+        .unwrap_or_else(|| label.path.clone());
+    let before = open_talk_topic_level()?.map(|(_, labels)| labels);
+    let opened = || {
+        poll_for(MENU_TRIES, || {
+            Ok(open_talk_topic_level()?
+                .filter(|(_, labels)| !labels.is_empty() && Some(labels) != before.as_ref())
+                .map(|(path, _)| path))
+        })
+    };
+    bridge::ui_hover(&row, None)?;
+    if let Some(path) = opened()? {
+        return Ok(Some(path));
+    }
+    for _ in 0..2 {
+        press(dd)?;
+        if let Some(path) = opened()? {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
 /// The `game_player_talk` tool: open a squad player's `PlayerReport` -> Dados Pessoais ->
 /// Interacção, list available interaction categories/topics (when `topic` is omitted), or start a
 /// `QuickChatDynamicCard` conversation for `topic` and optionally step through `choices` (1-based
@@ -3154,24 +3262,15 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
                 }
             }
             if let Some(dd) = cat_dd {
-                press(&dd)?;
-                let topic_menu = wait_for(
-                    PLAYER_REPORT,
-                    "Interacção category submenu opening",
-                    || {
-                        let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                            .into_iter()
-                            .find(|el| el.shown)
-                        else {
-                            return Ok(None);
-                        };
-                        if m.children >= 3 {
-                            Ok(Some(format!("{}/{}", m.path, m.children - 1)))
-                        } else {
-                            Ok(None)
-                        }
-                    },
-                )?;
+                let Some(topic_menu) = open_talk_category(&inter_menu, &cat_el, &dd)? else {
+                    // One stubborn category must not hide the others' topics.
+                    categories_out.push(json!({
+                        "category": cat_label,
+                        "topics": [],
+                        "opened": false,
+                    }));
+                    continue;
+                };
                 last_opened_cat = Some((cat_label.clone(), topic_menu.clone()));
                 let topic_rows = dropdown_rows_under(&topic_menu)?;
                 let mut topic_names = Vec::new();
@@ -3256,29 +3355,25 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
                     .map(|(_, el, _)| el)
                     .unwrap_or(m_el)
             } else {
-                press(&dd)?;
-                wait_for(
-                    PLAYER_REPORT,
-                    "Interacção topic submenu reopening",
-                    || {
-                        let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                            .into_iter()
-                            .find(|el| el.shown)
-                        else {
-                            return Ok(None);
-                        };
-                        if m.children >= 3 {
-                            let topic_menu = format!("{}/{}", m.path, m.children - 1);
-                            if let Some((_, el, _)) = dropdown_rows_under(&topic_menu)?
-                                .into_iter()
-                                .find(|(label, _, _)| label == &m_topic)
-                            {
-                                return Ok(Some(el));
-                            }
-                        }
-                        Ok(None)
-                    },
-                )?
+                let cat_label_el = dropdown_rows_under(&inter_menu)?
+                    .into_iter()
+                    .find(|(label, _, _)| matched_cat_name.as_deref() == Some(label.as_str()))
+                    .map(|(_, el, _)| el)
+                    .unwrap_or_else(|| dd.clone());
+                let topic_menu =
+                    open_talk_category(&inter_menu, &cat_label_el, &dd)?.ok_or_else(|| {
+                        not_confirmed(PLAYER_REPORT, "Interacção topic submenu reopening")
+                    })?;
+                dropdown_rows_under(&topic_menu)?
+                    .into_iter()
+                    .find(|(label, _, _)| label == &m_topic)
+                    .map(|(_, el, _)| el)
+                    .ok_or_else(|| {
+                        not_confirmed(
+                            PLAYER_REPORT,
+                            format!("Interacção topic {m_topic:?} missing after reopening"),
+                        )
+                    })?
             }
         } else {
             m_el
@@ -11775,5 +11870,301 @@ mod tests {
         assert!(secs[1].high.is_none());
         assert_eq!(secs[2].key, "continental");
         assert_eq!(secs[2].high.as_ref().unwrap().0, "Alto (1M €)");
+    }
+
+    /// A Yes/No question the game replaces at once with an informational notice (live 2026-12-09,
+    /// "Oferecer período de experiência a Luuk de Jong?" then "Teste Proposto … [Ok]"): the panel
+    /// name `GenericModalDialog` never leaves `open_panels` in between.
+    fn question_then_notice_server() -> (
+        crate::game::bridge::tests::ScriptedServer,
+        std::sync::Arc<std::sync::Mutex<u8>>,
+    ) {
+        use crate::game::bridge::tests::{ScriptedServer, id_of};
+        let stage = std::sync::Arc::new(std::sync::Mutex::new(0u8));
+        let st = stage.clone();
+        let server = ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let mut stage = st.lock().unwrap();
+            let text = |path: &str, name: &str, text: &str, ancestors: &[&str]| {
+                json!({"path": path, "type": "SIText", "name": name, "text": text,
+                       "shown": true, "enabled": true, "ancestors": ancestors})
+            };
+            let texts: Vec<Value> = match *stage {
+                0 => vec![
+                    text("0/m/0", "dialog-title", "Período de Experiência", &[]),
+                    text(
+                        "0/m/1",
+                        "dialog-description",
+                        "Oferecer período de experiência a Luuk de Jong?",
+                        &[],
+                    ),
+                    text("0/m/2/0", "text", "Sim", &["si-visible-primary"]),
+                    text("0/m/3/0", "text", "Não", &["si-visible-secondary"]),
+                ],
+                1 => vec![
+                    text("0/m/0", "dialog-title", "Teste Proposto", &[]),
+                    text(
+                        "0/m/1",
+                        "dialog-description",
+                        "Foi oferecido um período à experiência a Luuk de Jong e uma resposta será recebida em breve.",
+                        &[],
+                    ),
+                    text("0/m/2/0", "text", "Ok", &["si-visible-primary"]),
+                ],
+                _ => Vec::new(),
+            };
+            let result = match request["op"].as_str().unwrap() {
+                "game_state" => json!({
+                    "phase": "in_game", "flow_state": "CanContinue", "is_processing": false,
+                    "open_panels": if *stage < 2 { json!(["PlayerReport", "GenericModalDialog"]) } else { json!(["PlayerReport"]) },
+                }),
+                "ui_find" => {
+                    let matches: Vec<Value> = if *stage >= 2 {
+                        Vec::new()
+                    } else if request["name"] == json!("GenericModalDialog") {
+                        vec![
+                            json!({"path": "0/m", "type": "SIElement", "name": "GenericModalDialog", "shown": true}),
+                        ]
+                    } else if request["under"] == json!("0/m") {
+                        texts
+                    } else {
+                        Vec::new()
+                    };
+                    json!({"matches": matches, "complete": true})
+                }
+                "ui_press" => {
+                    let path = request["path"].as_str().unwrap();
+                    assert_eq!(path, "0/m/2/0", "only the primary button is pressed");
+                    *stage += 1;
+                    json!({"via": "SIButton.Invoke"})
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        });
+        (server, stage)
+    }
+
+    #[test]
+    fn an_informational_notice_replacing_the_answered_question_is_acknowledged_too() {
+        use crate::game::bridge::tests::BridgeEnv;
+        let (server, stage) = question_then_notice_server();
+        let _env = BridgeEnv::set(server.addr());
+        let modal = super::wait_for_modal().unwrap().unwrap();
+        assert_eq!(modal.title.as_deref(), Some("Período de Experiência"));
+        let (closed, followup) = super::answer_modal_chain(&modal, true).unwrap();
+        assert!(closed, "both dialogs closed");
+        let followup = followup.expect("the notice is reported");
+        assert_eq!(followup.title.as_deref(), Some("Teste Proposto"));
+        assert_eq!(*stage.lock().unwrap(), 2, "the notice's Ok was pressed");
+    }
+
+    #[test]
+    fn answering_only_the_question_leaves_the_notice_stranded() {
+        // What game_player_action did before this fix: the notice keeps the panel open.
+        use crate::game::bridge::tests::BridgeEnv;
+        let (server, stage) = question_then_notice_server();
+        let _env = BridgeEnv::set(server.addr());
+        let modal = super::wait_for_modal().unwrap().unwrap();
+        assert!(!super::answer_modal(&modal, true).unwrap());
+        assert_eq!(*stage.lock().unwrap(), 1);
+    }
+
+    /// The player report's Dados Pessoais -> Interacção menu as on Max Dowman (live 2026-12-09):
+    /// each category (Conselho, Elogiar, Avisar) opens its topic level when its row is hovered,
+    /// while pressing its `ChildDropdown` only highlights the row.
+    fn talk_menu_server() -> (
+        crate::game::bridge::tests::ScriptedServer,
+        std::sync::Arc<std::sync::Mutex<(bool, usize, Option<&'static str>, bool)>>,
+    ) {
+        use crate::game::bridge::tests::{ScriptedServer, id_of};
+        const CATS: [(&str, &str, [&str; 2]); 3] = [
+            (
+                "cons",
+                "Conselho",
+                ["Aconselhar sobre a forma", "Aconselhar sobre treinos"],
+            ),
+            (
+                "elog",
+                "Elogiar",
+                ["Elogiar conduta", "Elogiar treinos/evolução"],
+            ),
+            (
+                "avis",
+                "Avisar",
+                ["Avisar sobre conduta", "Avisar sobre treinos"],
+            ),
+        ];
+        // (on_report, menu_depth, open category, quick chat open)
+        let state = std::sync::Arc::new(std::sync::Mutex::new((false, 0usize, None, false)));
+        let st = state.clone();
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let mut st = st.lock().unwrap();
+            let text = |path: String, text: &str, ancestors: &[&str]| {
+                json!({"path": path, "type": "SIText", "name": "text", "text": text,
+                       "shown": true, "enabled": true, "ancestors": ancestors})
+            };
+            let node = |path: String, name: &str, children: usize| {
+                json!({"path": path, "name": name, "shown": true, "enabled": true,
+                       "children": children})
+            };
+            let result = match req["op"].as_str().unwrap() {
+                "open_tab" => {
+                    *st = (false, 0, None, false);
+                    json!({"dispatched": true})
+                }
+                "ui_follow_link" => {
+                    st.0 = true;
+                    json!({"ok": true})
+                }
+                "game_state" => {
+                    let mut panels = vec![super::SQUAD_SCREEN];
+                    if st.0 {
+                        panels.push(super::PLAYER_REPORT);
+                    }
+                    if st.3 {
+                        panels.push(super::QUICK_CHAT_CARD);
+                    }
+                    json!({"phase": "in_game", "open_panels": panels})
+                }
+                "ui_find" => {
+                    let name = req["name"].as_str();
+                    let kind = req["type"].as_str();
+                    let under = req["under"].as_str().unwrap_or("");
+                    let mut m = Vec::new();
+                    if name == Some("primary-text") && !st.0 {
+                        m.push(json!({"path": "0/squad/row0/name", "name": "primary-text",
+                            "text": "<link=\"0\">Max Dowman</link>", "shown": true,
+                            "ancestors": ["player-name-button-template"]}));
+                    } else if name == Some(super::MENU) && st.1 > 0 {
+                        m.push(node("0/menu".into(), super::MENU, st.1));
+                    } else if name == Some(super::QUICK_CHAT_CARD) && st.3 {
+                        m.push(node("0/qc".into(), super::QUICK_CHAT_CARD, 1));
+                    } else if kind == Some("SIText") && under == "0/qc" && st.3 {
+                        m.push(text(
+                            "0/qc/exit".into(),
+                            "Terminar conversa",
+                            &[super::QUICK_CHAT_EXIT, "StandardButton"],
+                        ));
+                    } else if kind == Some("SIText") && under.is_empty() && st.0 {
+                        m.push(text(
+                            "0/pr/tabs/dp".into(),
+                            "Dados Pessoais",
+                            &[super::SECONDARY_TABS],
+                        ));
+                    } else if kind == Some("DropdownRow") && under == "0/menu/0" && st.1 >= 1 {
+                        m.push(node("0/menu/0/inter".into(), "DropdownRow", 2));
+                    } else if kind == Some("SIText") && under == "0/menu/0/inter" {
+                        m.push(text("0/menu/0/inter/lbl".into(), "Interacção", &[]));
+                    } else if name == Some(super::CHILD_DROPDOWN) && under == "0/menu/0/inter" {
+                        m.push(node(
+                            "0/menu/0/inter/child".into(),
+                            super::CHILD_DROPDOWN,
+                            0,
+                        ));
+                    } else if kind == Some("DropdownRow") && under == "0/menu/1" && st.1 >= 2 {
+                        for (key, _, _) in CATS {
+                            m.push(node(format!("0/menu/1/{key}"), "DropdownRow", 2));
+                        }
+                    } else if let Some((key, label, _)) = CATS
+                        .iter()
+                        .find(|(key, ..)| under == format!("0/menu/1/{key}"))
+                    {
+                        if kind == Some("SIText") {
+                            m.push(text(format!("0/menu/1/{key}/lbl"), label, &[]));
+                        } else if name == Some(super::CHILD_DROPDOWN) {
+                            m.push(node(
+                                format!("0/menu/1/{key}/child"),
+                                super::CHILD_DROPDOWN,
+                                0,
+                            ));
+                        }
+                    } else if kind == Some("DropdownRow") && under == "0/menu/2" && st.1 >= 3 {
+                        for i in 0..2 {
+                            m.push(node(format!("0/menu/2/t{i}"), "DropdownRow", 1));
+                        }
+                    } else if kind == Some("SIText") && under.starts_with("0/menu/2/t") && st.1 >= 3
+                    {
+                        let (_, _, topics) = CATS.iter().find(|(k, ..)| Some(*k) == st.2).unwrap();
+                        let i: usize = under["0/menu/2/t".len()..].parse().unwrap();
+                        m.push(text(format!("{under}/lbl"), topics[i], &[]));
+                    }
+                    json!({"matches": m, "complete": true})
+                }
+                "ui_hover" => {
+                    let path = req["path"].as_str().unwrap();
+                    if let Some((key, ..)) = CATS
+                        .iter()
+                        .find(|(key, ..)| path == format!("0/menu/1/{key}"))
+                    {
+                        st.1 = 3;
+                        st.2 = Some(key);
+                    }
+                    json!({"hovered": true})
+                }
+                "ui_press" => {
+                    let path = req["path"].as_str().unwrap();
+                    match path {
+                        "0/squad/row0/name" => st.0 = true,
+                        "0/pr/tabs/dp" => st.1 = 1,
+                        "0/menu/0/inter/child" => st.1 = 2,
+                        "0/qc/exit" => st.3 = false,
+                        p if p.starts_with("0/menu/2/t") => {
+                            st.1 = 0;
+                            st.3 = true;
+                        }
+                        // A category's ChildDropdown: highlighted, nothing opens.
+                        _ => {}
+                    }
+                    json!({"via": "SIButton.Invoke"})
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        });
+        (server, state)
+    }
+
+    #[test]
+    fn player_talk_lists_every_category_whose_topics_open_on_hover() {
+        use crate::game::bridge::tests::BridgeEnv;
+        let (server, _state) = talk_menu_server();
+        let _env = BridgeEnv::set(server.addr());
+        let listed = super::player_talk(&json!({"player": "Max Dowman"})).unwrap();
+        assert_eq!(listed["started"], json!(false));
+        assert_eq!(listed["count"], json!(6));
+        assert_eq!(
+            listed["categories"],
+            json!([
+                {"category": "Conselho", "topics": ["Aconselhar sobre a forma", "Aconselhar sobre treinos"]},
+                {"category": "Elogiar", "topics": ["Elogiar conduta", "Elogiar treinos/evolução"]},
+                {"category": "Avisar", "topics": ["Avisar sobre conduta", "Avisar sobre treinos"]},
+            ])
+        );
+    }
+
+    #[test]
+    fn player_talk_reopens_an_earlier_category_by_hover_to_start_its_topic() {
+        use crate::game::bridge::tests::BridgeEnv;
+        let (server, state) = talk_menu_server();
+        let _env = BridgeEnv::set(server.addr());
+        let talked = super::player_talk(&json!({
+            "player": "Max Dowman",
+            "topic": "Aconselhar sobre treinos",
+        }))
+        .unwrap();
+        assert_eq!(talked["started"], json!(true));
+        assert_eq!(talked["finished"], json!(true));
+        assert_eq!(talked["category"], json!("Conselho"));
+        assert_eq!(talked["topic"], json!("Aconselhar sobre treinos"));
+        assert!(!state.lock().unwrap().3, "the quick chat was ended");
+        let pressed: Vec<String> = server
+            .requests()
+            .iter()
+            .filter(|r| r["op"] == json!("ui_press"))
+            .map(|r| r["path"].as_str().unwrap().to_string())
+            .collect();
+        assert!(pressed.contains(&"0/menu/2/t1/lbl".to_string()));
     }
 }

@@ -1153,6 +1153,110 @@ fn a_player_and_agent_meeting_is_driven_through_sub_actions_and_exit() {
     );
 }
 
+/// An agent's availability chat (`QuickChatDynamicCard`, live 2026-12-09 on Nico Williams): two
+/// rounds of answer buttons, then only "Terminar conversa" under `ExitButtonsVisible`.
+#[test]
+fn a_quick_chat_is_listed_and_driven_to_terminar_conversa() {
+    let mut round = 0usize;
+    let mut open = true;
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let anchors = [
+            "StandardButton",
+            "SpeakToMeetingAnswerActionButton",
+            "NewsResponseOptionalButtons",
+        ];
+        let option = |path: &str, text: &str| el(path, "SIText", "text", text, &anchors);
+        let mut elements = vec![
+            el("0", "SIElement", "QuickChatDynamicCard", "", &[]),
+            el(
+                "0/6/2",
+                "SIText",
+                "text",
+                "Qual o interesse do seu clube em Nico Williams?",
+                &["NPCBubbleFrame"],
+            ),
+        ];
+        match round {
+            0 => {
+                elements.push(el(
+                    "0/4",
+                    "SIElement",
+                    "NewsResponseOptionalButtons",
+                    "",
+                    &[],
+                ));
+                elements.push(option("0/4/0/0/0", "Muito interessado"));
+                elements.push(option("0/4/0/1/0", "Interessado"));
+                elements.push(option("0/4/0/2/0", "Ligeiramente interessado"));
+            }
+            1 => {
+                elements.push(el(
+                    "0/4",
+                    "SIElement",
+                    "NewsResponseOptionalButtons",
+                    "",
+                    &[],
+                ));
+                elements.push(option("0/4/0/0/0", "Concordar"));
+                elements.push(option("0/4/0/1/0", "Contestar"));
+            }
+            _ => {
+                elements.push(el("0/7", "SIElement", "ExitButtonsVisible", "", &[]));
+                elements.push(el(
+                    "0/7/0/0",
+                    "SIText",
+                    "text",
+                    "Terminar conversa",
+                    &["StandardButton", "ExitButtonsVisible"],
+                ));
+            }
+        }
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => game_state(if open {
+                &["PortalScreen", "QuickChatDynamicCard"]
+            } else {
+                &["PortalScreen"]
+            }),
+            "ui_find" => find_in(&elements, &request),
+            "ui_press" => {
+                if request["path"] == json!("0/7/0/0") {
+                    open = false;
+                } else {
+                    round += 1;
+                }
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        reply(line, result)
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let listed = meeting(&json!({"list_only": true})).unwrap();
+    assert_eq!(listed["panel"], json!("QuickChatDynamicCard"));
+    assert_eq!(listed["groups"][0]["options"].as_array().unwrap().len(), 3);
+    assert!(
+        listed["prompts"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Qual o interesse do seu clube em Nico Williams?"))
+    );
+
+    let held = meeting(&json!({"choices": [1, "Concordar"]})).unwrap();
+    assert_eq!(held["closed"], json!(true));
+    assert_eq!(held["concluded"], json!(true));
+    assert_eq!(held["ended_with"], json!("Terminar conversa"));
+    assert_eq!(held["rounds"], json!(2));
+    assert_eq!(
+        presses(&server.requests()),
+        ["0/4/0/1/0", "0/4/0/0/0", "0/7/0/0"]
+    );
+    assert_eq!(
+        open_screen_tool(&["QuickChatDynamicCard".to_string()]),
+        Some("game_meeting")
+    );
+}
+
 #[test]
 fn uefa_registration_titles_route_to_game_squad_register() {
     assert_eq!(
