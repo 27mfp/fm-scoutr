@@ -69,4 +69,9 @@ impl SaveFile {
     pub fn seasons(&self, name: &str) -> Result<Vec<u16>> {
         tables::seasons(&self.container, &self.info, name)
     }
+
+    /// Active typed injuries (`kind == "typed"`, expected return date on or after `info.game_date`).
+    pub fn active_injuries(&self) -> Result<TableRead> {
+        crate::injuries::read_active_table(&self.container, &self.info)
+    }
 }

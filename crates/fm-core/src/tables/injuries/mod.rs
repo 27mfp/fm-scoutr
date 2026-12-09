@@ -6,7 +6,7 @@ use std::time::Instant;
 use crate::ReadSession;
 use crate::clubs::ClubIndex;
 use crate::container::{Container, Error, Result};
-use crate::info::SaveInfo;
+use crate::info::{Date, SaveInfo};
 use crate::json::{self, JsonObject};
 use crate::layouts::{fm26, fm27};
 use crate::tables::TableRead;
@@ -17,11 +17,59 @@ mod types;
 use section::{Injury, Row};
 pub use types::read_table as read_types;
 
+/// Parse a `YYYY-MM-DD` date string into a [`Date`].
+pub fn parse_iso_date(text: &str) -> Option<Date> {
+    let mut parts = text.trim().split('-');
+    let year: u16 = parts.next()?.parse().ok()?;
+    let month: u8 = parts.next()?.parse().ok()?;
+    let day: u8 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    Some(Date { year, month, day })
+}
+
+/// Whether a decoded `injuries` row represents an active typed injury on `in_game_date`.
+///
+/// Football Manager retains recently recovered `typed` rows in the save for roughly a week past
+/// their expected return date, whereas `history` rows form the chronological injury log. A row is
+/// active when `kind == "typed"` and its expected return date is on or after `in_game_date` (or
+/// either date is absent/unparseable).
+pub fn is_active_typed_row(
+    kind: &str,
+    return_date: Option<&str>,
+    in_game_date: Option<&str>,
+) -> bool {
+    if kind != "typed" {
+        return false;
+    }
+    if let (Some(today), Some(ret)) = (
+        in_game_date.and_then(parse_iso_date),
+        return_date.and_then(parse_iso_date),
+    ) {
+        return ret >= today;
+    }
+    true
+}
+
 pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
     read_from(&ReadSession::with_rules(container, info, false))
 }
 
+/// Read only active typed injuries (`kind == "typed"` with expected return date `>= info.game_date`).
+pub fn read_active_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
+    read_active_from(&ReadSession::with_rules(container, info, false))
+}
+
 pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
+    read_filtered_from(session, false)
+}
+
+pub(crate) fn read_active_from(session: &ReadSession<'_>) -> Result<TableRead> {
+    read_filtered_from(session, true)
+}
+
+fn read_filtered_from(session: &ReadSession<'_>, active_only: bool) -> Result<TableRead> {
     let info = session.info;
     let container = session.container;
     let layout = match info.game.as_str() {
@@ -50,6 +98,14 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
 
     let rows = injuries
         .iter()
+        .filter(|row| {
+            !active_only
+                || (matches!(row.injury, Injury::Typed { .. })
+                    && match (info.game_date, row.date) {
+                        (Some(today), Some(ret)) => ret >= today,
+                        _ => true,
+                    })
+        })
         .map(|row| {
             let player = row
                 .selector
@@ -62,9 +118,14 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
             json
         })
         .collect::<Vec<_>>();
+    let kind_label = if active_only {
+        "active injury rows"
+    } else {
+        "injury rows"
+    };
     Ok(TableRead {
         summary: format!(
-            "{} injury rows in {:.1} ms",
+            "{} {kind_label} in {:.1} ms",
             rows.len(),
             started.elapsed().as_secs_f64() * 1000.0
         ),
@@ -136,5 +197,36 @@ fn severity_label(code: u8) -> &'static str {
         2 => "moderate",
         3 => "major",
         _ => "unknown",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_typed_row_filters_history_and_expired_typed_injuries() {
+        assert!(!is_active_typed_row(
+            "history",
+            Some("2026-09-20"),
+            Some("2026-09-05")
+        ));
+        assert!(!is_active_typed_row(
+            "typed",
+            Some("2026-09-01"),
+            Some("2026-09-05")
+        ));
+        assert!(is_active_typed_row(
+            "typed",
+            Some("2026-09-05"),
+            Some("2026-09-05")
+        ));
+        assert!(is_active_typed_row(
+            "typed",
+            Some("2026-09-20"),
+            Some("2026-09-05")
+        ));
+        assert!(is_active_typed_row("typed", None, Some("2026-09-05")));
+        assert!(is_active_typed_row("typed", Some("2026-09-01"), None));
     }
 }
