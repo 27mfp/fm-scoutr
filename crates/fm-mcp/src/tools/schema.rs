@@ -1189,14 +1189,18 @@ pub fn list() -> Vec<Value> {
              database_size \"small\" (matches \"Small\" / \"Pequena\" bilingually) for fast test \
              and dogfooding saves. With apply: false (default) inspects the screen's available \
              game mode, database version, database size, nations, start date and options without \
-             creating the world; with apply: true applies the requested selections and starts game \
-             creation (next: game_new_career_begin).",
+             creating the world; leagues lists each nation on FM27's men's and women's league tabs \
+             with active true where it plays, and selected_nations is every nation active on \
+             either tab. With apply: true applies the requested selections and loads the \
+             database (next: game_new_career_club on the team choice screen it opens).",
             json!({
                 "profile": {"type": "string", "description": "Optional manager profile first name, as on game_new_career."},
                 "game_mode": {"type": "string", "description": "Optional career start mode (e.g. Original, Real World / Mundo Real, Your World / O Teu Mundo; matched bilingually)."},
                 "database_version": {"type": "string", "description": "Optional database type/version option label (e.g. Football Manager 27.1 or a custom editor database)."},
                 "nations": {"type": "array", "items": {"type": "string"}, "description": "Optional nation names to select as playable leagues."},
-                "deselect_nations": {"type": "array", "items": {"type": "string"}, "description": "Optional nation names to deselect."},
+                "deselect_nations": {"type": "array", "items": {"type": "string"}, "description": "Optional nation names to deselect entirely: their leagues are removed on both the men's and the women's league tab, wherever they are active."},
+                "deselect_mens_leagues": {"type": "array", "items": {"type": "string"}, "description": "Optional nations whose men's leagues to remove, keeping their women's leagues."},
+                "deselect_womens_leagues": {"type": "array", "items": {"type": "string"}, "description": "Optional nations whose women's leagues to remove, keeping their men's leagues (for example a nation added for its men's leagues, which FM27 also activates for women's)."},
                 "database_size": {"type": "string", "description": "Optional database size option label (Small/Medium/Large/Custom or Pequena/Média/Grande/Personalizada; matched bilingually; use \"small\" for fast test saves)."},
                 "start_date": {"type": "string", "description": "Optional game start date dropdown option label."},
                 "options": {"type": "array", "items": {"type": "string"}, "description": "Optional advanced setup option/checkbox labels to toggle."}
@@ -1209,13 +1213,17 @@ pub fn list() -> Vec<Value> {
              club named or one drawn at random from that league. Confirms the \
              club on the game setup screen once the database has loaded (up to a few minutes), \
              keeps the selected profile, and presses start game, so the game begins creating the \
-             world. Returns while it does; next, game_new_career_begin.",
+             world. Returns while it does; next, game_new_career_begin. Also works on the team \
+             choice screen game_new_career_advanced opens \
+             (GameCreationAdvancedSetupChooseTeamScreen), whose league list is nation, then \
+             gender, then competition among the playable nations only.",
             json!({
                 "continent": {"type": "string", "description": "The nation dropdown's continent, for example Europa; narrows the search for nation."},
                 "nation": {"type": "string", "description": "A nation as the dropdown lists it, for example Portugal; left out, the nation on screen. Searched in every continent unless continent is given."},
                 "random_nation": {"type": "boolean", "default": false, "description": "Draw the nation (and its continent, unless given) at random."},
                 "league": {"type": "string", "description": "A league of the nation as the screen lists it, for example Liga Portugal 2; left out, the league selected on screen."},
                 "random_league": {"type": "boolean", "default": false, "description": "Draw the league at random among the nation's."},
+                "gender": {"type": "string", "enum": ["men", "women"], "description": "After Advanced Setup only: men's or women's football for the league; left out, the one on screen (men's when the nation changes)."},
                 "club": {"type": "string", "description": "A club as the team choice screen lists it for the league, for example Austin FC; left out, a random one."},
                 "seed": {"type": "integer", "minimum": 0, "description": "Seed for the random club; the reply gives the one used."}
             }),
@@ -3686,6 +3694,7 @@ pub fn output(name: &str) -> Value {
             "game_setup": {"type": "string", "description": "The game setup screen's line naming the club."},
             "profile": {"type": ["string", "null"]},
             "seed": {"type": "integer"},
+            "gender": {"type": ["string", "null"], "description": "After Advanced Setup: the gender row chosen, as the game labels it."},
             "screen": {"type": "string", "description": "Always GameCreationLoadingScreen."}
         }),
         "game_match_play" => json!({

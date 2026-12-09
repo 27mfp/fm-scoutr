@@ -203,8 +203,34 @@ From the team choice screen the career is finished in two calls and saved with `
 3. For custom leagues and database options instead of Quick Start, `game_new_career_advanced` drives
    Advanced Career Setup from `GameCreationStartJourneyScreen`: selecting or deselecting playable
    nations, choosing database size and start date, and toggling advanced options; `apply: false`
-   inspects the setup without creating the world (implemented and unit-tested over scripted mock
-   bridges; pending live FM 27 proof).
+   inspects the setup without creating the world.
+   - The nations table has two league tabs, `SIButton`s under `MansOption` and `WomansOption`. The
+     one showing carries the class `buttongroup__button--active`, and each tab keeps its own table.
+   - A nation that plays only the other tab's leagues still lists, with "Nenhuma" / "None" as its
+     league and a disabled remove button (E.U.A. on the men's tab of a default world). The dry run
+     reads both tabs into `leagues`.
+   - The remove button on one tab drops only that tab's leagues while the other tab keeps some;
+     once none are left it removes the whole nation from both tabs. Adding a nation turns on its
+     men's and its women's leagues.
+   - `deselect_nations` removes a nation on every tab where it plays. `deselect_mens_leagues` and
+     `deselect_womens_leagues` drop one gender's leagues. In the 2026-12-09 world, removing the
+     women's leagues of England and the USA moved the start from 29/12/2025 to 13/7/2026.
+4. Once Advanced Setup has loaded its database, the game reports `phase: in_game` (flow
+   `AddingHumanManager`) with `GameCreationAdvancedSetupChooseTeamScreen` open; no career exists
+   yet, and `game_new_career_begin` refuses there. `game_new_career_club` drives this screen:
+   - It shows the `ClubTabButton` tab, if needed.
+   - The league dropdown is the `SIDropdown` under `SelectedleagueDropdown` /
+     `AdvancedSelectionClubSetter`. Its header shows the current choice: `NationName`, `CompName`
+     and the gender under `GenderSwitch`. The list drills nation → "Homens" / "Mulheres" (`gender`)
+     → competition, each level through a `ChildDropdown`.
+   - The clubs are a streamed table: the names are `primary-text` under `ClubLink`, and a club is
+     selected by its row's radio `Toggle`; pressing the row, or the disabled `ClubButton`, does
+     nothing. The choice is confirmed by the `text` under `ClubSelected` / `IconAndName`.
+   - `ClubNext` leads to the profiles screen, where the start game button sits under
+     `newGameSelection` / `RightSideButtons` and opens `GameCreationLoadingScreen`. From there
+     `game_new_career_begin` works as after the quick start.
+   - Proven live on 2026-12-09 with Inglaterra, Premier League and Arsenal: the career opened on
+     Mon 13/7/2026.
 
 Live (2026-11-30), fresh boot in the isolated session, MCP calls only: a random profile
 ("Bernardo Quaresma", Montserratian, born in Jacó) came back with nine coaching and five mental
