@@ -64,6 +64,15 @@ pub struct Member {
     pub on_loan: bool,
 }
 
+/// An active typed injury for a squad member, filtered to `date >= in_game_date`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveInjury {
+    pub uid: u32,
+    pub name: String,
+    pub injury: String,
+    pub until: Option<String>,
+}
+
 /// A squad plus the club it belongs to.
 pub struct Squad {
     pub path: PathBuf,
@@ -71,6 +80,7 @@ pub struct Squad {
     pub club_uid: Option<u32>,
     pub game_date: Option<String>,
     pub members: Vec<Member>,
+    pub active_injuries: Vec<ActiveInjury>,
 }
 
 /// The save to read: the one asked for, or the newest on this machine.
@@ -132,13 +142,84 @@ pub fn read(path: &Path, club: Option<&str>) -> Result<Squad, ToolError> {
     }
     members.sort_by_key(|member| std::cmp::Reverse(member.current_ability));
 
+    let game_date = info.game_date.map(|date| date.to_string());
+    let active_injuries = match fm_core::injuries::read_active_table(container, info) {
+        Ok(table) => active_squad_injuries(&table.rows, &members, game_date.as_deref()),
+        Err(_) => Vec::new(),
+    };
+
     Ok(Squad {
         path: path.to_path_buf(),
         club_name,
         club_uid: Some(club_uid),
-        game_date: info.game_date.map(|date| date.to_string()),
+        game_date,
         members,
+        active_injuries,
     })
+}
+
+fn active_squad_injuries(
+    rows: &[String],
+    members: &[Member],
+    in_game_date: Option<&str>,
+) -> Vec<ActiveInjury> {
+    let squad_names: std::collections::HashMap<u32, &str> = members
+        .iter()
+        .map(|member| (member.uid, member.name.as_str()))
+        .collect();
+    let mut by_player: std::collections::HashMap<u32, ActiveInjury> =
+        std::collections::HashMap::new();
+    for raw in rows {
+        let Ok(row) = serde_json::from_str::<Value>(raw) else {
+            continue;
+        };
+        let Some(uid) = row["player_uid"]
+            .as_u64()
+            .and_then(|u| u32::try_from(u).ok())
+        else {
+            continue;
+        };
+        let Some(&squad_name) = squad_names.get(&uid) else {
+            continue;
+        };
+        let kind = row["kind"].as_str().unwrap_or_default();
+        let until = row["date"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if !fm_core::injuries::is_active_typed_row(kind, until.as_deref(), in_game_date) {
+            continue;
+        }
+        let injury = row["type_name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| row["type_id"].as_u64().map(|id| format!("Injury #{id}")))
+            .unwrap_or_else(|| "Injured".into());
+        let candidate = ActiveInjury {
+            uid,
+            name: squad_name.to_owned(),
+            injury,
+            until,
+        };
+        if by_player.get(&uid).is_none_or(|prev| {
+            candidate.until.as_deref().unwrap_or_default()
+                >= prev.until.as_deref().unwrap_or_default()
+        }) {
+            by_player.insert(uid, candidate);
+        }
+    }
+    let mut out: Vec<ActiveInjury> = by_player.into_values().collect();
+    out.sort_by(|a, b| {
+        a.until
+            .is_none()
+            .cmp(&b.until.is_none())
+            .then_with(|| a.until.cmp(&b.until))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out
 }
 
 fn resolve_club_requested(
@@ -383,6 +464,19 @@ pub fn analyze_json(squad: &Squad) -> Value {
         .filter(|m| m.line == Line::Unknown)
         .count();
 
+    let active_injuries: Vec<Value> = squad
+        .active_injuries
+        .iter()
+        .map(|entry| {
+            json!({
+                "uid": entry.uid,
+                "name": entry.name,
+                "injury": entry.injury,
+                "until": entry.until,
+            })
+        })
+        .collect();
+
     json!({
         "save": squad.path.display().to_string(),
         "club": squad.club_name,
@@ -391,6 +485,8 @@ pub fn analyze_json(squad: &Squad) -> Value {
         "average_ca": average,
         "lines": summary,
         "expiring_within_6_months": expiring,
+        "injured_count": active_injuries.len(),
+        "active_injuries": active_injuries,
         "on_loan": loans,
         "unknown_positions": unknown_positions,
     })
@@ -439,5 +535,39 @@ mod tests {
         assert_eq!(member.current_ability, Some(120));
         assert!(member.on_loan);
         assert_eq!(member.contract_end.as_deref(), Some("2026-05-31"));
+    }
+
+    #[test]
+    fn active_squad_injuries_filters_history_expired_and_other_clubs() {
+        let members = vec![
+            member_from(&json!({"uid": 10, "name": "Antonio Silva"})),
+            member_from(&json!({"uid": 11, "name": "Diogo"})),
+            member_from(&json!({"uid": 12, "name": "Recovered Winger"})),
+        ];
+        let rows = vec![
+            json!({"kind": "history", "player_uid": 10, "date": "2026-08-01"}).to_string(),
+            json!({"kind": "typed", "player_uid": 10, "date": "2026-09-20", "type_name": "Pulled Hamstring"}).to_string(),
+            json!({"kind": "typed", "player_uid": 11, "date": "2026-09-05", "type_name": "Sprained Ankle"}).to_string(),
+            json!({"kind": "typed", "player_uid": 12, "date": "2026-09-01", "type_name": "Groin Strain"}).to_string(),
+            json!({"kind": "typed", "player_uid": 99, "date": "2026-09-25", "type_name": "Broken Toe"}).to_string(),
+        ];
+        let active = active_squad_injuries(&rows, &members, Some("2026-09-05"));
+        assert_eq!(
+            active,
+            vec![
+                ActiveInjury {
+                    uid: 11,
+                    name: "Diogo".into(),
+                    injury: "Sprained Ankle".into(),
+                    until: Some("2026-09-05".into()),
+                },
+                ActiveInjury {
+                    uid: 10,
+                    name: "Antonio Silva".into(),
+                    injury: "Pulled Hamstring".into(),
+                    until: Some("2026-09-20".into()),
+                },
+            ]
+        );
     }
 }

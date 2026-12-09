@@ -2999,11 +2999,12 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "save_table_read",
-            "Read a bounded page of decoded rows. Omit save to use the newest save. Season applies to player-season-history only.",
+            "Read a bounded page of decoded rows. Omit save to use the newest save. Season applies to player-season-history only; active_only applies to injuries only (returning active typed injuries with expected return date >= in-game date).",
             json!({
                 "save": {"description": "Path of the source save.", "type": "string", "minLength": 1},
                 "table": {"description": "Native table name.", "type": "string", "minLength": 1},
                 "season": {"description": "In-game season year.", "type": "integer", "minimum": 1, "maximum": 65535},
+                "active_only": {"description": "For table \"injuries\" only: skip historical and expired typed rows and return only active typed injuries (date >= in-game date).", "type": "boolean", "default": false},
                 "limit": {"description": "Maximum number of rows to return.", "type": "integer", "minimum": 1, "maximum": 100},
                 "offset": {"description": "Number of rows to skip.", "type": "integer", "minimum": 0, "maximum": 1000000}
             }),

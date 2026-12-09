@@ -83,10 +83,12 @@ Reading a save:
                                   per-match files the directory also lists
   fm hashes <save.fm>             sha256 of every decompressed section
   fm tables <save.fm>             the tables this reader decodes, and the ones it does not yet
-  fm table <save.fm> <name> --json [--limit N] [--season YEAR] [--names NAMES.csv]
+  fm table <save.fm> <name> --json [--limit N] [--season YEAR] [--active] [--names NAMES.csv]
                                   one table, one JSON object per line; --names fills
-                                  competition names from a database_id,name CSV, and
-                                  --season narrows player-season-history to one season
+                                  competition names from a database_id,name CSV,
+                                  --season narrows player-season-history to one season,
+                                  and --active narrows injuries to active typed rows
+                                  (date >= in-game date)
   fm players <save.fm> --json [--limit N]
                                   every player, one JSON object per line
   fm perf <save.fm>               how long each stage of a read takes
@@ -310,7 +312,13 @@ fn main() -> ExitCode {
         }
     };
     let positionals = positionals(rest);
-    let (json, all, limit, season) = (parsed.json, parsed.all, parsed.limit, parsed.season);
+    let (json, all, active, limit, season) = (
+        parsed.json,
+        parsed.all,
+        parsed.active,
+        parsed.limit,
+        parsed.season,
+    );
     let path = positionals.first().map(|path| path.as_str());
     let result = match command.as_str() {
         "info" => match path {
@@ -330,7 +338,7 @@ fn main() -> ExitCode {
             None => return usage_error(),
         },
         "table" => match (path, positionals.get(1)) {
-            (Some(path), Some(name)) => table(path, name, json, limit, season, names),
+            (Some(path), Some(name)) => table(path, name, json, limit, season, active, names),
             _ => return usage_error(),
         },
         "perf" => match path {
@@ -344,7 +352,7 @@ fn main() -> ExitCode {
         // A ported table name is its own command: `fm players <save>` is the players table.
         name if fm_core::tables::is_implemented(name) => match path {
             Some(path) if name == "players" => players(path, json, limit, names),
-            Some(path) => table(path, name, json, limit, season, names),
+            Some(path) => table(path, name, json, limit, season, active, names),
             None => return usage_error(),
         },
         _ => return usage_error(),
@@ -552,7 +560,7 @@ fn players(
     names: Option<&fm_core::names::CompetitionNames>,
 ) -> fm_core::Result<()> {
     if json {
-        return table(path, "players", json, limit, None, names);
+        return table(path, "players", json, limit, None, false, names);
     }
     let (container, info) = open_save(path)?;
     let table = fm_core::players::read_table(&container, &info)?;
@@ -575,6 +583,7 @@ fn table(
     json: bool,
     limit: Option<usize>,
     season: Option<u16>,
+    active: bool,
     names: Option<&fm_core::names::CompetitionNames>,
 ) -> fm_core::Result<()> {
     let (container, info) = open_save(path)?;
@@ -588,17 +597,26 @@ fn table(
              {name} has none (player-season-stats is the current season by construction)"
         )));
     }
+    if active && name != "injuries" {
+        return Err(fm_core::Error::Corrupt(format!(
+            "--active applies only to injuries; {name} has no active/history split"
+        )));
+    }
     // A limited read stops keeping rows at the limit instead of materialising a table that is
     // about to be thrown away; `fm table <save> players --limit 1` should cost one row, not 77k.
-    let read = match (limit, season) {
-        (None, None) => fm_core::tables::read_with(&container, &info, name, names)?,
-        (limit, season) => fm_core::tables::read_filtered(
-            &container,
-            &info,
-            name,
-            season,
-            limit.unwrap_or(usize::MAX),
-        )?,
+    let read = if active {
+        Some(fm_core::injuries::read_active_table(&container, &info)?)
+    } else {
+        match (limit, season) {
+            (None, None) => fm_core::tables::read_with(&container, &info, name, names)?,
+            (limit, season) => fm_core::tables::read_filtered(
+                &container,
+                &info,
+                name,
+                season,
+                limit.unwrap_or(usize::MAX),
+            )?,
+        }
     };
     let Some(read) = read else {
         return Err(fm_core::Error::Corrupt(format!(
@@ -802,15 +820,21 @@ mod tests {
         assert!(
             options(
                 "table",
-                &args(&["--json", "--limit", "3", "--season", "2028"])
+                &args(&["--json", "--limit", "3", "--season", "2028", "--active"])
             )
             .is_ok()
+        );
+        assert!(
+            options("injuries", &args(&["--json", "--active"]))
+                .unwrap()
+                .active
         );
     }
 
     #[test]
     fn players_takes_no_season() {
         assert!(options("players", &args(&["--season", "2028"])).is_err());
+        assert!(options("players", &args(&["--active"])).is_err());
     }
 
     #[test]
