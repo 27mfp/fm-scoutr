@@ -486,6 +486,9 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   it stopped, so the reply says `concluded: false`. The pre-season expectations meeting runs past
   a dozen rounds on first options (league, cup, promises, code of conduct), and the first options
   make promises ("podemos alcançar o Play-off").
+  It also holds a `QuickChatDynamicCard` (asking an agent about a player's availability from
+  `game_player_action`, live 2026-12-09): the same answer buttons, ended by "Terminar conversa"
+  under `ExitButtonsVisible`, which concludes the chat (#183).
 - `game_match_play` reads the stage from `open_panels` and the flow state, and resumes from it.
   With `apply: true` and the default mode it takes the team selection's instant result:
   "Jogos de Hoje" → "Confirmar Equipa" → `FullScreenTeamSelection` (quick pick when the

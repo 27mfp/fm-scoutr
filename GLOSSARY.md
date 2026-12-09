@@ -466,7 +466,8 @@ _Avoid_: match flow, game day
 _(`crates/fm-mcp/src/game/match_day.rs`)_
 
 **Team meeting**:
-A conversation with the squad on `TeamSpeakToDynamicCard`, held round by round with `game_meeting`.
+A conversation with the squad on `TeamSpeakToDynamicCard`, held round by round with `game_meeting`,
+which also holds one-on-one meetings and quick chats (`QuickChatDynamicCard`).
 It is **concluded** when the game's end option closes it; leaving by the exit keeps its message
 waiting, and reopening it resumes where it stopped.
 _Avoid_: team talk (the pre-match speech on **match day**), squad meeting
