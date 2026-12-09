@@ -274,16 +274,17 @@ pub fn facilities_json(path: &Path, requested: Option<&str>) -> Result<Value, To
 }
 
 fn group_contains_club(row: &Value, name: &str, uid: Option<u32>) -> bool {
+    // The group's uids decide alone when it has them: a name is matched by substring, and
+    // "Arsenal" is in "Arsenal Tula" too.
     if let Some(uid) = uid
-        && row
+        && let Some(uids) = row
             .get("club_uids")
             .and_then(Value::as_array)
-            .is_some_and(|uids| {
-                uids.iter()
-                    .any(|entry| entry.as_u64() == Some(u64::from(uid)))
-            })
+            .filter(|uids| !uids.is_empty())
     {
-        return true;
+        return uids
+            .iter()
+            .any(|entry| entry.as_u64() == Some(u64::from(uid)));
     }
     let needle = name.to_ascii_lowercase();
     row.get("club_names")
@@ -780,5 +781,24 @@ mod tests {
         assert!(group_contains_club(&group, "SL Benfica", Some(1487)));
         assert!(group_contains_club(&group, "benfica", None));
         assert!(!group_contains_club(&group, "FC Porto", Some(1488)));
+    }
+
+    #[test]
+    fn a_groups_uids_decide_over_a_name_it_contains() {
+        let group = json!({
+            "club_uids": [130501, 102475],
+            "club_names": ["Arsenal Tula", "Arsenal Fútbol Club de Sarandí"],
+        });
+        assert!(!group_contains_club(&group, "Arsenal FC", Some(602)));
+        assert!(!group_contains_club(&group, "Arsenal", Some(2000104098)));
+        assert!(group_contains_club(&group, "Arsenal Tula", Some(130501)));
+        let chelsea = json!({
+            "club_uids": [1001],
+            "club_names": ["Berekum Chelsea"],
+        });
+        assert!(!group_contains_club(&chelsea, "Chelsea", Some(667)));
+        // A group without uids still matches by name.
+        let unnamed = json!({ "club_uids": [], "club_names": ["Arsenal Tula"] });
+        assert!(group_contains_club(&unnamed, "Arsenal", Some(602)));
     }
 }
