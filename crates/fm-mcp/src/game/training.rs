@@ -1325,29 +1325,83 @@ fn calendar_days(weeks: &[Vec<Element>], buttons: &[Element]) -> Vec<CalendarDay
     days
 }
 
-/// The months of `year` a calendar grid can show: those whose first day falls in the column of
-/// the grid's first "1", whose length runs to the next "1", and whose month before ends on the
-/// day just before it.
+/// The runs of consecutive day numbers in a calendar grid, as index ranges: a full month grid
+/// reads the last days of the month before, the month, then the first days of the month after.
+/// A grid may also lack its leading weeks: the calendar builds no week without session slots,
+/// such as the days before a career starts (live 2026-12-09, Portuguese client: July 2026 read
+/// from its 13th on).
+fn day_runs(days: &[CalendarDay]) -> Vec<std::ops::Range<usize>> {
+    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+    for (index, day) in days.iter().enumerate() {
+        let Some(number) = day.number else {
+            continue;
+        };
+        match runs.last_mut() {
+            Some(run)
+                if run.end == index && days[index - 1].number.is_some_and(|n| n + 1 == number) =>
+            {
+                run.end = index + 1;
+            }
+            _ => runs.push(index..index + 1),
+        }
+    }
+    runs
+}
+
+/// Whether run `at` of the grid is `month` of `year`: its days fall in their weekday columns, it
+/// opens on the 1st unless the grid starts with it, it closes on the month's last day unless the
+/// grid ends with it, the run before it closes the month before, and the run after opens on a 1st.
+fn run_is_month(
+    days: &[CalendarDay],
+    runs: &[std::ops::Range<usize>],
+    at: usize,
+    (year, month): (u32, u32),
+) -> bool {
+    let run = &runs[at];
+    let (Some(first), Some(last)) = (days[run.start].number, days[run.end - 1].number) else {
+        return false;
+    };
+    let length = days_in_month(year, month);
+    let (before_year, before_month) = if month == 1 {
+        (year - 1, 12)
+    } else {
+        (year, month - 1)
+    };
+    first >= 1
+        && last <= length
+        && (run.start == 0 || first == 1)
+        && (run.end == days.len() || last == length)
+        && days[run.clone()].iter().all(|day| {
+            day.number
+                .is_some_and(|n| weekday(year, month, n) as usize == day.column)
+        })
+        && (at == 0
+            || days[runs[at - 1].end - 1].number == Some(days_in_month(before_year, before_month)))
+        && runs
+            .get(at + 1)
+            .is_none_or(|next| days[next.start].number == Some(1))
+}
+
+/// The range of the grid's cells that are `month` of `year`: the longest run of days that fits it.
+fn month_run(days: &[CalendarDay], date: (u32, u32)) -> Option<std::ops::Range<usize>> {
+    let runs = day_runs(days);
+    (0..runs.len())
+        .filter(|&at| run_is_month(days, &runs, at, date))
+        .max_by_key(|&at| (runs[at].len(), usize::MAX - at))
+        .map(|at| runs[at].clone())
+}
+
+/// The months of `year` a calendar grid can show: the month its longest run of days fits, told
+/// by the weekday of each day, the month's length and the runs on either side.
 fn month_candidates(days: &[CalendarDay], year: u32) -> Vec<u32> {
-    let Some(lead) = days.iter().position(|day| day.number == Some(1)) else {
+    let runs = day_runs(days);
+    let Some(longest) = runs.iter().map(|run| run.len()).max() else {
         return Vec::new();
     };
-    let length = days[lead + 1..]
-        .iter()
-        .position(|day| day.number == Some(1))
-        .map_or(days.len() - lead, |next| next + 1) as u32;
-    let previous = lead.checked_sub(1).and_then(|before| days[before].number);
-    let column = days[lead].column as u32;
     (1..=12)
         .filter(|&month| {
-            let (before_year, before_month) = if month == 1 {
-                (year - 1, 12)
-            } else {
-                (year, month - 1)
-            };
-            weekday(year, month, 1) == column
-                && days_in_month(year, month) == length
-                && previous.is_none_or(|last| last == days_in_month(before_year, before_month))
+            (0..runs.len())
+                .any(|at| runs[at].len() == longest && run_is_month(days, &runs, at, (year, month)))
         })
         .collect()
 }
@@ -1360,10 +1414,10 @@ fn month_shown(days: &[CalendarDay], year: u32) -> Option<u32> {
     }
 }
 
-/// The day `day` of the month a grid shows: counted from its first "1".
-fn month_day(days: &[CalendarDay], day: u32) -> Option<&CalendarDay> {
-    let lead = days.iter().position(|cell| cell.number == Some(1))?;
-    days[lead..].iter().find(|cell| cell.number == Some(day))
+/// Day `day` of `month` of `year` on a grid that shows that month.
+fn month_day(days: &[CalendarDay], (year, month): (u32, u32), day: u32) -> Option<&CalendarDay> {
+    let run = month_run(days, (year, month))?;
+    days[run].iter().find(|cell| cell.number == Some(day))
 }
 
 /// The four-digit year in the calendar's month label ("December 2029").
@@ -1372,6 +1426,92 @@ fn label_year(label: &str) -> Option<u32> {
         .split(|c: char| !c.is_ascii_digit())
         .find(|part| part.len() == 4)
         .and_then(|part| part.parse().ok())
+}
+
+/// The month a calendar label names, in the languages the game ships with: "December 2029",
+/// "Julho de 2026", "Juli 2026", "julio de 2026". Full names and three-letter abbreviations.
+fn label_month(label: &str) -> Option<u32> {
+    const MONTHS: [&[&str]; 12] = [
+        &[
+            "january", "janeiro", "enero", "janvier", "januar", "gennaio", "januari",
+        ],
+        &[
+            "february",
+            "fevereiro",
+            "febrero",
+            "fevrier",
+            "februar",
+            "febbraio",
+            "februari",
+        ],
+        &["march", "marco", "marzo", "mars", "marz", "maart"],
+        &["april", "abril", "avril", "aprile"],
+        &["may", "maio", "mayo", "mai", "maggio", "mei"],
+        &["june", "junho", "junio", "juin", "juni", "giugno"],
+        &["july", "julho", "julio", "juillet", "juli", "luglio"],
+        &["august", "agosto", "aout", "augustus"],
+        &[
+            "september",
+            "setembro",
+            "septiembre",
+            "septembre",
+            "settembre",
+        ],
+        &[
+            "october", "outubro", "octubre", "octobre", "oktober", "ottobre",
+        ],
+        &["november", "novembro", "noviembre", "novembre"],
+        &[
+            "december",
+            "dezembro",
+            "diciembre",
+            "decembre",
+            "dezember",
+            "dicembre",
+        ],
+    ];
+    let folded: String = label
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' | 'Á' | 'À' | 'Â' | 'Ã' | 'Ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' | 'Í' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' | 'Ó' | 'Ô' | 'Õ' | 'Ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' | 'Ú' | 'Ü' => 'u',
+            'ç' | 'Ç' => 'c',
+            other => other.to_ascii_lowercase(),
+        })
+        .collect();
+    let mut found = None;
+    for word in folded.split(|c: char| !c.is_ascii_alphabetic()) {
+        if word.len() < 3 {
+            continue;
+        }
+        let hit = MONTHS.iter().position(|names| {
+            names
+                .iter()
+                .any(|name| *name == word || (word.len() == 3 && name.starts_with(word)))
+        });
+        if let Some(index) = hit {
+            if found.is_some_and(|seen| seen != index) {
+                return None;
+            }
+            found = Some(index);
+        }
+    }
+    found.map(|index| index as u32 + 1)
+}
+
+/// The month a calendar shows: named by its label when the label reads as a month the grid's
+/// days fit, otherwise told apart by the days alone.
+fn calendar_month(label: Option<&str>, days: &[CalendarDay]) -> Option<(u32, u32)> {
+    let year = label.and_then(label_year)?;
+    if let Some(month) = label.and_then(label_month)
+        && month_run(days, (year, month)).is_some()
+    {
+        return Some((year, month));
+    }
+    month_shown(days, year).map(|month| (year, month))
 }
 
 fn header_texts(under: &str) -> Result<Vec<Element>, ToolError> {
@@ -1503,8 +1643,7 @@ fn show_month(cal: &str, (year, month): (u32, u32)) -> Result<Vec<CalendarDay>, 
     let target = (year * 12 + month) as i64;
     for _ in 0..3 {
         let (label, days) = read_calendar(cal)?;
-        let shown_year = label.as_deref().and_then(label_year);
-        let shown = shown_year.and_then(|y| month_shown(&days, y).map(|m| (y, m)));
+        let shown = calendar_month(label.as_deref(), &days);
         let Some((shown_year, shown_month)) = shown else {
             // A rare month whose days match another one of the year: look one month on.
             if !calendar_step(cal, "Next")? {
@@ -1529,14 +1668,14 @@ fn show_month(cal: &str, (year, month): (u32, u32)) -> Result<Vec<CalendarDay>, 
         }
         break;
     }
-    // Counted steps from a month told apart: the target need only be among the months its days
-    // fit (a month opening on a Monday leaves no day before it to tell a twin apart).
+    // Counted steps from a month told apart: the target need only be the month the label names,
+    // or among the months its days fit (a month opening on a Monday leaves no day before it to
+    // tell a twin apart), and the grid must place its days.
     let (label, days) = read_calendar(cal)?;
-    let fits = label
-        .as_deref()
-        .and_then(label_year)
-        .filter(|&y| y == year)
-        .is_some_and(|y| month_candidates(&days, y).contains(&month));
+    let fits = label.as_deref().and_then(label_year) == Some(year)
+        && (label.as_deref().and_then(label_month) == Some(month)
+            || month_candidates(&days, year).contains(&month))
+        && month_run(&days, (year, month)).is_some();
     if fits {
         return Ok(days);
     }
@@ -1704,12 +1843,14 @@ fn schedule_by_date(
     close_session_card()?;
     let cal = calendar_path()?;
     let days = show_month(&cal, (year, month))?;
-    let cell = month_day(&days, day).cloned().ok_or_else(|| {
-        not_confirmed(
-            TRAINING_CALENDAR,
-            format!("{date_text} is not on the calendar"),
-        )
-    })?;
+    let cell = month_day(&days, (year, month), day)
+        .cloned()
+        .ok_or_else(|| {
+            not_confirmed(
+                TRAINING_CALENDAR,
+                format!("{date_text} is not on the calendar"),
+            )
+        })?;
     let Some((_, button)) = cell
         .slots
         .iter()
@@ -1797,7 +1938,7 @@ fn schedule_by_date(
         READ_BACK_TRIES,
         || {
             let (_, days) = read_calendar(&cal)?;
-            let found = month_day(&days, day)
+            let found = month_day(&days, (year, month), day)
                 .and_then(|cell| cell.slots.iter().find(|(number, _)| *number == slot))
                 .map(|(_, button)| button.clone());
             match found {
@@ -2185,22 +2326,25 @@ mod schedule_manage {
         names
     }
 
-    /// Select the 7-day week slice from `days`: the week containing `target_day` when given,
+    /// Select the 7-day week slice from `days`: the week containing the target date when given,
     /// otherwise the first week containing an editable slot (or the first week).
-    fn select_week_days(days: &[CalendarDay], target_day: Option<u32>) -> &[CalendarDay] {
+    pub(super) fn select_week_days(
+        days: &[CalendarDay],
+        target: Option<(u32, u32, u32)>,
+    ) -> &[CalendarDay] {
         if days.is_empty() {
             return &[];
         }
         if days.len() <= 7 {
             return days;
         }
-        if let Some(day_num) = target_day
-            && let Some(lead) = days.iter().position(|cell| cell.number == Some(1))
-            && let Some(offset) = days[lead..]
+        if let Some((year, month, day_num)) = target
+            && let Some(run) = month_run(days, (year, month))
+            && let Some(offset) = days[run.clone()]
                 .iter()
                 .position(|cell| cell.number == Some(day_num))
         {
-            let start = ((lead + offset) / 7) * 7;
+            let start = ((run.start + offset) / 7) * 7;
             return &days[start..(start + 7).min(days.len())];
         }
         for chunk in days.chunks(7) {
@@ -2291,10 +2435,10 @@ mod schedule_manage {
             .collect())
     }
 
-    /// Read the current calendar week summary around `target_day` (or the first editable week).
-    fn read_week_summary(cal: &str, target_day: Option<u32>) -> Result<Value, ToolError> {
+    /// Read the current calendar week summary around `target` (or the first editable week).
+    fn read_week_summary(cal: &str, target: Option<(u32, u32, u32)>) -> Result<Value, ToolError> {
         let (month_label, days) = read_calendar(cal)?;
-        let week_slice = select_week_days(&days, target_day);
+        let week_slice = select_week_days(&days, target);
         let mut week_days = Vec::with_capacity(week_slice.len());
         for day in week_slice {
             let mut slots = Vec::with_capacity(day.slots.len());
@@ -2605,8 +2749,7 @@ mod schedule_manage {
                 })
             })
             .collect();
-        let target_day = date.map(|(_, _, d)| d);
-        let week_before = read_week_summary(&cal, target_day)?;
+        let week_before = read_week_summary(&cal, date)?;
 
         if action == ScheduleAction::Read || !confirm {
             let ready = match action {
@@ -2648,7 +2791,7 @@ mod schedule_manage {
                 let (matched, after, changed) =
                     pick_schedule_dropdown(&cal, dropdown, before, want)?;
                 let modal = handle_schedule_modal(take_control)?;
-                let week_after = read_week_summary(&cal, target_day)?;
+                let week_after = read_week_summary(&cal, date)?;
                 Ok(json!({
                     "action": action.as_str(),
                     "confirmed": true,
@@ -2703,7 +2846,7 @@ mod schedule_manage {
                 press(&ctrl.element)?;
                 let modal = handle_schedule_modal(take_control)?;
                 pause();
-                let week_after = read_week_summary(&cal, target_day)?;
+                let week_after = read_week_summary(&cal, date)?;
                 Ok(json!({
                     "action": target_key,
                     "confirmed": true,
@@ -2773,7 +2916,7 @@ mod schedule_manage {
                 }
                 let modal = handle_schedule_modal(take_control)?;
                 pause();
-                let week_after = read_week_summary(&cal, target_day)?;
+                let week_after = read_week_summary(&cal, date)?;
                 Ok(json!({
                     "action": "create_custom",
                     "confirmed": true,
@@ -2825,7 +2968,7 @@ mod schedule_manage {
                 press(&ctrl.element)?;
                 let modal = handle_schedule_modal(take_control)?;
                 pause();
-                let week_after = read_week_summary(&cal, target_day)?;
+                let week_after = read_week_summary(&cal, date)?;
                 Ok(json!({
                     "action": "delete_custom",
                     "confirmed": true,
@@ -2857,7 +3000,7 @@ pub fn training_schedule_manage(arguments: &Value) -> ToolResult {
 mod coaches_manage {
     use super::*;
     use crate::game::labels;
-    use crate::game::ui::{self, matches_any, open_panels};
+    use crate::game::ui::{self, common_prefix, matches_any, open_panels};
 
     const COACHES_STEP: &str = "TrainingCoaches";
     const COACHES_TAB_LABELS: [&str; 5] = [
@@ -3336,30 +3479,149 @@ mod coaches_manage {
         coaches
     }
 
-    fn row_prefix_for_coaches(coach_elements: &[&Element]) -> Vec<String> {
-        if coach_elements.is_empty() {
-            return Vec::new();
-        }
-        if coach_elements.len() == 1 {
-            let path = &coach_elements[0].path;
-            let segments: Vec<&str> = path.split('/').collect();
-            let take = segments.len().saturating_sub(2).max(1);
-            return vec![segments[..take].join("/")];
-        }
-        let common = coach_elements
-            .iter()
-            .skip(1)
-            .map(|el| shared_segments(&coach_elements[0].path, &el.path))
-            .min()
-            .unwrap_or(0);
+    /// Each coach name's own row: the deepest container holding that name and no other. A row
+    /// is one segment below where its name parts from the nearest other name, so a name shown
+    /// twice elsewhere on the card (live 2026-12-09: the first coach again, outside the table)
+    /// gets a row of its own instead of widening every row to the whole card.
+    pub(super) fn row_prefix_for_coaches(coach_elements: &[&Element]) -> Vec<String> {
         coach_elements
             .iter()
-            .map(|el| {
-                let segs: Vec<&str> = el.path.split('/').collect();
-                let take = (common + 1).min(segs.len());
-                segs[..take].join("/")
+            .enumerate()
+            .map(|(index, el)| {
+                let segments: Vec<&str> = el.path.split('/').collect();
+                let shared = coach_elements
+                    .iter()
+                    .enumerate()
+                    .filter(|(other, _)| *other != index)
+                    .map(|(_, other)| shared_segments(&el.path, &other.path))
+                    .max();
+                let take = match shared {
+                    Some(shared) => shared + 1,
+                    // A lone name: its row is two levels up (name template, then the row).
+                    None => segments.len().saturating_sub(2),
+                };
+                segments[..take.clamp(1, segments.len())].join("/")
             })
             .collect()
+    }
+
+    /// The first path segment of `path` below `prefix`: the column a cell sits in inside its row.
+    fn column_key(prefix: &str, path: &str) -> Option<String> {
+        path.strip_prefix(prefix)?
+            .strip_prefix('/')?
+            .split('/')
+            .next()
+            .map(str::to_owned)
+    }
+
+    /// The toggles of each coach row, with the container they are counted under. A row's toggles
+    /// are those under its own row; when no row holds any (names and checkboxes in separate
+    /// containers), the toggles are split into one equal group per row, at the shallowest depth
+    /// that does so, in tree order. `None` for a row whose toggles cannot be told apart.
+    pub(super) fn partition_row_toggles<'a>(
+        names: &[String],
+        row_prefixes: &[String],
+        toggles: &'a [Element],
+    ) -> Vec<Option<(String, Vec<&'a Element>)>> {
+        let shown: Vec<&Element> = toggles.iter().filter(|t| t.shown).collect();
+        let under: Vec<(String, Vec<&Element>)> = row_prefixes
+            .iter()
+            .map(|prefix| {
+                let slash = format!("{prefix}/");
+                (
+                    prefix.clone(),
+                    shown
+                        .iter()
+                        .copied()
+                        .filter(|t| t.path.starts_with(&slash))
+                        .collect(),
+                )
+            })
+            .collect();
+        if shown.is_empty() || under.iter().any(|(_, row)| !row.is_empty()) {
+            return under.into_iter().map(Some).collect();
+        }
+        // One row per coach: of a name shown twice, the one nearest the other names' rows.
+        let nearness = |index: usize| -> usize {
+            row_prefixes
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| !same_player(&names[*other], &names[index]))
+                .map(|(_, other)| shared_segments(&row_prefixes[index], other))
+                .max()
+                .unwrap_or(0)
+        };
+        let table: Vec<usize> = (0..names.len())
+            .filter(|&index| {
+                (0..names.len())
+                    .filter(|&other| same_player(&names[other], &names[index]))
+                    .max_by_key(|&other| (nearness(other), usize::MAX - other))
+                    == Some(index)
+            })
+            .collect();
+        let rows = table.len();
+        let deepest = shown
+            .iter()
+            .map(|t| t.path.split('/').count())
+            .max()
+            .unwrap_or(0);
+        for depth in 1..deepest {
+            let mut groups: Vec<(String, Vec<&Element>)> = Vec::new();
+            for toggle in &shown {
+                let segments: Vec<&str> = toggle.path.split('/').collect();
+                let key = segments[..depth.min(segments.len())].join("/");
+                match groups.iter_mut().find(|(prefix, _)| *prefix == key) {
+                    Some((_, group)) => group.push(toggle),
+                    None => groups.push((key, vec![toggle])),
+                }
+            }
+            if groups.len() == rows && groups.iter().all(|(_, g)| g.len() == groups[0].1.len()) {
+                let mut groups = groups.into_iter();
+                return (0..names.len())
+                    .map(|index| {
+                        if table.contains(&index) {
+                            groups.next()
+                        } else {
+                            Some((row_prefixes[index].clone(), Vec::new()))
+                        }
+                    })
+                    .collect();
+            }
+            if groups.len() > rows {
+                break;
+            }
+        }
+        vec![None; names.len()]
+    }
+
+    /// The column key of each training category in a row whose cells sit under `prefix`. The
+    /// header's columns when the row's toggles sit in them; otherwise the row's own distinct
+    /// columns, in order, when there is exactly one per category. `None` when the row's
+    /// checkboxes cannot be matched one to one with the categories: no "Category 9" is invented.
+    fn row_columns(
+        prefix: &str,
+        row_toggles: &[&Element],
+        header_keys: Option<&[String]>,
+        categories: usize,
+    ) -> Option<Vec<String>> {
+        let mut keys: Vec<String> = Vec::new();
+        for toggle in row_toggles {
+            let key = column_key(prefix, &toggle.path)?;
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        if keys.len() != row_toggles.len() {
+            // Two checkboxes in one column: not a one-per-category row.
+            return None;
+        }
+        if let Some(header) = header_keys
+            && header.len() == categories
+            && keys.iter().all(|key| header.contains(key))
+        {
+            return Some(header.to_vec());
+        }
+        (categories == 0 || keys.len() == categories).then_some(keys)
     }
 
     fn is_coach_name_element(el: &Element) -> bool {
@@ -3395,92 +3657,143 @@ mod coaches_manage {
         bound_coaches: Vec<CoachRow>,
         mut categories: Vec<CoachCategory>,
     ) -> (Vec<CoachRow>, Vec<CoachCategory>) {
-        // Collect category headers from UI when bound category records are absent.
-        if categories.is_empty() {
-            let mut ui_headers: Vec<String> = Vec::new();
-            for el in texts.iter().filter(|el| is_category_header_element(el)) {
-                if let Some(name) = plain(el)
-                    && !ui_headers.iter().any(|h| h.eq_ignore_ascii_case(&name))
-                {
-                    ui_headers.push(name);
-                }
-            }
-            // On FM 27's TrainingCoachAssignmentsTool table, column 0 is "Preparador" / "Coach"
-            // before the 9 training category columns ("Táct At", "Técn At", ..., "TBP").
-            if ui_headers.len() >= 2
-                && ui_headers.first().is_some_and(|h| {
-                    let norm = h.trim().to_lowercase();
-                    norm == "preparador" || norm == "coach" || norm == "coaches" || norm == "staff"
-                })
+        // The category headers, in column order, after the coach column ("Preparador").
+        let mut header_els: Vec<&Element> = Vec::new();
+        for el in texts.iter().filter(|el| is_category_header_element(el)) {
+            if let Some(name) = plain(el)
+                && !header_els
+                    .iter()
+                    .any(|h| plain(h).is_some_and(|h| h.eq_ignore_ascii_case(&name)))
             {
-                ui_headers.remove(0);
-            }
-            for name in ui_headers {
-                categories.push(CoachCategory {
-                    name,
-                    rating: None,
-                    workload: None,
-                });
+                header_els.push(el);
             }
         }
+        let header_prefix = (header_els.len() >= 2)
+            .then(|| common_prefix(header_els.iter().map(|h| h.path.as_str())));
+        if header_els.len() >= 2
+            && header_els.first().and_then(|h| plain(h)).is_some_and(|h| {
+                let norm = h.trim().to_lowercase();
+                norm == "preparador" || norm == "coach" || norm == "coaches" || norm == "staff"
+            })
+        {
+            header_els.remove(0);
+        }
+        // On FM 27's TrainingCoachAssignmentsTool table the 9 training category columns
+        // ("Táct At", "Técn At", ..., "TBP") follow the coach column.
+        if categories.is_empty() {
+            for el in &header_els {
+                if let Some(name) = plain(el) {
+                    categories.push(CoachCategory {
+                        name,
+                        rating: None,
+                        workload: None,
+                    });
+                }
+            }
+        }
+        let header_keys: Option<Vec<String>> = header_prefix.as_deref().and_then(|prefix| {
+            header_els
+                .iter()
+                .map(|h| column_key(prefix, &h.path))
+                .collect::<Option<Vec<_>>>()
+        });
+        let named_categories = !categories.is_empty();
 
         let coach_els: Vec<&Element> = texts
             .iter()
             .filter(|el| is_coach_name_element(el))
             .collect();
         let row_prefixes = row_prefix_for_coaches(&coach_els);
+        let coach_names: Vec<String> = coach_els
+            .iter()
+            .map(|el| plain(el).unwrap_or_default())
+            .collect();
+        let row_toggles = partition_row_toggles(&coach_names, &row_prefixes, toggles);
 
         let mut coaches: Vec<CoachRow> = Vec::new();
-        for (coach_el, row_prefix) in coach_els.iter().zip(row_prefixes.iter()) {
+        for ((coach_el, row_prefix), toggles_of_row) in
+            coach_els.iter().zip(row_prefixes.iter()).zip(row_toggles)
+        {
             let Some(name) = plain(coach_el) else {
                 continue;
             };
-            let prefix_slash = format!("{row_prefix}/");
-            let row_toggles: Vec<&Element> = toggles
-                .iter()
-                .filter(|t| t.shown && t.path.starts_with(&prefix_slash))
-                .collect();
-            let row_assigns: Vec<&Element> = assign_buttons
-                .iter()
-                .filter(|b| b.shown && b.path.starts_with(&prefix_slash))
-                .collect();
-            let row_unassigns: Vec<&Element> = unassign_buttons
-                .iter()
-                .filter(|b| b.shown && b.path.starts_with(&prefix_slash))
-                .collect();
-
             let bound_match = bound_coaches.iter().find(|b| same_player(&b.name, &name));
-            let cell_count = row_toggles
-                .len()
-                .max(row_assigns.len())
-                .max(row_unassigns.len())
-                .max(
-                    if row_toggles.is_empty() && row_assigns.is_empty() && row_unassigns.is_empty()
-                    {
-                        0
-                    } else {
+            let (cells_prefix, row_toggles) = toggles_of_row.unwrap_or_default();
+            let in_row = |buttons: &[Element]| -> Vec<Element> {
+                let slash = format!("{row_prefix}/");
+                buttons
+                    .iter()
+                    .filter(|b| b.shown && b.path.starts_with(&slash))
+                    .cloned()
+                    .collect()
+            };
+            let row_assigns = in_row(assign_buttons);
+            let row_unassigns = in_row(unassign_buttons);
+
+            let columns = if !row_toggles.is_empty() {
+                row_columns(
+                    &cells_prefix,
+                    &row_toggles,
+                    header_keys.as_deref(),
+                    if named_categories {
                         categories.len()
+                    } else {
+                        0
                     },
-                );
-            while categories.len() < cell_count {
-                let idx = categories.len();
-                categories.push(CoachCategory {
-                    name: format!("Category {idx}"),
-                    rating: None,
-                    workload: None,
-                });
+                )
+            } else if !row_assigns.is_empty() || !row_unassigns.is_empty() {
+                // Per-cell buttons only: their columns, matched like toggles.
+                let mut keys: Vec<String> = Vec::new();
+                for b in row_assigns.iter().chain(&row_unassigns) {
+                    if let Some(key) = column_key(row_prefix, &b.path)
+                        && !keys.contains(&key)
+                    {
+                        keys.push(key);
+                    }
+                }
+                match header_keys.as_deref() {
+                    Some(header)
+                        if header.len() == categories.len()
+                            && keys.iter().all(|k| header.contains(k)) =>
+                    {
+                        Some(header.to_vec())
+                    }
+                    _ if keys.len() == categories.len() => Some(keys),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let columns = columns.unwrap_or_default();
+            if !named_categories {
+                while categories.len() < columns.len() {
+                    let idx = categories.len();
+                    categories.push(CoachCategory {
+                        name: format!("Category {idx}"),
+                        rating: None,
+                        workload: None,
+                    });
+                }
             }
 
-            let mut cells = Vec::with_capacity(cell_count);
+            let mut cells = Vec::with_capacity(columns.len());
             let mut assigned_categories: Vec<String> = Vec::new();
-            for i in 0..cell_count {
-                let cat_name = categories
-                    .get(i)
-                    .map(|c| c.name.clone())
-                    .unwrap_or_else(|| format!("Category {i}"));
-                let toggle = row_toggles.get(i).copied();
-                let assign_btn = row_assigns.get(i).copied().cloned();
-                let unassign_btn = row_unassigns.get(i).copied().cloned();
+            for (i, key) in columns.iter().enumerate() {
+                let Some(cat_name) = categories.get(i).map(|c| c.name.clone()) else {
+                    break;
+                };
+                let toggle = row_toggles
+                    .iter()
+                    .copied()
+                    .find(|t| column_key(&cells_prefix, &t.path).as_deref() == Some(key));
+                let button_in = |buttons: &[Element]| {
+                    buttons
+                        .iter()
+                        .find(|b| column_key(row_prefix, &b.path).as_deref() == Some(key))
+                        .cloned()
+                };
+                let assign_btn = button_in(&row_assigns);
+                let unassign_btn = button_in(&row_unassigns);
                 let assigned = if let Some(t) = toggle {
                     t.value.as_deref() == Some("true")
                 } else if let Some(b) = bound_match {
@@ -3525,6 +3838,27 @@ mod coaches_manage {
                 cells,
             });
         }
+
+        // A name shown again outside the table (no cells) is the same coach as its table row.
+        let keep: Vec<bool> = coaches
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let first_same = coaches
+                    .iter()
+                    .position(|other| same_player(&other.name, &row.name))
+                    == Some(index);
+                let with_cells = coaches.iter().position(|other| {
+                    same_player(&other.name, &row.name) && !other.cells.is_empty()
+                });
+                match with_cells {
+                    Some(with) => with == index,
+                    None => first_same,
+                }
+            })
+            .collect();
+        let mut keep = keep.into_iter();
+        coaches.retain(|_| keep.next().unwrap_or(true));
 
         // Merge any coaches present only in bound records.
         for bound in bound_coaches {
@@ -4066,11 +4400,35 @@ mod coaches_manage {
                     }
                 } else {
                     // Fallback to card-level EventFmxAssignCoach / EventFmxUnassignCoach button.
-                    let card_btns = if action == CoachAction::Assign {
+                    // A button inside a coach's row acts on that row's cell, whichever coach
+                    // was selected: only a button outside every row may act on the selection.
+                    let in_a_row = |b: &Element| {
+                        snapshot.coaches.iter().any(|row| {
+                            row.row_path
+                                .as_deref()
+                                .is_some_and(|r| b.path.starts_with(&format!("{r}/")))
+                        })
+                    };
+                    let card_btns: Vec<Element> = if action == CoachAction::Assign {
                         &snapshot.buttons.assign
                     } else {
                         &snapshot.buttons.unassign
-                    };
+                    }
+                    .iter()
+                    .filter(|b| !in_a_row(b))
+                    .cloned()
+                    .collect();
+                    if matched_coach.row_path.is_some() && card_btns.is_empty() {
+                        return Err(not_confirmed(
+                            COACHES_STEP,
+                            format!(
+                                "the checkboxes of {}'s row could not be matched one to one with the {} training categories; nothing was pressed",
+                                matched_coach.name,
+                                snapshot.categories.len()
+                            ),
+                        )
+                        .with_details(json!({ "categories": cat_names })));
+                    }
                     if card_btns.is_empty() {
                         return Err(ToolError::new(
                             Code::PreconditionFailed,
@@ -4120,11 +4478,44 @@ mod coaches_manage {
 
                 let (modal_title, modal_message, modal_handled) =
                     crate::game::club::wait_for_modal_and_handle(true)?;
-                let (_, after) = read_until(
+                let want_assigned = action == CoachAction::Assign;
+                let target_state = |snap: &CoachesSnapshot| -> Option<bool> {
+                    let row = resolve_coach_index(&snap.coaches, &matched_coach.name)
+                        .map(|i| &snap.coaches[i])?;
+                    match row.cells.get(cat_idx) {
+                        Some(cell) => Some(cell.assigned),
+                        None => Some(
+                            row.assigned_categories
+                                .iter()
+                                .any(|c| c.eq_ignore_ascii_case(&matched_cat)),
+                        ),
+                    }
+                };
+                let (reached, (after, now)) = read_until(
                     READ_BACK_TRIES,
-                    || Ok(read_coaches_snapshot(&card)?.state_json()),
-                    |after: &Value| *after != before,
+                    || {
+                        let snap = read_coaches_snapshot(&card)?;
+                        Ok((snap.state_json(), target_state(&snap)))
+                    },
+                    |(_, now): &(Value, Option<bool>)| *now == Some(want_assigned),
                 )?;
+                if !reached {
+                    return Err(not_confirmed(
+                        COACHES_STEP,
+                        format!(
+                            "pressed {} for {} / {} but the read-back shows it {}",
+                            action.as_str(),
+                            matched_coach.name,
+                            matched_cat,
+                            match now {
+                                Some(true) => "assigned",
+                                Some(false) => "unassigned",
+                                None => "missing",
+                            }
+                        ),
+                    )
+                    .with_details(json!({ "before": before, "after": after })));
+                }
                 let changed = after != before;
                 Ok(json!({
                     "action": action.as_str(),
@@ -5274,7 +5665,7 @@ mod tests {
         assert_eq!(month_shown(&days, 2029), Some(12));
         assert_eq!(month_shown(&days, 2030), None);
 
-        let tenth = month_day(&days, 10).unwrap();
+        let tenth = month_day(&days, (2029, 12), 10).unwrap();
         assert_eq!(tenth.column, 0);
         let slots: Vec<(u32, &str)> = tenth
             .slots
@@ -5290,7 +5681,7 @@ mod tests {
             ]
         );
         // The 11th's first slot holds a match: its other slots keep their numbers.
-        let eleventh: Vec<u32> = month_day(&days, 11)
+        let eleventh: Vec<u32> = month_day(&days, (2029, 12), 11)
             .unwrap()
             .slots
             .iter()
@@ -5298,8 +5689,11 @@ mod tests {
             .collect();
         assert_eq!(eleventh, [2, 3]);
         // The month's own days, not November's 26th to 30th before it.
-        assert_eq!(month_day(&days, 28).unwrap().column, 4);
-        assert_eq!(month_day(&days, 28).unwrap().header, "G/4/1/4/0/0");
+        assert_eq!(month_day(&days, (2029, 12), 28).unwrap().column, 4);
+        assert_eq!(
+            month_day(&days, (2029, 12), 28).unwrap().header,
+            "G/4/1/4/0/0"
+        );
     }
 
     #[test]
@@ -5363,6 +5757,72 @@ mod tests {
         let days = calendar_days(&weeks, &buttons);
         assert_eq!(month_candidates(&days, 2029), [1, 10]);
         assert_eq!(month_shown(&days, 2029), None);
+        // The label names the month the days cannot tell apart.
+        assert_eq!(
+            calendar_month(Some("Outubro de 2029"), &days),
+            Some((2029, 10))
+        );
+        assert_eq!(calendar_month(Some("January 2029"), &days), Some((2029, 1)));
+    }
+
+    #[test]
+    fn calendar_labels_name_their_month_in_the_client_language() {
+        assert_eq!(label_month("Julho de 2026"), Some(7));
+        assert_eq!(label_month("July 2026"), Some(7));
+        assert_eq!(label_month("Março de 2027"), Some(3));
+        assert_eq!(label_month("Fevereiro de 2027"), Some(2));
+        assert_eq!(label_month("Dezembro de 2029"), Some(12));
+        assert_eq!(label_month("December 2029"), Some(12));
+        assert_eq!(label_month("Sep 2026"), Some(9));
+        assert_eq!(label_month("juillet 2026"), Some(7));
+        assert_eq!(label_month("Août 2026"), Some(8));
+        assert_eq!(label_month("2026"), None);
+        assert_eq!(label_month("Temporada de 2026"), None);
+    }
+
+    #[test]
+    fn a_calendar_missing_its_leading_weeks_still_shows_its_month() {
+        // Live 2026-12-09 (Portuguese client, career started in July 2026): "Julho de 2026"
+        // with no week built before Monday 13 July, so the grid's only 1st is August's.
+        let numbers: Vec<u32> = (13..=31).chain(1..=2).collect();
+        let (weeks, buttons) = grid(&numbers, &[]);
+        let days = calendar_days(&weeks, &buttons);
+        assert_eq!(days.len(), 21);
+        assert_eq!(month_shown(&days, 2026), Some(7));
+        assert_eq!(
+            calendar_month(Some("Julho de 2026"), &days),
+            Some((2026, 7))
+        );
+        let fifteenth = month_day(&days, (2026, 7), 15).unwrap();
+        assert_eq!(fifteenth.column, 2);
+        assert_eq!(fifteenth.header, "G/0/1/2/0/0");
+        // August's 1st and 2nd are not July's.
+        assert!(month_day(&days, (2026, 7), 1).is_none());
+        assert_eq!(
+            month_day(&days, (2026, 7), 31).unwrap().header,
+            "G/2/1/4/0/0"
+        );
+        // The week of a target date is the week its own day sits in.
+        let week = schedule_manage::select_week_days(&days, Some((2026, 7, 22)));
+        assert_eq!(week.first().and_then(|d| d.number), Some(20));
+    }
+
+    #[test]
+    fn a_full_calendar_grid_still_reads_its_month_with_runs() {
+        // July 2026: Monday 29 June to Sunday 9 August.
+        let numbers: Vec<u32> = (29..=30).chain(1..=31).chain(1..=9).collect();
+        let (weeks, buttons) = grid(&numbers, &[]);
+        let days = calendar_days(&weeks, &buttons);
+        assert_eq!(month_shown(&days, 2026), Some(7));
+        assert_eq!(
+            calendar_month(Some("Julho de 2026"), &days),
+            Some((2026, 7))
+        );
+        assert_eq!(month_day(&days, (2026, 7), 1).unwrap().column, 2);
+        assert_eq!(
+            month_day(&days, (2026, 7), 30).unwrap().header,
+            "G/4/1/3/0/0"
+        );
     }
 
     #[test]
@@ -6697,6 +7157,214 @@ mod tests {
             resolve_category_index(&merged_cats, &CategoryTarget::Index(1)),
             Some(1)
         );
+    }
+
+    /// The nine categories the Portuguese client binds (live 2026-12-09).
+    fn portuguese_categories() -> Vec<coaches_manage::CoachCategory> {
+        [
+            "Atacaer - Táctica",
+            "Ofensivo - Técnico",
+            "Defender - Táctica",
+            "Defensivo - Técnico",
+            "Posse - Táctica",
+            "Técnica - Posse",
+            "Guarda-Redes",
+            "Físico",
+            "Bolas Paradas",
+        ]
+        .iter()
+        .map(|name| coaches_manage::CoachCategory {
+            name: (*name).to_owned(),
+            rating: None,
+            workload: None,
+        })
+        .collect()
+    }
+
+    const COACH_NAMES: [&str; 8] = [
+        "Aurelio Nunes",
+        "Albert Stuivenberg",
+        "Terry Mason",
+        "Iñaki Caña",
+        "Nicolas Jover",
+        "Joselete",
+        "Toby Griffiths",
+        "Eoin Clarkin",
+    ];
+
+    fn coach_name(path: &str, name: &str) -> Element {
+        element(
+            path,
+            Some("primary-text"),
+            name,
+            None,
+            &["staff-name-button-template"],
+        )
+    }
+
+    #[test]
+    fn coach_checkboxes_stay_in_their_own_rows_beside_a_repeated_name() {
+        use coaches_manage::merge_coaches_and_categories;
+
+        // Live 2026-12-09: eight table rows, then the first coach's name again outside the
+        // table. Before, that name widened every row to the whole card: each coach got all
+        // 72 checkboxes and "Category 9" .. "Category 79" were invented.
+        let table = "0/6/0/0/1/0/2/0/1";
+        let mut texts: Vec<Element> = COACH_NAMES
+            .iter()
+            .enumerate()
+            .map(|(r, name)| coach_name(&format!("{table}/{r}/0/0/0/0"), name))
+            .collect();
+        texts.push(coach_name("0/6/0/0/0/3/1/0/0", "Aurelio Nunes"));
+        let mut toggles = Vec::new();
+        for r in 0..COACH_NAMES.len() {
+            for c in 0..9 {
+                // Row r takes category r % 9.
+                let on = c == r % 9;
+                toggles.push(element(
+                    &format!("{table}/{r}/{}/0/0", c + 1),
+                    None,
+                    "",
+                    Some(if on { "true" } else { "false" }),
+                    &[],
+                ));
+            }
+        }
+        let (coaches, categories) = merge_coaches_and_categories(
+            &texts,
+            &toggles,
+            &[],
+            &[],
+            Vec::new(),
+            portuguese_categories(),
+        );
+        assert_eq!(categories.len(), 9);
+        assert!(categories.iter().all(|c| !c.name.starts_with("Category ")));
+        assert_eq!(coaches.len(), 8, "the repeated name is folded into its row");
+        for (r, coach) in coaches.iter().enumerate() {
+            assert_eq!(coach.name, COACH_NAMES[r]);
+            assert_eq!(coach.row_path.as_deref(), Some(&*format!("{table}/{r}")));
+            assert_eq!(coach.cells.len(), 9);
+            assert_eq!(
+                coach.assigned_categories,
+                vec![categories[r % 9].name.clone()]
+            );
+            assert_eq!(
+                coach.cells[r % 9].toggle_path.as_deref(),
+                Some(&*format!("{table}/{r}/{}/0/0", r % 9 + 1))
+            );
+        }
+    }
+
+    #[test]
+    fn coach_checkboxes_in_a_separate_grid_split_into_one_group_per_row() {
+        use coaches_manage::merge_coaches_and_categories;
+
+        // Names in a frozen column, checkboxes in a grid beside it: no row holds both.
+        let mut texts: Vec<Element> = COACH_NAMES[..3]
+            .iter()
+            .enumerate()
+            .map(|(r, name)| coach_name(&format!("0/t/names/{r}/n/0"), name))
+            .collect();
+        texts.push(coach_name("0/side/0/0", "Aurelio Nunes"));
+        let mut toggles = Vec::new();
+        for r in 0..3 {
+            for c in 0..9 {
+                toggles.push(element(
+                    &format!("0/t/grid/{r}/{c}/t"),
+                    None,
+                    "",
+                    Some(if c == 2 * r { "true" } else { "false" }),
+                    &[],
+                ));
+            }
+        }
+        let (coaches, categories) = merge_coaches_and_categories(
+            &texts,
+            &toggles,
+            &[],
+            &[],
+            Vec::new(),
+            portuguese_categories(),
+        );
+        assert_eq!(categories.len(), 9);
+        assert_eq!(coaches.len(), 3);
+        for (r, coach) in coaches.iter().enumerate() {
+            assert_eq!(coach.cells.len(), 9);
+            assert_eq!(
+                coach.assigned_categories,
+                vec![categories[2 * r].name.clone()]
+            );
+        }
+    }
+
+    #[test]
+    fn coach_rows_that_do_not_match_the_categories_get_no_cells() {
+        use coaches_manage::merge_coaches_and_categories;
+
+        // Ten checkboxes per row for nine categories and no header to place them: the row is
+        // left without cells rather than mapped to a guessed column or "Category 9".
+        let texts: Vec<Element> = COACH_NAMES[..2]
+            .iter()
+            .enumerate()
+            .map(|(r, name)| coach_name(&format!("0/t/{r}/0/0"), name))
+            .collect();
+        let toggles: Vec<Element> = (0..2)
+            .flat_map(|r| {
+                (0..10).map(move |c| {
+                    element(&format!("0/t/{r}/{}/t", c + 1), None, "", Some("true"), &[])
+                })
+            })
+            .collect();
+        let (coaches, categories) = merge_coaches_and_categories(
+            &texts,
+            &toggles,
+            &[],
+            &[],
+            Vec::new(),
+            portuguese_categories(),
+        );
+        assert_eq!(categories.len(), 9);
+        assert_eq!(coaches.len(), 2);
+        assert!(coaches.iter().all(|c| c.cells.is_empty()));
+        assert!(coaches.iter().all(|c| c.assigned_categories.is_empty()));
+
+        // With the header's columns the extra checkbox column is ignored.
+        let mut with_header = texts.clone();
+        with_header.push(element("0/h/0/l", None, "Preparador", None, &["Header"]));
+        for (c, cat) in portuguese_categories().iter().enumerate() {
+            with_header.push(element(
+                &format!("0/h/{}/l", c + 1),
+                None,
+                &cat.name,
+                None,
+                &["Header"],
+            ));
+        }
+        let (coaches, _) = merge_coaches_and_categories(
+            &with_header,
+            &toggles,
+            &[],
+            &[],
+            Vec::new(),
+            portuguese_categories(),
+        );
+        // Ten columns, one per category plus one no header names: still not one to one.
+        assert!(coaches.iter().all(|c| c.cells.is_empty()));
+        let nine: Vec<Element> = toggles
+            .iter()
+            .filter(|t| !t.path.contains("/10/"))
+            .cloned()
+            .collect();
+        let (coaches, _) = merge_coaches_and_categories(
+            &with_header,
+            &nine,
+            &[],
+            &[],
+            Vec::new(),
+            portuguese_categories(),
+        );
+        assert!(coaches.iter().all(|c| c.cells.len() == 9));
     }
 
     #[test]

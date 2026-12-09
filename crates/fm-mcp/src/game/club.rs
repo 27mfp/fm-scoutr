@@ -6810,10 +6810,63 @@ mod pending_actions {
 
     struct FixtureRowMatch {
         row_path: String,
+        /// The row's own `SelectionCell`, the control that selects it: pressing a text of the
+        /// row does not (live 2026-12-09: the opponent's name was pressed, the row selected
+        /// before stayed selected, and Cancel Friendly cancelled that one).
         selection_cell: Option<Element>,
-        opponent_el: Element,
+        /// Whether the row's radio reads selected: `None` when the row shows no radio.
+        selected: Option<bool>,
+        /// Whether `row_path` holds this fixture alone (its own selection cell, or a single
+        /// club name), so a button found under it acts on this fixture.
+        own_row: bool,
         opponent: String,
         date: Option<String>,
+    }
+
+    /// The row of the fixture list that holds `opp`: the container of the one `SelectionCell`
+    /// that is, or sits beside, the opponent's text. A container holding two cells is the list,
+    /// not a row.
+    pub(super) fn fixture_row_cell<'a>(
+        cells: &'a [Element],
+        opp: &Element,
+    ) -> Option<(&'a Element, String)> {
+        let cells_under = |row: &str| {
+            let slash = format!("{row}/");
+            cells
+                .iter()
+                .filter(|c| c.path == row || c.path.starts_with(&slash))
+                .count()
+        };
+        cells
+            .iter()
+            .filter_map(|cell| {
+                let row = if cell.contains(opp) {
+                    cell.path.clone()
+                } else {
+                    let row = parent(&cell.path);
+                    if !opp.path.starts_with(&format!("{row}/")) {
+                        return None;
+                    }
+                    row.to_owned()
+                };
+                (cells_under(&row) == 1).then_some((cell, row))
+            })
+            .max_by_key(|(_, row)| row.len())
+    }
+
+    /// Whether a row's radio reads selected: the value of a `Toggle` or `SIRadioButton` in its
+    /// selection cell (or the cell's own value). `None` when there is none to read.
+    pub(super) fn fixture_row_selected(cell: &Element, radios: &[Element]) -> Option<bool> {
+        let values: Vec<&str> = std::iter::once(cell)
+            .chain(
+                radios
+                    .iter()
+                    .filter(|r| r.path == cell.path || cell.contains(r)),
+            )
+            .filter_map(|el| el.value.as_deref())
+            .filter(|v| *v == "true" || *v == "false")
+            .collect();
+        (!values.is_empty()).then(|| values.contains(&"true"))
     }
 
     fn find_fixture_row_in_view(
@@ -6823,6 +6876,10 @@ mod pending_actions {
     ) -> Result<Option<FixtureRowMatch>, ToolError> {
         let texts = shown(json!({ "type": "SIText", "under": tab_path, "limit": 240 }))?;
         let cells = shown(json!({ "name": "SelectionCell", "under": tab_path, "limit": 120 }))?;
+        let mut radios = shown(json!({ "type": "Toggle", "under": tab_path, "limit": 120 }))?;
+        radios.extend(shown(
+            json!({ "type": "SIRadioButton", "under": tab_path, "limit": 120 }),
+        )?);
 
         // Collect candidate opponent elements (exact match first, then ClubLink substring, then substring).
         let mut candidates: Vec<(u8, &Element, String)> = Vec::new();
@@ -6859,13 +6916,9 @@ mod pending_actions {
         };
 
         for (_, opp_el, opp_text) in candidates {
-            let selection_cell = cells
-                .iter()
-                .filter(|c| c.contains(opp_el))
-                .max_by_key(|c| c.path.len())
-                .cloned();
-            let row_path = if let Some(ref cell) = selection_cell {
-                cell.path.clone()
+            let row_cell = fixture_row_cell(&cells, opp_el);
+            let row_path = if let Some((_, ref row)) = row_cell {
+                row.clone()
             } else if let Some(ref prefix) = club_prefix
                 && let Some(rest) = opp_el.path.strip_prefix(&format!("{prefix}/"))
                 && let Some((seg, _)) = rest.split_once('/')
@@ -6880,6 +6933,12 @@ mod pending_actions {
                 }
             };
             let row_prefix = format!("{row_path}/");
+            let own_row = row_cell.is_some()
+                || club_paths
+                    .iter()
+                    .filter(|p| p.starts_with(&row_prefix))
+                    .count()
+                    == 1;
             let row_texts: Vec<String> = texts
                 .iter()
                 .filter(|t| t.path == row_path || t.path.starts_with(&row_prefix))
@@ -6901,20 +6960,40 @@ mod pending_actions {
                     .iter()
                     .find(|t| {
                         t.chars().any(|c| c.is_ascii_digit())
-                            && (t.contains('/') || t.contains('-'))
+                            && (t.contains('/') || t.contains('-') || t.contains(' '))
                             && t.as_str() != opp_text
                     })
                     .cloned()
             };
+            let selected = row_cell
+                .as_ref()
+                .and_then(|(cell, _)| fixture_row_selected(cell, &radios));
             return Ok(Some(FixtureRowMatch {
                 row_path,
-                selection_cell,
-                opponent_el: opp_el.clone(),
+                selection_cell: row_cell.map(|(cell, _)| cell.clone()),
+                selected,
+                own_row,
                 opponent: opp_text,
                 date: detected_date,
             }));
         }
         Ok(None)
+    }
+
+    /// Whether the fixture list shows `row`'s fixture selected, read again from the list.
+    fn fixture_row_confirmed_selected(
+        tab_path: &str,
+        club_lower: &str,
+        want_date: Option<&str>,
+        row: &FixtureRowMatch,
+    ) -> Result<bool, ToolError> {
+        Ok(
+            find_fixture_row_in_view(tab_path, club_lower, want_date)?.is_some_and(|now| {
+                now.row_path == row.row_path
+                    && now.opponent == row.opponent
+                    && now.selected == Some(true)
+            }),
+        )
     }
 
     fn scan_fixture_row(
@@ -6983,14 +7062,43 @@ mod pending_actions {
             ));
         };
 
-        // First look for EventFmxCancelFriendly directly inside the fixture row.
-        let row_buttons = shown(json!({ "type": "SIButton", "under": row.row_path, "limit": 20 }))?;
+        // A Cancel Friendly button inside the fixture's own row acts on that fixture alone.
+        let row_buttons = if row.own_row {
+            shown(json!({ "type": "SIButton", "under": row.row_path, "limit": 20 }))?
+        } else {
+            Vec::new()
+        };
         let mut cancel_btn = pick_cancel_friendly_button(&row_buttons)?;
-        if cancel_btn.is_none() {
-            // Otherwise select the fixture row and inspect buttons shown under CalendarToolFixturesTab.
-            let select_target = row.selection_cell.as_ref().unwrap_or(&row.opponent_el);
-            press(select_target)?;
-            pause();
+        // The toolbar's Cancel Friendly acts on whichever fixture is selected: select this one
+        // through its row's selection cell and read the selection back, or press nothing.
+        let toolbar = cancel_btn.is_none();
+        if toolbar {
+            let Some(cell) = row.selection_cell.as_ref() else {
+                return Err(not_confirmed(
+                    CALENDAR_FIXTURES_TAB,
+                    format!(
+                        "the row of {:?} shows no selection control; Cancel Friendly acts on the selected fixture, so nothing was pressed",
+                        row.opponent
+                    ),
+                ));
+            };
+            if row.selected != Some(true) {
+                press(cell)?;
+            }
+            let (selected, _) = read_until(
+                READ_BACK_TRIES,
+                || fixture_row_confirmed_selected(&tab_path, &club_lower, want_date, &row),
+                |selected| *selected,
+            )?;
+            if !selected {
+                return Err(not_confirmed(
+                    CALENDAR_FIXTURES_TAB,
+                    format!(
+                        "pressed the selection cell of {:?} but the fixture list does not show it selected; Cancel Friendly was not pressed",
+                        row.opponent
+                    ),
+                ));
+            }
             let tab_buttons =
                 shown(json!({ "type": "SIButton", "under": tab_path, "limit": 120 }))?;
             cancel_btn = pick_cancel_friendly_button(&tab_buttons)?;
@@ -7019,6 +7127,16 @@ mod pending_actions {
             }));
         }
 
+        // Last check before the press: the selection has not moved since it was read.
+        if toolbar && !fixture_row_confirmed_selected(&tab_path, &club_lower, want_date, &row)? {
+            return Err(not_confirmed(
+                CALENDAR_FIXTURES_TAB,
+                format!(
+                    "the fixture list no longer shows {:?} selected; Cancel Friendly was not pressed",
+                    row.opponent
+                ),
+            ));
+        }
         press(&cancel_btn)?;
         let (dialog_title, dialog_message, dialog_confirmed) = wait_for_modal_and_handle(true)?;
 
@@ -9834,6 +9952,7 @@ mod tests {
             pressed: Vec<String>,
             modal_open: bool,
             friendly_cancelled: bool,
+            selected: Option<String>,
         }
 
         let state = Arc::new(Mutex::new(State::default()));
@@ -9918,6 +10037,20 @@ mod tests {
                             "shown": true,
                             "enabled": true,
                         }));
+                    } else if under == "0/cal" && kind == Some("Toggle") {
+                        for row in ["0/cal/scroll/0/0", "0/cal/scroll/0/1"] {
+                            if row == "0/cal/scroll/0/0" && st.friendly_cancelled {
+                                continue;
+                            }
+                            let on = st.selected.as_deref() == Some(row);
+                            matches.push(json!({
+                                "path": format!("{row}/radio"),
+                                "type": "Toggle",
+                                "value": if on { "true" } else { "false" },
+                                "shown": true,
+                                "enabled": true,
+                            }));
+                        }
                     } else if under == "0/cal" && kind == Some("SIText") {
                         if !st.friendly_cancelled {
                             matches.push(json!({
@@ -9987,6 +10120,9 @@ mod tests {
                 "ui_press" => {
                     let path = req["path"].as_str().unwrap_or("").to_string();
                     st.pressed.push(path.clone());
+                    if path.starts_with("0/cal/scroll/0/") && !path.ends_with("/cancel") {
+                        st.selected = Some(path.clone());
+                    }
                     if path == "0/cal/scroll/0/0/cancel" {
                         st.modal_open = true;
                     } else if path == "0/modal/confirm" {
@@ -10033,13 +10169,267 @@ mod tests {
             ]
         );
 
-        // 3. Competitive fixture (FC Porto): no CancelFriendly button -> PreconditionFailed.
+        // 3. Competitive fixture (FC Porto): selected through its own cell, then no
+        //    CancelFriendly button -> PreconditionFailed.
         let err = super::friendly_cancel(&json!({
             "opponent": "FC Porto",
             "confirm": true,
         }))
         .unwrap_err();
         assert_eq!(err.code, crate::reply::Code::PreconditionFailed);
+        assert_eq!(
+            state.lock().unwrap().pressed.last().map(String::as_str),
+            Some("0/cal/scroll/0/1")
+        );
+    }
+
+    /// The Portuguese fixture list of live 2026-12-09: Aris Salonica (26 Jul, selected) and
+    /// Tondela (29 Jul), each in its own row with a `SelectionCell` beside the texts, and one
+    /// Cancel Friendly button in the toolbar that cancels whichever row is selected. A press on
+    /// a text fails as the game does ("no game control"). `cell_works: false` makes the cell
+    /// press leave the selection where it was; `with_cells: false` leaves the rows without one.
+    mod friendly_cancel_toolbar {
+        use std::sync::{Arc, Mutex};
+
+        use serde_json::{Value, json};
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+        pub(super) const ROWS: [(&str, &str); 2] = [
+            ("Aris Salonica", "Dom 26 Jul 2026"),
+            ("Tondela", "Qua 29 Jul 2026"),
+        ];
+        pub(super) const CANCEL: &str = "0/cal/toolbar/cancel";
+
+        #[derive(Default)]
+        pub(super) struct State {
+            pub(super) fixtures: Vec<&'static str>,
+            pub(super) selected: Option<&'static str>,
+            pub(super) modal_open: bool,
+            pub(super) pressed: Vec<String>,
+        }
+
+        fn row_of(fixtures: &[&str], club: &str) -> Option<String> {
+            fixtures
+                .iter()
+                .position(|f| *f == club)
+                .map(|i| format!("0/cal/scroll/0/{i}"))
+        }
+
+        pub(super) fn start(
+            cell_works: bool,
+            with_cells: bool,
+        ) -> (ScriptedServer, BridgeEnv, Arc<Mutex<State>>) {
+            let state = Arc::new(Mutex::new(State {
+                fixtures: ROWS.iter().map(|(club, _)| *club).collect(),
+                selected: Some("Aris Salonica"),
+                ..State::default()
+            }));
+            let srv = state.clone();
+            let server = ScriptedServer::start(move |line| {
+                let req: Value = serde_json::from_str(line).unwrap();
+                let mut st = srv.lock().unwrap();
+                let name = req.get("name").and_then(Value::as_str);
+                let kind = req.get("type").and_then(Value::as_str);
+                let under = req.get("under").and_then(Value::as_str).unwrap_or("");
+                let reply =
+                    |result: Value| json!({ "id": id_of(line), "ok": true, "result": result });
+                let result = match req["op"].as_str().unwrap() {
+                    "game_state" => {
+                        let mut panels = vec![super::super::CALENDAR_FIXTURES_TAB];
+                        if st.modal_open {
+                            panels.push(super::super::MODAL_DIALOG);
+                        }
+                        json!({ "open_panels": panels })
+                    }
+                    "ui_set_value" => json!({ "value": 0.0, "max": 0.0 }),
+                    "ui_find" => {
+                        let mut m = Vec::new();
+                        let rows: Vec<(String, &str)> = st
+                            .fixtures
+                            .iter()
+                            .enumerate()
+                            .map(|(i, club)| (format!("0/cal/scroll/0/{i}"), *club))
+                            .collect();
+                        if name == Some(super::super::CALENDAR_FIXTURES_TAB) {
+                            m.push(json!({ "path": "0/cal", "name": super::super::CALENDAR_FIXTURES_TAB, "shown": true }));
+                        } else if name == Some(super::super::MODAL_DIALOG) && st.modal_open {
+                            m.push(json!({ "path": "0/modal", "name": super::super::MODAL_DIALOG, "shown": true }));
+                        } else if under == "0/modal" && kind == Some("SIText") && st.modal_open {
+                            m.push(json!({ "path": "0/modal/title", "name": "dialog-title", "text": "Cancelar Amigável", "shown": true }));
+                            m.push(json!({ "path": "0/modal/confirm", "name": "label", "text": "Confirmar", "shown": true }));
+                        } else if under == "0/cal" && kind == Some("SIScrollView") {
+                            m.push(json!({ "path": "0/cal/scroll", "shown": true, "classes": ["virtualised-list__scroll-view"] }));
+                        } else if under == "0/cal" && name == Some("SelectionCell") && with_cells {
+                            for (row, _) in &rows {
+                                m.push(json!({ "path": format!("{row}/sel"), "name": "SelectionCell", "shown": true }));
+                            }
+                        } else if under == "0/cal" && kind == Some("Toggle") && with_cells {
+                            for (row, club) in &rows {
+                                let on = st.selected == Some(*club);
+                                m.push(json!({ "path": format!("{row}/sel/radio"), "type": "Toggle", "value": if on { "true" } else { "false" }, "shown": true }));
+                            }
+                        } else if under == "0/cal" && kind == Some("SIText") {
+                            m.push(json!({ "path": "0/cal/scroll/h", "text": "Julho de 2026", "shown": true }));
+                            for (row, club) in &rows {
+                                let date = ROWS.iter().find(|(c, _)| c == club).unwrap().1;
+                                m.push(json!({ "path": format!("{row}/cells/date/t"), "name": "text", "text": date, "shown": true }));
+                                m.push(json!({ "path": format!("{row}/cells/opp/l/t"), "name": "primary-text", "text": club, "shown": true, "ancestors": ["ClubLink"] }));
+                            }
+                        } else if under == "0/cal" && kind == Some("SIButton") {
+                            m.push(json!({ "path": CANCEL, "name": "button", "shown": true, "enabled": st.selected.is_some() }));
+                        }
+                        json!({ "matches": m })
+                    }
+                    "ui_bindings" => {
+                        let items: Vec<Value> = req["paths"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .map(|path| {
+                                let events = if path == CANCEL {
+                                    json!([{ "type": "EventToPluginContext", "event_name": "EventFmxCancelFriendly" }])
+                                } else {
+                                    json!([])
+                                };
+                                json!({ "path": path, "events": events })
+                            })
+                            .collect();
+                        json!({ "items": items })
+                    }
+                    "ui_press" => {
+                        let path = req["path"].as_str().unwrap_or("").to_string();
+                        st.pressed.push(path.clone());
+                        if path == CANCEL {
+                            st.modal_open = true;
+                        } else if path == "0/modal/confirm" {
+                            st.modal_open = false;
+                            // The game cancels the selected fixture, whichever it is.
+                            if let Some(club) = st.selected.take() {
+                                st.fixtures.retain(|f| *f != club);
+                            }
+                        } else if let Some(row) = path.strip_suffix("/sel") {
+                            if cell_works {
+                                let fixtures = st.fixtures.clone();
+                                st.selected = fixtures
+                                    .iter()
+                                    .copied()
+                                    .find(|f| row_of(&fixtures, f).as_deref() == Some(row));
+                            }
+                        } else {
+                            return json!({
+                                "id": id_of(line),
+                                "ok": false,
+                                "error": format!("InvalidOperationException: no game control (SIButton, SIRadioButton, submittable element) at, above or below {path}"),
+                            })
+                            .to_string();
+                        }
+                        json!({ "via": "StreamedListView.SetListSelection" })
+                    }
+                    other => panic!("unexpected op {other}"),
+                };
+                reply(result).to_string()
+            });
+            let env = BridgeEnv::set(server.addr());
+            (server, env, state)
+        }
+    }
+
+    #[test]
+    fn friendly_cancel_selects_the_target_row_before_the_toolbar_cancel() {
+        let (_server, _env, state) = friendly_cancel_toolbar::start(true, true);
+
+        // Dry run: selects Tondela through its own cell and reads it back; no Cancel press.
+        let preview =
+            super::friendly_cancel(&json!({ "opponent": "Tondela", "confirm": false })).unwrap();
+        assert_eq!(preview["cancelled"], json!(false));
+        assert_eq!(preview["cancel_enabled"], json!(true));
+        assert_eq!(preview["date"], json!("Qua 29 Jul 2026"));
+        {
+            let st = state.lock().unwrap();
+            assert_eq!(st.pressed, vec!["0/cal/scroll/0/1/sel".to_string()]);
+            assert_eq!(st.selected, Some("Tondela"));
+            assert_eq!(st.fixtures, vec!["Aris Salonica", "Tondela"]);
+        }
+
+        // Apply: Tondela is already selected, so only Cancel and the dialog are pressed, and
+        // Tondela, not Aris Salonica, is the fixture gone.
+        let done =
+            super::friendly_cancel(&json!({ "opponent": "Tondela", "confirm": true })).unwrap();
+        assert_eq!(done["cancelled"], json!(true));
+        assert_eq!(done["opponent"], json!("Tondela"));
+        let st = state.lock().unwrap();
+        assert_eq!(
+            st.pressed[1..],
+            [
+                friendly_cancel_toolbar::CANCEL.to_string(),
+                "0/modal/confirm".to_string()
+            ]
+        );
+        assert_eq!(st.fixtures, vec!["Aris Salonica"]);
+    }
+
+    #[test]
+    fn friendly_cancel_refuses_when_the_target_row_does_not_read_selected() {
+        // Live 2026-12-09: the press left Aris Salonica selected and Cancel cancelled it. Now
+        // the read-back of the selection fails first, and Cancel is never pressed.
+        let (_server, _env, state) = friendly_cancel_toolbar::start(false, true);
+        for confirm in [false, true] {
+            let err = super::friendly_cancel(&json!({ "opponent": "Tondela", "confirm": confirm }))
+                .unwrap_err();
+            assert_eq!(err.code, crate::reply::Code::NotConfirmed);
+            assert!(
+                err.message.contains("Cancel Friendly was not pressed"),
+                "{}",
+                err.message
+            );
+        }
+        let st = state.lock().unwrap();
+        assert!(
+            !st.pressed
+                .iter()
+                .any(|p| p == friendly_cancel_toolbar::CANCEL)
+        );
+        assert!(st.pressed.iter().all(|p| p == "0/cal/scroll/0/1/sel"));
+        assert_eq!(st.selected, Some("Aris Salonica"));
+        assert_eq!(st.fixtures, vec!["Aris Salonica", "Tondela"]);
+    }
+
+    #[test]
+    fn friendly_cancel_refuses_a_row_without_a_selection_control() {
+        // No SelectionCell: the opponent's text is never pressed (live: a raw "no game control"
+        // error) and Cancel never acts on the row selected before.
+        let (_server, _env, state) = friendly_cancel_toolbar::start(true, false);
+        let err =
+            super::friendly_cancel(&json!({ "opponent": "Tondela", "confirm": true })).unwrap_err();
+        assert_eq!(err.code, crate::reply::Code::NotConfirmed);
+        let st = state.lock().unwrap();
+        assert!(st.pressed.is_empty(), "{:?}", st.pressed);
+        assert_eq!(st.fixtures, vec!["Aris Salonica", "Tondela"]);
+    }
+
+    #[test]
+    fn fixture_rows_are_the_container_of_one_selection_cell() {
+        use super::pending_actions::{fixture_row_cell, fixture_row_selected};
+        use crate::game::ui::Element;
+
+        let el = |path: &str, value: Option<&str>| {
+            Element::parse(&json!({ "path": path, "value": value, "shown": true }))
+        };
+        let cells = vec![el("L/0/sel", None), el("L/1/sel", None)];
+        let (cell, row) = fixture_row_cell(&cells, &el("L/1/cells/opp/t", None)).unwrap();
+        assert_eq!((cell.path.as_str(), row.as_str()), ("L/1/sel", "L/1"));
+        // Cells laid flat beside the texts: their container is the list, not a row.
+        let flat = vec![el("L/sel0", None), el("L/sel1", None)];
+        assert!(fixture_row_cell(&flat, &el("L/opp1", None)).is_none());
+        let radios = vec![
+            el("L/0/sel/r", Some("true")),
+            el("L/1/sel/r", Some("false")),
+        ];
+        assert_eq!(fixture_row_selected(&cells[0], &radios), Some(true));
+        assert_eq!(fixture_row_selected(&cells[1], &radios), Some(false));
+        assert_eq!(fixture_row_selected(&cells[1], &[]), None);
     }
 
     #[test]
