@@ -1,6 +1,8 @@
 //! Live club screens composed in Rust on the UI bridge primitives (ADR 0011): club vision and
 //! board objectives (`ClubVisionCard`).
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 
 use crate::game::bridge;
@@ -2228,7 +2230,46 @@ pub(super) fn dropdown_rows_under(
     Ok(out)
 }
 
-fn open_board_request_menu(vision_root: &str) -> Result<Element, ToolError> {
+type MenuRow = (String, Element, Option<Element>);
+
+/// The open board request menu: a shown `Menu` whose first level lists dropdown rows. Every
+/// candidate is looked at, since other shown `FloatingElement`s with children may come first:
+/// a tooltip, or the Club Vision navigation menu, whose entries are `NavEntry` texts.
+fn board_request_menu() -> Result<Option<Element>, ToolError> {
+    for menu in find(json!({ "name": MENU, "limit": 5 }))? {
+        if !menu.shown || menu.children == 0 {
+            continue;
+        }
+        let first = format!("{}/0", menu.path);
+        let nav =
+            shown(json!({ "type": "SIText", "name": "NavEntry", "under": first, "limit": 1 }))?;
+        if nav.is_empty() && !dropdown_rows_under(&first)?.is_empty() {
+            return Ok(Some(menu));
+        }
+    }
+    Ok(None)
+}
+
+/// The open menu's category submenu: its last level, when it has more than one, with its rows.
+fn board_request_submenu() -> Result<Option<(String, Vec<MenuRow>)>, ToolError> {
+    let Some(menu) = board_request_menu()? else {
+        return Ok(None);
+    };
+    if menu.children < 2 {
+        return Ok(None);
+    }
+    let path = format!("{}/{}", menu.path, menu.children - 1);
+    let rows = dropdown_rows_under(&path)?;
+    Ok((!rows.is_empty()).then_some((path, rows)))
+}
+
+fn row_labels(rows: &[MenuRow]) -> Vec<String> {
+    rows.iter().map(|(label, _, _)| label.clone()).collect()
+}
+
+/// The label inside `MakeBoardRequestButton`, the target that makes `SIDropdown.ShowDropdown`
+/// trigger cleanly. Pressing it toggles the menu: it opens a closed menu and closes an open one.
+fn board_request_button(vision_root: &str) -> Result<Element, ToolError> {
     let button = wait_for(CLUB_VISION_CARD, "MakeBoardRequestButton showing", || {
         Ok(find(json!({
             "name": MAKE_BOARD_REQUEST_BUTTON,
@@ -2238,22 +2279,88 @@ fn open_board_request_menu(vision_root: &str) -> Result<Element, ToolError> {
         .into_iter()
         .find(|el| el.shown))
     })?;
-    // Press the label inside MakeBoardRequestButton so SIDropdown.ShowDropdown triggers cleanly.
-    let target = shown(json!({ "type": "SIText", "under": button.path, "limit": 5 }))?
-        .into_iter()
-        .next()
-        .unwrap_or(button);
-    press(&target)?;
-    wait_for(CLUB_VISION_CARD, "board request menu opening", || {
-        Ok(find(json!({ "name": MENU, "limit": 3 }))?
+    Ok(
+        shown(json!({ "type": "SIText", "under": button.path, "limit": 5 }))?
             .into_iter()
-            .find(|el| el.shown && el.children > 0))
-    })
+            .next()
+            .unwrap_or(button),
+    )
+}
+
+/// Open the board request menu, or take it as it is when it is already open: the button toggles
+/// it, so a press would close a menu an earlier call left open (#170).
+fn open_board_request_menu(vision_root: &str) -> Result<Element, ToolError> {
+    if let Some(menu) = board_request_menu()? {
+        return Ok(menu);
+    }
+    press(&board_request_button(vision_root)?)?;
+    wait_for(
+        CLUB_VISION_CARD,
+        "board request menu opening",
+        board_request_menu,
+    )
+}
+
+/// Close the board request menu if it is open, so the card is left as it was found. Best effort:
+/// a menu that stays open is taken as it is by the next call.
+fn close_board_request_menu(vision_root: &str) -> Result<(), ToolError> {
+    if board_request_menu()?.is_none() {
+        return Ok(());
+    }
+    press(&board_request_button(vision_root)?)?;
+    let _ = poll_for(MENU_TRIES, || {
+        Ok(board_request_menu()?.is_none().then_some(()))
+    })?;
+    Ok(())
+}
+
+/// Open a category's submenu by pressing its `ChildDropdown`, and return the submenu's path and
+/// rows. A submenu already open for another category is replaced, which a read tells apart by
+/// its rows changing.
+///
+/// `expect_change` says another category's submenu is the open one, so its rows must change:
+/// rows that stay the same mean the press was dropped or is slow, and are never taken as this
+/// category's. The press is tried once more, then the call fails. Without it, the open submenu
+/// may be this category's own (a menu an earlier call left open): pressing it toggles it closed
+/// (#135 for the player's Interacção menu), so unchanged rows are taken, or a closed submenu is
+/// pressed once more.
+fn open_board_request_category(
+    dd: &Element,
+    expect_change: bool,
+) -> Result<(String, Vec<MenuRow>), ToolError> {
+    let before = board_request_submenu()?.map(|(_, rows)| row_labels(&rows));
+    let changed =
+        || Ok(board_request_submenu()?.filter(|(_, rows)| Some(row_labels(rows)) != before));
+    press(dd)?;
+    if let Some(found) = poll_for(MENU_TRIES, changed)? {
+        return Ok(found);
+    }
+    if expect_change {
+        press(dd)?;
+        return poll_for(MENU_TRIES, changed)?.ok_or_else(|| {
+            not_confirmed(
+                CLUB_VISION_CARD,
+                "board request category submenu did not replace the one open before it",
+            )
+        });
+    }
+    // The rows did not change: either this category's submenu was the open one and is still
+    // shown, or the press toggled it closed.
+    if let Some(found) = board_request_submenu()? {
+        return Ok(found);
+    }
+    press(dd)?;
+    wait_for(
+        CLUB_VISION_CARD,
+        "board request submenu opening",
+        board_request_submenu,
+    )
 }
 
 /// The `game_board_request_make` tool: list available board requests under `ClubVisionCard` ->
 /// "Fazer Pedido à Direcção" (expanding each category's `ChildDropdown` submenu), or submit a
-/// matching request and confirm the resulting `GenericModalDialog`.
+/// matching request and confirm the resulting `GenericModalDialog`. A listing, or a request that
+/// matches nothing, closes the menu again.
 pub fn board_request_make(arguments: &Value) -> ToolResult {
     let want_request = arguments
         .get("request")
@@ -2276,6 +2383,8 @@ pub fn board_request_make(arguments: &Value) -> ToolResult {
 
     // Candidate to submit: (score, category_name, label_text, optional_child_dd_to_reopen, item_element)
     let mut best_match: Option<(u8, Option<String>, String, Option<Element>, Element)> = None;
+    // The category whose submenu is open now, with the submenu's path.
+    let mut last_opened: Option<(String, String)> = None;
 
     for (top_label, top_el, child_dd) in top_rows {
         if let Some(cat_filter) = want_category {
@@ -2285,21 +2394,8 @@ pub fn board_request_make(arguments: &Value) -> ToolResult {
         }
         if let Some(dd) = child_dd {
             // Category with nested submenu.
-            press(&dd)?;
-            let sub_menu = wait_for(CLUB_VISION_CARD, "board request submenu opening", || {
-                let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                    .into_iter()
-                    .find(|el| el.shown)
-                else {
-                    return Ok(None);
-                };
-                if m.children >= 2 {
-                    Ok(Some(format!("{}/{}", m.path, m.children - 1)))
-                } else {
-                    Ok(None)
-                }
-            })?;
-            let sub_rows = dropdown_rows_under(&sub_menu)?;
+            let (sub_menu, sub_rows) = open_board_request_category(&dd, last_opened.is_some())?;
+            last_opened = Some((top_label.clone(), sub_menu));
             let mut sub_names = Vec::new();
             for (sub_label, sub_el, _) in sub_rows {
                 sub_names.push(sub_label.clone());
@@ -2346,6 +2442,7 @@ pub fn board_request_make(arguments: &Value) -> ToolResult {
     }
 
     let Some(want) = want_request else {
+        close_board_request_menu(&vision_root)?;
         return Ok(json!({
             "submitted": false,
             "count": flat_requests.len(),
@@ -2356,6 +2453,7 @@ pub fn board_request_make(arguments: &Value) -> ToolResult {
     };
 
     let Some((_, matched_cat, matched_req, reopen_dd, matched_el)) = best_match else {
+        close_board_request_menu(&vision_root)?;
         return Err(ToolError::invalid(
             format!("no board request matching \"{want}\""),
             format!(
@@ -2369,28 +2467,32 @@ pub fn board_request_make(arguments: &Value) -> ToolResult {
         ));
     };
 
-    // If the match was inside a submenu and we scanned other categories afterwards, re-open its
-    // submenu so the element path is live and shown before pressing.
+    // A request inside a category is pressed in its live submenu. When that submenu is the one
+    // still open (the category filter scanned only it, or it was scanned last), pressing its
+    // `ChildDropdown` again would toggle it closed (#170): its rows are re-read instead.
+    // Otherwise the category is opened again and its rows read once they replace the last
+    // category's, so a stale row at the same path is never pressed.
     let target_el = if let Some(dd) = reopen_dd {
-        press(&dd)?;
-        let sub_menu = wait_for(CLUB_VISION_CARD, "board request submenu reopening", || {
-            let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                .into_iter()
-                .find(|el| el.shown)
-            else {
-                return Ok(None);
-            };
-            if m.children >= 2 {
-                Ok(Some(format!("{}/{}", m.path, m.children - 1)))
-            } else {
-                Ok(None)
-            }
-        })?;
-        dropdown_rows_under(&sub_menu)?
-            .into_iter()
+        let open_path = last_opened
+            .filter(|(label, _)| matched_cat.as_deref() == Some(label.as_str()))
+            .map(|(_, path)| path);
+        let rows = match open_path {
+            Some(path) => dropdown_rows_under(&path)?,
+            // Another category's submenu is open: its rows must be replaced.
+            None => open_board_request_category(&dd, true)?.1,
+        };
+        rows.into_iter()
             .find(|(label, _, _)| label == &matched_req)
             .map(|(_, el, _)| el)
-            .unwrap_or(matched_el)
+            .ok_or_else(|| {
+                not_confirmed(
+                    CLUB_VISION_CARD,
+                    format!(
+                        "board request {matched_req:?} is not in the {} submenu once reopened",
+                        matched_cat.as_deref().unwrap_or("category")
+                    ),
+                )
+            })?
     } else {
         matched_el
     };
@@ -2545,6 +2647,11 @@ pub(crate) fn wait_for_modal() -> Result<Option<Modal>, ToolError> {
     if !panel_opens(MODAL_DIALOG, 10)? {
         return Ok(None);
     }
+    read_modal()
+}
+
+/// Read the modal dialog on screen now, or `None` when there is none.
+fn read_modal() -> Result<Option<Modal>, ToolError> {
     let Some(modal) = find(json!({ "name": MODAL_DIALOG, "limit": 3 }))?
         .into_iter()
         .next()
@@ -2578,6 +2685,194 @@ pub(crate) fn answer_modal(modal: &Modal, confirm: bool) -> Result<bool, ToolErr
     panel_closes(MODAL_DIALOG, 10)
 }
 
+/// What a modal left behind once answered: a different dialog that replaced it.
+enum AfterAnswer {
+    Closed,
+    Replaced(Modal),
+}
+
+/// Answer `modal` like [`answer_modal`], and when the game swaps it for a second, informational
+/// dialog (one confirm button, no cancel: "Teste Proposto … [Ok]" after "Oferecer período de
+/// experiência a …?", live 2026-12-09) press that dialog's button too, so no modal is left on
+/// screen. Returns whether every dialog closed and the follow-up dialog's title and message. A
+/// follow-up that asks a question (it has a cancel button) is left open and reported unanswered.
+pub(crate) fn answer_modal_chain(
+    modal: &Modal,
+    confirm: bool,
+) -> Result<(bool, Option<Modal>), ToolError> {
+    let Some(button) = crate::game::career::dialog_button(&modal.texts, confirm) else {
+        return Ok((false, None));
+    };
+    press(&button)?;
+    let after = poll_for(10, || {
+        if !panel_open(MODAL_DIALOG)? {
+            return Ok(Some(AfterAnswer::Closed));
+        }
+        // A dialog still drawing its texts has no button yet; poll again until it does.
+        Ok(read_modal()?
+            .filter(|next| next.title != modal.title || next.message != modal.message)
+            .filter(|next| crate::game::career::dialog_button(&next.texts, true).is_some())
+            .map(AfterAnswer::Replaced))
+    })?;
+    let next = match after {
+        None => return Ok((false, None)),
+        Some(AfterAnswer::Closed) => return Ok((true, None)),
+        Some(AfterAnswer::Replaced(next)) => next,
+    };
+    let informational = crate::game::career::dialog_button(&next.texts, false).is_none();
+    let closed = match crate::game::career::dialog_button(&next.texts, true) {
+        Some(ok) if informational => {
+            press(&ok)?;
+            panel_closes(MODAL_DIALOG, 10)?
+        }
+        _ => false,
+    };
+    Ok((closed, Some(next)))
+}
+
+/// The open `Colocar Anúncio` menu: a shown `Menu` whose first level lists dropdown rows. Other
+/// shown `FloatingElement`s with children (a tooltip, a navigation menu of `NavEntry` texts) are
+/// skipped.
+fn job_advert_menu() -> Result<Option<Element>, ToolError> {
+    for menu in find(json!({ "name": MENU, "limit": 5 }))? {
+        if !menu.shown || menu.children == 0 {
+            continue;
+        }
+        let first = format!("{}/0", menu.path);
+        let nav =
+            shown(json!({ "type": "SIText", "name": "NavEntry", "under": first, "limit": 1 }))?;
+        if nav.is_empty() && !dropdown_rows_under(&first)?.is_empty() {
+            return Ok(Some(menu));
+        }
+    }
+    Ok(None)
+}
+
+/// The open department submenu: the menu's last level, when it has more than one, with its rows.
+fn job_advert_submenu() -> Result<Option<(String, Vec<JobMenuRow>)>, ToolError> {
+    let Some(menu) = job_advert_menu()? else {
+        return Ok(None);
+    };
+    if menu.children < 2 {
+        return Ok(None);
+    }
+    let path = format!("{}/{}", menu.path, menu.children - 1);
+    let rows = dropdown_rows_under(&path)?;
+    Ok((!rows.is_empty()).then_some((path, rows)))
+}
+
+type JobMenuRow = (String, Element, Option<Element>);
+
+/// The label inside `place-advert-action-button`. Pressing it toggles the menu.
+fn job_advert_button(root: &str) -> Result<Element, ToolError> {
+    let wrap = wait_for(
+        JOB_CENTRE_CARD,
+        "place-advert-action-button showing",
+        || {
+            Ok(find(json!({
+                "name": "place-advert-action-button",
+                "under": root,
+                "limit": 5,
+            }))?
+            .into_iter()
+            .find(|el| el.shown))
+        },
+    )?;
+    Ok(
+        shown(json!({ "type": "SIText", "under": wrap.path, "limit": 5 }))?
+            .into_iter()
+            .next()
+            .unwrap_or(wrap),
+    )
+}
+
+/// Open the `Colocar Anúncio` menu, or take it as it is when an earlier call left it open: the
+/// button toggles it, so a press would close it.
+fn open_job_advert_menu(root: &str) -> Result<Element, ToolError> {
+    if let Some(menu) = job_advert_menu()? {
+        return Ok(menu);
+    }
+    press(&job_advert_button(root)?)?;
+    wait_for(
+        JOB_CENTRE_CARD,
+        "Colocar Anúncio dropdown opening",
+        job_advert_menu,
+    )
+}
+
+/// Close the `Colocar Anúncio` menu if it is open. Best effort: a menu that stays open is taken as
+/// it is by the next call.
+fn close_job_advert_menu(root: &str) -> Result<(), ToolError> {
+    if job_advert_menu()?.is_none() {
+        return Ok(());
+    }
+    press(&job_advert_button(root)?)?;
+    let _ = poll_for(MENU_TRIES, || {
+        Ok(job_advert_menu()?.is_none().then_some(()))
+    })?;
+    Ok(())
+}
+
+/// Open a department's submenu by pressing its `ChildDropdown`, and return its path and rows.
+///
+/// `expect_change` says another department's submenu is the open one, so the rows must change:
+/// rows that stay the same are never taken as this department's; the press is tried once more,
+/// then the call fails. Without it, a submenu an earlier call left open may be this department's
+/// own or another's: the press toggles its own closed, so a submenu that closes is pressed open
+/// again (#186). Rows that stay as they were are never taken either: they may be another
+/// department's under a dropped press. The press is tried once more, and the call fails when
+/// they still have not changed.
+fn open_job_advert_department(
+    dd: &Element,
+    expect_change: bool,
+) -> Result<(String, Vec<JobMenuRow>), ToolError> {
+    let labels = |rows: &[JobMenuRow]| -> Vec<String> {
+        rows.iter().map(|(label, _, _)| label.clone()).collect()
+    };
+    let before = job_advert_submenu()?.map(|(_, rows)| labels(&rows));
+    let changed = || Ok(job_advert_submenu()?.filter(|(_, rows)| Some(labels(rows)) != before));
+    let unchanged = || {
+        not_confirmed(
+            JOB_CENTRE_CARD,
+            "job advert department submenu did not replace the one open before it",
+        )
+    };
+    press(dd)?;
+    if let Some(found) = poll_for(MENU_TRIES, changed)? {
+        return Ok(found);
+    }
+    if expect_change {
+        press(dd)?;
+        return poll_for(MENU_TRIES, changed)?.ok_or_else(unchanged);
+    }
+    if before.is_some() && job_advert_submenu()?.is_some() {
+        // The rows open before still show: the press was dropped, or met this department's own
+        // submenu without closing it. One more press either opens this department's rows or
+        // closes its own submenu, which is then opened below.
+        press(dd)?;
+        let changed_or_closed = || {
+            Ok(match job_advert_submenu()? {
+                None => Some(None),
+                Some((_, rows)) if Some(labels(&rows)) == before => None,
+                found => Some(found),
+            })
+        };
+        match poll_for(MENU_TRIES, changed_or_closed)? {
+            Some(Some(found)) => return Ok(found),
+            Some(None) => {}
+            None => return Err(unchanged()),
+        }
+    } else if let Some(found) = job_advert_submenu()? {
+        return Ok(found);
+    }
+    press(dd)?;
+    wait_for(
+        JOB_CENTRE_CARD,
+        "job advert department submenu opening",
+        job_advert_submenu,
+    )
+}
+
 /// The `game_staff_advert_place` tool: open `JobCentreCard` (`RecruitmentScreen` -> Mais ->
 /// Recrutamento de Equipa Técnica -> Anúncios), list available roles under `Colocar Anúncio`
 /// (`place-advert-action-button`), or place a job advert for a matching `role` (and optional
@@ -2595,35 +2890,16 @@ pub fn staff_advert_place(arguments: &Value) -> ToolResult {
         .filter(|s| !s.is_empty());
 
     let root = open_job_centre()?;
-    let advert_wrap = wait_for(
-        JOB_CENTRE_CARD,
-        "place-advert-action-button showing",
-        || {
-            Ok(find(json!({
-                "name": "place-advert-action-button",
-                "under": root,
-                "limit": 5,
-            }))?
-            .into_iter()
-            .find(|el| el.shown))
-        },
-    )?;
-    let advert_btn = shown(json!({ "type": "SIText", "under": advert_wrap.path, "limit": 5 }))?
-        .into_iter()
-        .next()
-        .unwrap_or(advert_wrap);
-    press(&advert_btn)?;
-
-    let menu = wait_for(JOB_CENTRE_CARD, "Colocar Anúncio dropdown opening", || {
-        Ok(find(json!({ "name": MENU, "limit": 3 }))?
-            .into_iter()
-            .find(|el| el.shown && el.children > 0))
-    })?;
+    open_job_advert_menu(&root)?;
+    let menu = job_advert_menu()?
+        .ok_or_else(|| not_confirmed(JOB_CENTRE_CARD, "the Colocar Anúncio menu closed"))?;
     let top_rows = dropdown_rows_under(&format!("{}/0", menu.path))?;
 
     let mut departments_out: Vec<Value> = Vec::new();
     let mut flat_roles: Vec<Value> = Vec::new();
     let mut best_match: Option<(u8, Option<String>, String, Option<Element>, Element)> = None;
+    // The department whose submenu is open now, with the submenu's path.
+    let mut last_opened: Option<(String, String)> = None;
 
     for (dept_label, dept_el, child_dd) in top_rows {
         if let Some(df) = want_dept {
@@ -2632,25 +2908,8 @@ pub fn staff_advert_place(arguments: &Value) -> ToolResult {
             }
         }
         if let Some(dd) = child_dd {
-            press(&dd)?;
-            let sub_menu = wait_for(
-                JOB_CENTRE_CARD,
-                "job advert department submenu opening",
-                || {
-                    let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                        .into_iter()
-                        .find(|el| el.shown)
-                    else {
-                        return Ok(None);
-                    };
-                    if m.children >= 2 {
-                        Ok(Some(format!("{}/{}", m.path, m.children - 1)))
-                    } else {
-                        Ok(None)
-                    }
-                },
-            )?;
-            let sub_rows = dropdown_rows_under(&sub_menu)?;
+            let (sub_menu, sub_rows) = open_job_advert_department(&dd, last_opened.is_some())?;
+            last_opened = Some((dept_label.clone(), sub_menu));
             let mut role_names = Vec::new();
             for (role_label, role_el, _) in sub_rows {
                 role_names.push(role_label.clone());
@@ -2692,6 +2951,7 @@ pub fn staff_advert_place(arguments: &Value) -> ToolResult {
     }
 
     let Some(want) = want_role else {
+        close_job_advert_menu(&root)?;
         return Ok(json!({
             "placed": false,
             "count": flat_roles.len(),
@@ -2702,6 +2962,7 @@ pub fn staff_advert_place(arguments: &Value) -> ToolResult {
     };
 
     let Some((_, matched_dept, matched_role, reopen_dd, matched_el)) = best_match else {
+        close_job_advert_menu(&root)?;
         return Err(ToolError::invalid(
             format!("no staff role matching \"{want}\""),
             format!(
@@ -2715,26 +2976,31 @@ pub fn staff_advert_place(arguments: &Value) -> ToolResult {
         ));
     };
 
+    // A role inside a department is pressed in its live submenu. When that submenu is the one
+    // still open (`department` scanned only it, or it was scanned last), pressing its
+    // `ChildDropdown` again would toggle it closed (#186, as #170 and #135): its rows are re-read
+    // instead. Otherwise the department is opened again and its rows read once they replace the
+    // last department's, so a stale row at the same path is never pressed.
     let target_el = if let Some(dd) = reopen_dd {
-        press(&dd)?;
-        let sub_menu = wait_for(JOB_CENTRE_CARD, "job advert submenu reopening", || {
-            let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                .into_iter()
-                .find(|el| el.shown)
-            else {
-                return Ok(None);
-            };
-            if m.children >= 2 {
-                Ok(Some(format!("{}/{}", m.path, m.children - 1)))
-            } else {
-                Ok(None)
-            }
-        })?;
-        dropdown_rows_under(&sub_menu)?
-            .into_iter()
+        let open_path = last_opened
+            .filter(|(label, _)| matched_dept.as_deref() == Some(label.as_str()))
+            .map(|(_, path)| path);
+        let rows = match open_path {
+            Some(path) => dropdown_rows_under(&path)?,
+            None => open_job_advert_department(&dd, true)?.1,
+        };
+        rows.into_iter()
             .find(|(label, _, _)| label == &matched_role)
             .map(|(_, el, _)| el)
-            .unwrap_or(matched_el)
+            .ok_or_else(|| {
+                not_confirmed(
+                    JOB_CENTRE_CARD,
+                    format!(
+                        "role {matched_role:?} is not in the {} submenu once reopened",
+                        matched_dept.as_deref().unwrap_or("department")
+                    ),
+                )
+            })?
     } else {
         matched_el
     };
@@ -2940,6 +3206,107 @@ const PERSONAL_DETAILS_LABELS: [&str; 1] = ["dados pessoais"];
 const INTERACTION_LABELS: [&str; 2] = ["interacção", "interaction"];
 /// The container that holds a quick chat's exit button once the player has answered.
 const QUICK_CHAT_EXIT: &str = "ExitButtonsVisible";
+/// The 1-on-1 meeting card, which a talk topic may open instead of a quick chat.
+const TALK_MEETING_CARD: &str = "PlayerAndAgentMeetingDynamicCard";
+/// The cards a talk topic opens.
+const TALK_CARDS: [&str; 2] = [QUICK_CHAT_CARD, TALK_MEETING_CARD];
+
+/// One row of a level of the report's dropdown: its label, the label's element and, when the row
+/// is a folder, its `ChildDropdown`.
+type TalkRow = (String, Element, Option<Element>);
+
+/// The shown menu host that draws `label`. Tooltips are `FloatingElement`s too (live
+/// 2026-12-04, `docs/game/README.md`), so the first shown one may not be the menu.
+fn talk_menu_host(anchor_path: &str) -> Result<Option<Element>, ToolError> {
+    Ok(find(json!({ "name": MENU, "limit": 5 }))?
+        .into_iter()
+        .find(|el| el.shown && anchor_path.starts_with(&format!("{}/", el.path))))
+}
+
+/// The deepest shown level of the player report's dropdown that draws `label` (the last child
+/// of its menu host), with its rows.
+fn deepest_talk_level(label: &Element) -> Result<Option<(String, Vec<TalkRow>)>, ToolError> {
+    let Some(menu) = talk_menu_host(&label.path)? else {
+        return Ok(None);
+    };
+    if menu.children == 0 {
+        return Ok(None);
+    }
+    let path = format!("{}/{}", menu.path, menu.children - 1);
+    let rows = dropdown_rows_under(&path)?;
+    Ok(Some((path, rows)))
+}
+
+fn talk_labels(rows: &[TalkRow]) -> Vec<String> {
+    rows.iter().map(|(label, _, _)| label.clone()).collect()
+}
+
+/// The `ChildDropdown` of the menu row that draws `label`, when that row is a folder: a topic
+/// such as "Discutir Preocupações >" lists specific concerns instead of starting a chat (#198).
+fn talk_row_folder(label: &Element) -> Result<Option<Element>, ToolError> {
+    let Some(menu) = talk_menu_host(&label.path)? else {
+        return Ok(None);
+    };
+    let row = find(json!({ "type": "DropdownRow", "under": menu.path, "limit": 100 }))?
+        .into_iter()
+        .filter(|row| row.shown && label.path.starts_with(&format!("{}/", row.path)))
+        .max_by_key(|row| row.path.len());
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    Ok(
+        find(json!({ "name": CHILD_DROPDOWN, "under": row.path, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown),
+    )
+}
+
+/// Open the level a folder topic lists (`folder` is its row's `ChildDropdown`) and return its
+/// path and rows, or `None` when no new level opened. The level counts as opened only when it is
+/// the menu's deepest, is not the level the folder sits in, and lists rows other than the ones
+/// deepest before. A hover opens a folder of the floating menu (`player_actions.rs`); pressing
+/// the `ChildDropdown` is the fallback, twice in case the first press toggled a level the hover
+/// had opened.
+fn open_talk_folder(
+    label: &Element,
+    folder: &Element,
+) -> Result<Option<(String, Vec<TalkRow>)>, ToolError> {
+    let before = deepest_talk_level(label)?.map(|(_, rows)| talk_labels(&rows));
+    let opened = || {
+        poll_for(MENU_TRIES, || {
+            Ok(deepest_talk_level(label)?.filter(|(path, rows)| {
+                !rows.is_empty()
+                    && !label.path.starts_with(&format!("{path}/"))
+                    && Some(talk_labels(rows)) != before
+            }))
+        })
+    };
+    if bridge::ui_hover(&folder.path, None).is_ok()
+        && let Some(level) = opened()?
+    {
+        return Ok(Some(level));
+    }
+    for _ in 0..2 {
+        press(folder)?;
+        if let Some(level) = opened()? {
+            return Ok(Some(level));
+        }
+    }
+    Ok(None)
+}
+
+/// Wait for the card a talk topic opens: a quick chat, or a 1-on-1 meeting.
+fn wait_for_talk_card() -> Result<&'static str, ToolError> {
+    let card = wait_for(QUICK_CHAT_CARD, "a conversation card opening", || {
+        let open = crate::game::ui::open_panels()?;
+        Ok(TALK_CARDS
+            .into_iter()
+            .find(|card| open.iter().any(|panel| panel == card)))
+    })?;
+    pause();
+    crate::game::ui::dismiss_tutorials()?;
+    Ok(card)
+}
 
 fn find_visible_squad_player_link(player: &str) -> Result<Option<(String, Element)>, ToolError> {
     let texts = shown(json!({ "name": "primary-text", "limit": 200 }))?;
@@ -3059,6 +3426,69 @@ fn read_quick_chat_state(
     Ok((body_language, bubbles, choices, exit_btn))
 }
 
+/// The deepest open level of the player report's dropdown when it is a topic level (the third
+/// child of the menu host or later), with its row labels.
+fn open_talk_topic_level(anchor_path: &str) -> Result<Option<(String, Vec<String>)>, ToolError> {
+    // A hover may add a tooltip before the menu in the FloatingElement list.
+    // Only the host containing this category can prove that its topic level is open.
+    let Some(menu) = talk_menu_host(anchor_path)? else {
+        return Ok(None);
+    };
+    if menu.children < 3 {
+        return Ok(None);
+    }
+    let path = format!("{}/{}", menu.path, menu.children - 1);
+    let labels = dropdown_rows_under(&path)?
+        .into_iter()
+        .map(|(label, _, _)| label)
+        .collect();
+    Ok(Some((path, labels)))
+}
+
+/// Open the topic level of an Interacção category (`label` is its row's text, `dd` its
+/// `ChildDropdown`) and return the level's path, or `None` when it would not open. A folder of
+/// the floating menu opens its level on hover, as the actions menu does (`player_actions.rs`,
+/// `offer_terms.rs`); pressing the `ChildDropdown` only highlighted "Conselho" on Max Dowman's
+/// report (live 2026-12-09). The plugin's hover walks up from its target and never down into its
+/// children, so the `ChildDropdown` itself is hovered first, then its `DropdownRow`; a hover the
+/// bridge refuses is not fatal. Pressing `dd` is the fallback, twice in case the first press
+/// toggled a level the hover had opened. A level counts as opened only when its rows differ from
+/// the ones open before.
+fn open_talk_category(
+    inter_menu: &str,
+    label: &Element,
+    dd: &Element,
+) -> Result<Option<String>, ToolError> {
+    let row = find(json!({ "type": "DropdownRow", "under": inter_menu, "limit": 50 }))?
+        .into_iter()
+        .find(|row| row.shown && label.path.starts_with(&format!("{}/", row.path)))
+        .map(|row| row.path);
+    let before = open_talk_topic_level(&label.path)?.map(|(_, labels)| labels);
+    let opened = || {
+        poll_for(MENU_TRIES, || {
+            Ok(open_talk_topic_level(&label.path)?
+                .filter(|(_, labels)| !labels.is_empty() && Some(labels) != before.as_ref())
+                .map(|(path, _)| path))
+        })
+    };
+    let mut targets = vec![dd.path.clone()];
+    targets.extend(row.filter(|row| row != &dd.path));
+    for target in &targets {
+        if bridge::ui_hover(target, None).is_ok()
+            && let Some(path) = opened()?
+        {
+            return Ok(Some(path));
+        }
+    }
+    for _ in 0..2 {
+        press(dd)?;
+        if let Some(path) = opened()? {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
 /// The `game_player_talk` tool: open a squad player's `PlayerReport` -> Dados Pessoais ->
 /// Interacção, list available interaction categories/topics (when `topic` is omitted), or start a
 /// `QuickChatDynamicCard` conversation for `topic` and optionally step through `choices` (1-based
@@ -3085,6 +3515,25 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let mut want_subtopic = arguments
+        .get("subtopic")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    // "Discutir Preocupações > Tempo de jogo" names a folder topic and one of its sub-topics.
+    let want_topic = match want_topic.and_then(|topic| topic.split_once('>')) {
+        Some((topic, sub)) if want_subtopic.is_none() && !topic.trim().is_empty() => {
+            want_subtopic = Some(sub.trim()).filter(|s| !s.is_empty());
+            Some(topic.trim())
+        }
+        _ => want_topic,
+    };
+    if want_subtopic.is_some() && want_topic.is_none() {
+        return Err(ToolError::invalid(
+            "subtopic needs topic",
+            "Pass the folder topic that lists it as topic (game_player_talk with category lists both).",
+        ));
+    }
     let auto = arguments
         .get("auto")
         .and_then(Value::as_bool)
@@ -3098,6 +3547,7 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
     let mut matched_player = player.to_string();
     let mut matched_cat_name: Option<String> = None;
     let mut matched_topic_name: Option<String> = None;
+    let mut matched_subtopic_name: Option<String> = None;
 
     if !panel_open(QUICK_CHAT_CARD)? {
         matched_player = open_squad_player_report(player)?;
@@ -3145,6 +3595,17 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
         let mut categories_out: Vec<Value> = Vec::new();
         let mut flat_topics: Vec<Value> = Vec::new();
         let mut best_match: Option<(u8, Option<String>, String, Option<Element>, Element)> = None;
+        // A listing narrowed to one category opens its folder topics to list their sub-topics;
+        // a wider listing only marks them, since a folder level left open would be taken for the
+        // next category's topics.
+        let read_folders = want_topic.is_none()
+            && want_category.is_some_and(|cf| {
+                cat_rows
+                    .iter()
+                    .filter(|(label, _, _)| match_label_score(label, cf).is_some())
+                    .count()
+                    == 1
+            });
         let mut last_opened_cat: Option<(String, String)> = None;
 
         for (cat_label, cat_el, cat_dd) in cat_rows {
@@ -3154,33 +3615,58 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
                 }
             }
             if let Some(dd) = cat_dd {
-                press(&dd)?;
-                let topic_menu = wait_for(
-                    PLAYER_REPORT,
-                    "Interacção category submenu opening",
-                    || {
-                        let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                            .into_iter()
-                            .find(|el| el.shown)
-                        else {
-                            return Ok(None);
-                        };
-                        if m.children >= 3 {
-                            Ok(Some(format!("{}/{}", m.path, m.children - 1)))
-                        } else {
-                            Ok(None)
-                        }
-                    },
-                )?;
+                let Some(topic_menu) = open_talk_category(&inter_menu, &cat_el, &dd)? else {
+                    // Its press fallback may have closed the level an earlier category opened,
+                    // so that level can no longer be reused without reopening it.
+                    last_opened_cat = None;
+                    // One stubborn category must not hide the others' topics.
+                    categories_out.push(json!({
+                        "category": cat_label,
+                        "topics": [],
+                        "opened": false,
+                    }));
+                    continue;
+                };
                 last_opened_cat = Some((cat_label.clone(), topic_menu.clone()));
                 let topic_rows = dropdown_rows_under(&topic_menu)?;
                 let mut topic_names = Vec::new();
-                for (topic_label, topic_el, _) in topic_rows {
+                let mut folders = Vec::new();
+                for (topic_label, topic_el, topic_dd) in topic_rows {
                     topic_names.push(topic_label.clone());
-                    flat_topics.push(json!({
-                        "category": cat_label,
-                        "topic": topic_label,
-                    }));
+                    match &topic_dd {
+                        None => flat_topics.push(json!({
+                            "category": cat_label,
+                            "topic": topic_label,
+                        })),
+                        Some(folder) => {
+                            let subtopics = if read_folders {
+                                open_talk_folder(&topic_el, folder)?
+                                    .map(|(_, rows)| talk_labels(&rows))
+                            } else {
+                                None
+                            };
+                            folders.push(json!({
+                                "topic": topic_label,
+                                "subtopics": subtopics,
+                            }));
+                            match subtopics {
+                                Some(subtopics) => {
+                                    flat_topics.extend(subtopics.into_iter().map(|subtopic| {
+                                        json!({
+                                            "category": cat_label,
+                                            "topic": topic_label,
+                                            "subtopic": subtopic,
+                                        })
+                                    }));
+                                }
+                                None => flat_topics.push(json!({
+                                    "category": cat_label,
+                                    "topic": topic_label,
+                                    "folder": true,
+                                })),
+                            }
+                        }
+                    }
                     if let Some(q) = want_topic {
                         if let Some(score) = match_label_score(&topic_label, q) {
                             if best_match.as_ref().is_none_or(|(s, ..)| score > *s) {
@@ -3195,10 +3681,14 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
                         }
                     }
                 }
-                categories_out.push(json!({
+                let mut category = json!({
                     "category": cat_label,
                     "topics": topic_names,
-                }));
+                });
+                if !folders.is_empty() {
+                    category["folders"] = json!(folders);
+                }
+                categories_out.push(category);
             } else {
                 flat_topics.push(json!({
                     "category": null,
@@ -3221,7 +3711,7 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
                 "count": flat_topics.len(),
                 "categories": categories_out,
                 "topics": flat_topics,
-                "note": "Pass `topic` (and optionally `choices` or `auto: true`) to start a conversation.",
+                "note": "Pass `topic` (and optionally `choices` or `auto: true`) to start a conversation. A topic marked `folder` lists sub-topics: pass its `category` to read them, then `topic` and `subtopic`.",
             }));
         };
 
@@ -3245,10 +3735,16 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
             // If the matched category is already the last opened submenu (e.g. when `category`
             // filtered the loop to one item, or the match was in the final category), pressing
             // `dd` again would toggle it closed (#135). Reuse the already-open submenu directly.
-            let already_open = last_opened_cat
+            // The level is reused only while it is still the one on screen and lists the topic.
+            let already_open = match last_opened_cat
                 .as_ref()
                 .filter(|(label, _)| matched_cat_name.as_deref() == Some(label.as_str()))
-                .map(|(_, path)| path.clone());
+            {
+                Some((_, path)) => open_talk_topic_level(&dd.path)?
+                    .filter(|(open, labels)| open == path && labels.contains(&m_topic))
+                    .map(|(open, _)| open),
+                None => None,
+            };
             if let Some(topic_menu) = already_open {
                 dropdown_rows_under(&topic_menu)?
                     .into_iter()
@@ -3256,37 +3752,88 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
                     .map(|(_, el, _)| el)
                     .unwrap_or(m_el)
             } else {
-                press(&dd)?;
-                wait_for(
-                    PLAYER_REPORT,
-                    "Interacção topic submenu reopening",
-                    || {
-                        let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                            .into_iter()
-                            .find(|el| el.shown)
-                        else {
-                            return Ok(None);
-                        };
-                        if m.children >= 3 {
-                            let topic_menu = format!("{}/{}", m.path, m.children - 1);
-                            if let Some((_, el, _)) = dropdown_rows_under(&topic_menu)?
-                                .into_iter()
-                                .find(|(label, _, _)| label == &m_topic)
-                            {
-                                return Ok(Some(el));
-                            }
-                        }
-                        Ok(None)
-                    },
-                )?
+                let cat_label_el = dropdown_rows_under(&inter_menu)?
+                    .into_iter()
+                    .find(|(label, _, _)| matched_cat_name.as_deref() == Some(label.as_str()))
+                    .map(|(_, el, _)| el)
+                    .unwrap_or_else(|| dd.clone());
+                let topic_menu =
+                    open_talk_category(&inter_menu, &cat_label_el, &dd)?.ok_or_else(|| {
+                        not_confirmed(PLAYER_REPORT, "Interacção topic submenu reopening")
+                    })?;
+                dropdown_rows_under(&topic_menu)?
+                    .into_iter()
+                    .find(|(label, _, _)| label == &m_topic)
+                    .map(|(_, el, _)| el)
+                    .ok_or_else(|| {
+                        not_confirmed(
+                            PLAYER_REPORT,
+                            format!("Interacção topic {m_topic:?} missing after reopening"),
+                        )
+                    })?
             }
         } else {
             m_el
         };
 
-        press(&target_el)?;
-        wait_for_panel(QUICK_CHAT_CARD, QUICK_CHAT_CARD)?;
-        pause();
+        let leaf = match talk_row_folder(&target_el)? {
+            None if want_subtopic.is_some() => {
+                return Err(ToolError::invalid(
+                    format!("topic {m_topic:?} has no sub-topics"),
+                    "Leave subtopic out: this topic starts the conversation itself.",
+                ));
+            }
+            None => target_el,
+            Some(folder) => {
+                let (_, rows) = open_talk_folder(&target_el, &folder)?.ok_or_else(|| {
+                    not_confirmed(
+                        PLAYER_REPORT,
+                        format!("the sub-topics of {m_topic:?} did not open"),
+                    )
+                })?;
+                let subtopics = talk_labels(&rows);
+                let Some(want_sub) = want_subtopic else {
+                    return Ok(json!({
+                        "started": false,
+                        "player": matched_player,
+                        "category": matched_cat_name,
+                        "topic": m_topic,
+                        "subtopics": subtopics,
+                        "note": "This topic is a folder: call again with `subtopic` set to one of `subtopics` to start the conversation.",
+                    }));
+                };
+                let best = rows
+                    .into_iter()
+                    .filter(|(_, _, dd)| dd.is_none())
+                    .filter_map(|(label, el, _)| {
+                        match_label_score(&label, want_sub).map(|score| (score, label, el))
+                    })
+                    .max_by_key(|(score, ..)| *score);
+                let Some((_, sub_label, sub_el)) = best else {
+                    let mut error = ToolError::invalid(
+                        format!("{m_topic:?} lists no sub-topic matching {want_sub:?}"),
+                        format!("Pass one of its sub-topics: {}", subtopics.join(", ")),
+                    );
+                    error.details = Some(Box::new(json!({ "subtopics": subtopics })));
+                    return Err(error);
+                };
+                matched_subtopic_name = Some(sub_label);
+                sub_el
+            }
+        };
+        press(&leaf)?;
+        if wait_for_talk_card()? == TALK_MEETING_CARD {
+            return Ok(json!({
+                "started": true,
+                "finished": false,
+                "card": TALK_MEETING_CARD,
+                "player": matched_player,
+                "category": matched_cat_name,
+                "topic": matched_topic_name,
+                "subtopic": matched_subtopic_name,
+                "next_step": "The topic opened a player meeting, not a quick chat: hold it with game_meeting (list_only: true reads its options first).",
+            }));
+        }
     }
 
     let card_path = find(json!({ "name": QUICK_CHAT_CARD, "limit": 3 }))?
@@ -3318,6 +3865,7 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
                 "player": matched_player,
                 "category": matched_cat_name,
                 "topic": matched_topic_name,
+                "subtopic": matched_subtopic_name,
                 "body_language": body_language,
                 "bubbles": bubbles,
                 "transcript": transcript,
@@ -3371,6 +3919,7 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
                 "player": matched_player,
                 "category": matched_cat_name,
                 "topic": matched_topic_name,
+                "subtopic": matched_subtopic_name,
                 "body_language": body_language,
                 "bubbles": bubbles,
                 "choices": option_list,
@@ -3394,6 +3943,7 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
                 "player": matched_player,
                 "category": matched_cat_name,
                 "topic": matched_topic_name,
+                "subtopic": matched_subtopic_name,
                 "transcript": transcript,
             }));
         }
@@ -3965,7 +4515,7 @@ const CAPTAINS_LABELS: [&str; 2] = ["Capitães", "Captains"];
 const MEDICAL_LABELS: [&str; 2] = ["Departamento Médico", "Medical Centre"];
 const COMPETITIONS_TAB_LABELS: [&str; 2] = ["Competições", "Competitions"];
 
-fn open_squad_first_team_entry(
+pub(crate) fn open_squad_first_team_entry(
     entry_labels: &[&str],
     target_panel: &str,
 ) -> Result<String, ToolError> {
@@ -4749,14 +5299,12 @@ pub fn standings_read(arguments: &Value) -> ToolResult {
 
 const SUPPORTERS_CARD: &str = "ClubSupportersCard";
 const PROMISES_CARD: &str = "SquadPromisesCard";
-const INTERNATIONALS_TOOL: &str = "SquadInternationalsTool";
 const DISCIPLINE_TOOL: &str = "DisciplineTool";
 const HOLIDAY_CARD: &str = "GoOnHolidayCard";
 
 const SUPPORTERS_LABELS: [&str; 2] = ["Adeptos", "Supporters"];
 const DYNAMICS_TAB_LABELS: [&str; 2] = ["Dinâmica", "Dynamics"];
 const PROMISES_LABELS: [&str; 2] = ["Promessas", "Promises"];
-const INTERNATIONALS_LABELS: [&str; 2] = ["Internacionais", "Internationals"];
 const DISCIPLINE_LABELS: [&str; 2] = ["Disciplina", "Discipline"];
 const CALENDAR_TAB_LABELS: [&str; 2] = ["Calendário", "Calendar"];
 const HOLIDAY_LABELS: [&str; 2] = ["Ir de Férias", "Go on Holiday"];
@@ -4908,62 +5456,6 @@ pub fn promises_read(_arguments: &Value) -> ToolResult {
         "empty": empty,
         "lines_count": texts.len(),
         "lines": texts,
-    }))
-}
-
-/// The `game_internationals_read` tool: open `SquadInternationalsTool` (`SquadScreen` ->
-/// `Equipa Principal` -> `Internacionais`) and read called-up international players with nation,
-/// squad level, caps, goals, expectations and happiness.
-pub fn internationals_read(_arguments: &Value) -> ToolResult {
-    let root_path = open_squad_first_team_entry(&INTERNATIONALS_LABELS, INTERNATIONALS_TOOL)?;
-    let texts = shown(json!({ "type": "SIText", "under": root_path, "limit": 160 }))?;
-
-    let mut players: Vec<Value> = Vec::new();
-    let mut i = 0;
-    while i < texts.len() {
-        let el = &texts[i];
-        if el.name.as_deref() == Some("primary-text") && el.under("player-name-button-template") {
-            let player = plain(el).unwrap_or_default();
-            let mut nation = None;
-            let mut rest: Vec<String> = Vec::new();
-            let mut j = i + 1;
-            while j < texts.len() && j <= i + 10 {
-                let next = &texts[j];
-                if next.name.as_deref() == Some("primary-text")
-                    && next.under("player-name-button-template")
-                {
-                    break;
-                }
-                if let Some(nt) = plain(next) {
-                    if next.under("NationLink") && nation.is_none() {
-                        nation = Some(nt);
-                    } else {
-                        rest.push(nt);
-                    }
-                }
-                j += 1;
-            }
-            players.push(json!({
-                "player": player,
-                "nation": nation,
-                "squad": rest.first(),
-                "caps": rest.get(1),
-                "goals": rest.get(2),
-                "youth_caps": rest.get(3),
-                "youth_goals": rest.get(4),
-                "avg_rating": rest.get(5),
-                "expectations": rest.get(6),
-                "happiness": rest.get(7),
-            }));
-            i = j;
-            continue;
-        }
-        i += 1;
-    }
-
-    Ok(json!({
-        "count": players.len(),
-        "players": players,
     }))
 }
 
@@ -5266,7 +5758,9 @@ impl JobRow {
 /// Parse one row from the texts under its container, in tree order: the manager ("-" when
 /// vacant) and the reputation sit under `container`, club and competition are the two
 /// `primary-text`s under `content-container`, the nation under `NationLink`, the league position
-/// is named `Position`, and the two texts under none of these are the status and the finances.
+/// is named `Position`, and the last two texts under none of these are the status and the
+/// finances. A national team's row draws a "-" with no anchor where it has no competition or no
+/// league position; those come first, so only the last two unanchored texts are read.
 fn parse_job_row(cell: &str, selected: bool, texts: &[Element]) -> Option<JobRow> {
     let mut row = JobRow {
         cell: cell.to_string(),
@@ -5274,6 +5768,7 @@ fn parse_job_row(cell: &str, selected: bool, texts: &[Element]) -> Option<JobRow
         ..JobRow::default()
     };
     let mut names: Vec<String> = Vec::new();
+    let mut unanchored: Vec<String> = Vec::new();
     for el in texts.iter().filter(|el| el.shown) {
         let Some(text) = plain(el) else { continue };
         if el.name.as_deref() == Some("primary-text") && el.under("content-container") {
@@ -5288,11 +5783,16 @@ fn parse_job_row(cell: &str, selected: bool, texts: &[Element]) -> Option<JobRow
             } else if row.reputation.is_none() {
                 row.reputation = Some(text);
             }
-        } else if row.security.is_none() {
-            row.security = Some(text);
-        } else if row.finances.is_none() {
-            row.finances = Some(text);
+        } else {
+            unanchored.push(text);
         }
+    }
+    let mut tail = unanchored.into_iter().rev();
+    row.finances = tail.next();
+    row.security = tail.next();
+    if row.security.is_none() {
+        // One text alone is the status: a row's finances cell is the one the game leaves out.
+        row.security = row.finances.take();
     }
     let mut names = names.into_iter();
     row.club = names.next()?;
@@ -5326,7 +5826,7 @@ fn job_market_summary(root: &str) -> Result<Option<String>, ToolError> {
     Ok(
         shown(json!({ "type": "SIText", "under": root, "name": "text", "limit": 40 }))?
             .iter()
-            .find(|el| el.under("header") && el.under("JobMarketTableBlock"))
+            .find(|el| el.under("header") && el.under(JOB_TABLE_BLOCK))
             .and_then(plain),
     )
 }
@@ -5341,18 +5841,359 @@ fn leading_count(summary: Option<&str>) -> Option<u32> {
     digits.parse().ok()
 }
 
+/// Which jobs `game_job_market_read` asks the table for: the `Tipo de Cargo` section of the
+/// `Filtrar` popover.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum JobType {
+    All,
+    Club,
+    International,
+    InternationalYouth,
+}
+
+impl JobType {
+    fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_lowercase().replace(['-', ' '], "_").as_str() {
+            "all" => Some(Self::All),
+            "club" => Some(Self::Club),
+            "international" => Some(Self::International),
+            "international_youth" => Some(Self::InternationalYouth),
+            _ => None,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Club => "club",
+            Self::International => "international",
+            Self::InternationalYouth => "international_youth",
+        }
+    }
+
+    /// The wanted state of the section's club, international and international-youth boxes.
+    fn boxes(self) -> [bool; 3] {
+        match self {
+            Self::All => [true, true, true],
+            Self::Club => [true, false, false],
+            Self::International => [false, true, false],
+            Self::InternationalYouth => [false, false, true],
+        }
+    }
+}
+
+/// The job market's `Filtrar` popover. Its entries are `SIText`s with no label id and no name,
+/// and its checkboxes are all `CheckboxDefault`, so a box is found by its place (ADR 0012 item
+/// 2): the popover's `filterobjectlist` holds one section per filter, and each section one box per
+/// entry, in the order the game draws them (pt, live 2026-12-09): section 0 is `Tipo de Cargo`
+/// with `Emprego`, `Clube`, `Internacional`, `Internacional (Camadas Jovens)`; section 1 is
+/// `Segurança do Emprego` with `Livre`, `Incerto`, `Seguro`; then the nations and divisions.
+const JOB_FILTER_POPOVER: &str = "FloatingElement";
+const JOB_FILTER_LIST: &str = "filterobjectlist";
+/// The `Filtrar` button sits alone in the table header's actions.
+const JOB_TABLE_ACTIONS: &str = "header-actions";
+/// The job table, which holds the header the `Filtrar` button is in.
+const JOB_TABLE_BLOCK: &str = "JobMarketTableBlock";
+const JOB_TYPE_SECTION: usize = 0;
+/// `Clube`, `Internacional`, `Internacional (Camadas Jovens)`. Box 0 (`Emprego`) is left as the
+/// player set it: clearing `Clube` alone took every club off the table with it still ticked.
+const JOB_TYPE_BOXES: [usize; 3] = [1, 2, 3];
+/// How far one view of the job table scrolls, and how many views a read takes at most. A row is
+/// about 60 units tall and a view shows about 21, so 520 overlaps two views by several rows.
+const JOB_TABLE_STEP: f64 = 520.0;
+const JOB_TABLE_VIEWS: u32 = 80;
+
+/// The scroll content containers the popover's list nests: the outermost holds one child per
+/// section, and each section's own holds one child per entry (live 2026-12-09).
+const JOB_FILTER_CONTENT: &str = "unity-content-container";
+
+/// The open `Filtrar` popover's list: its content containers' paths and its shown checkboxes.
+struct FilterList {
+    containers: Vec<String>,
+    boxes: Vec<Element>,
+}
+
+/// The popover's checkboxes by section and by place in it, both read from the box's path
+/// against its own content containers: the section is the segment after the outermost one and
+/// the place the segment after the innermost one. A section scrolled off or a lone box on show
+/// keeps its keys, since neither depends on which other boxes are shown.
+fn filter_sections(list: &FilterList) -> BTreeMap<usize, BTreeMap<usize, Element>> {
+    fn segment_after(path: &str, prefix: &str) -> Option<usize> {
+        path.strip_prefix(prefix)?
+            .strip_prefix('/')?
+            .split('/')
+            .next()?
+            .parse()
+            .ok()
+    }
+    let mut sections: BTreeMap<usize, BTreeMap<usize, Element>> = BTreeMap::new();
+    for el in &list.boxes {
+        let holding: Vec<&String> = list
+            .containers
+            .iter()
+            .filter(|container| el.path.starts_with(&format!("{container}/")))
+            .collect();
+        let (Some(outer), Some(inner)) = (
+            holding.iter().min_by_key(|path| path.len()),
+            holding.iter().max_by_key(|path| path.len()),
+        ) else {
+            continue;
+        };
+        if outer == inner {
+            continue;
+        }
+        if let (Some(section), Some(slot)) = (
+            segment_after(&el.path, outer),
+            segment_after(&el.path, inner),
+        ) {
+            sections
+                .entry(section)
+                .or_default()
+                .insert(slot, el.clone());
+        }
+    }
+    sections
+}
+
+/// The `filterobjectlist` of the shown `FloatingElement` that holds one: a tooltip or another
+/// overlay is a `FloatingElement` too, and may come first.
+fn filter_list() -> Result<Option<FilterList>, ToolError> {
+    for host in find(json!({ "name": JOB_FILTER_POPOVER, "limit": 10 }))? {
+        if !host.shown || host.children == 0 {
+            continue;
+        }
+        for list in shown(json!({ "name": JOB_FILTER_LIST, "under": host.path, "limit": 3 }))? {
+            let boxes = shown(json!({ "type": "SICheckBox", "under": list.path, "limit": 60 }))?;
+            if boxes.is_empty() {
+                continue;
+            }
+            let containers =
+                find(json!({ "name": JOB_FILTER_CONTENT, "under": list.path, "limit": 80 }))?
+                    .into_iter()
+                    .map(|el| el.path)
+                    .collect();
+            return Ok(Some(FilterList { containers, boxes }));
+        }
+    }
+    Ok(None)
+}
+
+fn filter_open() -> Result<bool, ToolError> {
+    Ok(filter_list()?.is_some())
+}
+
+/// The `Filtrar` button: the one text in the job table header's actions.
+fn filter_button(root: &str) -> Result<Element, ToolError> {
+    let actions = find(json!({ "name": JOB_TABLE_ACTIONS, "under": root, "limit": 5 }))?;
+    for container in actions
+        .into_iter()
+        .filter(|container| container.under(JOB_TABLE_BLOCK))
+    {
+        if let Some(button) =
+            shown(json!({ "type": "SIText", "under": container.path, "limit": 5 }))?
+                .into_iter()
+                .next()
+        {
+            return Ok(button);
+        }
+    }
+    Err(not_confirmed(
+        JOB_MARKET_REPORT,
+        "the job market's filter button is not on screen",
+    ))
+}
+
+/// The `Tipo de Cargo` boxes [`JOB_TYPE_BOXES`] with the popover open.
+fn job_type_boxes() -> Result<Option<[Element; 3]>, ToolError> {
+    let Some(list) = filter_list()? else {
+        return Ok(None);
+    };
+    let sections = filter_sections(&list);
+    let Some(section) = sections.get(&JOB_TYPE_SECTION) else {
+        return Ok(None);
+    };
+    let pick = |slot: usize| section.get(&slot).cloned();
+    Ok(match JOB_TYPE_BOXES.map(pick) {
+        [Some(club), Some(international), Some(youth)] => Some([club, international, youth]),
+        _ => None,
+    })
+}
+
+fn ticked(el: &Element) -> bool {
+    el.value.as_deref() == Some("true")
+}
+
+fn ticks(boxes: &[Element; 3]) -> [bool; 3] {
+    [ticked(&boxes[0]), ticked(&boxes[1]), ticked(&boxes[2])]
+}
+
+/// Press the boxes whose state differs from `wanted`, ticking before unticking so the table is
+/// never asked for no job type at all, and read the result back.
+fn tick_job_type_boxes(boxes: &[Element; 3], wanted: [bool; 3]) -> Result<(), ToolError> {
+    let now = ticks(boxes);
+    for tick in [true, false] {
+        for (index, el) in boxes.iter().enumerate() {
+            if now[index] != wanted[index] && wanted[index] == tick {
+                press(el)?;
+            }
+        }
+    }
+    let (landed, _) = read_until(READ_BACK_TRIES, job_type_boxes, |boxes| {
+        boxes.as_ref().is_some_and(|boxes| ticks(boxes) == wanted)
+    })?;
+    if landed {
+        Ok(())
+    } else {
+        Err(not_confirmed(
+            JOB_MARKET_REPORT,
+            "the job market's job type boxes did not take the asked state",
+        ))
+    }
+}
+
+/// Close the popover if it is open.
+fn close_filter(button: &Element) -> Result<(), ToolError> {
+    if filter_open()? {
+        press(button)?;
+        pause();
+    }
+    Ok(())
+}
+
+/// Tick the `Tipo de Cargo` boxes to `wanted` and close the popover again, returning how they
+/// were before. Each press is read back. `game_job_market_read` is a read: when a step fails
+/// the boxes are put back as they were, as far as the game lets them, and the popover closed.
+fn set_job_type_boxes(root: &str, wanted: [bool; 3]) -> Result<[bool; 3], ToolError> {
+    let button = filter_button(root)?;
+    if !filter_open()? {
+        press(&button)?;
+    }
+    let set = (|| {
+        let (opened, boxes) = read_until(MENU_TRIES, job_type_boxes, Option::is_some)?;
+        let boxes = match (opened, boxes) {
+            (true, Some(boxes)) => boxes,
+            _ => {
+                return Err(not_confirmed(
+                    JOB_MARKET_REPORT,
+                    "the job market's filter did not show its job type boxes",
+                ));
+            }
+        };
+        let before = ticks(&boxes);
+        if let Err(error) = tick_job_type_boxes(&boxes, wanted) {
+            if let Ok(Some(now)) = job_type_boxes() {
+                let _ = tick_job_type_boxes(&now, before);
+            }
+            return Err(error);
+        }
+        Ok(before)
+    })();
+    let closed = close_filter(&button);
+    let before = set?;
+    closed?;
+    Ok(before)
+}
+
+/// The table's scroll view: the innermost `SIScrollView` holding the first row.
+fn job_table_scroll(root: &str, cell: &str) -> Result<Option<String>, ToolError> {
+    Ok(
+        find(json!({ "type": "SIScrollView", "under": root, "limit": 20 }))?
+            .into_iter()
+            .filter(|scroll| cell.starts_with(&format!("{}/", scroll.path)))
+            .max_by_key(|scroll| scroll.path.len())
+            .map(|scroll| scroll.path),
+    )
+}
+
+fn job_key(row: &JobRow) -> (String, Option<String>, Option<String>, Option<String>) {
+    (
+        row.club.clone(),
+        row.competition.clone(),
+        row.nation.clone(),
+        row.manager.clone(),
+    )
+}
+
+/// Every row of the job table: the table builds only the rows on show (about 21), so the read
+/// scrolls it top to bottom and puts it back at the top. Returns the rows and whether the read
+/// reached the bottom.
+fn all_job_rows(root: &str) -> Result<(Vec<JobRow>, bool), ToolError> {
+    let first = job_rows(root)?;
+    let Some(scroll) = first
+        .first()
+        .map(|row| job_table_scroll(root, &row.cell))
+        .transpose()?
+        .flatten()
+    else {
+        // Without the scroll view the rows on show are all this read has: complete only when
+        // there are none.
+        let complete = first.is_empty();
+        return Ok((first, complete));
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut rows = Vec::new();
+    let max = bridge::ui_set_value(&scroll, json!(0))?["max"]
+        .as_f64()
+        .unwrap_or(0.0);
+    let mut offset = 0.0_f64;
+    let mut complete = false;
+    for _ in 0..JOB_TABLE_VIEWS {
+        pause();
+        for row in job_rows(root)? {
+            if seen.insert(job_key(&row)) {
+                rows.push(row);
+            }
+        }
+        if offset >= max {
+            complete = true;
+            break;
+        }
+        offset = (offset + JOB_TABLE_STEP).min(max);
+        bridge::ui_set_value(&scroll, json!(offset))?;
+    }
+    let _ = bridge::ui_set_value(&scroll, json!(0));
+    Ok((rows, complete))
+}
+
 /// The `game_job_market_read` tool: open `JobMarketReport` (`PortalScreen` -> `Carreira` ->
-/// `Vagas para Treinador`) and read the job security / available manager positions table.
+/// `Vagas para Treinador`) and read the job security / available manager positions table, all of
+/// it: the table is scrolled so a vacancy below the rows on show is not missed. `job_type` ticks
+/// the filter's job type boxes for the read and puts them back afterwards.
 pub fn job_market_read(arguments: &Value) -> ToolResult {
     let available_only = arguments
         .get("available_only")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let job_type = match arguments.get("job_type").and_then(Value::as_str) {
+        None => None,
+        Some(text) => Some(JobType::parse(text).ok_or_else(|| {
+            ToolError::invalid(
+                format!("unknown job_type {text:?}"),
+                "Pass job_type as all, club, international or international_youth, or omit it to \
+                 read the table as its filter stands.",
+            )
+        })?),
+    };
 
     let root_path =
         open_portal_secondary_entry(JOB_MARKET_REPORT, &CAREER_TAB_LABELS, &JOB_MARKET_LABELS)?;
-    let summary = job_market_summary(&root_path)?;
-    let jobs: Vec<Value> = job_rows(&root_path)?
+    let restore = match job_type {
+        Some(job_type) => Some(set_job_type_boxes(&root_path, job_type.boxes())?),
+        None => None,
+    };
+    let read = (|| {
+        let summary = job_market_summary(&root_path)?;
+        let (rows, complete) = all_job_rows(&root_path)?;
+        Ok::<_, ToolError>((summary, rows, complete))
+    })();
+    if let Some(before) = restore
+        && Some(before) != job_type.map(JobType::boxes)
+    {
+        set_job_type_boxes(&root_path, before)?;
+    }
+    let (summary, rows, complete) = read?;
+    let rows_read = rows.len();
+    let jobs: Vec<Value> = rows
         .iter()
         .filter(|row| !available_only || row.available())
         .map(JobRow::to_json)
@@ -5361,6 +6202,9 @@ pub fn job_market_read(arguments: &Value) -> ToolResult {
     Ok(json!({
         "summary": summary,
         "available_only": available_only,
+        "job_type": job_type.map(JobType::key),
+        "rows_read": rows_read,
+        "complete": complete,
         "count": jobs.len(),
         "jobs": jobs,
     }))
@@ -6810,10 +7654,63 @@ mod pending_actions {
 
     struct FixtureRowMatch {
         row_path: String,
+        /// The row's own `SelectionCell`, the control that selects it: pressing a text of the
+        /// row does not (live 2026-12-09: the opponent's name was pressed, the row selected
+        /// before stayed selected, and Cancel Friendly cancelled that one).
         selection_cell: Option<Element>,
-        opponent_el: Element,
+        /// Whether the row's radio reads selected: `None` when the row shows no radio.
+        selected: Option<bool>,
+        /// Whether `row_path` holds this fixture alone (its own selection cell, or a single
+        /// club name), so a button found under it acts on this fixture.
+        own_row: bool,
         opponent: String,
         date: Option<String>,
+    }
+
+    /// The row of the fixture list that holds `opp`: the container of the one `SelectionCell`
+    /// that is, or sits beside, the opponent's text. A container holding two cells is the list,
+    /// not a row.
+    pub(super) fn fixture_row_cell<'a>(
+        cells: &'a [Element],
+        opp: &Element,
+    ) -> Option<(&'a Element, String)> {
+        let cells_under = |row: &str| {
+            let slash = format!("{row}/");
+            cells
+                .iter()
+                .filter(|c| c.path == row || c.path.starts_with(&slash))
+                .count()
+        };
+        cells
+            .iter()
+            .filter_map(|cell| {
+                let row = if cell.contains(opp) {
+                    cell.path.clone()
+                } else {
+                    let row = parent(&cell.path);
+                    if !opp.path.starts_with(&format!("{row}/")) {
+                        return None;
+                    }
+                    row.to_owned()
+                };
+                (cells_under(&row) == 1).then_some((cell, row))
+            })
+            .max_by_key(|(_, row)| row.len())
+    }
+
+    /// Whether a row's radio reads selected: the value of a `Toggle` or `SIRadioButton` in its
+    /// selection cell (or the cell's own value). `None` when there is none to read.
+    pub(super) fn fixture_row_selected(cell: &Element, radios: &[Element]) -> Option<bool> {
+        let values: Vec<&str> = std::iter::once(cell)
+            .chain(
+                radios
+                    .iter()
+                    .filter(|r| r.path == cell.path || cell.contains(r)),
+            )
+            .filter_map(|el| el.value.as_deref())
+            .filter(|v| *v == "true" || *v == "false")
+            .collect();
+        (!values.is_empty()).then(|| values.contains(&"true"))
     }
 
     fn find_fixture_row_in_view(
@@ -6822,7 +7719,21 @@ mod pending_actions {
         want_date: Option<&str>,
     ) -> Result<Option<FixtureRowMatch>, ToolError> {
         let texts = shown(json!({ "type": "SIText", "under": tab_path, "limit": 240 }))?;
-        let cells = shown(json!({ "name": "SelectionCell", "under": tab_path, "limit": 120 }))?;
+        // `SelectionCell` is a C# type whose GameObject has no name in FM 27's `StreamedTable`;
+        // `UiControl.Find` matches exact type names, so `ExpandedToggle` is a separate query
+        // from `Toggle`. A name match is merged in for older layouts, deduplicated by path.
+        let mut cells = shown(json!({ "type": "SelectionCell", "under": tab_path, "limit": 120 }))?;
+        for cell in shown(json!({ "name": "SelectionCell", "under": tab_path, "limit": 120 }))? {
+            if !cells.iter().any(|c| c.path == cell.path) {
+                cells.push(cell);
+            }
+        }
+        let mut radios = Vec::new();
+        for kind in ["Toggle", "ExpandedToggle", "SIRadioButton"] {
+            radios.extend(shown(
+                json!({ "type": kind, "under": tab_path, "limit": 120 }),
+            )?);
+        }
 
         // Collect candidate opponent elements (exact match first, then ClubLink substring, then substring).
         let mut candidates: Vec<(u8, &Element, String)> = Vec::new();
@@ -6859,13 +7770,9 @@ mod pending_actions {
         };
 
         for (_, opp_el, opp_text) in candidates {
-            let selection_cell = cells
-                .iter()
-                .filter(|c| c.contains(opp_el))
-                .max_by_key(|c| c.path.len())
-                .cloned();
-            let row_path = if let Some(ref cell) = selection_cell {
-                cell.path.clone()
+            let row_cell = fixture_row_cell(&cells, opp_el);
+            let row_path = if let Some((_, ref row)) = row_cell {
+                row.clone()
             } else if let Some(ref prefix) = club_prefix
                 && let Some(rest) = opp_el.path.strip_prefix(&format!("{prefix}/"))
                 && let Some((seg, _)) = rest.split_once('/')
@@ -6880,6 +7787,12 @@ mod pending_actions {
                 }
             };
             let row_prefix = format!("{row_path}/");
+            let own_row = row_cell.is_some()
+                || club_paths
+                    .iter()
+                    .filter(|p| p.starts_with(&row_prefix))
+                    .count()
+                    == 1;
             let row_texts: Vec<String> = texts
                 .iter()
                 .filter(|t| t.path == row_path || t.path.starts_with(&row_prefix))
@@ -6901,20 +7814,40 @@ mod pending_actions {
                     .iter()
                     .find(|t| {
                         t.chars().any(|c| c.is_ascii_digit())
-                            && (t.contains('/') || t.contains('-'))
+                            && (t.contains('/') || t.contains('-') || t.contains(' '))
                             && t.as_str() != opp_text
                     })
                     .cloned()
             };
+            let selected = row_cell
+                .as_ref()
+                .and_then(|(cell, _)| fixture_row_selected(cell, &radios));
             return Ok(Some(FixtureRowMatch {
                 row_path,
-                selection_cell,
-                opponent_el: opp_el.clone(),
+                selection_cell: row_cell.map(|(cell, _)| cell.clone()),
+                selected,
+                own_row,
                 opponent: opp_text,
                 date: detected_date,
             }));
         }
         Ok(None)
+    }
+
+    /// Whether the fixture list shows `row`'s fixture selected, read again from the list.
+    fn fixture_row_confirmed_selected(
+        tab_path: &str,
+        club_lower: &str,
+        want_date: Option<&str>,
+        row: &FixtureRowMatch,
+    ) -> Result<bool, ToolError> {
+        Ok(
+            find_fixture_row_in_view(tab_path, club_lower, want_date)?.is_some_and(|now| {
+                now.row_path == row.row_path
+                    && now.opponent == row.opponent
+                    && now.selected == Some(true)
+            }),
+        )
     }
 
     fn scan_fixture_row(
@@ -6983,14 +7916,43 @@ mod pending_actions {
             ));
         };
 
-        // First look for EventFmxCancelFriendly directly inside the fixture row.
-        let row_buttons = shown(json!({ "type": "SIButton", "under": row.row_path, "limit": 20 }))?;
+        // A Cancel Friendly button inside the fixture's own row acts on that fixture alone.
+        let row_buttons = if row.own_row {
+            shown(json!({ "type": "SIButton", "under": row.row_path, "limit": 20 }))?
+        } else {
+            Vec::new()
+        };
         let mut cancel_btn = pick_cancel_friendly_button(&row_buttons)?;
-        if cancel_btn.is_none() {
-            // Otherwise select the fixture row and inspect buttons shown under CalendarToolFixturesTab.
-            let select_target = row.selection_cell.as_ref().unwrap_or(&row.opponent_el);
-            press(select_target)?;
-            pause();
+        // The toolbar's Cancel Friendly acts on whichever fixture is selected: select this one
+        // through its row's selection cell and read the selection back, or press nothing.
+        let toolbar = cancel_btn.is_none();
+        if toolbar {
+            let Some(cell) = row.selection_cell.as_ref() else {
+                return Err(not_confirmed(
+                    CALENDAR_FIXTURES_TAB,
+                    format!(
+                        "the row of {:?} shows no selection control; Cancel Friendly acts on the selected fixture, so nothing was pressed",
+                        row.opponent
+                    ),
+                ));
+            };
+            if row.selected != Some(true) {
+                press(cell)?;
+            }
+            let (selected, _) = read_until(
+                READ_BACK_TRIES,
+                || fixture_row_confirmed_selected(&tab_path, &club_lower, want_date, &row),
+                |selected| *selected,
+            )?;
+            if !selected {
+                return Err(not_confirmed(
+                    CALENDAR_FIXTURES_TAB,
+                    format!(
+                        "pressed the selection cell of {:?} but the fixture list does not show it selected; Cancel Friendly was not pressed",
+                        row.opponent
+                    ),
+                ));
+            }
             let tab_buttons =
                 shown(json!({ "type": "SIButton", "under": tab_path, "limit": 120 }))?;
             cancel_btn = pick_cancel_friendly_button(&tab_buttons)?;
@@ -7019,6 +7981,16 @@ mod pending_actions {
             }));
         }
 
+        // Last check before the press: the selection has not moved since it was read.
+        if toolbar && !fixture_row_confirmed_selected(&tab_path, &club_lower, want_date, &row)? {
+            return Err(not_confirmed(
+                CALENDAR_FIXTURES_TAB,
+                format!(
+                    "the fixture list no longer shows {:?} selected; Cancel Friendly was not pressed",
+                    row.opponent
+                ),
+            ));
+        }
         press(&cancel_btn)?;
         let (dialog_title, dialog_message, dialog_confirmed) = wait_for_modal_and_handle(true)?;
 
@@ -7053,14 +8025,6 @@ mod pending_actions {
             "dialog_confirmed": dialog_confirmed,
         }))
     }
-
-    const INTERNATIONAL_INSTRUCTIONS_ACTION_ID: &str = "PlayerSetInternationalInstructions";
-    const INTERNATIONAL_INSTRUCTIONS_LABELS: [&str; 4] = [
-        "Definir instruções internacionais",
-        "Instruções internacionais",
-        "Set International Instructions",
-        "International Instructions",
-    ];
 
     fn resolve_choice_index(labels: &[String], choice: &Value) -> Option<usize> {
         if let Some(idx) = choice.as_u64() {
@@ -7246,227 +8210,6 @@ mod pending_actions {
             }
             Ok(Some(sub_path))
         })
-    }
-
-    /// The `game_internationals_manage` tool: open `player`'s `PlayerReport`, locate the
-    /// `PlayerSetInternationalInstructions` menu entry, list available international participation
-    /// restriction options on dry-run (`confirm: false` or `instruction` omitted), or apply the chosen
-    /// `instruction` (by 0-based index or label) with modal confirmation (`confirm: true`).
-    pub fn internationals_manage(arguments: &Value) -> ToolResult {
-        let player = arguments
-            .get("player")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                ToolError::invalid(
-                    "player is required",
-                    "Pass the squad player's name (for example from game_internationals_read).",
-                )
-            })?;
-        let want_instruction = match arguments.get("instruction") {
-            None | Some(Value::Null) => None,
-            Some(Value::Number(n)) if n.as_u64().is_some() => Some(Value::Number(n.clone())),
-            Some(Value::String(s)) if !s.trim().is_empty() => {
-                Some(Value::String(s.trim().to_string()))
-            }
-            Some(_) => {
-                return Err(ToolError::invalid(
-                    "instruction must be a non-empty label or 0-based integer index",
-                    "Omit instruction to list available international restriction options.",
-                ));
-            }
-        };
-        let confirm = arguments
-            .get("confirm")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
-        let matched_player = open_squad_player_report(player)?;
-        let bound_label =
-            crate::game::ui::subtab_action_label(INTERNATIONAL_INSTRUCTIONS_ACTION_ID)?;
-        let parent_hint = subtab_parent_hint(INTERNATIONAL_INSTRUCTIONS_ACTION_ID)?;
-        let preferred_parents: Vec<String> = parent_hint.into_iter().collect();
-        let tabs = ordered_player_report_tabs(
-            &preferred_parents,
-            &[
-                "Internacional",
-                "International",
-                "Dados Pessoais",
-                "Personal Details",
-                "Desenvolvimento",
-                "Development",
-            ],
-        )?;
-
-        let mut found: Option<(Element, String, Element, Option<Element>, usize)> = None;
-        for (_, tab_el) in &tabs {
-            let Some(menu) = open_player_tab_menu(tab_el)? else {
-                continue;
-            };
-            let top_rows = dropdown_rows_under(&format!("{}/0", menu.path))?;
-            if let Some((lbl, el, child_dd)) = top_rows.iter().find(|(lbl, _, _)| {
-                entry_matches_bound_or_fallback(
-                    lbl,
-                    bound_label.as_deref(),
-                    &INTERNATIONAL_INSTRUCTIONS_LABELS,
-                )
-            }) {
-                found = Some((tab_el.clone(), lbl.clone(), el.clone(), child_dd.clone(), 2));
-                break;
-            }
-            // Check 1-level ChildDropdown submenus (e.g. Internacional / Interacção).
-            for (_, _, maybe_dd) in &top_rows {
-                let Some(dd) = maybe_dd else {
-                    continue;
-                };
-                let Some(sub_path) = open_child_submenu(dd, 2)? else {
-                    continue;
-                };
-                let sub_rows = dropdown_rows_under(&sub_path)?;
-                if let Some((lbl, el, child_dd)) = sub_rows.into_iter().find(|(lbl, _, _)| {
-                    entry_matches_bound_or_fallback(
-                        lbl,
-                        bound_label.as_deref(),
-                        &INTERNATIONAL_INSTRUCTIONS_LABELS,
-                    )
-                }) {
-                    found = Some((tab_el.clone(), lbl, el, child_dd, 3));
-                    break;
-                }
-            }
-            if found.is_some() {
-                break;
-            }
-            close_floating_menu(Some(tab_el))?;
-        }
-
-        let Some((owner_tab, entry_label, entry_el, child_dd, next_depth)) = found else {
-            return Err(ToolError::new(
-                Code::PreconditionFailed,
-                Backend::GameBridge,
-                format!(
-                    "international instructions ({INTERNATIONAL_INSTRUCTIONS_ACTION_ID}) are unavailable for {matched_player}"
-                ),
-                "The player must be called up for international duty and eligible for international instructions.",
-            ));
-        };
-
-        if !entry_el.enabled {
-            close_floating_menu(Some(&owner_tab))?;
-            return Err(ToolError::new(
-                Code::PreconditionFailed,
-                Backend::GameBridge,
-                format!("{entry_label:?} is disabled for {matched_player}"),
-                "The player must have an active international call-up to set international restrictions.",
-            ));
-        }
-
-        if let Some(dd) = child_dd {
-            let Some(opt_menu) = open_child_submenu(&dd, next_depth)? else {
-                close_floating_menu(Some(&owner_tab))?;
-                return Err(not_confirmed(
-                    PLAYER_REPORT,
-                    format!("{entry_label:?} submenu did not open"),
-                ));
-            };
-            let opt_rows = dropdown_rows_under(&opt_menu)?;
-            let option_labels: Vec<String> = opt_rows.iter().map(|(l, _, _)| l.clone()).collect();
-
-            if want_instruction.is_none() || !confirm {
-                let selected_preview = if let Some(ref choice) = want_instruction {
-                    let Some(idx) = resolve_choice_index(&option_labels, choice) else {
-                        close_floating_menu(Some(&owner_tab))?;
-                        return Err(ToolError::invalid(
-                            format!("no international instruction matching {choice}"),
-                            format!("Available options: {}", option_labels.join(", ")),
-                        )
-                        .with_details(json!({ "options": option_labels })));
-                    };
-                    Some(option_labels[idx].clone())
-                } else {
-                    None
-                };
-                close_floating_menu(Some(&owner_tab))?;
-                return Ok(json!({
-                    "changed": false,
-                    "confirmed": false,
-                    "player": matched_player,
-                    "action_entry": entry_label,
-                    "options": option_labels,
-                    "selected_preview": selected_preview,
-                    "note": "Dry run: pass instruction and apply: true to set international restrictions.",
-                }));
-            }
-
-            let choice = want_instruction.as_ref().unwrap();
-            let Some(idx) = resolve_choice_index(&option_labels, choice) else {
-                close_floating_menu(Some(&owner_tab))?;
-                return Err(ToolError::invalid(
-                    format!("no international instruction matching {choice}"),
-                    format!("Available options: {}", option_labels.join(", ")),
-                )
-                .with_details(json!({ "options": option_labels })));
-            };
-            let (matched_opt_label, opt_el, _) = &opt_rows[idx];
-            if !opt_el.enabled {
-                close_floating_menu(Some(&owner_tab))?;
-                return Err(ToolError::new(
-                    Code::PreconditionFailed,
-                    Backend::GameBridge,
-                    format!(
-                        "international instruction {matched_opt_label:?} is disabled for {matched_player}"
-                    ),
-                    "Choose an enabled option from the international instructions menu.",
-                ));
-            }
-            press(opt_el)?;
-            let (dialog_title, dialog_message, dialog_confirmed) = wait_for_modal_and_handle(true)?;
-            return Ok(json!({
-                "changed": true,
-                "confirmed": true,
-                "player": matched_player,
-                "action_entry": entry_label,
-                "instruction": matched_opt_label,
-                "dialog_title": dialog_title,
-                "dialog_message": dialog_message,
-                "dialog_confirmed": dialog_confirmed,
-            }));
-        }
-
-        // Leaf entry (no submenu): never mutate on dry-run.
-        if want_instruction.is_none() || !confirm {
-            close_floating_menu(Some(&owner_tab))?;
-            return Ok(json!({
-                "changed": false,
-                "confirmed": false,
-                "player": matched_player,
-                "action_entry": entry_label,
-                "options": [],
-                "note": "Dry run: pass instruction and apply: true to apply international instructions.",
-            }));
-        }
-
-        press(&entry_el)?;
-        let (dialog_title, dialog_message, dialog_confirmed) = wait_for_modal_and_handle(true)?;
-        let instruction_text = want_instruction
-            .as_ref()
-            .and_then(|v| {
-                v.as_str()
-                    .map(str::to_string)
-                    .or_else(|| Some(v.to_string()))
-            })
-            .unwrap_or_else(|| entry_label.clone());
-        Ok(json!({
-            "changed": true,
-            "confirmed": true,
-            "player": matched_player,
-            "action_entry": entry_label,
-            "instruction": instruction_text,
-            "dialog_title": dialog_title,
-            "dialog_message": dialog_message,
-            "dialog_confirmed": dialog_confirmed,
-        }))
     }
 
     const COC_INCREMENT_EVENT: &str = "EventFmxCodeOfConductIncrementFine";
@@ -9130,12 +9873,13 @@ pub fn finances_read(_arguments: &Value) -> ToolResult {
 }
 
 #[allow(unused_imports)]
-pub use pending_actions::{
-    discipline_manage, friendly_cancel, internationals_manage, medical_manage,
-};
+pub use pending_actions::{discipline_manage, friendly_cancel, medical_manage};
 
 #[cfg(test)]
-mod tests {
+mod talk_tests;
+
+#[cfg(test)]
+pub(crate) mod tests {
     use serde_json::json;
 
     use super::{Element, in_slot, tile_with_icon};
@@ -9313,6 +10057,593 @@ mod tests {
             super::parse_job_row("cell", false, &fulham_row()[3..]),
             None
         );
+    }
+
+    /// A national team's row as the live table drew it (pt, 2026-12-09): "-" with no anchor where
+    /// the team has no competition and no league position.
+    fn national_row(club: &str, competition: Option<&str>) -> Vec<super::Element> {
+        let mut texts = vec![
+            el(None, "Jürgen Klopp", &["container", "View"]),
+            el(
+                Some("primary-text"),
+                club,
+                &["content-container", "root", "View"],
+            ),
+        ];
+        match competition {
+            Some(competition) => texts.push(el(
+                Some("primary-text"),
+                competition,
+                &["content-container", "root", "View"],
+            )),
+            None => texts.push(el(None, "-", &["View"])),
+        }
+        texts.extend([
+            el(None, "Global", &["container", "View"]),
+            el(
+                Some("primary-text"),
+                "GER",
+                &["NationLink", "not-null", "View"],
+            ),
+            el(None, "-", &["PositionInvalid", "View"]),
+            el(None, "Estável", &["View", "unity-content-container"]),
+            el(None, "-", &["View", "unity-content-container"]),
+        ]);
+        texts
+    }
+
+    #[test]
+    fn a_national_teams_row_keeps_security_and_finances_in_their_columns() {
+        // Espanha: a competition, no league position.
+        let row = super::parse_job_row("cell", false, &national_row("Espanha", Some("World Cup")))
+            .unwrap();
+        assert_eq!(row.competition.as_deref(), Some("World Cup"));
+        assert_eq!(row.position, None);
+        assert_eq!(row.security.as_deref(), Some("Estável"));
+        assert_eq!(row.finances.as_deref(), Some("-"));
+        // Alemanha: neither a competition nor a league position.
+        let row = super::parse_job_row("cell", false, &national_row("Alemanha", None)).unwrap();
+        assert_eq!(row.club, "Alemanha");
+        assert_eq!(row.competition, None);
+        assert_eq!(row.reputation.as_deref(), Some("Global"));
+        assert_eq!(row.nation.as_deref(), Some("GER"));
+        assert_eq!(row.security.as_deref(), Some("Estável"));
+        assert_eq!(row.finances.as_deref(), Some("-"));
+        assert!(!row.available());
+    }
+
+    /// The live paths of the `Filtrar` popover (2026-12-09): the list's outer content container
+    /// holds the sections, and each section's inner one its boxes.
+    const FILTER_OUTER: &str = "0/19/0/0/1/0/0/0/0/0/0/0";
+
+    fn filter_inner(section: usize) -> String {
+        format!("{FILTER_OUTER}/{section}/0/0/1/0/0/0")
+    }
+
+    fn filter_box(section: usize, slot: usize) -> Element {
+        let mut el = el(Some("CheckboxDefault"), "", &["filterobjectlist"]);
+        el.path = format!("{}/{slot}/0/0/0/0/0/0", filter_inner(section));
+        el
+    }
+
+    fn filter_list(shown: &[(usize, std::ops::Range<usize>)]) -> super::FilterList {
+        let mut containers = vec![FILTER_OUTER.to_string()];
+        let mut boxes = Vec::new();
+        for (section, slots) in shown {
+            containers.push(filter_inner(*section));
+            for slot in slots.clone().rev() {
+                boxes.push(filter_box(*section, slot));
+            }
+        }
+        super::FilterList { containers, boxes }
+    }
+
+    #[test]
+    fn the_filter_popover_groups_its_boxes_by_section_in_drawing_order() {
+        // Handed over out of order.
+        let list = filter_list(&[(1, 0..3), (0, 0..4), (3, 0..5), (2, 0..2)]);
+        let sections = super::filter_sections(&list);
+        assert_eq!(
+            sections.values().map(|s| s.len()).collect::<Vec<_>>(),
+            [4, 3, 2, 5]
+        );
+        assert_eq!(
+            sections[&0][&2].path,
+            filter_box(0, 2).path,
+            "Internacional"
+        );
+        assert_eq!(sections[&1][&0].path, filter_box(1, 0).path, "Livre");
+    }
+
+    #[test]
+    fn a_filter_section_keeps_its_place_when_others_are_off_screen() {
+        // Tipo de Cargo scrolled off: the nations (section 2) are not taken for it.
+        let list = filter_list(&[(2, 0..5), (3, 0..4)]);
+        let sections = super::filter_sections(&list);
+        assert!(!sections.contains_key(&super::JOB_TYPE_SECTION));
+        assert_eq!(sections[&2].len(), 5);
+        // Only Tipo de Cargo on show: its four boxes stay one section, in their places.
+        let list = filter_list(&[(0, 0..4)]);
+        let sections = super::filter_sections(&list);
+        assert_eq!(sections.len(), 1);
+        assert_eq!(
+            sections[&0].keys().copied().collect::<Vec<_>>(),
+            [0, 1, 2, 3]
+        );
+        // A lone box keeps its place too.
+        let list = filter_list(&[(0, 2..3)]);
+        assert_eq!(
+            super::filter_sections(&list)[&0]
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            [2]
+        );
+    }
+
+    #[test]
+    fn a_job_type_names_the_boxes_it_ticks() {
+        use super::JobType;
+        assert_eq!(
+            JobType::parse("International"),
+            Some(JobType::International)
+        );
+        assert_eq!(
+            JobType::parse("international-youth"),
+            Some(JobType::InternationalYouth)
+        );
+        assert_eq!(JobType::parse("national"), None);
+        assert_eq!(JobType::Club.boxes(), [true, false, false]);
+        assert_eq!(JobType::International.boxes(), [false, true, false]);
+        assert_eq!(JobType::All.boxes(), [true, true, true]);
+    }
+
+    /// A job market with 30 club rows and 6 national teams, of which only Portugal (the 33rd
+    /// row) is vacant. The table builds 21 rows at a time, 60 units each; the filter's boxes
+    /// decide which rows the table lists.
+    mod job_market_bridge {
+        use std::sync::{Arc, Mutex};
+
+        use serde_json::{Value, json};
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+        const ROOT: &str = "0/jm";
+        const SCROLL: &str = "0/jm/table/scroll";
+        const BUTTON: &str = "0/jm/header/actions/filter";
+        const POPOVER: &str = "0/19";
+        const TOOLTIP: &str = "0/18";
+        const ROW_HEIGHT: f64 = 60.0;
+        const ON_SHOW: usize = 21;
+
+        struct Market {
+            popover: bool,
+            /// Emprego, Clube, Internacional, Internacional (Camadas Jovens).
+            job_type: [bool; 4],
+            /// A box the game does not toggle when pressed.
+            stuck: Option<usize>,
+            /// Whether the table was ever asked for no club or international job.
+            emptied: bool,
+            offset: f64,
+            presses: Vec<String>,
+            offsets: Vec<f64>,
+        }
+
+        struct Job {
+            club: String,
+            manager: &'static str,
+            international: bool,
+        }
+
+        fn jobs(state: &Market) -> Vec<Job> {
+            let mut all: Vec<Job> = (0..30)
+                .map(|n| Job {
+                    club: format!("Clube {n:02}"),
+                    manager: "Treinador",
+                    international: false,
+                })
+                .collect();
+            for (name, manager) in [
+                ("Alemanha", "Jürgen Klopp"),
+                ("Espanha", "Luis De la Fuente"),
+                ("Portugal", "-"),
+                ("Brasil", "Carlo Ancelotti"),
+                ("Argentina", "Lionel Scaloni"),
+                ("Bélgica", "Mark van Bommel"),
+            ] {
+                all.push(Job {
+                    club: name.to_string(),
+                    manager,
+                    international: true,
+                });
+            }
+            all.into_iter()
+                .filter(|job| {
+                    if job.international {
+                        state.job_type[2]
+                    } else {
+                        state.job_type[1]
+                    }
+                })
+                .collect()
+        }
+
+        fn element(
+            path: String,
+            kind: &str,
+            name: Option<&str>,
+            text: &str,
+            ancestors: &[&str],
+        ) -> Value {
+            json!({
+                "path": path, "type": kind, "name": name, "text": text,
+                "shown": true, "enabled": true, "ancestors": ancestors,
+            })
+        }
+
+        fn elements(state: &Market) -> Vec<Value> {
+            let mut out = vec![
+                element(
+                    ROOT.into(),
+                    "VisualElement",
+                    Some("JobMarketReport"),
+                    "",
+                    &[],
+                ),
+                // The advert pane's own actions, outside the table: not the filter's.
+                element(
+                    "0/jm/advert/actions".into(),
+                    "VisualElement",
+                    Some("header-actions"),
+                    "",
+                    &["header", "JobAdvertBlock"],
+                ),
+                element(
+                    "0/jm/advert/actions/share".into(),
+                    "SIText",
+                    None,
+                    "Partilhar",
+                    &["header-actions", "header", "JobAdvertBlock"],
+                ),
+                element(
+                    "0/jm/header/actions".into(),
+                    "VisualElement",
+                    Some("header-actions"),
+                    "",
+                    &["header", "JobMarketTableBlock"],
+                ),
+                element(
+                    BUTTON.into(),
+                    "SIText",
+                    None,
+                    "Filtrar",
+                    &["header-actions", "header", "JobMarketTableBlock"],
+                ),
+                element(
+                    SCROLL.into(),
+                    "SIScrollView",
+                    None,
+                    "",
+                    &["JobMarketTableBlock"],
+                ),
+                // A tooltip is a FloatingElement too, and comes first.
+                element(
+                    TOOLTIP.into(),
+                    "VisualElement",
+                    Some("FloatingElement"),
+                    "",
+                    &[],
+                ),
+                element(
+                    format!("{TOOLTIP}/0"),
+                    "SIText",
+                    None,
+                    "Filtrar a lista",
+                    &["FloatingElement"],
+                ),
+                element(
+                    POPOVER.into(),
+                    "VisualElement",
+                    Some("FloatingElement"),
+                    "",
+                    &[],
+                ),
+            ];
+            for el in &mut out {
+                if el["path"] == TOOLTIP || el["path"] == POPOVER {
+                    el["children"] = json!(1);
+                }
+            }
+            let jobs = jobs(state);
+            let vacant = jobs.iter().filter(|job| job.manager == "-").count();
+            out.push(element(
+                "0/jm/header/title".into(),
+                "SIText",
+                Some("text"),
+                &format!("{vacant} Cargos Disponíveis"),
+                &["header", "JobMarketTableBlock"],
+            ));
+            let first = (state.offset / ROW_HEIGHT).floor() as usize;
+            for (slot, job) in jobs.iter().skip(first).take(ON_SHOW).enumerate() {
+                let row = format!("{SCROLL}/{slot}");
+                out.push(element(
+                    format!("{row}/cell"),
+                    "SelectionCell",
+                    None,
+                    "",
+                    &["View"],
+                ));
+                out.push(element(
+                    format!("{row}/0"),
+                    "SIText",
+                    None,
+                    job.manager,
+                    &["container", "View"],
+                ));
+                out.push(element(
+                    format!("{row}/1"),
+                    "SIText",
+                    Some("primary-text"),
+                    &job.club,
+                    &["content-container", "View"],
+                ));
+                if job.international {
+                    out.push(element(format!("{row}/2"), "SIText", None, "-", &["View"]));
+                } else {
+                    out.push(element(
+                        format!("{row}/2"),
+                        "SIText",
+                        Some("primary-text"),
+                        "Premier League",
+                        &["content-container", "View"],
+                    ));
+                }
+                out.push(element(
+                    format!("{row}/3"),
+                    "SIText",
+                    None,
+                    "Global",
+                    &["container", "View"],
+                ));
+                out.push(element(format!("{row}/4"), "SIText", None, "-", &["View"]));
+                let security = if job.manager == "-" {
+                    "Disponível"
+                } else {
+                    "Estável"
+                };
+                out.push(element(
+                    format!("{row}/5"),
+                    "SIText",
+                    None,
+                    security,
+                    &["View", "unity-content-container"],
+                ));
+                out.push(element(
+                    format!("{row}/6"),
+                    "SIText",
+                    None,
+                    "-",
+                    &["View", "unity-content-container"],
+                ));
+            }
+            if state.popover {
+                let list = format!("{POPOVER}/0/0/1/0/0/0/0");
+                let base = format!("{list}/0/0/0");
+                out.push(element(
+                    list.clone(),
+                    "VisualElement",
+                    Some("filterobjectlist"),
+                    "",
+                    &["floating-element-root", "FloatingElement"],
+                ));
+                out.push(element(
+                    base.clone(),
+                    "VisualElement",
+                    Some("unity-content-container"),
+                    "",
+                    &["filterobjectlist", "FloatingElement"],
+                ));
+                for (section, count) in [(0, 4), (1, 3), (2, 2)] {
+                    out.push(element(
+                        format!("{base}/{section}/0/0/1/0/0/0"),
+                        "VisualElement",
+                        Some("unity-content-container"),
+                        "",
+                        &["filterobjectlist", "FloatingElement"],
+                    ));
+                    for slot in 0..count {
+                        let ticked = if section == 0 {
+                            state.job_type[slot]
+                        } else {
+                            true
+                        };
+                        let mut el = element(
+                            format!("{base}/{section}/0/0/1/0/0/0/{slot}/0/0/0/0/0/0"),
+                            "SICheckBox",
+                            Some("CheckboxDefault"),
+                            "",
+                            &[
+                                "inputs-switch-checkbox-default",
+                                "filterobjectlist",
+                                "FloatingElement",
+                            ],
+                        );
+                        el["value"] = json!(if ticked { "true" } else { "false" });
+                        out.push(el);
+                    }
+                }
+            }
+            out
+        }
+
+        fn server(state: Arc<Mutex<Market>>) -> ScriptedServer {
+            ScriptedServer::start(move |line| {
+                let request: Value = serde_json::from_str(line).unwrap();
+                let mut st = state.lock().unwrap();
+                let result = match request["op"].as_str().unwrap() {
+                    "game_state" => json!({ "open_panels": ["PortalScreen", "JobMarketReport"] }),
+                    "ui_find" => {
+                        let kind = request["type"].as_str();
+                        let name = request["name"].as_str();
+                        let under = request["under"].as_str().map(|u| format!("{u}/"));
+                        let matches: Vec<Value> = elements(&st)
+                            .into_iter()
+                            .filter(|el| kind.is_none_or(|kind| el["type"] == kind))
+                            .filter(|el| name.is_none_or(|name| el["name"] == name))
+                            .filter(|el| {
+                                under.as_deref().is_none_or(|under| {
+                                    el["path"].as_str().unwrap().starts_with(under)
+                                })
+                            })
+                            .collect();
+                        json!({ "matches": matches })
+                    }
+                    "ui_set_value" => {
+                        assert_eq!(request["path"], SCROLL);
+                        let rows = jobs(&st).len();
+                        let max = (rows.saturating_sub(ON_SHOW) as f64) * ROW_HEIGHT;
+                        st.offset = request["value"].as_f64().unwrap().min(max);
+                        let offset = st.offset;
+                        st.offsets.push(offset);
+                        json!({ "value": offset, "max": max })
+                    }
+                    "ui_press" => {
+                        let path = request["path"].as_str().unwrap().to_string();
+                        if path == BUTTON {
+                            st.popover = !st.popover;
+                        } else {
+                            assert!(st.popover, "a box is pressed with the popover open");
+                            let slot: usize = path.split('/').nth(19).unwrap().parse().unwrap();
+                            let section: usize = path.split('/').nth(12).unwrap().parse().unwrap();
+                            assert_eq!(section, 0, "only the job type boxes are pressed");
+                            if st.stuck != Some(slot) {
+                                st.job_type[slot] = !st.job_type[slot];
+                            }
+                            if !st.job_type[1..].contains(&true) {
+                                st.emptied = true;
+                            }
+                        }
+                        st.presses.push(path);
+                        json!({ "pressed": true })
+                    }
+                    op => panic!("unexpected op {op}"),
+                };
+                json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
+            })
+        }
+
+        fn market() -> Arc<Mutex<Market>> {
+            market_with([true, true, true, true], None)
+        }
+
+        fn market_with(job_type: [bool; 4], stuck: Option<usize>) -> Arc<Mutex<Market>> {
+            Arc::new(Mutex::new(Market {
+                popover: false,
+                job_type,
+                stuck,
+                emptied: false,
+                offset: 0.0,
+                presses: Vec::new(),
+                offsets: Vec::new(),
+            }))
+        }
+
+        #[test]
+        fn available_only_finds_a_vacancy_below_the_rows_on_show() {
+            let state = market();
+            let server = server(state.clone());
+            let _env = BridgeEnv::set(server.addr());
+            let read = super::super::job_market_read(&json!({ "available_only": true })).unwrap();
+            assert_eq!(
+                read["rows_read"], 36,
+                "every row of the table, not the 21 on show"
+            );
+            assert_eq!(read["complete"], true);
+            assert_eq!(read["count"], 1);
+            assert_eq!(read["jobs"][0]["club"], "Portugal");
+            assert_eq!(read["jobs"][0]["security"], "Disponível");
+            assert_eq!(read["job_type"], Value::Null);
+            let st = state.lock().unwrap();
+            assert!(
+                st.presses.is_empty(),
+                "no job_type: the filter is not touched"
+            );
+            assert_eq!(st.offset, 0.0, "the table is scrolled back to the top");
+        }
+
+        #[test]
+        fn job_type_reads_through_the_filter_and_puts_it_back() {
+            let state = market();
+            let server = server(state.clone());
+            let _env = BridgeEnv::set(server.addr());
+            let read =
+                super::super::job_market_read(&json!({ "job_type": "international" })).unwrap();
+            assert_eq!(read["job_type"], "international");
+            assert_eq!(read["rows_read"], 6);
+            let clubs: Vec<&str> = read["jobs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|job| job["club"].as_str().unwrap())
+                .collect();
+            assert_eq!(clubs[0], "Alemanha");
+            assert!(clubs.iter().all(|club| !club.starts_with("Clube")));
+            assert_eq!(read["jobs"][1]["security"], "Estável");
+            assert_eq!(read["jobs"][1]["finances"], "-");
+            let st = state.lock().unwrap();
+            assert_eq!(
+                st.job_type,
+                [true, true, true, true],
+                "the filter is put back"
+            );
+            assert!(!st.popover, "the popover is closed");
+        }
+
+        #[test]
+        fn switching_job_type_ticks_before_it_unticks() {
+            // Only Clube ticked, then international: Internacional is ticked before Clube is
+            // cleared, so the table is never asked for no job type.
+            let state = market_with([true, true, false, false], None);
+            let server = server(state.clone());
+            let _env = BridgeEnv::set(server.addr());
+            let read =
+                super::super::job_market_read(&json!({ "job_type": "international" })).unwrap();
+            assert_eq!(read["rows_read"], 6);
+            let st = state.lock().unwrap();
+            assert!(!st.emptied, "the table was asked for no job type");
+            assert_eq!(
+                st.job_type,
+                [true, true, false, false],
+                "the filter is put back"
+            );
+            assert!(!st.popover);
+        }
+
+        #[test]
+        fn a_box_that_does_not_take_is_rolled_back_and_the_popover_closed() {
+            // Clube and Internacional ticked; Internacional (Camadas Jovens) ignores the press.
+            let state = market_with([true, true, true, false], Some(3));
+            let server = server(state.clone());
+            let _env = BridgeEnv::set(server.addr());
+            let error =
+                super::super::job_market_read(&json!({ "job_type": "international_youth" }))
+                    .unwrap_err();
+            assert_eq!(error.code, crate::reply::Code::NotConfirmed);
+            let st = state.lock().unwrap();
+            assert_eq!(
+                st.job_type,
+                [true, true, true, false],
+                "the boxes pressed before the failure are put back"
+            );
+            assert!(!st.popover, "the popover is closed");
+        }
+
+        #[test]
+        fn an_unknown_job_type_is_refused_before_the_game_is_touched() {
+            let error =
+                super::super::job_market_read(&json!({ "job_type": "national" })).unwrap_err();
+            assert_eq!(error.code, crate::reply::Code::InvalidArgument);
+        }
     }
 
     #[test]
@@ -9770,16 +11101,6 @@ mod tests {
             crate::reply::Code::InvalidArgument
         );
         assert_eq!(
-            super::internationals_manage(&json!({})).unwrap_err().code,
-            crate::reply::Code::InvalidArgument
-        );
-        assert_eq!(
-            super::internationals_manage(&json!({ "player": "A. Silva", "instruction": "" }))
-                .unwrap_err()
-                .code,
-            crate::reply::Code::InvalidArgument
-        );
-        assert_eq!(
             super::discipline_manage(&json!({ "mode": "bogus" }))
                 .unwrap_err()
                 .code,
@@ -9834,6 +11155,7 @@ mod tests {
             pressed: Vec<String>,
             modal_open: bool,
             friendly_cancelled: bool,
+            selected: Option<String>,
         }
 
         let state = Arc::new(Mutex::new(State::default()));
@@ -9918,6 +11240,20 @@ mod tests {
                             "shown": true,
                             "enabled": true,
                         }));
+                    } else if under == "0/cal" && kind == Some("Toggle") {
+                        for row in ["0/cal/scroll/0/0", "0/cal/scroll/0/1"] {
+                            if row == "0/cal/scroll/0/0" && st.friendly_cancelled {
+                                continue;
+                            }
+                            let on = st.selected.as_deref() == Some(row);
+                            matches.push(json!({
+                                "path": format!("{row}/radio"),
+                                "type": "Toggle",
+                                "value": if on { "true" } else { "false" },
+                                "shown": true,
+                                "enabled": true,
+                            }));
+                        }
                     } else if under == "0/cal" && kind == Some("SIText") {
                         if !st.friendly_cancelled {
                             matches.push(json!({
@@ -9987,6 +11323,9 @@ mod tests {
                 "ui_press" => {
                     let path = req["path"].as_str().unwrap_or("").to_string();
                     st.pressed.push(path.clone());
+                    if path.starts_with("0/cal/scroll/0/") && !path.ends_with("/cancel") {
+                        st.selected = Some(path.clone());
+                    }
                     if path == "0/cal/scroll/0/0/cancel" {
                         st.modal_open = true;
                     } else if path == "0/modal/confirm" {
@@ -10033,257 +11372,271 @@ mod tests {
             ]
         );
 
-        // 3. Competitive fixture (FC Porto): no CancelFriendly button -> PreconditionFailed.
+        // 3. Competitive fixture (FC Porto): selected through its own cell, then no
+        //    CancelFriendly button -> PreconditionFailed.
         let err = super::friendly_cancel(&json!({
             "opponent": "FC Porto",
             "confirm": true,
         }))
         .unwrap_err();
         assert_eq!(err.code, crate::reply::Code::PreconditionFailed);
+        assert_eq!(
+            state.lock().unwrap().pressed.last().map(String::as_str),
+            Some("0/cal/scroll/0/1")
+        );
     }
 
-    #[test]
-    fn internationals_manage_lists_applies_and_refuses_ineligible_via_mock_bridge() {
+    /// The Portuguese fixture list of live 2026-12-09: Aris Salonica (26 Jul, selected) and
+    /// Tondela (29 Jul), each in its own row with a `SelectionCell` beside the texts, and one
+    /// Cancel Friendly button in the toolbar that cancels whichever row is selected. A press on
+    /// a text fails as the game does ("no game control"). `cell_works: false` makes the cell
+    /// press leave the selection where it was; `with_cells: false` leaves the rows without one.
+    mod friendly_cancel_toolbar {
         use std::sync::{Arc, Mutex};
 
-        use serde_json::Value;
+        use serde_json::{Value, json};
 
         use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
 
+        pub(super) const ROWS: [(&str, &str); 2] = [
+            ("Aris Salonica", "Dom 26 Jul 2026"),
+            ("Tondela", "Qua 29 Jul 2026"),
+        ];
+        pub(super) const CANCEL: &str = "0/cal/toolbar/cancel";
+
         #[derive(Default)]
-        struct State {
-            on_report: bool,
-            eligible: bool,
-            menu_depth: usize,
-            modal_open: bool,
-            applied_path: Option<String>,
+        pub(super) struct State {
+            pub(super) fixtures: Vec<&'static str>,
+            pub(super) selected: Option<&'static str>,
+            pub(super) modal_open: bool,
+            pub(super) pressed: Vec<String>,
         }
 
-        let state = Arc::new(Mutex::new(State {
-            eligible: true,
-            ..State::default()
-        }));
-        let srv_state = state.clone();
-        let server = ScriptedServer::start(move |line| {
-            let req: Value = serde_json::from_str(line).unwrap();
-            let op = req["op"].as_str().unwrap();
-            let mut st = srv_state.lock().unwrap();
-            let result = match op {
-                "open_tab" => {
-                    st.on_report = false;
-                    st.menu_depth = 0;
-                    json!({ "ok": true })
-                }
-                "ui_follow_link" => {
-                    st.on_report = true;
-                    st.menu_depth = 0;
-                    json!({ "ok": true })
-                }
-                "game_state" => {
-                    let mut panels = vec![super::SQUAD_SCREEN];
-                    if st.on_report {
-                        panels.push(super::PLAYER_REPORT);
+        fn row_of(fixtures: &[&str], club: &str) -> Option<String> {
+            fixtures
+                .iter()
+                .position(|f| *f == club)
+                .map(|i| format!("0/cal/scroll/0/{i}"))
+        }
+
+        pub(super) fn start(
+            cell_works: bool,
+            with_cells: bool,
+        ) -> (ScriptedServer, BridgeEnv, Arc<Mutex<State>>) {
+            let state = Arc::new(Mutex::new(State {
+                fixtures: ROWS.iter().map(|(club, _)| *club).collect(),
+                selected: Some("Aris Salonica"),
+                ..State::default()
+            }));
+            let srv = state.clone();
+            let server = ScriptedServer::start(move |line| {
+                let req: Value = serde_json::from_str(line).unwrap();
+                let mut st = srv.lock().unwrap();
+                let name = req.get("name").and_then(Value::as_str);
+                let kind = req.get("type").and_then(Value::as_str);
+                let under = req.get("under").and_then(Value::as_str).unwrap_or("");
+                let reply =
+                    |result: Value| json!({ "id": id_of(line), "ok": true, "result": result });
+                let result = match req["op"].as_str().unwrap() {
+                    "game_state" => {
+                        let mut panels = vec![super::super::CALENDAR_FIXTURES_TAB];
+                        if st.modal_open {
+                            panels.push(super::super::MODAL_DIALOG);
+                        }
+                        json!({ "open_panels": panels })
                     }
-                    if st.modal_open {
-                        panels.push(super::MODAL_DIALOG);
+                    "ui_set_value" => json!({ "value": 0.0, "max": 0.0 }),
+                    "ui_find" => {
+                        let mut m = Vec::new();
+                        let rows: Vec<(String, &str)> = st
+                            .fixtures
+                            .iter()
+                            .enumerate()
+                            .map(|(i, club)| (format!("0/cal/scroll/0/{i}"), *club))
+                            .collect();
+                        if name == Some(super::super::CALENDAR_FIXTURES_TAB) {
+                            m.push(json!({ "path": "0/cal", "name": super::super::CALENDAR_FIXTURES_TAB, "shown": true }));
+                        } else if name == Some(super::super::MODAL_DIALOG) && st.modal_open {
+                            m.push(json!({ "path": "0/modal", "name": super::super::MODAL_DIALOG, "shown": true }));
+                        } else if under == "0/modal" && kind == Some("SIText") && st.modal_open {
+                            m.push(json!({ "path": "0/modal/title", "name": "dialog-title", "text": "Cancelar Amigável", "shown": true }));
+                            m.push(json!({ "path": "0/modal/confirm", "name": "label", "text": "Confirmar", "shown": true }));
+                        } else if under == "0/cal" && kind == Some("SIScrollView") {
+                            m.push(json!({ "path": "0/cal/scroll", "shown": true, "classes": ["virtualised-list__scroll-view"] }));
+                        } else if under == "0/cal" && kind == Some("SelectionCell") && with_cells {
+                            // As in FM 27's StreamedTable: a typed control with no name, so a
+                            // `name` query finds nothing.
+                            for (row, _) in &rows {
+                                m.push(json!({ "path": format!("{row}/sel"), "type": "SelectionCell", "name": null, "shown": true }));
+                            }
+                        } else if under == "0/cal" && kind == Some("ExpandedToggle") && with_cells {
+                            // `UiControl.Find` matches exact type names: a `Toggle` query
+                            // does not return these.
+                            for (row, club) in &rows {
+                                let on = st.selected == Some(*club);
+                                m.push(json!({ "path": format!("{row}/sel/radio"), "type": "ExpandedToggle", "value": if on { "true" } else { "false" }, "shown": true }));
+                            }
+                        } else if under == "0/cal" && kind == Some("SIText") {
+                            m.push(json!({ "path": "0/cal/scroll/h", "text": "Julho de 2026", "shown": true }));
+                            for (row, club) in &rows {
+                                let date = ROWS.iter().find(|(c, _)| c == club).unwrap().1;
+                                m.push(json!({ "path": format!("{row}/cells/date/t"), "name": "text", "text": date, "shown": true }));
+                                m.push(json!({ "path": format!("{row}/cells/opp/l/t"), "name": "primary-text", "text": club, "shown": true, "ancestors": ["ClubLink"] }));
+                            }
+                        } else if under == "0/cal" && kind == Some("SIButton") {
+                            m.push(json!({ "path": CANCEL, "name": "button", "shown": true, "enabled": st.selected.is_some() }));
+                        }
+                        json!({ "matches": m })
                     }
-                    json!({ "open_panels": panels })
-                }
-                "ui_bindings" => {
-                    let subtabs = if st.eligible {
-                        json!([{
-                            "parent": "Internacional",
-                            "is_valid": true,
-                            "action": "PlayerSetInternationalInstructions",
-                            "items": [{ "Text": "Definir instruções internacionais" }]
-                        }])
-                    } else {
-                        json!([])
-                    };
-                    json!({ "items": [], "subtabs": subtabs })
-                }
-                "ui_find" => {
-                    let name = req.get("name").and_then(Value::as_str);
-                    let kind = req.get("type").and_then(Value::as_str);
-                    let under = req.get("under").and_then(Value::as_str).unwrap_or("");
-                    let mut matches = Vec::new();
-                    if name == Some("primary-text") && !st.on_report {
-                        matches.push(json!({
-                            "path": "0/squad/row0/name",
-                            "name": "primary-text",
-                            "text": "<link=\"0\">António Silva</link>",
-                            "shown": true,
-                            "enabled": true,
-                            "ancestors": ["player-name-button-template"],
-                        }));
-                    } else if name == Some(super::MODAL_DIALOG) && st.modal_open {
-                        matches.push(json!({
-                            "path": "0/modal",
-                            "name": super::MODAL_DIALOG,
-                            "shown": true,
-                            "enabled": true,
-                        }));
-                    } else if under == "0/modal" && kind == Some("SIText") && st.modal_open {
-                        matches.push(json!({
-                            "path": "0/modal/title",
-                            "name": "dialog-title",
-                            "text": "Instruções Internacionais",
-                            "shown": true,
-                            "enabled": true,
-                        }));
-                        matches.push(json!({
-                            "path": "0/modal/confirm",
-                            "name": "label",
-                            "text": "Confirmar",
-                            "shown": true,
-                            "enabled": true,
-                        }));
-                    } else if name == Some(super::MENU) {
-                        if st.menu_depth > 0 {
-                            matches.push(json!({
-                                "path": "0/menu",
-                                "name": super::MENU,
-                                "shown": true,
-                                "enabled": true,
-                                "children": st.menu_depth,
-                            }));
-                        }
-                    } else if kind == Some("SIText") && under.is_empty() && st.on_report {
-                        matches.push(json!({
-                            "path": "0/pr/tabs/intl",
-                            "name": "text",
-                            "text": "Internacional",
-                            "shown": true,
-                            "enabled": true,
-                            "ancestors": [super::SECONDARY_TABS],
-                        }));
-                    } else if kind == Some("DropdownRow") && under == "0/menu/0" {
-                        if st.eligible {
-                            matches.push(json!({
-                                "path": "0/menu/0/row0",
-                                "name": "DropdownRow",
-                                "shown": true,
-                                "enabled": true,
-                            }));
-                        }
-                    } else if kind == Some("SIText") && under == "0/menu/0/row0" {
-                        matches.push(json!({
-                            "path": "0/menu/0/row0/lbl",
-                            "name": "text",
-                            "text": "Definir instruções internacionais",
-                            "shown": true,
-                            "enabled": true,
-                        }));
-                    } else if name == Some(super::CHILD_DROPDOWN) && under == "0/menu/0/row0" {
-                        matches.push(json!({
-                            "path": "0/menu/0/row0/child",
-                            "name": super::CHILD_DROPDOWN,
-                            "shown": true,
-                            "enabled": true,
-                        }));
-                    } else if kind == Some("DropdownRow") && under == "0/menu/1" {
-                        matches.push(json!({
-                            "path": "0/menu/1/opt0",
-                            "name": "DropdownRow",
-                            "shown": true,
-                            "enabled": true,
-                        }));
-                        matches.push(json!({
-                            "path": "0/menu/1/opt1",
-                            "name": "DropdownRow",
-                            "shown": true,
-                            "enabled": true,
-                        }));
-                    } else if kind == Some("SIText") && under == "0/menu/1/opt0" {
-                        matches.push(json!({
-                            "path": "0/menu/1/opt0/lbl",
-                            "name": "text",
-                            "text": "45 minutos no máximo",
-                            "shown": true,
-                            "enabled": true,
-                        }));
-                    } else if kind == Some("SIText") && under == "0/menu/1/opt1" {
-                        matches.push(json!({
-                            "path": "0/menu/1/opt1/lbl",
-                            "name": "text",
-                            "text": "Retirar do plantel",
-                            "shown": true,
-                            "enabled": true,
-                        }));
+                    "ui_bindings" => {
+                        let items: Vec<Value> = req["paths"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .map(|path| {
+                                let events = if path == CANCEL {
+                                    json!([{ "type": "EventToPluginContext", "event_name": "EventFmxCancelFriendly" }])
+                                } else {
+                                    json!([])
+                                };
+                                json!({ "path": path, "events": events })
+                            })
+                            .collect();
+                        json!({ "items": items })
                     }
-                    json!({ "matches": matches })
-                }
-                "ui_press" | "ui_hover" => {
-                    let path = req["path"].as_str().unwrap_or("");
-                    match path {
-                        "0/squad/row0/name" => {
-                            st.on_report = true;
-                            st.menu_depth = 0;
-                        }
-                        "0/pr/tabs/intl" => {
-                            st.menu_depth = if st.menu_depth == 0 { 1 } else { 0 };
-                        }
-                        "0/menu/0/row0/child" => {
-                            st.menu_depth = 2;
-                        }
-                        "0/menu/1/opt0/lbl" | "0/menu/1/opt1/lbl" => {
-                            st.applied_path = Some(path.to_string());
-                            st.menu_depth = 0;
+                    "ui_press" => {
+                        let path = req["path"].as_str().unwrap_or("").to_string();
+                        st.pressed.push(path.clone());
+                        if path == CANCEL {
                             st.modal_open = true;
-                        }
-                        "0/modal/confirm" => {
+                        } else if path == "0/modal/confirm" {
                             st.modal_open = false;
+                            // The game cancels the selected fixture, whichever it is.
+                            if let Some(club) = st.selected.take() {
+                                st.fixtures.retain(|f| *f != club);
+                            }
+                        } else if let Some(row) = path.strip_suffix("/sel") {
+                            if cell_works {
+                                let fixtures = st.fixtures.clone();
+                                st.selected = fixtures
+                                    .iter()
+                                    .copied()
+                                    .find(|f| row_of(&fixtures, f).as_deref() == Some(row));
+                            }
+                        } else {
+                            return json!({
+                                "id": id_of(line),
+                                "ok": false,
+                                "error": format!("InvalidOperationException: no game control (SIButton, SIRadioButton, submittable element) at, above or below {path}"),
+                            })
+                            .to_string();
                         }
-                        _ => {}
+                        json!({ "via": "StreamedListView.SetListSelection" })
                     }
-                    json!({ "via": "SIButton.Invoke" })
-                }
-                other => panic!("unexpected op {other}"),
-            };
-            json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
-        });
-        let _env = BridgeEnv::set(server.addr());
+                    other => panic!("unexpected op {other}"),
+                };
+                reply(result).to_string()
+            });
+            let env = BridgeEnv::set(server.addr());
+            (server, env, state)
+        }
+    }
 
-        // 1. Dry-run lists options and closes menu cleanly without applying.
-        let preview = super::internationals_manage(&json!({
-            "player": "António Silva",
-            "confirm": false,
-        }))
-        .unwrap();
-        assert_eq!(preview["changed"], json!(false));
-        assert_eq!(preview["confirmed"], json!(false));
+    #[test]
+    fn friendly_cancel_selects_the_target_row_before_the_toolbar_cancel() {
+        let (_server, _env, state) = friendly_cancel_toolbar::start(true, true);
+
+        // Dry run: selects Tondela through its own cell and reads it back; no Cancel press.
+        let preview =
+            super::friendly_cancel(&json!({ "opponent": "Tondela", "confirm": false })).unwrap();
+        assert_eq!(preview["cancelled"], json!(false));
+        assert_eq!(preview["cancel_enabled"], json!(true));
+        assert_eq!(preview["date"], json!("Qua 29 Jul 2026"));
+        {
+            let st = state.lock().unwrap();
+            assert_eq!(st.pressed, vec!["0/cal/scroll/0/1/sel".to_string()]);
+            assert_eq!(st.selected, Some("Tondela"));
+            assert_eq!(st.fixtures, vec!["Aris Salonica", "Tondela"]);
+        }
+
+        // Apply: Tondela is already selected, so only Cancel and the dialog are pressed, and
+        // Tondela, not Aris Salonica, is the fixture gone.
+        let done =
+            super::friendly_cancel(&json!({ "opponent": "Tondela", "confirm": true })).unwrap();
+        assert_eq!(done["cancelled"], json!(true));
+        assert_eq!(done["opponent"], json!("Tondela"));
+        let st = state.lock().unwrap();
         assert_eq!(
-            preview["options"],
-            json!(["45 minutos no máximo", "Retirar do plantel"])
+            st.pressed[1..],
+            [
+                friendly_cancel_toolbar::CANCEL.to_string(),
+                "0/modal/confirm".to_string()
+            ]
         );
-        assert_eq!(state.lock().unwrap().menu_depth, 0);
-        assert!(state.lock().unwrap().applied_path.is_none());
+        assert_eq!(st.fixtures, vec!["Aris Salonica"]);
+    }
 
-        // 2. Confirmed apply selects option and confirms modal.
-        let applied = super::internationals_manage(&json!({
-            "player": "António Silva",
-            "instruction": "45 minutos",
-            "confirm": true,
-        }))
-        .unwrap();
-        assert_eq!(applied["changed"], json!(true));
-        assert_eq!(applied["confirmed"], json!(true));
-        assert_eq!(applied["instruction"], json!("45 minutos no máximo"));
-        assert_eq!(applied["dialog_confirmed"], json!(true));
-        assert_eq!(
-            state.lock().unwrap().applied_path.as_deref(),
-            Some("0/menu/1/opt0/lbl")
+    #[test]
+    fn friendly_cancel_refuses_when_the_target_row_does_not_read_selected() {
+        // Live 2026-12-09: the press left Aris Salonica selected and Cancel cancelled it. Now
+        // the read-back of the selection fails first, and Cancel is never pressed.
+        let (_server, _env, state) = friendly_cancel_toolbar::start(false, true);
+        for confirm in [false, true] {
+            let err = super::friendly_cancel(&json!({ "opponent": "Tondela", "confirm": confirm }))
+                .unwrap_err();
+            assert_eq!(err.code, crate::reply::Code::NotConfirmed);
+            assert!(
+                err.message.contains("Cancel Friendly was not pressed"),
+                "{}",
+                err.message
+            );
+        }
+        let st = state.lock().unwrap();
+        assert!(
+            !st.pressed
+                .iter()
+                .any(|p| p == friendly_cancel_toolbar::CANCEL)
         );
+        assert!(st.pressed.iter().all(|p| p == "0/cal/scroll/0/1/sel"));
+        assert_eq!(st.selected, Some("Aris Salonica"));
+        assert_eq!(st.fixtures, vec!["Aris Salonica", "Tondela"]);
+    }
 
-        // 3. Ineligible player (no international call-up) returns PreconditionFailed.
-        state.lock().unwrap().eligible = false;
-        let err = super::internationals_manage(&json!({
-            "player": "António Silva",
-            "instruction": 0,
-            "confirm": true,
-        }))
-        .unwrap_err();
-        assert_eq!(err.code, crate::reply::Code::PreconditionFailed);
+    #[test]
+    fn friendly_cancel_refuses_a_row_without_a_selection_control() {
+        // No SelectionCell: the opponent's text is never pressed (live: a raw "no game control"
+        // error) and Cancel never acts on the row selected before.
+        let (_server, _env, state) = friendly_cancel_toolbar::start(true, false);
+        let err =
+            super::friendly_cancel(&json!({ "opponent": "Tondela", "confirm": true })).unwrap_err();
+        assert_eq!(err.code, crate::reply::Code::NotConfirmed);
+        let st = state.lock().unwrap();
+        assert!(st.pressed.is_empty(), "{:?}", st.pressed);
+        assert_eq!(st.fixtures, vec!["Aris Salonica", "Tondela"]);
+    }
+
+    #[test]
+    fn fixture_rows_are_the_container_of_one_selection_cell() {
+        use super::pending_actions::{fixture_row_cell, fixture_row_selected};
+        use crate::game::ui::Element;
+
+        let el = |path: &str, value: Option<&str>| {
+            Element::parse(&json!({ "path": path, "value": value, "shown": true }))
+        };
+        let cells = vec![el("L/0/sel", None), el("L/1/sel", None)];
+        let (cell, row) = fixture_row_cell(&cells, &el("L/1/cells/opp/t", None)).unwrap();
+        assert_eq!((cell.path.as_str(), row.as_str()), ("L/1/sel", "L/1"));
+        // Cells laid flat beside the texts: their container is the list, not a row.
+        let flat = vec![el("L/sel0", None), el("L/sel1", None)];
+        assert!(fixture_row_cell(&flat, &el("L/opp1", None)).is_none());
+        let radios = vec![
+            el("L/0/sel/r", Some("true")),
+            el("L/1/sel/r", Some("false")),
+        ];
+        assert_eq!(fixture_row_selected(&cells[0], &radios), Some(true));
+        assert_eq!(fixture_row_selected(&cells[1], &radios), Some(false));
+        assert_eq!(fixture_row_selected(&cells[1], &[]), None);
     }
 
     #[test]
@@ -11775,5 +13128,1085 @@ mod tests {
         assert!(secs[1].high.is_none());
         assert_eq!(secs[2].key, "continental");
         assert_eq!(secs[2].high.as_ref().unwrap().0, "Alto (1M €)");
+    }
+
+    /// The board request menu on `ClubVisionCard`: `MakeBoardRequestButton`'s label toggles the
+    /// `FloatingElement` menu; its first level lists two categories (each a row with a
+    /// `ChildDropdown`) and one leaf; a category's `ChildDropdown` opens its submenu as the
+    /// menu's second level, replaces another category's, and toggles its own closed. Starts with
+    /// the menu closed, or open with `open_on` as the open submenu when given.
+    mod board_request {
+        use std::sync::{Arc, Mutex};
+
+        use serde_json::{Value, json};
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use crate::reply::Code;
+
+        const CATEGORIES: [(&str, &[&str]); 2] = [
+            (
+                "Instalações",
+                &["Melhorar Instalações de Treino", "Melhorar Estádio"],
+            ),
+            (
+                "Rede",
+                &[
+                    "Melhorar Recrutamento para Camadas Jovens",
+                    "Contratar Olheiros",
+                ],
+            ),
+        ];
+        const LEAF: &str = "Aumentar Orçamento";
+
+        #[derive(Default)]
+        struct Menu {
+            open: bool,
+            sub: Option<usize>,
+            presses: Vec<String>,
+            submitted: Option<String>,
+            /// A shown tooltip, also a `FloatingElement` with children, ahead of the menu.
+            tooltip: bool,
+            /// Presses on a category's `ChildDropdown` the game drops: (category, nth press on
+            /// it, from 0).
+            dropped: Vec<(usize, usize)>,
+            category_presses: [usize; 2],
+        }
+
+        fn el(path: &str, kind: &str, name: Option<&str>, text: Option<&str>) -> Value {
+            json!({
+                "path": path, "type": kind, "name": name, "text": text,
+                "shown": true, "enabled": true,
+            })
+        }
+
+        fn elements(menu: &Menu) -> Vec<Value> {
+            let mut out = vec![
+                el("0/cv", "VisualElement", Some("ClubVisionCard"), None),
+                el("0/cv/btn", "SIButton", Some("MakeBoardRequestButton"), None),
+                el(
+                    "0/cv/btn/t",
+                    "SIText",
+                    None,
+                    Some("Fazer Pedido à Direcção"),
+                ),
+            ];
+            if menu.tooltip {
+                let mut tip = el("0/tip", "VisualElement", Some("FloatingElement"), None);
+                tip["children"] = json!(1);
+                out.push(tip);
+                out.push(el(
+                    "0/tip/0/t",
+                    "SIText",
+                    Some("TooltipLabel"),
+                    Some("Dica"),
+                ));
+            }
+            if !menu.open {
+                return out;
+            }
+            let mut root = el("0/menu", "VisualElement", Some("FloatingElement"), None);
+            root["children"] = json!(1 + usize::from(menu.sub.is_some()));
+            out.push(root);
+            for (i, (label, _)) in CATEGORIES.iter().enumerate() {
+                let row = format!("0/menu/0/{i}");
+                out.push(el(&row, "DropdownRow", None, None));
+                out.push(el(&format!("{row}/t"), "SIText", None, Some(label)));
+                out.push(el(
+                    &format!("{row}/dd"),
+                    "SIDropdown",
+                    Some("ChildDropdown"),
+                    None,
+                ));
+            }
+            out.push(el("0/menu/0/2", "DropdownRow", None, None));
+            out.push(el("0/menu/0/2/t", "SIText", None, Some(LEAF)));
+            if let Some(cat) = menu.sub {
+                for (j, label) in CATEGORIES[cat].1.iter().enumerate() {
+                    let row = format!("0/menu/1/{j}");
+                    out.push(el(&row, "DropdownRow", None, None));
+                    out.push(el(&format!("{row}/t"), "SIText", None, Some(label)));
+                }
+            }
+            out
+        }
+
+        fn find_in(elements: &[Value], query: &Value) -> Value {
+            let matches: Vec<&Value> = elements
+                .iter()
+                .filter(|element| {
+                    let same = |key: &str| query.get(key).is_none_or(|want| &element[key] == want);
+                    let under_ok = query["under"].as_str().is_none_or(|under| {
+                        element["path"]
+                            .as_str()
+                            .is_some_and(|path| path.starts_with(&format!("{under}/")))
+                    });
+                    same("type") && same("name") && under_ok
+                })
+                .take(query["limit"].as_u64().unwrap_or(50) as usize)
+                .collect();
+            json!({ "matches": matches, "complete": true })
+        }
+
+        fn server(open_on: Option<Option<usize>>) -> (ScriptedServer, Arc<Mutex<Menu>>) {
+            server_with(open_on, |_| {})
+        }
+
+        fn server_with(
+            open_on: Option<Option<usize>>,
+            setup: impl FnOnce(&mut Menu),
+        ) -> (ScriptedServer, Arc<Mutex<Menu>>) {
+            let mut menu = Menu {
+                open: open_on.is_some(),
+                sub: open_on.flatten(),
+                ..Menu::default()
+            };
+            setup(&mut menu);
+            let state = Arc::new(Mutex::new(menu));
+            let shared = state.clone();
+            let server = ScriptedServer::start(move |line| {
+                let request: Value = serde_json::from_str(line).unwrap();
+                let mut menu = shared.lock().unwrap();
+                let result = match request["op"].as_str().unwrap() {
+                    "game_state" => json!({"open_panels": ["ClubScreen", "ClubVisionCard"]}),
+                    "ui_find" => find_in(&elements(&menu), &request),
+                    "ui_press" => {
+                        let path = request["path"].as_str().unwrap().to_string();
+                        menu.presses.push(path.clone());
+                        if path == "0/cv/btn/t" {
+                            menu.open = !menu.open;
+                            menu.sub = None;
+                        } else if let Some(cat) = path
+                            .strip_prefix("0/menu/0/")
+                            .and_then(|rest| rest.strip_suffix("/dd"))
+                        {
+                            let cat: usize = cat.parse().unwrap();
+                            let nth = menu.category_presses[cat];
+                            menu.category_presses[cat] += 1;
+                            if !menu.dropped.contains(&(cat, nth)) {
+                                menu.sub = (menu.sub != Some(cat)).then_some(cat);
+                            }
+                        } else if let Some(row) = path
+                            .strip_prefix("0/menu/1/")
+                            .and_then(|rest| rest.strip_suffix("/t"))
+                        {
+                            let row: usize = row.parse().unwrap();
+                            let cat = menu.sub.expect("a request pressed in a closed submenu");
+                            menu.submitted = Some(CATEGORIES[cat].1[row].to_string());
+                            menu.open = false;
+                            menu.sub = None;
+                        } else if path == "0/menu/0/2/t" {
+                            menu.submitted = Some(LEAF.to_string());
+                            menu.open = false;
+                        }
+                        json!({"pressed": true})
+                    }
+                    op => panic!("unexpected op {op}"),
+                };
+                json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+            });
+            (server, state)
+        }
+
+        #[test]
+        fn a_listing_reads_every_category_and_closes_the_menu() {
+            let (server, state) = server(None);
+            let _env = BridgeEnv::set(server.addr());
+            let reply = super::super::board_request_make(&json!({})).unwrap();
+            assert_eq!(reply["submitted"], json!(false));
+            assert_eq!(reply["count"], json!(5));
+            assert_eq!(
+                reply["categories"][1]["requests"],
+                json!([
+                    "Melhorar Recrutamento para Camadas Jovens",
+                    "Contratar Olheiros"
+                ]),
+                "the second category's own rows, not the first's still on screen"
+            );
+            let menu = state.lock().unwrap();
+            assert!(!menu.open, "the listing left the menu open");
+            assert_eq!(menu.presses.first().map(String::as_str), Some("0/cv/btn/t"));
+        }
+
+        #[test]
+        fn a_menu_left_open_is_taken_as_it_is_not_toggled_closed() {
+            // Live (2026-12-09): a listing left the menu open, and the next call's press on the
+            // button closed it ("board request menu opening did not happen").
+            let (server, state) = server(Some(None));
+            let _env = BridgeEnv::set(server.addr());
+            let reply = super::super::board_request_make(&json!({
+                "category": "Rede", "request": "Melhorar Recrutamento para Camadas Jovens",
+            }))
+            .unwrap();
+            assert_eq!(reply["submitted"], json!(true));
+            let menu = state.lock().unwrap();
+            assert_eq!(
+                menu.submitted.as_deref(),
+                Some("Melhorar Recrutamento para Camadas Jovens")
+            );
+            assert_eq!(menu.presses, ["0/menu/0/1/dd", "0/menu/1/0/t"]);
+        }
+
+        #[test]
+        fn a_request_in_the_only_scanned_category_is_pressed_in_its_open_submenu() {
+            // Live (2026-12-09): with `category`, only that submenu was opened, and pressing its
+            // ChildDropdown again to "reopen" it closed it.
+            let (server, state) = server(None);
+            let _env = BridgeEnv::set(server.addr());
+            super::super::board_request_make(&json!({
+                "category": "Rede", "request": "Contratar Olheiros",
+            }))
+            .unwrap();
+            let menu = state.lock().unwrap();
+            assert_eq!(menu.submitted.as_deref(), Some("Contratar Olheiros"));
+            assert_eq!(
+                menu.presses,
+                ["0/cv/btn/t", "0/menu/0/1/dd", "0/menu/1/1/t"]
+            );
+        }
+
+        #[test]
+        fn a_request_in_an_earlier_category_reopens_that_category_before_pressing() {
+            let (server, state) = server(None);
+            let _env = BridgeEnv::set(server.addr());
+            super::super::board_request_make(&json!({"request": "Melhorar Estádio"})).unwrap();
+            let menu = state.lock().unwrap();
+            assert_eq!(menu.submitted.as_deref(), Some("Melhorar Estádio"));
+            assert_eq!(
+                menu.presses,
+                [
+                    "0/cv/btn/t",
+                    "0/menu/0/0/dd",
+                    "0/menu/0/1/dd",
+                    "0/menu/0/0/dd", // back to Instalações
+                    "0/menu/1/1/t",
+                ]
+            );
+        }
+
+        #[test]
+        fn a_submenu_left_open_for_the_wanted_category_is_reopened_after_its_toggle() {
+            // The menu was left open on Rede's submenu: pressing Rede's ChildDropdown closes it,
+            // so it is pressed once more.
+            let (server, state) = server(Some(Some(1)));
+            let _env = BridgeEnv::set(server.addr());
+            super::super::board_request_make(&json!({
+                "category": "Rede", "request": "Contratar Olheiros",
+            }))
+            .unwrap();
+            let menu = state.lock().unwrap();
+            assert_eq!(menu.submitted.as_deref(), Some("Contratar Olheiros"));
+            assert_eq!(
+                menu.presses,
+                ["0/menu/0/1/dd", "0/menu/0/1/dd", "0/menu/1/1/t"]
+            );
+        }
+
+        #[test]
+        fn a_tooltip_floating_ahead_of_the_menu_is_skipped() {
+            // A tooltip is a shown FloatingElement with children too; taking it for the menu
+            // read the menu as closed and pressed the button, closing the open menu.
+            let (server, state) = server_with(Some(None), |menu| menu.tooltip = true);
+            let _env = BridgeEnv::set(server.addr());
+            super::super::board_request_make(&json!({
+                "category": "Rede", "request": "Contratar Olheiros",
+            }))
+            .unwrap();
+            let menu = state.lock().unwrap();
+            assert_eq!(menu.submitted.as_deref(), Some("Contratar Olheiros"));
+            assert_eq!(menu.presses, ["0/menu/0/1/dd", "0/menu/1/1/t"]);
+        }
+
+        #[test]
+        fn a_dropped_category_press_is_retried_not_read_as_the_last_categorys_rows() {
+            // Instalações opens; the first press on Rede is dropped, so Instalações' rows stay
+            // on screen. They are never listed as Rede's: Rede is pressed again.
+            let (server, state) = server_with(None, |menu| menu.dropped = vec![(1, 0)]);
+            let _env = BridgeEnv::set(server.addr());
+            let reply = super::super::board_request_make(&json!({})).unwrap();
+            assert_eq!(
+                reply["categories"][1]["requests"],
+                json!([
+                    "Melhorar Recrutamento para Camadas Jovens",
+                    "Contratar Olheiros"
+                ])
+            );
+            let menu = state.lock().unwrap();
+            assert_eq!(
+                &menu.presses[..4],
+                [
+                    "0/cv/btn/t",
+                    "0/menu/0/0/dd",
+                    "0/menu/0/1/dd",
+                    "0/menu/0/1/dd"
+                ]
+            );
+        }
+
+        #[test]
+        fn a_category_whose_submenu_never_replaces_the_last_one_fails() {
+            // Rede's presses are all dropped: the scan fails rather than give Rede the rows of
+            // Instalações.
+            let (server, state) = server_with(None, |menu| {
+                menu.dropped = (0..10).map(|nth| (1, nth)).collect();
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let error = super::super::board_request_make(&json!({})).unwrap_err();
+            assert_eq!(error.code, Code::NotConfirmed);
+            let menu = state.lock().unwrap();
+            assert_eq!(
+                menu.presses,
+                [
+                    "0/cv/btn/t",
+                    "0/menu/0/0/dd",
+                    "0/menu/0/1/dd",
+                    "0/menu/0/1/dd"
+                ],
+                "pressed twice, never more"
+            );
+        }
+
+        #[test]
+        fn reopening_an_earlier_category_retries_a_dropped_press() {
+            // Instalações, then Rede; the first press going back to Instalações is dropped, so
+            // Rede's rows stay on screen and must not be searched for Instalações' request.
+            let (server, state) = server_with(None, |menu| menu.dropped = vec![(0, 1)]);
+            let _env = BridgeEnv::set(server.addr());
+            let reply =
+                super::super::board_request_make(&json!({"request": "Melhorar Estádio"})).unwrap();
+            assert_eq!(reply["submitted"], json!(true));
+            let menu = state.lock().unwrap();
+            assert_eq!(menu.submitted.as_deref(), Some("Melhorar Estádio"));
+            assert_eq!(
+                menu.presses,
+                [
+                    "0/cv/btn/t",
+                    "0/menu/0/0/dd",
+                    "0/menu/0/1/dd",
+                    "0/menu/0/0/dd", // dropped
+                    "0/menu/0/0/dd",
+                    "0/menu/1/1/t",
+                ]
+            );
+        }
+
+        #[test]
+        fn an_unknown_request_is_refused_and_the_menu_closed() {
+            let (server, state) = server(None);
+            let _env = BridgeEnv::set(server.addr());
+            let error = super::super::board_request_make(&json!({"request": "Novo Estádio Lunar"}))
+                .unwrap_err();
+            assert_eq!(error.code, Code::InvalidArgument);
+            let menu = state.lock().unwrap();
+            assert!(!menu.open);
+            assert!(menu.submitted.is_none());
+        }
+    }
+
+    /// A Yes/No question the game replaces at once with an informational notice (live 2026-12-09,
+    /// "Oferecer período de experiência a Luuk de Jong?" then "Teste Proposto … [Ok]"): the panel
+    /// name `GenericModalDialog` never leaves `open_panels` in between. With `followup_asks` the
+    /// second dialog is itself a Yes/No question, which must be left open for the caller.
+    pub(crate) fn question_then_notice_server(
+        followup_asks: bool,
+    ) -> (
+        crate::game::bridge::tests::ScriptedServer,
+        std::sync::Arc<std::sync::Mutex<u8>>,
+    ) {
+        use crate::game::bridge::tests::{ScriptedServer, id_of};
+        let stage = std::sync::Arc::new(std::sync::Mutex::new(0u8));
+        let st = stage.clone();
+        let server = ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let mut stage = st.lock().unwrap();
+            let text = |path: &str, name: &str, text: &str, ancestors: &[&str]| {
+                json!({"path": path, "type": "SIText", "name": name, "text": text,
+                       "shown": true, "enabled": true, "ancestors": ancestors})
+            };
+            let texts: Vec<Value> = match *stage {
+                0 => vec![
+                    text("0/m/0", "dialog-title", "Período de Experiência", &[]),
+                    text(
+                        "0/m/1",
+                        "dialog-description",
+                        "Oferecer período de experiência a Luuk de Jong?",
+                        &[],
+                    ),
+                    text("0/m/2/0", "text", "Sim", &["si-visible-primary"]),
+                    text("0/m/3/0", "text", "Não", &["si-visible-secondary"]),
+                ],
+                1 if followup_asks => vec![
+                    text("0/m/0", "dialog-title", "Período de Experiência", &[]),
+                    text(
+                        "0/m/1",
+                        "dialog-description",
+                        "Luuk de Jong pede alojamento pago pelo clube. Aceitar?",
+                        &[],
+                    ),
+                    text("0/m/2/0", "text", "Sim", &["si-visible-primary"]),
+                    text("0/m/3/0", "text", "Não", &["si-visible-secondary"]),
+                ],
+                1 => vec![
+                    text("0/m/0", "dialog-title", "Teste Proposto", &[]),
+                    text(
+                        "0/m/1",
+                        "dialog-description",
+                        "Foi oferecido um período à experiência a Luuk de Jong e uma resposta será recebida em breve.",
+                        &[],
+                    ),
+                    text("0/m/2/0", "text", "Ok", &["si-visible-primary"]),
+                ],
+                _ => Vec::new(),
+            };
+            let result = match request["op"].as_str().unwrap() {
+                "game_state" => json!({
+                    "phase": "in_game", "flow_state": "CanContinue", "is_processing": false,
+                    "open_panels": if *stage < 2 { json!(["PlayerReport", "GenericModalDialog"]) } else { json!(["PlayerReport"]) },
+                }),
+                "ui_find" => {
+                    let matches: Vec<Value> = if *stage >= 2 {
+                        Vec::new()
+                    } else if request["name"] == json!("GenericModalDialog") {
+                        vec![
+                            json!({"path": "0/m", "type": "SIElement", "name": "GenericModalDialog", "shown": true}),
+                        ]
+                    } else if request["under"] == json!("0/m") {
+                        texts
+                    } else {
+                        Vec::new()
+                    };
+                    json!({"matches": matches, "complete": true})
+                }
+                "ui_press" => {
+                    let path = request["path"].as_str().unwrap();
+                    assert_eq!(path, "0/m/2/0", "only the primary button is pressed");
+                    assert!(
+                        !(followup_asks && *stage == 1),
+                        "a follow-up question is never answered for the caller"
+                    );
+                    *stage += 1;
+                    json!({"via": "SIButton.Invoke"})
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        });
+        (server, stage)
+    }
+
+    #[test]
+    fn an_informational_notice_replacing_the_answered_question_is_acknowledged_too() {
+        use crate::game::bridge::tests::BridgeEnv;
+        let (server, stage) = question_then_notice_server(false);
+        let _env = BridgeEnv::set(server.addr());
+        let modal = super::wait_for_modal().unwrap().unwrap();
+        assert_eq!(modal.title.as_deref(), Some("Período de Experiência"));
+        let (closed, followup) = super::answer_modal_chain(&modal, true).unwrap();
+        assert!(closed, "both dialogs closed");
+        let followup = followup.expect("the notice is reported");
+        assert_eq!(followup.title.as_deref(), Some("Teste Proposto"));
+        assert_eq!(*stage.lock().unwrap(), 2, "the notice's Ok was pressed");
+    }
+
+    #[test]
+    fn answering_only_the_question_leaves_the_notice_stranded() {
+        // What game_player_action did before this fix: the notice keeps the panel open.
+        use crate::game::bridge::tests::BridgeEnv;
+        let (server, stage) = question_then_notice_server(false);
+        let _env = BridgeEnv::set(server.addr());
+        let modal = super::wait_for_modal().unwrap().unwrap();
+        assert!(!super::answer_modal(&modal, true).unwrap());
+        assert_eq!(*stage.lock().unwrap(), 1);
+    }
+
+    /// The talk menu mock's state: (on the report, menu depth, open category, quick chat open).
+    type TalkMenuState =
+        std::sync::Arc<std::sync::Mutex<(bool, usize, Option<&'static str>, bool)>>;
+
+    /// How a category that ignores the hover answers a press of its `ChildDropdown`.
+    #[derive(Clone, Copy)]
+    enum Stubborn {
+        /// The press opens its topic level.
+        OpensOnPress,
+        /// The press closes the topic level that was open and opens nothing.
+        ClosesOnPress,
+    }
+
+    /// The player report's Dados Pessoais -> Interacção menu as on Max Dowman (live 2026-12-09):
+    /// each category (Conselho, Elogiar, Avisar) opens its topic level when its `ChildDropdown`
+    /// is hovered (the plugin's hover walks up from its target, never down, so hovering the
+    /// `DropdownRow` reaches nothing), while pressing the `ChildDropdown` only highlights the row.
+    /// A `stubborn` category refuses the hover with a bridge error and answers presses its own way.
+    fn talk_menu_server(
+        stubborn: Option<(&'static str, Stubborn)>,
+    ) -> (crate::game::bridge::tests::ScriptedServer, TalkMenuState) {
+        use crate::game::bridge::tests::{ScriptedServer, id_of};
+        const CATS: [(&str, &str, [&str; 2]); 3] = [
+            (
+                "cons",
+                "Conselho",
+                ["Aconselhar sobre a forma", "Aconselhar sobre treinos"],
+            ),
+            (
+                "elog",
+                "Elogiar",
+                ["Elogiar conduta", "Elogiar treinos/evolução"],
+            ),
+            (
+                "avis",
+                "Avisar",
+                ["Avisar sobre conduta", "Avisar sobre treinos"],
+            ),
+        ];
+        // (on_report, menu_depth, open category, quick chat open)
+        let state = std::sync::Arc::new(std::sync::Mutex::new((false, 0usize, None, false)));
+        let st = state.clone();
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let mut st = st.lock().unwrap();
+            let text = |path: String, text: &str, ancestors: &[&str]| {
+                json!({"path": path, "type": "SIText", "name": "text", "text": text,
+                       "shown": true, "enabled": true, "ancestors": ancestors})
+            };
+            let node = |path: String, name: &str, children: usize| {
+                json!({"path": path, "name": name, "shown": true, "enabled": true,
+                       "children": children})
+            };
+            let result = match req["op"].as_str().unwrap() {
+                "open_tab" => {
+                    *st = (false, 0, None, false);
+                    json!({"dispatched": true})
+                }
+                "ui_follow_link" => {
+                    st.0 = true;
+                    json!({"ok": true})
+                }
+                "game_state" => {
+                    let mut panels = vec![super::SQUAD_SCREEN];
+                    if st.0 {
+                        panels.push(super::PLAYER_REPORT);
+                    }
+                    if st.3 {
+                        panels.push(super::QUICK_CHAT_CARD);
+                    }
+                    json!({"phase": "in_game", "open_panels": panels})
+                }
+                "ui_find" => {
+                    let name = req["name"].as_str();
+                    let kind = req["type"].as_str();
+                    let under = req["under"].as_str().unwrap_or("");
+                    let mut m = Vec::new();
+                    if name == Some("primary-text") && !st.0 {
+                        m.push(json!({"path": "0/squad/row0/name", "name": "primary-text",
+                            "text": "<link=\"0\">Max Dowman</link>", "shown": true,
+                            "ancestors": ["player-name-button-template"]}));
+                    } else if name == Some(super::MENU) && st.1 > 0 {
+                        m.push(node("0/menu".into(), super::MENU, st.1));
+                    } else if name == Some(super::QUICK_CHAT_CARD) && st.3 {
+                        m.push(node("0/qc".into(), super::QUICK_CHAT_CARD, 1));
+                    } else if kind == Some("SIText") && under == "0/qc" && st.3 {
+                        m.push(text(
+                            "0/qc/exit".into(),
+                            "Terminar conversa",
+                            &[super::QUICK_CHAT_EXIT, "StandardButton"],
+                        ));
+                    } else if kind == Some("SIText") && under.is_empty() && st.0 {
+                        m.push(text(
+                            "0/pr/tabs/dp".into(),
+                            "Dados Pessoais",
+                            &[super::SECONDARY_TABS],
+                        ));
+                    } else if kind == Some("DropdownRow") && under == "0/menu/0" && st.1 >= 1 {
+                        m.push(node("0/menu/0/inter".into(), "DropdownRow", 2));
+                    } else if kind == Some("SIText") && under == "0/menu/0/inter" {
+                        m.push(text("0/menu/0/inter/lbl".into(), "Interacção", &[]));
+                    } else if name == Some(super::CHILD_DROPDOWN) && under == "0/menu/0/inter" {
+                        m.push(node(
+                            "0/menu/0/inter/child".into(),
+                            super::CHILD_DROPDOWN,
+                            0,
+                        ));
+                    } else if kind == Some("DropdownRow") && under == "0/menu/1" && st.1 >= 2 {
+                        for (key, _, _) in CATS {
+                            m.push(node(format!("0/menu/1/{key}"), "DropdownRow", 2));
+                        }
+                    } else if let Some((key, label, _)) = CATS
+                        .iter()
+                        .find(|(key, ..)| under == format!("0/menu/1/{key}"))
+                    {
+                        if kind == Some("SIText") {
+                            m.push(text(format!("0/menu/1/{key}/lbl"), label, &[]));
+                        } else if name == Some(super::CHILD_DROPDOWN) {
+                            m.push(node(
+                                format!("0/menu/1/{key}/child"),
+                                super::CHILD_DROPDOWN,
+                                0,
+                            ));
+                        }
+                    } else if kind == Some("DropdownRow") && under == "0/menu/2" && st.1 >= 3 {
+                        for i in 0..2 {
+                            m.push(node(format!("0/menu/2/t{i}"), "DropdownRow", 1));
+                        }
+                    } else if kind == Some("SIText") && under.starts_with("0/menu/2/t") && st.1 >= 3
+                    {
+                        let (_, _, topics) = CATS.iter().find(|(k, ..)| Some(*k) == st.2).unwrap();
+                        let i: usize = under["0/menu/2/t".len()..].parse().unwrap();
+                        m.push(text(format!("{under}/lbl"), topics[i], &[]));
+                    }
+                    json!({"matches": m, "complete": true})
+                }
+                "ui_hover" => {
+                    let path = req["path"].as_str().unwrap();
+                    let hovered = CATS.iter().find(|(key, ..)| {
+                        path == format!("0/menu/1/{key}/child") || path == format!("0/menu/1/{key}")
+                    });
+                    if let Some((key, ..)) = hovered
+                        && stubborn.is_some_and(|(stub, _)| stub == *key)
+                    {
+                        return json!({"id": id_of(line), "ok": false,
+                            "error": "hover delivered no pointer event"})
+                        .to_string();
+                    }
+                    if let Some((key, ..)) = hovered
+                        && path.ends_with("/child")
+                        && st.1 >= 2
+                    {
+                        st.1 = 3;
+                        st.2 = Some(key);
+                    }
+                    json!({"hovered": true})
+                }
+                "ui_press" => {
+                    let path = req["path"].as_str().unwrap();
+                    match path {
+                        "0/squad/row0/name" => st.0 = true,
+                        "0/pr/tabs/dp" => st.1 = 1,
+                        "0/menu/0/inter/child" => st.1 = 2,
+                        "0/qc/exit" => st.3 = false,
+                        p if p.starts_with("0/menu/2/t") && st.1 >= 3 => {
+                            st.1 = 0;
+                            st.3 = true;
+                        }
+                        p => match stubborn {
+                            Some((key, how)) if p == format!("0/menu/1/{key}/child") => match how {
+                                Stubborn::OpensOnPress => {
+                                    st.1 = 3;
+                                    st.2 = Some(key);
+                                }
+                                Stubborn::ClosesOnPress if st.1 >= 3 => {
+                                    st.1 = 2;
+                                    st.2 = None;
+                                }
+                                Stubborn::ClosesOnPress => {}
+                            },
+                            // A category's ChildDropdown: highlighted, nothing opens.
+                            _ => {}
+                        },
+                    }
+                    json!({"via": "SIButton.Invoke"})
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        });
+        (server, state)
+    }
+
+    #[test]
+    fn player_talk_lists_every_category_whose_topics_open_on_hover() {
+        use crate::game::bridge::tests::BridgeEnv;
+        let (server, _state) = talk_menu_server(None);
+        let _env = BridgeEnv::set(server.addr());
+        let listed = super::player_talk(&json!({"player": "Max Dowman"})).unwrap();
+        assert_eq!(listed["started"], json!(false));
+        assert_eq!(listed["count"], json!(6));
+        assert_eq!(
+            listed["categories"],
+            json!([
+                {"category": "Conselho", "topics": ["Aconselhar sobre a forma", "Aconselhar sobre treinos"]},
+                {"category": "Elogiar", "topics": ["Elogiar conduta", "Elogiar treinos/evolução"]},
+                {"category": "Avisar", "topics": ["Avisar sobre conduta", "Avisar sobre treinos"]},
+            ])
+        );
+    }
+
+    #[test]
+    fn player_talk_reopens_an_earlier_category_by_hover_to_start_its_topic() {
+        use crate::game::bridge::tests::BridgeEnv;
+        let (server, state) = talk_menu_server(None);
+        let _env = BridgeEnv::set(server.addr());
+        let talked = super::player_talk(&json!({
+            "player": "Max Dowman",
+            "topic": "Aconselhar sobre treinos",
+        }))
+        .unwrap();
+        assert_eq!(talked["started"], json!(true));
+        assert_eq!(talked["finished"], json!(true));
+        assert_eq!(talked["category"], json!("Conselho"));
+        assert_eq!(talked["topic"], json!("Aconselhar sobre treinos"));
+        assert!(!state.lock().unwrap().3, "the quick chat was ended");
+        let pressed: Vec<String> = server
+            .requests()
+            .iter()
+            .filter(|r| r["op"] == json!("ui_press"))
+            .map(|r| r["path"].as_str().unwrap().to_string())
+            .collect();
+        assert!(pressed.contains(&"0/menu/2/t1/lbl".to_string()));
+    }
+
+    #[test]
+    fn player_talk_hovers_the_child_dropdown_not_its_row() {
+        use crate::game::bridge::tests::BridgeEnv;
+        let (server, _state) = talk_menu_server(None);
+        let _env = BridgeEnv::set(server.addr());
+        super::player_talk(&json!({"player": "Max Dowman"})).unwrap();
+        let hovered: Vec<String> = server
+            .requests()
+            .iter()
+            .filter(|r| r["op"] == json!("ui_hover"))
+            .map(|r| r["path"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            hovered,
+            [
+                "0/menu/1/cons/child",
+                "0/menu/1/elog/child",
+                "0/menu/1/avis/child"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_category_that_refuses_the_hover_is_opened_by_pressing_its_dropdown() {
+        use crate::game::bridge::tests::BridgeEnv;
+        let (server, _state) = talk_menu_server(Some(("avis", Stubborn::OpensOnPress)));
+        let _env = BridgeEnv::set(server.addr());
+        let listed = super::player_talk(&json!({"player": "Max Dowman"})).unwrap();
+        assert_eq!(listed["count"], json!(6));
+        assert_eq!(
+            listed["categories"][2],
+            json!({"category": "Avisar", "topics": ["Avisar sobre conduta", "Avisar sobre treinos"]})
+        );
+        let pressed: Vec<String> = server
+            .requests()
+            .iter()
+            .filter(|r| r["op"] == json!("ui_press"))
+            .map(|r| r["path"].as_str().unwrap().to_string())
+            .collect();
+        assert!(pressed.contains(&"0/menu/1/avis/child".to_string()));
+    }
+
+    #[test]
+    fn a_category_that_never_opens_is_listed_unopened_beside_the_others() {
+        use crate::game::bridge::tests::BridgeEnv;
+        let (server, _state) = talk_menu_server(Some(("avis", Stubborn::ClosesOnPress)));
+        let _env = BridgeEnv::set(server.addr());
+        let listed = super::player_talk(&json!({"player": "Max Dowman"})).unwrap();
+        assert_eq!(listed["count"], json!(4));
+        assert_eq!(
+            listed["categories"][2],
+            json!({"category": "Avisar", "topics": [], "opened": false})
+        );
+    }
+
+    /// Elogiar opens its level, then Avisar's press fallback closes it and opens nothing: the
+    /// matched Elogiar level is reopened rather than read from its stale path.
+    #[test]
+    fn a_level_closed_by_a_later_stubborn_category_is_reopened_before_the_topic() {
+        use crate::game::bridge::tests::BridgeEnv;
+        let (server, state) = talk_menu_server(Some(("avis", Stubborn::ClosesOnPress)));
+        let _env = BridgeEnv::set(server.addr());
+        let talked = super::player_talk(&json!({
+            "player": "Max Dowman",
+            "topic": "Elogiar conduta",
+        }))
+        .unwrap();
+        assert_eq!(talked["started"], json!(true));
+        assert_eq!(talked["category"], json!("Elogiar"));
+        assert!(!state.lock().unwrap().3, "the quick chat was ended");
+        let hovered: Vec<String> = server
+            .requests()
+            .iter()
+            .filter(|r| r["op"] == json!("ui_hover"))
+            .map(|r| r["path"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            hovered.last().map(String::as_str),
+            Some("0/menu/1/elog/child")
+        );
+    }
+
+    #[test]
+    fn a_follow_up_question_is_reported_and_left_open() {
+        use crate::game::bridge::tests::BridgeEnv;
+        let (server, stage) = question_then_notice_server(true);
+        let _env = BridgeEnv::set(server.addr());
+        let modal = super::wait_for_modal().unwrap().unwrap();
+        let (closed, followup) = super::answer_modal_chain(&modal, true).unwrap();
+        assert!(!closed, "the follow-up question is still on screen");
+        let followup = followup.expect("the follow-up question is reported");
+        assert_eq!(
+            followup.message.as_deref(),
+            Some("Luuk de Jong pede alojamento pago pelo clube. Aceitar?")
+        );
+        assert_eq!(
+            *stage.lock().unwrap(),
+            1,
+            "only the first question was answered"
+        );
+    }
+
+    /// The `Colocar Anúncio` menu on `JobCentreCard`: the button's label toggles it; its first
+    /// level lists two departments, each a row with a `ChildDropdown` that opens its roles as the
+    /// menu's second level, replaces another department's, and toggles its own closed (#186).
+    mod job_advert {
+        use std::sync::{Arc, Mutex};
+
+        use serde_json::{Value, json};
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use crate::reply::Code;
+
+        const DEPARTMENTS: [(&str, &[&str]); 2] = [
+            ("Treino", &["Adjunto", "Preparador Físico"]),
+            (
+                "Observação",
+                &["Director Técnico", "Olheiro", "Analista de Recrutamento"],
+            ),
+        ];
+
+        #[derive(Default)]
+        struct Menu {
+            open: bool,
+            sub: Option<usize>,
+            presses: Vec<String>,
+            placed: Option<String>,
+            dropped: Vec<(usize, usize)>,
+            department_presses: [usize; 2],
+        }
+
+        fn el(path: &str, kind: &str, name: Option<&str>, text: Option<&str>) -> Value {
+            json!({
+                "path": path, "type": kind, "name": name, "text": text,
+                "shown": true, "enabled": true,
+            })
+        }
+
+        fn elements(menu: &Menu) -> Vec<Value> {
+            let mut out = vec![
+                el("0/jc", "VisualElement", Some("JobCentreCard"), None),
+                el(
+                    "0/jc/btn",
+                    "VisualElement",
+                    Some("place-advert-action-button"),
+                    None,
+                ),
+                el("0/jc/btn/t", "SIText", None, Some("Colocar Anúncio")),
+            ];
+            if !menu.open {
+                return out;
+            }
+            let mut root = el("0/menu", "VisualElement", Some("FloatingElement"), None);
+            root["children"] = json!(1 + usize::from(menu.sub.is_some()));
+            out.push(root);
+            for (i, (label, _)) in DEPARTMENTS.iter().enumerate() {
+                let row = format!("0/menu/0/{i}");
+                out.push(el(&row, "DropdownRow", None, None));
+                out.push(el(&format!("{row}/t"), "SIText", None, Some(label)));
+                out.push(el(
+                    &format!("{row}/dd"),
+                    "SIDropdown",
+                    Some("ChildDropdown"),
+                    None,
+                ));
+            }
+            if let Some(dept) = menu.sub {
+                for (j, label) in DEPARTMENTS[dept].1.iter().enumerate() {
+                    let row = format!("0/menu/1/{j}");
+                    out.push(el(&row, "DropdownRow", None, None));
+                    out.push(el(&format!("{row}/t"), "SIText", None, Some(label)));
+                }
+            }
+            out
+        }
+
+        fn server_with(
+            open_on: Option<Option<usize>>,
+            setup: impl FnOnce(&mut Menu),
+        ) -> (ScriptedServer, Arc<Mutex<Menu>>) {
+            let mut menu = Menu {
+                open: open_on.is_some(),
+                sub: open_on.flatten(),
+                ..Menu::default()
+            };
+            setup(&mut menu);
+            let state = Arc::new(Mutex::new(menu));
+            let shared = state.clone();
+            let server = ScriptedServer::start(move |line| {
+                let request: Value = serde_json::from_str(line).unwrap();
+                let mut menu = shared.lock().unwrap();
+                let result = match request["op"].as_str().unwrap() {
+                    "game_state" => json!({"open_panels": ["RecruitmentScreen", "JobCentreCard"]}),
+                    "ui_find" => crate::game::ui::fake::find(&elements(&menu), &request),
+                    "ui_press" => {
+                        let path = request["path"].as_str().unwrap().to_string();
+                        menu.presses.push(path.clone());
+                        if path == "0/jc/btn/t" {
+                            menu.open = !menu.open;
+                            menu.sub = None;
+                        } else if let Some(dept) = path
+                            .strip_prefix("0/menu/0/")
+                            .and_then(|rest| rest.strip_suffix("/dd"))
+                        {
+                            let dept: usize = dept.parse().unwrap();
+                            let nth = menu.department_presses[dept];
+                            menu.department_presses[dept] += 1;
+                            if !menu.dropped.contains(&(dept, nth)) {
+                                menu.sub = (menu.sub != Some(dept)).then_some(dept);
+                            }
+                        } else if let Some(row) = path
+                            .strip_prefix("0/menu/1/")
+                            .and_then(|rest| rest.strip_suffix("/t"))
+                        {
+                            let row: usize = row.parse().unwrap();
+                            let dept = menu.sub.expect("a role pressed in a closed submenu");
+                            menu.placed = Some(DEPARTMENTS[dept].1[row].to_string());
+                            menu.open = false;
+                            menu.sub = None;
+                        }
+                        json!({"pressed": true})
+                    }
+                    op => panic!("unexpected op {op}"),
+                };
+                json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+            });
+            (server, state)
+        }
+
+        fn server(open_on: Option<Option<usize>>) -> (ScriptedServer, Arc<Mutex<Menu>>) {
+            server_with(open_on, |_| {})
+        }
+
+        #[test]
+        fn a_role_in_the_only_scanned_department_is_pressed_in_its_open_submenu() {
+            // Live (2026-12-09, #186): with `department`, only that submenu was opened, and
+            // pressing its ChildDropdown again to "reopen" it closed it.
+            let (server, state) = server(None);
+            let _env = BridgeEnv::set(server.addr());
+            let reply = super::super::staff_advert_place(&json!({
+                "department": "Observação", "role": "Analista de Recrutamento", "apply": true,
+            }))
+            .unwrap();
+            assert_eq!(reply["placed"], json!(true));
+            crate::tools::assert_reply_declared("game_staff_advert_place", &reply);
+            let menu = state.lock().unwrap();
+            assert_eq!(menu.placed.as_deref(), Some("Analista de Recrutamento"));
+            assert_eq!(
+                menu.presses,
+                ["0/jc/btn/t", "0/menu/0/1/dd", "0/menu/1/2/t"]
+            );
+        }
+
+        #[test]
+        fn a_listing_reads_each_departments_own_roles_and_closes_the_menu() {
+            let (server, state) = server(None);
+            let _env = BridgeEnv::set(server.addr());
+            let reply = super::super::staff_advert_place(&json!({})).unwrap();
+            assert_eq!(reply["count"], json!(5));
+            assert_eq!(
+                reply["departments"][1]["roles"],
+                json!(["Director Técnico", "Olheiro", "Analista de Recrutamento"])
+            );
+            assert!(
+                !state.lock().unwrap().open,
+                "the listing left the menu open"
+            );
+            crate::tools::assert_reply_declared("game_staff_advert_place", &reply);
+        }
+
+        #[test]
+        fn a_menu_left_open_is_taken_as_it_is_not_toggled_closed() {
+            let (server, state) = server(Some(Some(1)));
+            let _env = BridgeEnv::set(server.addr());
+            super::super::staff_advert_place(&json!({
+                "department": "Observação", "role": "Olheiro", "apply": true,
+            }))
+            .unwrap();
+            let menu = state.lock().unwrap();
+            assert_eq!(menu.placed.as_deref(), Some("Olheiro"));
+            // Observação's submenu was the open one: its press toggled it closed, so once more.
+            assert_eq!(
+                menu.presses,
+                ["0/menu/0/1/dd", "0/menu/0/1/dd", "0/menu/1/1/t"]
+            );
+        }
+
+        #[test]
+        fn a_role_in_an_earlier_department_reopens_it_and_retries_a_dropped_press() {
+            // Treino, then Observação; the press going back to Treino is dropped once, so
+            // Observação's rows stay on screen and must not be searched for Treino's role.
+            let (server, state) = server_with(None, |menu| menu.dropped = vec![(0, 1)]);
+            let _env = BridgeEnv::set(server.addr());
+            super::super::staff_advert_place(&json!({"role": "Preparador Físico", "apply": true}))
+                .unwrap();
+            let menu = state.lock().unwrap();
+            assert_eq!(menu.placed.as_deref(), Some("Preparador Físico"));
+            assert_eq!(
+                menu.presses,
+                [
+                    "0/jc/btn/t",
+                    "0/menu/0/0/dd",
+                    "0/menu/0/1/dd",
+                    "0/menu/0/0/dd",
+                    "0/menu/0/0/dd",
+                    "0/menu/1/1/t",
+                ]
+            );
+        }
+
+        #[test]
+        fn a_dropped_press_under_another_departments_submenu_left_open_is_retried() {
+            // An earlier call left Treino's submenu open; the first press on Observação is
+            // dropped, so Treino's rows still show and must not be read as Observação's.
+            let (server, state) = server_with(Some(Some(0)), |menu| menu.dropped = vec![(1, 0)]);
+            let _env = BridgeEnv::set(server.addr());
+            let reply = super::super::staff_advert_place(&json!({
+                "department": "Observação", "role": "Olheiro", "apply": true,
+            }))
+            .unwrap();
+            assert_eq!(reply["placed"], json!(true));
+            let menu = state.lock().unwrap();
+            assert_eq!(menu.placed.as_deref(), Some("Olheiro"));
+            assert_eq!(
+                menu.presses,
+                ["0/menu/0/1/dd", "0/menu/0/1/dd", "0/menu/1/1/t"]
+            );
+        }
+
+        #[test]
+        fn another_departments_submenu_left_open_is_never_listed_as_this_ones() {
+            // Every press on Observação is dropped: Treino's rows stay, and the listing fails
+            // rather than give them as Observação's roles.
+            let (server, state) = server_with(Some(Some(0)), |menu| {
+                menu.dropped = (0..10).map(|nth| (1, nth)).collect();
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let error =
+                super::super::staff_advert_place(&json!({"department": "Observação"})).unwrap_err();
+            assert_eq!(error.code, Code::NotConfirmed);
+            let menu = state.lock().unwrap();
+            assert!(menu.placed.is_none());
+            assert_eq!(menu.presses, ["0/menu/0/1/dd", "0/menu/0/1/dd"]);
+        }
+
+        #[test]
+        fn a_department_whose_submenu_never_replaces_the_last_one_fails() {
+            let (server, state) = server_with(None, |menu| {
+                menu.dropped = (0..10).map(|nth| (1, nth)).collect();
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let error = super::super::staff_advert_place(&json!({})).unwrap_err();
+            assert_eq!(error.code, Code::NotConfirmed);
+            assert!(state.lock().unwrap().placed.is_none());
+        }
     }
 }

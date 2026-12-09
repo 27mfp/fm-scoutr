@@ -1001,7 +1001,7 @@ pub const TOOLS: &[Tool] = &[
         backend: Backend::GameBridge,
         read_only: true,
         destructive: false,
-        run: game_club::internationals_read,
+        run: crate::game::internationals::internationals_read,
     },
     Tool {
         name: "game_internationals_manage",
@@ -1009,7 +1009,7 @@ pub const TOOLS: &[Tool] = &[
         backend: Backend::GameBridge,
         read_only: false,
         destructive: false,
-        run: game_club::internationals_manage,
+        run: crate::game::internationals::internationals_manage,
     },
     Tool {
         name: "game_discipline_read",
@@ -1679,6 +1679,52 @@ mod tests {
         }
     }
 
+    /// PR #169 finding 3: after Advanced Setup there is no game setup screen, so the club tool
+    /// replies `game_setup: null`; its advertised schema must admit that and the quick start's
+    /// string.
+    #[test]
+    fn new_career_club_output_schema_admits_both_team_choice_screens() {
+        let tool = describe()
+            .into_iter()
+            .find(|t| t["name"] == "game_new_career_club")
+            .unwrap();
+        let props = &tool["outputSchema"]["properties"];
+        let admits = |field: &str, value: &Value| {
+            let types: Vec<&str> = match &props[field]["type"] {
+                Value::String(t) => vec![t.as_str()],
+                Value::Array(ts) => ts.iter().filter_map(Value::as_str).collect(),
+                other => panic!("{field} has type {other}"),
+            };
+            let kind = match value {
+                Value::Null => "null",
+                Value::String(_) => "string",
+                Value::Object(_) => "object",
+                Value::Number(_) => "integer",
+                other => panic!("unexpected {other}"),
+            };
+            types.contains(&kind)
+        };
+        let advanced = json!({
+            "nation": { "continent": null, "nation": "Inglaterra" },
+            "gender": "Homens",
+            "league": "Premier League",
+            "club": "Arsenal",
+            "game_setup": null,
+            "profile": "Aurelio",
+            "seed": 7,
+            "screen": "GameCreationLoadingScreen",
+        });
+        let quick = json!({ "game_setup": "Arsenal (Premier League)", "gender": null });
+        for reply in [&advanced, &quick] {
+            for (field, value) in reply.as_object().unwrap() {
+                assert!(
+                    admits(field, value),
+                    "{field}: {value} is outside the schema"
+                );
+            }
+        }
+    }
+
     #[test]
     fn every_tool_advertises_an_output_schema_with_the_error_shape() {
         for tool in describe() {
@@ -1732,4 +1778,40 @@ mod tests {
         assert_eq!(dialog_accept["type"], json!("boolean"));
         assert_eq!(dialog_accept["default"], json!(true));
     }
+}
+
+/// Test support: assert that a tool's successful `reply` fits its advertised `outputSchema`,
+/// and that every top-level field it carries is declared there (the schema stays open to the
+/// plugin's extra fields, so this is what keeps a new field from going undocumented).
+#[cfg(test)]
+pub(crate) fn assert_reply_declared(tool: &str, reply: &Value) {
+    let declared = schema::output(tool);
+    let schema = crate::reply::output_schema(declared.clone());
+    crate::validate::check(tool, &schema, reply)
+        .unwrap_or_else(|error| panic!("{tool} reply does not fit its outputSchema: {error:?}"));
+    for key in reply.as_object().expect("a reply object").keys() {
+        assert!(
+            declared.get(key).is_some(),
+            "{tool} replies with {key:?}, which its outputSchema does not declare"
+        );
+    }
+}
+
+/// Test support: check `arguments` against a tool's advertised `inputSchema`.
+#[cfg(test)]
+pub(crate) fn check_arguments(
+    tool: &str,
+    arguments: &Value,
+) -> Result<(), crate::reply::ToolError> {
+    let listed = describe()
+        .into_iter()
+        .find(|listed| listed["name"] == tool)
+        .unwrap_or_else(|| panic!("no tool {tool}"));
+    crate::validate::check(tool, &listed["inputSchema"], arguments)
+}
+
+/// Test support: a tool's declared output fields.
+#[cfg(test)]
+pub(crate) fn schema_output_for_test(tool: &str) -> Value {
+    schema::output(tool)
 }

@@ -17,7 +17,11 @@ pub fn tactics(arguments: &Value) -> ToolResult {
 
 pub fn save_next_match(arguments: &Value) -> ToolResult {
     let club = arguments.get("club").and_then(Value::as_str);
-    club::next_match_json(&save(arguments)?, club)
+    let team_slot = arguments
+        .get("team_slot")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    club::next_match_json(&save(arguments)?, club, team_slot)
 }
 
 pub fn finances(arguments: &Value) -> ToolResult {

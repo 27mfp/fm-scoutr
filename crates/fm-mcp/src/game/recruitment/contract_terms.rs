@@ -147,6 +147,10 @@ pub(crate) enum Edit {
         /// The entry of the type's own submenu, for a type that asks a further choice
         /// ("Bónus de Prémios" asks which award).
         choice: Option<String>,
+        /// The entries of the deeper submenus `choice` opens, in order, for a choice that asks
+        /// one more ("Bónus Competição" → "UEFA Champions League" → its stage, #187). Passed as
+        /// the rest of a `choice` array.
+        further: Vec<String>,
         value: Option<TermValue>,
     },
     /// Give the row identified by `target` a new value.
@@ -158,10 +162,17 @@ pub(crate) enum Edit {
 impl Edit {
     fn describe(&self) -> String {
         match self {
-            Edit::Add { kind, choice, .. } => match choice {
-                Some(choice) => format!("{kind} / {choice}"),
-                None => kind.clone(),
-            },
+            Edit::Add {
+                kind,
+                choice,
+                further,
+                ..
+            } => std::iter::once(kind)
+                .chain(choice)
+                .chain(further)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(" / "),
             Edit::Set { target, .. } | Edit::Remove { target } => target.describe(),
         }
     }
@@ -172,11 +183,13 @@ impl Edit {
                 Edit::Add {
                     kind: a,
                     choice: ca,
+                    further: fa,
                     ..
                 },
                 Edit::Add {
                     kind: b,
                     choice: cb,
+                    further: fb,
                     ..
                 },
             ) => {
@@ -186,6 +199,8 @@ impl Edit {
                         (None, None) => true,
                         _ => false,
                     }
+                    && fa.len() == fb.len()
+                    && fa.iter().zip(fb).all(|(a, b)| same_label(a, b))
             }
             (Edit::Add { kind, .. }, Edit::Set { target, .. } | Edit::Remove { target })
             | (Edit::Set { target, .. } | Edit::Remove { target }, Edit::Add { kind, .. }) => {
@@ -326,6 +341,33 @@ fn row_ref_of(key: &str, item: &Value) -> Result<RowRef, ToolError> {
     })
 }
 
+/// An add item's `choice`: one submenu entry (a string), or the entries of each submenu level in
+/// turn (an array, for a choice that opens a further level, #187). Empty when absent.
+fn choice_path(key: &str, kind: &str, item: &Value) -> Result<Vec<String>, ToolError> {
+    let bad = || {
+        ToolError::invalid(
+            format!(
+                "{key} {kind:?}: choice must be the label of a submenu entry, or an array of labels, one per submenu level"
+            ),
+            "Pass choice exactly as the type's submenu lists it (read lists them under the type), or [choice, further choice] for a choice that opens a further level.",
+        )
+    };
+    let label = |value: &Value| {
+        value
+            .as_str()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(str::to_string)
+            .ok_or_else(bad)
+    };
+    match item.get("choice").filter(|choice| !choice.is_null()) {
+        None => Ok(Vec::new()),
+        Some(Value::Array(levels)) if !levels.is_empty() => levels.iter().map(label).collect(),
+        Some(Value::Array(_)) => Err(bad()),
+        Some(choice) => Ok(vec![label(choice)?]),
+    }
+}
+
 /// The `bonuses`, `clauses`, `set_terms` and `remove_terms` arguments as edits, adds first. Each
 /// target row may be named once (duplicate labels on the card may be disambiguated with `index`
 /// or `occurrence`).
@@ -336,26 +378,14 @@ pub(crate) fn parse_edits(arguments: &Value) -> Result<Vec<Edit>, ToolError> {
         for item in array_of(arguments, key, "[{\"type\": …, \"amount\": …}]")? {
             let kind = label_of(key, "type", item)?;
             let value = value_of(key, &kind, item)?;
-            let choice = match item.get("choice").filter(|choice| !choice.is_null()) {
-                None => None,
-                Some(choice) => Some(
-                    choice
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|choice| !choice.is_empty())
-                        .map(str::to_string)
-                        .ok_or_else(|| {
-                            ToolError::invalid(
-                                format!("{key} {kind:?}: choice must be the label of a submenu entry"),
-                                "Pass choice exactly as the type's submenu lists it (the error of an add without choice lists them).",
-                            )
-                        })?,
-                ),
-            };
+            let mut path = choice_path(key, &kind, item)?.into_iter();
+            let choice = path.next();
+            let further: Vec<String> = path.collect();
             edits.push(Edit::Add {
                 menu,
                 kind,
                 choice,
+                further,
                 value,
             });
         }
@@ -599,85 +629,239 @@ fn menu_types(menu: AddMenu) -> Result<Vec<(String, bool)>, ToolError> {
         .collect())
 }
 
+/// One add-menu type as a read lists it: its label, whether it can be added, and, for a type
+/// with a submenu, its choices with the further choices of each choice that opens one more level.
+pub(crate) type MenuType = (String, bool, Option<TypeChoices>);
+
+/// A type's submenu: its entries, and per entry that opens a further level, that level's entries.
+pub(crate) type TypeChoices = (Vec<String>, Vec<(String, Vec<String>)>);
+
 /// [`menu_types`], and on `choices` the entries of the submenu of each enabled type that has one
-/// (`None` for a type that adds a row at once).
-fn menu_types_with_choices(
-    menu: AddMenu,
-    choices: bool,
-) -> Result<Vec<(String, bool, Option<Vec<String>>)>, ToolError> {
+/// (`None` for a type that adds a row at once). Each type's own panel is read (#187): a panel an
+/// earlier hover opened may still show. A type whose submenu does not open is read once more on
+/// a freshly opened menu.
+fn menu_types_with_choices(menu: AddMenu, choices: bool) -> Result<Vec<MenuType>, ToolError> {
     let Some(opener) = add_opener(menu)? else {
         return Ok(Vec::new());
     };
     press(&opener)?;
-    let entries = menu_entries(menu.key())?;
+    let mut entries = menu_entries(menu.key())?;
+    let labels: Vec<Option<String>> = entries.iter().map(plain).collect();
     let mut types = Vec::new();
-    for entry in &entries {
-        let Some(label) = plain(entry) else {
+    for (at, label) in labels.into_iter().enumerate() {
+        let Some(label) = label else {
             continue;
         };
-        let submenu = match (choices && entry.enabled, child_dropdown(entry)?) {
-            (true, Some(toggle)) => Some(
-                open_choices(STEP, entry, &toggle)?
-                    .iter()
-                    .filter_map(plain)
-                    .collect(),
-            ),
-            _ => None,
+        let enabled = entries[at].enabled;
+        let submenu = if choices && enabled && child_dropdown(&entries[at])?.is_some() {
+            match type_tree(menu, &opener, &entries[at]) {
+                Ok(tree) => tree,
+                Err(error) if error.code == Code::NotConfirmed => {
+                    // The submenu showed the same panel as the type before it: start over on a
+                    // fresh menu, where any panel is this type's.
+                    close_dropdown(menu.key(), &opener)?;
+                    press(&opener)?;
+                    entries = menu_entries(menu.key())?;
+                    let entry = entries
+                        .iter()
+                        .find(|entry| plain(entry).is_some_and(|shown| same_label(&shown, &label)))
+                        .ok_or(error)?
+                        .clone();
+                    type_tree(menu, &opener, &entry)?
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
         };
-        types.push((label, entry.enabled, submenu));
+        types.push((label, enabled, submenu));
     }
     close_dropdown(menu.key(), &opener)?;
     Ok(types)
 }
 
-/// Whether the type `kind` of `menu` opens a submenu, and its entries when it does.
-fn type_choices(menu: AddMenu, kind: &str) -> Result<Option<Vec<String>>, ToolError> {
-    let Some(opener) = add_opener(menu)? else {
+/// The submenu of the type `entry`, with each of its entries' own further level.
+///
+/// A disabled entry (a competition already on the card) is listed but not hovered: it opens no
+/// further level. An entry whose further level never shows as new (an earlier sibling's panel
+/// may sit at the same path with the same entries) is read once more on a freshly opened menu,
+/// with no sibling hovered before it.
+fn type_tree(
+    menu: AddMenu,
+    opener: &Element,
+    entry: &Element,
+) -> Result<Option<TypeChoices>, ToolError> {
+    let Some(toggle) = child_dropdown(entry)? else {
         return Ok(None);
     };
-    press(&opener)?;
-    let entries = menu_entries(menu.key())?;
-    let found = match entries
-        .iter()
-        .find(|entry| plain(entry).is_some_and(|label| same_label(&label, kind)))
-    {
-        Some(entry) => match child_dropdown(entry)? {
-            Some(toggle) => Some(
-                open_choices(STEP, entry, &toggle)?
-                    .iter()
-                    .filter_map(plain)
-                    .collect(),
-            ),
-            None => None,
-        },
-        None => None,
-    };
-    close_dropdown(menu.key(), &opener)?;
-    Ok(found)
+    let kind = plain(entry).unwrap_or_default();
+    let level = open_choices(STEP, entry, &toggle)?;
+    let mut nested = Vec::new();
+    for choice in &level {
+        let Some(label) = plain(choice) else {
+            continue;
+        };
+        if !choice.enabled {
+            continue;
+        }
+        let Some(toggle) = child_dropdown(choice)?.filter(|toggle| toggle.enabled) else {
+            continue;
+        };
+        let further = match open_choices(STEP, choice, &toggle) {
+            Ok(further) => further,
+            Err(error) if error.code == Code::NotConfirmed => {
+                further_on_fresh_menu(menu, opener, &kind, &label)?
+            }
+            Err(error) => return Err(error),
+        };
+        nested.push((label, further.iter().filter_map(plain).collect()));
+    }
+    Ok(Some((level.iter().filter_map(plain).collect(), nested)))
 }
 
-/// A type that opens a submenu needs `choice`, one of its entries; any other takes none.
-fn check_choice(menu: AddMenu, kind: &str, choice: Option<&str>) -> Result<(), ToolError> {
-    let submenu = type_choices(menu, kind)?;
-    match (submenu, choice) {
-        (None, None) => Ok(()),
-        (None, Some(choice)) => Err(ToolError::invalid(
-            format!("{kind:?} takes no choice, so {choice:?} has no submenu to pick from"),
-            "Leave choice out for a type that adds its row at once.",
-        )),
-        (Some(choices), None) => Err(ToolError::invalid(
-            format!("{kind:?} asks a further choice in its submenu"),
-            "Pass choice exactly as one of the entries listed in details.choices (read lists them under the type).",
-        )
-        .with_details(json!({ "type": kind, "choices": choices }))),
-        (Some(choices), Some(choice)) => {
-            if choices.iter().any(|entry| same_label(entry, choice)) {
-                Ok(())
+/// The further level of `choice` in the submenu of the type `kind`, read on a freshly opened
+/// menu where only that type and that choice are hovered, so any new panel is the choice's own.
+fn further_on_fresh_menu(
+    menu: AddMenu,
+    opener: &Element,
+    kind: &str,
+    choice: &str,
+) -> Result<Vec<Element>, ToolError> {
+    let find = |entries: &[Element], want: &str| {
+        entries
+            .iter()
+            .find(|entry| plain(entry).is_some_and(|shown| same_label(&shown, want)))
+            .cloned()
+            .ok_or_else(|| {
+                not_confirmed(
+                    STEP,
+                    format!("{want:?} is not in the {} menu once reopened", menu.key()),
+                )
+            })
+    };
+    let toggle_of = |entry: &Element| {
+        child_dropdown(entry)?.ok_or_else(|| {
+            not_confirmed(
+                STEP,
+                format!(
+                    "{:?} shows no submenu toggle once reopened",
+                    plain(entry).unwrap_or_default()
+                ),
+            )
+        })
+    };
+    close_dropdown(menu.key(), opener)?;
+    press(opener)?;
+    let entry = find(&menu_entries(menu.key())?, kind)?;
+    let level = open_choices(STEP, &entry, &toggle_of(&entry)?)?;
+    let choice = find(&level, choice)?;
+    open_choices(STEP, &choice, &toggle_of(&choice)?)
+}
+
+/// From the type `entry` of an open add menu, hover down the submenus `path` names, one level per
+/// label, and press the last entry when `press_leaf`. A path that names an entry a level does not
+/// list, stops on an entry that opens a further level, or goes past a leaf is refused with the
+/// level's choices in details: a further level is never left for the game to guess (#187).
+fn walk_choices(
+    menu: AddMenu,
+    kind: &str,
+    entry: &Element,
+    path: &[String],
+    press_leaf: bool,
+) -> Result<(), ToolError> {
+    let Some(toggle) = child_dropdown(entry)? else {
+        if let Some(choice) = path.first() {
+            return Err(ToolError::invalid(
+                format!("{kind:?} takes no choice, so {choice:?} has no submenu to pick from"),
+                "Leave choice out for a type that adds its row at once.",
+            ));
+        }
+        if press_leaf {
+            press(entry)?;
+        }
+        return Ok(());
+    };
+    let mut level = open_choices(STEP, entry, &toggle)?;
+    let mut walked: Vec<String> = Vec::new();
+    let further_choice = |walked: &[String], choices: Vec<String>| {
+        let named = std::iter::once(kind.to_string())
+            .chain(walked.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(" / ");
+        ToolError::invalid(
+            format!("{named:?} asks a further choice in its submenu"),
+            if walked.is_empty() {
+                "Pass choice exactly as one of the entries listed in details.choices (read lists them under the type)."
             } else {
-                Err(invalid_choice(menu.key(), choice, &choices))
+                "Pass choice as an array: the entries of details.choice_path, then one of details.choices."
+            },
+        )
+        .with_details(json!({ "type": kind, "choice_path": walked, "choices": choices }))
+    };
+    if path.is_empty() {
+        return Err(further_choice(
+            &[],
+            level.iter().filter_map(plain).collect(),
+        ));
+    }
+    for (depth, want) in path.iter().enumerate() {
+        let labels: Vec<String> = level.iter().filter_map(plain).collect();
+        let Some(picked) = level
+            .iter()
+            .find(|option| plain(option).is_some_and(|label| same_label(&label, want)))
+            .cloned()
+        else {
+            return Err(invalid_choice(menu.key(), want, &labels));
+        };
+        walked.push(plain(&picked).unwrap_or_default());
+        let last = depth + 1 == path.len();
+        match (child_dropdown(&picked)?, last) {
+            (None, true) => {
+                if press_leaf {
+                    press(&picked)?;
+                }
+                return Ok(());
+            }
+            (None, false) => {
+                return Err(ToolError::invalid(
+                    format!(
+                        "{:?} takes no further choice, so {:?} has no submenu to pick from",
+                        walked.join(" / "),
+                        path[depth + 1]
+                    ),
+                    "Leave the later entries out of choice.",
+                ));
+            }
+            (Some(toggle), false) => level = open_choices(STEP, &picked, &toggle)?,
+            (Some(toggle), true) => {
+                let next = open_choices(STEP, &picked, &toggle)?;
+                return Err(further_choice(
+                    &walked,
+                    next.iter().filter_map(plain).collect(),
+                ));
             }
         }
     }
+    Ok(())
+}
+
+/// A type that opens a submenu needs `choice`, one of its entries (and one entry per further level
+/// that entry opens); any other takes none. Checked on the menu, which is closed again.
+fn check_choice(menu: AddMenu, kind: &str, path: &[String]) -> Result<(), ToolError> {
+    let Some(opener) = add_opener(menu)? else {
+        return Ok(());
+    };
+    press(&opener)?;
+    let entries = menu_entries(menu.key())?;
+    let checked = match entries
+        .iter()
+        .find(|entry| plain(entry).is_some_and(|label| same_label(&label, kind)))
+    {
+        Some(entry) => walk_choices(menu, kind, entry, path, false),
+        None => Ok(()),
+    };
+    close_dropdown(menu.key(), &opener)?;
+    checked
 }
 
 /// Whether the card is at the promises stage: it shows the add-on list but no clause menu.
@@ -733,9 +917,19 @@ pub(crate) fn read(root: &str, full: bool) -> Result<Value, ToolError> {
             let types: Vec<Value> = menu_types_with_choices(*menu, true)?
                 .into_iter()
                 .map(|(label, enabled, choices)| match choices {
-                    Some(choices) => {
+                    Some((choices, nested)) if nested.is_empty() => {
                         json!({ "type": label, "available": enabled, "choices": choices })
                     }
+                    // A choice that opens one more level: pass choice as [choice, further].
+                    Some((choices, nested)) => json!({
+                        "type": label,
+                        "available": enabled,
+                        "choices": choices,
+                        "further_choices": nested
+                            .into_iter()
+                            .map(|(choice, further)| json!({ "choice": choice, "choices": further }))
+                            .collect::<Vec<_>>(),
+                    }),
                     None => json!({ "type": label, "available": enabled }),
                 })
                 .collect();
@@ -757,7 +951,11 @@ pub(crate) fn validate(root: &str, edits: &[Edit]) -> Result<(), ToolError> {
         match edit {
             // A value is checked once the row shows: its kind is not known before.
             Edit::Add {
-                menu, kind, choice, ..
+                menu,
+                kind,
+                choice,
+                further,
+                ..
             } => {
                 if !stage.contains(menu) {
                     return Err(ToolError::new(
@@ -793,7 +991,8 @@ pub(crate) fn validate(root: &str, edits: &[Edit]) -> Result<(), ToolError> {
                         "Change its row with set_terms if the card shows it; otherwise remove the term that excludes it first.",
                     ));
                 }
-                check_choice(*menu, kind, choice.as_deref())?;
+                let path: Vec<String> = choice.iter().chain(further).cloned().collect();
+                check_choice(*menu, kind, &path)?;
             }
             Edit::Set { target, value } => {
                 let (_, row) = resolve_row(&rows, target, &labels)?;
@@ -952,7 +1151,7 @@ fn out_of_range(term: &str, index: usize, options: &[String]) -> ToolError {
 }
 
 /// Give a row a value and read it back: the row as it then shows.
-fn set_value(row: &Row, value: &TermValue) -> Result<Row, ToolError> {
+pub(crate) fn set_value(row: &Row, value: &TermValue) -> Result<Row, ToolError> {
     match value {
         TermValue::Amount(euros) => {
             // The field draws hidden behind its preview, so it is found without the shown filter.
@@ -966,26 +1165,49 @@ fn set_value(row: &Row, value: &TermValue) -> Result<Row, ToolError> {
                         "Pass option for a row that shows a choice.",
                     )
                 })?;
-            let before: Vec<i64> = row
-                .amount()
-                .as_deref()
-                .and_then(parse_money)
-                .into_iter()
-                .collect();
+            let shown_amount = |row: &Row| row.amount().as_deref().and_then(parse_money);
+            // The amount the row shows before the write. A row just added may not show its
+            // amount yet: it is read once more, so a default that binds in later is not taken
+            // for a value the game kept from this write.
+            let before: Vec<i64> = match shown_amount(row) {
+                Some(amount) => vec![amount],
+                None => reread(&row.path, &row.label)?
+                    .as_ref()
+                    .and_then(shown_amount)
+                    .into_iter()
+                    .collect(),
+            };
             bridge::ui_set_value(&field.path, json!(euros))?;
-            wait_tries(
-                STEP,
-                "the amount showing on the row",
+            let (set, last) = read_until(
                 READ_BACK_TRIES,
-                || {
-                    Ok(reread(&row.path, &row.label)?.filter(|row| {
-                        row.amount()
-                            .as_deref()
-                            .and_then(parse_money)
-                            .is_some_and(|shown| shows_set(shown, *euros, &before))
-                    }))
+                || reread(&row.path, &row.label),
+                |read| {
+                    read.as_ref()
+                        .and_then(shown_amount)
+                        .is_some_and(|shown| shows_set(shown, *euros, &before))
                 },
-            )
+            )?;
+            match last {
+                Some(read) if set => Ok(read),
+                // The game took a value, but not the one asked: it clamps or steps some
+                // amounts to its own range (#187). The row shows what it kept. Only an amount
+                // that moved away from a known one counts: with no amount before the write, an
+                // ignored write and a clamped one look the same, and neither is confirmed.
+                Some(read)
+                    if !before.is_empty()
+                        && shown_amount(&read).is_some_and(|shown| !before.contains(&shown)) =>
+                {
+                    Ok(read)
+                }
+                last => Err(
+                    not_confirmed(STEP, "the amount showing on the row did not happen")
+                        .with_details(json!({
+                            "asked": euros,
+                            "shows": last.as_ref().and_then(|read| read.amount()),
+                            "before": before,
+                        })),
+                ),
+            }
         }
         TermValue::Option(index) => {
             let dropdown = row
@@ -1022,6 +1244,21 @@ fn set_value(row: &Row, value: &TermValue) -> Result<Row, ToolError> {
     }
 }
 
+/// On a reading after an amount was set, say when the row shows another amount than the one
+/// asked: the game kept the value within its own range (#187).
+fn note_clamped(reading: &mut Value, value: Option<&TermValue>) {
+    let Some(TermValue::Amount(asked)) = value else {
+        return;
+    };
+    if reading["euros"]
+        .as_i64()
+        .is_some_and(|shown| !shows_set(shown, *asked, &[]))
+    {
+        reading["asked"] = json!(asked);
+        reading["clamped"] = json!(true);
+    }
+}
+
 /// Whether a dropdown menu shows entries: a shown `FloatingElement` alone may be another panel.
 fn menu_open() -> Result<bool, ToolError> {
     Ok(match element_named(MENU)? {
@@ -1047,10 +1284,12 @@ fn counts(rows: &[Row]) -> Vec<(String, usize)> {
     counts
 }
 
-/// The rows of `after` that `before` did not have.
+/// The rows of `after` that `before` did not have. A row without a label yet is still binding
+/// and is not one of them: taken for the added row, its amount was never read back (#187).
 pub(crate) fn new_labels(before: &[(String, usize)], after: &[(String, usize)]) -> Vec<String> {
     after
         .iter()
+        .filter(|(label, _)| !label.trim().is_empty())
         .filter(|(label, count)| {
             let had = before
                 .iter()
@@ -1068,7 +1307,7 @@ fn add(
     root: &str,
     menu: AddMenu,
     kind: &str,
-    choice: Option<&str>,
+    path: &[String],
     value: Option<&TermValue>,
 ) -> Result<Value, ToolError> {
     let before = counts(&rows(root)?);
@@ -1087,38 +1326,9 @@ fn add(
         close_dropdown(menu.key(), &opener)?;
         return Err(invalid_choice(menu.key(), kind, &labels));
     };
-    match (child_dropdown(&entries[at])?, choice) {
-        (None, None) => {
-            press(&entries[at])?;
-        }
-        (None, Some(choice)) => {
-            close_dropdown(menu.key(), &opener)?;
-            return Err(ToolError::invalid(
-                format!("{kind:?} takes no choice, so {choice:?} has no submenu to pick from"),
-                "Leave choice out for a type that adds its row at once.",
-            ));
-        }
-        (Some(toggle), choice) => {
-            let options = open_choices(STEP, &entries[at], &toggle)?;
-            let labels: Vec<String> = options.iter().filter_map(plain).collect();
-            let picked = choice.and_then(|choice| {
-                options
-                    .iter()
-                    .find(|option| plain(option).is_some_and(|label| same_label(&label, choice)))
-            });
-            let Some(picked) = picked else {
-                close_dropdown(menu.key(), &opener)?;
-                return Err(match choice {
-                    Some(choice) => invalid_choice(menu.key(), choice, &labels),
-                    None => ToolError::invalid(
-                        format!("{kind:?} asks a further choice in its submenu"),
-                        "Pass choice exactly as one of the entries listed in details.choices.",
-                    )
-                    .with_details(json!({ "type": kind, "choices": labels })),
-                });
-            };
-            press(picked)?;
-        }
+    if let Err(error) = walk_choices(menu, kind, &entries[at], path, true) {
+        close_dropdown(menu.key(), &opener)?;
+        return Err(error);
     }
     let added = wait_tries(menu.key(), "the added row showing", READ_BACK_TRIES, || {
         let now = rows(root)?;
@@ -1143,7 +1353,7 @@ fn add(
                 Backend::GameBridge,
                 format!("{kind:?} added no row"),
                 if open {
-                    "This type asks a further choice in its menu, which this tool does not drive: leave it out."
+                    "The menu stayed open on the pressed entry: read the card, and if the type lists further_choices, pass choice as an array, one entry per level."
                 } else {
                     "Read the card to see whether the row came; it may show under another label."
                 },
@@ -1164,17 +1374,22 @@ fn add(
                     Some(delete) => press(delete).is_ok(),
                     None => false,
                 };
-                return Err(error.with_details(json!({
-                    "step": menu.key(),
-                    "added": row.label,
-                    "removed_again": removed,
-                })));
+                // Keep what set_value said ({asked, shows, before}) beside where it happened.
+                let mut details = match error.details.as_deref() {
+                    Some(Value::Object(details)) => details.clone(),
+                    _ => serde_json::Map::new(),
+                };
+                details.insert("step".into(), json!(menu.key()));
+                details.insert("added".into(), json!(row.label));
+                details.insert("removed_again".into(), json!(removed));
+                return Err(error.with_details(Value::Object(details)));
             }
         },
     };
     let mut reading = row.reading();
     reading["section"] = json!("add_on");
     reading["added"] = json!(true);
+    note_clamped(&mut reading, value);
     Ok(reading)
 }
 
@@ -1215,8 +1430,15 @@ pub(crate) fn apply(root: &str, edits: &[Edit]) -> Result<Vec<Value>, ToolError>
                 menu,
                 kind,
                 choice,
+                further,
                 value,
-            } => match add(root, *menu, kind, choice.as_deref(), value.as_ref()) {
+            } => match add(
+                root,
+                *menu,
+                kind,
+                &choice.iter().chain(further).cloned().collect::<Vec<_>>(),
+                value.as_ref(),
+            ) {
                 Ok(reading) => done.push(reading),
                 Err(error) => return Err(annotate_failure(error, edit, &done)),
             },
@@ -1229,6 +1451,7 @@ pub(crate) fn apply(root: &str, edits: &[Edit]) -> Result<Vec<Value>, ToolError>
                         let mut reading = updated.reading();
                         reading["section"] = json!(section);
                         reading["index"] = json!(idx);
+                        note_clamped(&mut reading, Some(value));
                         reading
                     })
                 });

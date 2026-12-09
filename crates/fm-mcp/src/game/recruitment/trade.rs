@@ -159,6 +159,27 @@ impl Card {
     }
 }
 
+/// How many more reads a freshly opened cash offer gets to bind the offering club's name. The card
+/// is recognised by its actions before `club-player-text` is filled: Inter's offer for Mosquera
+/// read `club: null` right after "Ver Prop." while the same card read "Inter" moments later (live
+/// 2026-12-09, #199).
+const CLUB_BIND_READS: u32 = 6;
+
+/// Parse the open card, giving a cash offer a few reads to bind the offering club's name. A card
+/// that still names no club after them is returned as read, with `club: null`.
+fn read_card(card: Card, root: &str) -> Result<Value, ToolError> {
+    let first = card.parse(&card_texts(root)?);
+    if card != Card::Transfer || !first["club"].is_null() {
+        return Ok(first);
+    }
+    let mut last = first;
+    let bound = poll_for(CLUB_BIND_READS, || {
+        last = card.parse(&card_texts(root)?);
+        Ok((!last["club"].is_null()).then(|| last.clone()))
+    })?;
+    Ok(bound.unwrap_or(last))
+}
+
 /// A cash offer for one of the club's players, in the shape of a trade's reply where it can be.
 pub(crate) fn parse_incoming_transfer(texts: &[Element]) -> Value {
     let offer = parse_offer(texts);
@@ -292,7 +313,7 @@ fn resolve_trade_for_index(
 ) -> Result<(Card, String, Option<String>), ToolError> {
     if let Some((card, root)) = trade_root()? {
         if card == Card::Transfer {
-            let offer = parse_incoming_transfer(&card_texts(&root)?);
+            let offer = read_card(card, &root)?;
             let player = offer["player"].as_str().unwrap_or_default();
             let club = offer["club"].as_str().unwrap_or_default();
             if let Some(message) = crate::game::career::message_at(index)?
@@ -391,7 +412,7 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
             }
         },
     };
-    let before = card.parse(&card_texts(&root)?);
+    let before = read_card(card, &root)?;
     let Some((response_value, labels)) = answer else {
         let mut reply = before;
         reply["next_step"] = json!(match card {
@@ -735,7 +756,7 @@ fn counter(arguments: &Value) -> ToolResult {
             "Answer it with action accept, reject or advice; counter works on a cash or loan offer's card.",
         ));
     }
-    let opened = parse_incoming_transfer(&card_texts(&root)?);
+    let opened = read_card(card, &root)?;
     let actions_before = action_labels(&root)?;
     let before = offer_terms::snapshot()?;
     // The kind is the card's: its loan and transfer buttons are never pressed here.
@@ -818,7 +839,7 @@ fn counter(arguments: &Value) -> ToolResult {
     }
     let mut reply = json!({
         "kind": if loan { "loan" } else { "transfer" },
-        "club": offer["club"],
+        "club": if offer["club"].is_null() { &opened["club"] } else { &offer["club"] },
         "player": offer["player"],
         "offered": opened["terms"],
         "advice": opened["advice"],
