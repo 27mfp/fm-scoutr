@@ -408,6 +408,25 @@ pub(super) fn table(name: &str) -> Result<&'static Table> {
         .ok_or_else(|| Error::UnknownTable(name.to_owned()))
 }
 
+/// The Chat's conversations. Created with `IF NOT EXISTS` in both branches of [`initialize`] and
+/// without a version bump, so a build that predates it still opens the catalog.
+const CHAT: &str = "
+CREATE TABLE IF NOT EXISTS chat_conversations (
+    id INTEGER PRIMARY KEY,
+    career TEXT NOT NULL,
+    source TEXT,
+    agent TEXT NOT NULL,
+    session_id TEXT,
+    title TEXT NOT NULL DEFAULT '',
+    entries TEXT NOT NULL DEFAULT '[]',
+    instructions TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+) STRICT;
+CREATE INDEX IF NOT EXISTS chat_conversations_career_updated
+    ON chat_conversations (career, updated_at);
+";
+
 pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
     connection.pragma_update(None, "foreign_keys", true)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -426,6 +445,7 @@ pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
         for table in TABLES {
             transaction.execute_batch(&table.schema())?;
         }
+        transaction.execute_batch(CHAT)?;
         transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
         transaction.pragma_update(None, "user_version", VERSION)?;
     } else {
@@ -457,6 +477,8 @@ pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
             }
         }
         backfill_player_unique_ids(&transaction)?;
+        transaction.execute_batch(CHAT)?;
+        add_column(&transaction, "chat_conversations", "instructions", "TEXT")?;
         if version < VERSION {
             transaction.pragma_update(None, "user_version", VERSION)?;
         }

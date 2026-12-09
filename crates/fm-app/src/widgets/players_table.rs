@@ -11,6 +11,7 @@ use gpui_component::table::{Column, TableDelegate, TableState};
 use crate::app::player_profile_data;
 use crate::filters::PlayerView;
 use crate::graphics::{self, Graphics};
+use crate::i18n::{self, Language};
 use crate::panes::Sort;
 use crate::panes::sort::{self, SortKey};
 use crate::preferences::{self, Preferences};
@@ -103,7 +104,7 @@ fn compact_money_range(prefs: &Preferences, low: i64, high: i64) -> String {
         format!("{lo}–{hi} {code}")
     }
 }
-fn best_role(row: &PlayerRow) -> Option<String> {
+fn best_role(row: &PlayerRow, lang: Language) -> Option<String> {
     const ROLES: &str = "GK=Goalkeeper|SW=Sweeper|DC=Central Defender|DL=Left Back|DR=Right Back|WBL=Left Wing-Back|WBR=Right Wing-Back|DM=Defensive Midfielder|MC=Central Midfielder|ML=Left Midfielder|MR=Right Midfielder|AMC=Attacking Midfielder|AML=Left Winger|AMR=Right Winger|ST=Striker|STC=Striker";
     let best = row.position_ratings.iter().max_by_key(|(_, r)| *r);
     let top = best
@@ -122,7 +123,7 @@ fn best_role(row: &PlayerRow) -> Option<String> {
         .split('|')
         .filter_map(|p| p.split_once('='))
         .find(|&(k, _)| k == norm);
-    Some(hit.map_or(top, |(_, v)| v).to_owned())
+    Some(hit.map_or(top, |(_, v)| i18n::tr(lang, v)).to_owned())
 }
 
 pub struct PlayerTable {
@@ -204,6 +205,19 @@ impl PlayerTable {
         (self.nations, self.preferences, self.save_year) = (nations, prefs, save_year);
         self.apply_columns(&enabled);
     }
+    pub fn set_language(&mut self, lang: Language) {
+        if self.preferences.language == lang {
+            return;
+        }
+        self.preferences.language = lang;
+        if self.resized {
+            for (col, &kind) in self.columns.iter_mut().zip(&self.column_kinds) {
+                col.name = i18n::tr(lang, kind.spec().1).into();
+            }
+        } else {
+            self.rebuild_columns(self.fitted_to);
+        }
+    }
     fn apply_columns(&mut self, enabled: &[String]) {
         let prev = self
             .sort
@@ -244,11 +258,13 @@ impl PlayerTable {
                 let s = r.contract_end.as_deref()?.trim();
                 (!s.is_empty()).then(|| self.preferences.game_date_text(s))
             }
-            C::BestRole => best_role(r),
+            C::BestRole => best_role(r, self.preferences.language),
             _ => None,
         }
     }
     fn rebuild_columns(&mut self, avail: f32) {
+        let lang = self.preferences.language;
+        let no_club = i18n::tr(lang, "no club");
         let name_max = if avail.is_finite() {
             (avail - 150.).clamp(160., 220.)
         } else {
@@ -265,7 +281,7 @@ impl PlayerTable {
                 on = on.max(tw::text_width(&r.name));
             }
             if oc < ccap {
-                oc = oc.max(tw::text_width(r.club.as_deref().unwrap_or("no club")));
+                oc = oc.max(tw::text_width(r.club.as_deref().unwrap_or(no_club)));
             }
             if op < pcap {
                 let sum: f32 = r.positions.iter().map(|p| tw::text_width(p)).sum();
@@ -289,21 +305,27 @@ impl PlayerTable {
             }
         }
         let fit_col = |&k: &C| match k {
-            C::Name => tw::fit(on, "Name", ART_SZ + 8. + STAR_W + 8., 160., name_max),
-            C::Club => tw::fit(oc, "Club", ART_SZ + 8., 140., 200.),
-            C::Position => tw::fit(op, "Position", 0., 76., 96.),
+            C::Name => tw::fit(
+                on,
+                i18n::tr(lang, "Name"),
+                ART_SZ + 8. + STAR_W + 8.,
+                160.,
+                name_max,
+            ),
+            C::Club => tw::fit(oc, i18n::tr(lang, "Club"), ART_SZ + 8., 140., 200.),
+            C::Position => tw::fit(op, i18n::tr(lang, "Position"), 0., 76., 96.),
             C::Age | C::Ca | C::Pa => 64.,
             _ => {
                 let (_, hdr, _, opt_s) = k.spec();
                 let (s, mn, mx) = opt_s.unwrap();
-                tw::fit(opt[s], hdr, 0., mn, mx)
+                tw::fit(opt[s], i18n::tr(lang, hdr), 0., mn, mx)
             }
         };
         let natural: Vec<f32> = self.column_kinds.iter().map(fit_col).collect();
         let widths = tw::fill(&natural, 1, avail);
         let mk = |(&k, &w): (&C, &f32)| {
             let (key, hdr, right, _) = k.spec();
-            let col = Column::new(key, hdr).width(px(w));
+            let col = Column::new(key, i18n::tr(lang, hdr)).width(px(w));
             let col = if k == C::Name { col.fixed_left() } else { col };
             if right { col.text_right() } else { col }
         };
@@ -440,7 +462,7 @@ impl PlayerTable {
                 let s = r.contract_end.as_deref().map(str::trim).unwrap_or("");
                 (!s.is_empty()).then(|| s.to_owned())
             }
-            C::BestRole => best_role(r),
+            C::BestRole => best_role(r, self.preferences.language),
             _ => None,
         };
         t.map_or(SortKey::Missing, SortKey::Text)
@@ -454,7 +476,7 @@ impl PlayerTable {
             C::Name => opt((!r.name.trim().is_empty()).then(|| r.name.clone())),
             C::Club => match r.club.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
                 Some(c) => (c.to_owned().into(), false),
-                None => ("no club".into(), true),
+                None => (i18n::tr(self.preferences.language, "no club").into(), true),
             },
             C::Position => opt((!r.positions.is_empty()).then(|| r.positions.join(", "))),
             C::Age => opt(r.age.map(|a| a.to_string())),
@@ -503,7 +525,12 @@ impl TableDelegate for PlayerTable {
     fn render_th(&mut self, col: usize, _: &mut Window, cx: &mut Cx<'_>) -> impl IntoElement {
         let heading = self.sort.heading(col, &self.columns[col].name);
         let key = self.columns[col].key.clone();
-        let el = div().id(("player-sort", col)).size_full().truncate();
+        let el = div()
+            .id(("player-sort", col))
+            .size_full()
+            .overflow_hidden()
+            .line_clamp(1)
+            .text_ellipsis();
         let el = el
             .cursor_pointer()
             .debug_selector(move || format!("sort-{key}"));
@@ -542,7 +569,11 @@ impl TableDelegate for PlayerTable {
             _ => None,
         };
         let Some(portrait) = portrait else {
-            let el = div().truncate().when(muted, |c| c.text_color(fg));
+            let el = div()
+                .overflow_hidden()
+                .line_clamp(1)
+                .text_ellipsis()
+                .when(muted, |c| c.text_color(fg));
             return el.child(text).into_any_element();
         };
         let star = (kind == Some(C::Name)).then(|| {
@@ -563,7 +594,12 @@ impl TableDelegate for PlayerTable {
                     }
                 })
         });
-        let lbl = div().flex_1().min_w(px(0.)).truncate();
+        let lbl = div()
+            .flex_1()
+            .min_w(px(0.))
+            .overflow_hidden()
+            .line_clamp(1)
+            .text_ellipsis();
         let lbl = lbl.when(muted, |c| c.text_color(fg)).child(text);
         let dot = div().size(px(6.)).flex_shrink_0().rounded_full().bg(ok);
         let row = div().w_full().min_w(px(0.)).flex().items_center().gap_2();
@@ -572,11 +608,14 @@ impl TableDelegate for PlayerTable {
         row.when(my, |c| c.child(dot)).child(lbl).into_any_element()
     }
     fn render_empty(&mut self, _: &mut Window, cx: &mut Cx<'_>) -> impl IntoElement {
-        let m = if self.players.is_empty() {
-            "The snapshot holds no player rows."
-        } else {
-            "No players match these filters."
-        };
+        let m = i18n::tr(
+            self.preferences.language,
+            if self.players.is_empty() {
+                "The snapshot holds no player rows."
+            } else {
+                "No players match these filters."
+            },
+        );
         let fg = cx.theme().muted_foreground;
         let el = div().size_full().flex().items_center().justify_center();
         el.text_sm().text_color(fg).child(m).into_any_element()
@@ -591,12 +630,11 @@ pub fn state(
     players: Rc<Vec<PlayerView>>,
     visible: Rc<Vec<u32>>,
     graphics: Rc<Graphics>,
-    collapsed: bool,
+    av: f32,
     highlight: Option<u32>,
     w: &mut Window,
     cx: &mut Cx<'_>,
 ) -> PlayerTableState {
-    let av = crate::app::table_available_width(w, collapsed);
     let t = PlayerTable::new(players, visible, graphics, av, highlight);
     wrap_state(t, w, cx)
 }
@@ -605,7 +643,7 @@ pub fn state_with_columns(
     players: Rc<Vec<PlayerView>>,
     visible: Rc<Vec<u32>>,
     graphics: Rc<Graphics>,
-    collapsed: bool,
+    av: f32,
     highlight: Option<u32>,
     enabled: &[String],
     nations: Rc<HashMap<i64, String>>,
@@ -614,7 +652,6 @@ pub fn state_with_columns(
     w: &mut Window,
     cx: &mut Cx<'_>,
 ) -> PlayerTableState {
-    let av = crate::app::table_available_width(w, collapsed);
     let t = PlayerTable::new(players, visible, graphics, av, highlight);
     wrap_state(t.with_columns(enabled, nations, prefs, save_year), w, cx)
 }
@@ -632,11 +669,16 @@ fn reordered(st: &mut PlayerTableState, cx: &mut Cx<'_>) {
     d.draws_selection = d.selected_uid.is_some();
     st.scroll_to_row(0, cx);
 }
+#[allow(dead_code)]
 pub fn count_label(vis: usize, tot: usize) -> String {
-    if vis == tot {
-        format!("{tot} players")
-    } else {
-        format!("{vis} of {tot} players")
+    count_label_in(vis, tot, Language::English)
+}
+pub fn count_label_in(vis: usize, tot: usize, lang: Language) -> String {
+    match (lang, vis == tot) {
+        (Language::English, true) => format!("{tot} players"),
+        (Language::English, false) => format!("{vis} of {tot} players"),
+        (Language::Portuguese, true) => format!("{tot} jogadores"),
+        (Language::Portuguese, false) => format!("{vis} de {tot} jogadores"),
     }
 }
 
@@ -832,7 +874,7 @@ mod tests {
                 Rc::new(players),
                 Rc::new(vec![0, 1, 2]),
                 Rc::new(Graphics::default()),
-                false,
+                crate::app::table_available_width(window, false),
                 None,
                 window,
                 cx,
@@ -1073,5 +1115,72 @@ mod tests {
 
         table.resized_by_hand();
         assert!(!table.fit_to(1300.));
+    }
+
+    #[test]
+    fn portuguese_language_localizes_headers_cells_and_live_updates() {
+        let mut p1 = player("Diogo", Some(24), None);
+        p1.row.positions = vec![String::from("ST")];
+        p1.row.position_ratings = vec![(String::from("STC"), 20)];
+        let enabled = vec![
+            String::from("nationality"),
+            String::from("wage"),
+            String::from("value"),
+            String::from("est_value"),
+            String::from("contract_end"),
+            String::from("best_role"),
+        ];
+        let mut table = PlayerTable::new(
+            Rc::new(vec![p1]),
+            Rc::new(vec![0]),
+            Rc::new(Graphics::default()),
+            1400.,
+            None,
+        )
+        .with_columns(
+            &enabled,
+            Rc::new(HashMap::new()),
+            Preferences::default(),
+            Some(2026),
+        );
+
+        assert_eq!(table.columns[0].name.as_ref(), "Name");
+        assert_eq!(table.cell(0, 1).0.as_ref(), "no club");
+        assert_eq!(table.cell(0, 11).0.as_ref(), "Striker");
+
+        table.set_language(Language::Portuguese);
+        let headers: Vec<&str> = table.columns.iter().map(|c| c.name.as_ref()).collect();
+        assert_eq!(
+            headers,
+            [
+                "Nome",
+                "Clube",
+                "Posição",
+                "Idade",
+                "CA",
+                "PA",
+                "Nacionalidade",
+                "Salário",
+                "Valor",
+                "Valor Est.",
+                "Contrato",
+                "Melhor Função",
+            ]
+        );
+        assert_eq!(table.cell(0, 1).0.as_ref(), "sem clube");
+        assert_eq!(table.cell(0, 11).0.as_ref(), "Ponta de Lança");
+        assert_eq!(
+            count_label_in(5, 10, Language::Portuguese),
+            "5 de 10 jogadores"
+        );
+        assert_eq!(count_label_in(10, 10, Language::Portuguese), "10 jogadores");
+
+        // Manual column widths survive live language switching.
+        table.resized_by_hand();
+        let before: Vec<f32> = table.columns.iter().map(|c| f32::from(c.width)).collect();
+        table.set_language(Language::English);
+        let after: Vec<f32> = table.columns.iter().map(|c| f32::from(c.width)).collect();
+        assert_eq!(before, after);
+        assert_eq!(table.columns[0].name.as_ref(), "Name");
     }
 }

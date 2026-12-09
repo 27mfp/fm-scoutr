@@ -150,6 +150,7 @@ impl FmScoutr {
         self.start_aux_tabs(cx);
         self.refilter(cx);
         self.maybe_auto_import(cx);
+        self.sync_chat_save(cx);
         cx.notify();
     }
     pub(super) fn managed_club_gender(&self) -> Option<i64> {
@@ -181,8 +182,19 @@ impl FmScoutr {
         ret!(self.remove_running.is_some() || self.import_running() || act || !same => cx.notify());
         let path = e.path.clone();
         (self.remove_running, self.remove_message) = (Some(path.clone()), None);
+        // The Chat's conversations go with the save; its canonical path is read before it moves.
+        let (cat, source) = (self.catalog_path.clone(), e.path.canonicalize());
         self.spawn_cx(cx, move || match saves::move_to_trash(&e) {
-            Ok(()) => W::SaveRemoved { path },
+            Ok(()) => {
+                let source = source
+                    .unwrap_or_else(|_| path.clone())
+                    .display()
+                    .to_string();
+                let gone =
+                    Catalog::open(&cat).and_then(|c| c.delete_conversations_for_source(&source));
+                let chat_error = gone.err().map(|e| e.to_string());
+                W::SaveRemoved { path, chat_error }
+            }
             Err(error) => W::SaveRemoveFailed { path, error },
         });
     }

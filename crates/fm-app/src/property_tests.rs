@@ -42,7 +42,7 @@ use crate::saves::{SaveEntry, Stamp, stamps_differ};
 use crate::shortlist::Shortlist;
 use crate::widgets::catalog_table::CatalogTableDelegate;
 use crate::widgets::players_table::PlayerTable;
-use crate::widgets::table_width::{TRAILING_GUTTER, fill, fit, text_width};
+use crate::widgets::table_width::{NAME_ROOM, TRAILING_GUTTER, fill, fit, text_width};
 
 // ---------------------------------------------------------------------------
 // Deterministic SplitMix64 PRNG + Shrinking Harness
@@ -711,7 +711,11 @@ fn prop_bug_91d20ad_table_width_fill_and_fit() {
                 return Err("overflowing table was altered".into());
             }
             for (i, (&a, &b)) in nat.iter().zip(&filled).enumerate() {
-                if i != *grow && (a - b).abs() > 1e-5 {
+                // The name column (0) may only grow, and never past NAME_ROOM from leftover room.
+                if i == 0 && i != *grow && (b < a - 1e-5 || b > a.max(NAME_ROOM) + 1e-3) {
+                    return Err(format!("name col grew out of bounds: {a} -> {b}"));
+                }
+                if i != 0 && i != *grow && (a - b).abs() > 1e-5 {
                     return Err(format!("non-grow col {i} mutated: {a} -> {b}"));
                 }
             }

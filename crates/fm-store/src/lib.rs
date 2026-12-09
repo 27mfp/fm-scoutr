@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
+mod chat;
 mod compare;
 pub mod custom_presets;
 pub mod filters;
@@ -19,6 +20,7 @@ pub mod shortlist;
 mod table_writer;
 mod views;
 
+pub use chat::{Conversation, ConversationSummary};
 /// A reader list read for an edit: missing is empty, but a file that exists and does not parse is
 /// an error, so writing the edit back cannot replace a damaged or newer file with an empty one.
 fn read_list<T: serde::de::DeserializeOwned + Default>(

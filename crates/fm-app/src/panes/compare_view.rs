@@ -1,5 +1,6 @@
 //! The Compare tab: diffing two imported snapshots of one catalog, table by table.
 
+use crate::i18n::{self, Language};
 use crate::preferences::Preferences;
 use fm_store::{Change, FieldChange, RowDiff, Snapshot, SnapshotDiff, TableDiff};
 use std::rc::Rc;
@@ -300,12 +301,16 @@ pub fn step_index(current: usize, other: usize, count: usize, delta: i32) -> usi
     }
 }
 
+#[allow(dead_code)]
 pub fn table_cells(t: &TableDiff) -> [String; 9] {
+    table_cells_in(t, Language::English)
+}
+pub fn table_cells_in(t: &TableDiff, lang: Language) -> [String; 9] {
     let mut c = std::array::from_fn(|_| "—".into());
     (c[0], c[1], c[2]) = (
         t.table.into(),
-        count(t.old_imported, t.old_rows),
-        count(t.new_imported, t.new_rows),
+        count_in(t.old_imported, t.old_rows, lang),
+        count_in(t.new_imported, t.new_rows, lang),
     );
     if t.comparable {
         (c[3], c[4], c[5]) = (grouped(t.unchanged), grouped(t.added), grouped(t.removed));
@@ -324,9 +329,10 @@ pub fn snapshot_label(s: &Snapshot, display: &Preferences) -> String {
     format!(
         "{}  ·  {}  ·  snapshot {}",
         s.save_name,
-        s.game_date
-            .as_deref()
-            .map_or_else(|| "date unreadable".into(), |d| display.game_date_text(d)),
+        s.game_date.as_deref().map_or_else(
+            || i18n::tr(display.language, "date unreadable").into(),
+            |d| display.game_date_text(d),
+        ),
         s.id
     )
 }
@@ -337,12 +343,16 @@ pub fn pair_line(diff: &SnapshotDiff, display: &Preferences) -> String {
         snapshot_label(&diff.new, display)
     )
 }
+#[allow(dead_code)]
 pub fn summary_line(diff: &SnapshotDiff) -> String {
-    format!(
-        "{} tables  ·  {} differ",
-        imported_tables(diff),
-        changed_tables(diff)
-    )
+    summary_line_in(diff, Language::English)
+}
+pub fn summary_line_in(diff: &SnapshotDiff, lang: Language) -> String {
+    let (imp, chg) = (imported_tables(diff), changed_tables(diff));
+    match lang {
+        Language::English => format!("{imp} tables  ·  {chg} differ"),
+        Language::Portuguese => format!("{imp} tabelas  ·  {chg} com diferenças"),
+    }
 }
 pub fn imported_tables(diff: &SnapshotDiff) -> usize {
     diff.tables
@@ -359,48 +369,76 @@ pub fn changed_tables(diff: &SnapshotDiff) -> usize {
         })
         .count()
 }
+#[cfg(test)]
 fn count(imported: bool, rows: i64) -> String {
+    count_in(imported, rows, Language::English)
+}
+fn count_in(imported: bool, rows: i64, lang: Language) -> String {
     if imported {
         grouped(rows)
     } else {
-        "not imported".into()
+        i18n::tr(lang, "not imported").into()
     }
 }
 fn grouped(value: i64) -> String {
     crate::preferences::group_thousands(value)
 }
+#[allow(dead_code)]
 pub fn table_note(t: &TableDiff) -> Option<String> {
+    table_note_in(t, Language::English)
+}
+pub fn table_note_in(t: &TableDiff, lang: Language) -> Option<String> {
     if !t.comparable {
-        Some("rows imported before hashes existed; re-import that save to compare".into())
+        Some(
+            i18n::tr(
+                lang,
+                "rows imported before hashes existed; re-import that save to compare",
+            )
+            .into(),
+        )
     } else if t.key.is_empty() {
-        Some("no row key; compared by row content".into())
+        Some(i18n::tr(lang, "no row key; compared by row content").into())
     } else {
         None
     }
 }
 pub fn keyless_note(t: &TableDiff) -> String {
-    if !t.comparable {
-        format!(
+    keyless_note_in(t, Language::English)
+}
+pub fn keyless_note_in(t: &TableDiff, lang: Language) -> String {
+    match (lang, t.comparable) {
+        (Language::English, false) => format!(
             "The {} rows of one snapshot were imported before rows were hashed, so there are no keys to list; re-import that save to compare them.",
             t.table
-        )
-    } else {
-        format!(
+        ),
+        (Language::English, true) => format!(
             "The {} table has no row key, so its rows are compared by content alone; there are no keys to list.",
             t.table
-        )
+        ),
+        (Language::Portuguese, false) => format!(
+            "As linhas de {} num dos snapshots foram importadas antes de existirem hashes, pelo que não há chaves para listar; importa novamente essa gravação para comparar.",
+            t.table
+        ),
+        (Language::Portuguese, true) => format!(
+            "A tabela {} não tem chave de linha, pelo que as linhas são comparadas apenas pelo conteúdo; não há chaves para listar.",
+            t.table
+        ),
     }
 }
 pub fn listed_keys(t: &TableDiff) -> i64 {
     t.keys_changed + t.keys_added + t.keys_removed
 }
+#[allow(dead_code)]
 pub fn cap_line(shown: usize, keys: i64) -> Option<String> {
+    cap_line_in(shown, keys, Language::English)
+}
+pub fn cap_line_in(shown: usize, keys: i64, lang: Language) -> Option<String> {
     (keys > shown as i64).then(|| {
-        format!(
-            "{} of {} differing keys; the list stops there",
-            grouped(shown as i64),
-            grouped(keys)
-        )
+        let (s, k) = (grouped(shown as i64), grouped(keys));
+        match lang {
+            Language::English => format!("{s} of {k} differing keys; the list stops there"),
+            Language::Portuguese => format!("{s} de {k} chaves diferentes; a lista termina aqui"),
+        }
     })
 }
 pub fn key_lines(rows: &[RowDiff], cols: &[&str]) -> Vec<KeyLine> {

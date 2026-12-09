@@ -1,5 +1,6 @@
 //! Read-only staff profile drawer state and field grouping from an archived snapshot row.
 
+use crate::i18n;
 use crate::preferences::Preferences;
 use serde_json::{Map, Value};
 
@@ -99,7 +100,11 @@ impl StaffProfile {
             }
             Ok(None) => {
                 self.detail = Detail::Failed(
-                    "This staff member is no longer in the imported snapshot.".into(),
+                    i18n::tr(
+                        prefs.language,
+                        "This staff member is no longer in the imported snapshot.",
+                    )
+                    .into(),
                 )
             }
             Err(e) => self.detail = Detail::Failed(e),
@@ -137,11 +142,12 @@ impl StaffProfile {
 
 pub fn groups_with(json: &str, prefs: &Preferences) -> Vec<Group> {
     let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(json) else {
+        let lang = prefs.language;
         return vec![Group {
-            title: "Unreadable row".into(),
+            title: i18n::tr(lang, "Unreadable row").into(),
             fields: vec![Field {
-                label: "Archived row".into(),
-                value: "The archived row is not a JSON object.".into(),
+                label: i18n::tr(lang, "Archived row").into(),
+                value: i18n::tr(lang, "The archived row is not a JSON object.").into(),
                 note: None,
             }],
         }];

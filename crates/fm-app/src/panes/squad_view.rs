@@ -1,5 +1,6 @@
 //! The Squad tab: the managed club, its players, overview stats, and open player profile.
 
+use crate::i18n::{self, Language};
 use crate::panes::Sort;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -63,10 +64,17 @@ pub fn club(row: &str) -> Option<(u32, String)> {
         v.get("club_name")?.as_str().unwrap_or("").to_owned(),
     ))
 }
+#[allow(dead_code)]
 pub fn team_label(slot: &str) -> String {
+    team_label_in(slot, Language::English)
+}
+pub fn team_label_in(slot: &str, lang: Language) -> String {
     match slot.parse::<u32>() {
-        Ok(0) => "First team".into(),
-        Ok(s) => format!("Team slot {s}"),
+        Ok(0) => i18n::tr(lang, "First team").into(),
+        Ok(s) => match lang {
+            Language::English => format!("Team slot {s}"),
+            Language::Portuguese => format!("Equipa {s}"),
+        },
         Err(_) => "—".into(),
     }
 }
@@ -81,20 +89,55 @@ pub fn summary(players: usize, club: &str, club_uid: u32, ms: f64) -> String {
         if players == 1 { "player" } else { "players" }
     )
 }
-pub fn scope_line(first_team_only: bool, players: usize, squad: usize) -> String {
-    let w = players_text(players, first_team_only);
-    if first_team_only {
-        format!("Applies to {w} of the {squad} in the squad")
+pub fn localize_summary(raw: &str, lang: Language) -> String {
+    if lang == Language::English || raw.is_empty() {
+        return raw.to_owned();
+    }
+    let Some((left, ms)) = raw.split_once(", every team included · read from the save in ") else {
+        return raw.to_owned();
+    };
+    if let Some((count, club)) = left.split_once(" players of ") {
+        format!(
+            "{count} jogadores de {club}, todos os escalões incluídos · lido da gravação em {ms}"
+        )
+    } else if let Some((count, club)) = left.split_once(" player of ") {
+        format!("{count} jogador de {club}, todos os escalões incluídos · lido da gravação em {ms}")
     } else {
-        format!("Applies to {w}, every team included")
+        raw.to_owned()
     }
 }
+#[allow(dead_code)]
+pub fn scope_line(first_team_only: bool, players: usize, squad: usize) -> String {
+    scope_line_in(first_team_only, players, squad, Language::English)
+}
+pub fn scope_line_in(
+    first_team_only: bool,
+    players: usize,
+    squad: usize,
+    lang: Language,
+) -> String {
+    let w = players_text_in(players, first_team_only, lang);
+    match (lang, first_team_only) {
+        (Language::English, true) => format!("Applies to {w} of the {squad} in the squad"),
+        (Language::English, false) => format!("Applies to {w}, every team included"),
+        (Language::Portuguese, true) => format!("Aplica-se a {w} dos {squad} no plantel"),
+        (Language::Portuguese, false) => format!("Aplica-se a {w}, todas as equipas incluídas"),
+    }
+}
+#[allow(dead_code)]
 pub fn players_text(players: usize, first_team_only: bool) -> String {
-    match (first_team_only, players) {
-        (true, 1) => "1 first-team player".into(),
-        (true, n) => format!("{n} first-team players"),
-        (false, 1) => "1 player".into(),
-        (false, n) => format!("all {n} players"),
+    players_text_in(players, first_team_only, Language::English)
+}
+pub fn players_text_in(players: usize, first_team_only: bool, lang: Language) -> String {
+    match (lang, first_team_only, players) {
+        (Language::English, true, 1) => "1 first-team player".into(),
+        (Language::English, true, n) => format!("{n} first-team players"),
+        (Language::English, false, 1) => "1 player".into(),
+        (Language::English, false, n) => format!("all {n} players"),
+        (Language::Portuguese, true, 1) => "1 jogador da equipa principal".into(),
+        (Language::Portuguese, true, n) => format!("{n} jogadores da equipa principal"),
+        (Language::Portuguese, false, 1) => "1 jogador".into(),
+        (Language::Portuguese, false, n) => format!("todos os {n} jogadores"),
     }
 }
 pub fn first_team(row: &SquadRow) -> bool {
@@ -212,9 +255,12 @@ pub fn analyze(rows: &[SquadRow], save_date: Option<&str>) -> SquadOverview {
 }
 
 pub fn phase_line(phase: Option<fm_core::patch::Phase>) -> String {
+    phase_line_in(phase, Language::English)
+}
+pub fn phase_line_in(phase: Option<fm_core::patch::Phase>, lang: Language) -> String {
     use fm_core::patch::Phase::*;
     let Some(p) = phase else {
-        return "Starting the edit…".into();
+        return i18n::tr(lang, "Starting the edit…").into();
     };
     let step = match p {
         ReadingPlayers => 1,
@@ -222,7 +268,18 @@ pub fn phase_line(phase: Option<fm_core::patch::Phase>) -> String {
         Verifying => 3,
         ReadingBack => 4,
     };
-    format!("Step {step} of 4 · {}…", p.label())
+    match lang {
+        Language::English => format!("Step {step} of 4 · {}…", p.label()),
+        Language::Portuguese => {
+            let lbl = match p {
+                ReadingPlayers => "A ler jogadores",
+                Writing => "A gravar cópia",
+                Verifying => "A verificar",
+                ReadingBack => "A reler a cópia",
+            };
+            format!("Passo {step} de 4 · {lbl}…")
+        }
+    }
 }
 
 impl SquadView {
@@ -646,5 +703,20 @@ mod tests {
             String::new(),
         );
         assert_eq!(view.sort(), Sort::default());
+    }
+
+    #[test]
+    fn portuguese_squad_helpers_localize_team_scope_and_phases() {
+        use fm_core::patch::Phase;
+        assert_eq!(team_label_in("0", Language::Portuguese), "Equipa principal");
+        assert_eq!(team_label_in("2", Language::Portuguese), "Equipa 2");
+        assert_eq!(
+            scope_line_in(true, 26, 105, Language::Portuguese),
+            "Aplica-se a 26 jogadores da equipa principal dos 105 no plantel"
+        );
+        assert_eq!(
+            phase_line_in(Some(Phase::Writing), Language::Portuguese),
+            "Passo 2 de 4 · A gravar cópia…"
+        );
     }
 }

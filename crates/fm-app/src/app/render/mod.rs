@@ -27,6 +27,7 @@ macro_rules! on_w {
 }
 
 pub(crate) mod catalog;
+pub(crate) mod chat;
 pub(crate) mod compare;
 pub(crate) mod player_compare;
 pub(crate) mod player_edit;

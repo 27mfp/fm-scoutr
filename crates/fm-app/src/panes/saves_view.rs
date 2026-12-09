@@ -56,40 +56,113 @@ pub struct SavesView {
     show_paths: bool,
 }
 
+#[cfg(test)]
 pub fn backup_effect(keep: usize) -> String {
-    format!(
-        "Copy this save into its backup folder, keeping the newest {keep} copies. The save file itself is not touched."
+    backup_effect_in(keep, crate::i18n::Language::English)
+}
+
+pub fn backup_effect_in(keep: usize, lang: crate::i18n::Language) -> String {
+    match lang {
+        crate::i18n::Language::English => format!(
+            "Copy this save into its backup folder, keeping the newest {keep} copies. The save file itself is not touched."
+        ),
+        crate::i18n::Language::Portuguese => format!(
+            "Copia esta gravação para a pasta de cópias, mantendo as {keep} cópias mais recentes. O ficheiro da gravação não é alterado."
+        ),
+    }
+}
+
+#[cfg(test)]
+pub fn prune_effect(keep: u32, count: usize) -> String {
+    prune_effect_in(keep, count, crate::i18n::Language::English)
+}
+
+pub fn prune_effect_in(keep: u32, count: usize, lang: crate::i18n::Language) -> String {
+    match lang {
+        crate::i18n::Language::English => {
+            if count == 0 {
+                format!("Nothing to prune: every save keeps its newest {keep} snapshots.")
+            } else {
+                format!(
+                    "Prune deletes these {} and vacuums the catalog so the disk sees the space. Backups and save files are not touched.",
+                    count_of(count, "snapshot")
+                )
+            }
+        }
+        crate::i18n::Language::Portuguese => {
+            if count == 0 {
+                format!(
+                    "Nada a limpar: cada gravação mantém os seus {keep} snapshots mais recentes."
+                )
+            } else {
+                let s = if count == 1 {
+                    String::from("1 snapshot")
+                } else {
+                    format!("{count} snapshots")
+                };
+                format!(
+                    "Limpar apaga estes {s} e compacta o catálogo para libertar espaço no disco. Cópias de segurança e gravações não são tocadas."
+                )
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub fn catalog_heading(snapshots: usize, catalog_bytes: Option<u64>, prunable: usize) -> String {
+    catalog_heading_in(
+        snapshots,
+        catalog_bytes,
+        prunable,
+        crate::i18n::Language::English,
     )
 }
 
-pub fn prune_effect(keep: u32, count: usize) -> String {
-    if count == 0 {
-        format!("Nothing to prune: every save keeps its newest {keep} snapshots.")
-    } else {
-        format!(
-            "Prune deletes these {} and vacuums the catalog so the disk sees the space. Backups and save files are not touched.",
-            count_of(count, "snapshot")
-        )
+pub fn catalog_heading_in(
+    snapshots: usize,
+    catalog_bytes: Option<u64>,
+    prunable: usize,
+    lang: crate::i18n::Language,
+) -> String {
+    match lang {
+        crate::i18n::Language::English => {
+            if snapshots == 0 {
+                return "The catalog holds no snapshots yet".into();
+            }
+            let mut parts = vec![format!(
+                "{} in the catalog",
+                count_of(snapshots, "snapshot")
+            )];
+            if let Some(b) = catalog_bytes {
+                parts.push(format!("{} on disk", bytes_label(b)));
+            }
+            parts.push(if prunable == 0 {
+                "nothing to prune".into()
+            } else {
+                format!("{prunable} to prune")
+            });
+            parts.join("  ·  ")
+        }
+        crate::i18n::Language::Portuguese => {
+            if snapshots == 0 {
+                return "O catálogo ainda não tem snapshots".into();
+            }
+            let mut parts = vec![if snapshots == 1 {
+                String::from("1 snapshot no catálogo")
+            } else {
+                format!("{snapshots} snapshots no catálogo")
+            }];
+            if let Some(b) = catalog_bytes {
+                parts.push(format!("{} no disco", bytes_label(b)));
+            }
+            parts.push(if prunable == 0 {
+                "nada a limpar".into()
+            } else {
+                format!("{prunable} para limpar")
+            });
+            parts.join("  ·  ")
+        }
     }
-}
-
-pub fn catalog_heading(snapshots: usize, catalog_bytes: Option<u64>, prunable: usize) -> String {
-    if snapshots == 0 {
-        return "The catalog holds no snapshots yet".into();
-    }
-    let mut parts = vec![format!(
-        "{} in the catalog",
-        count_of(snapshots, "snapshot")
-    )];
-    if let Some(b) = catalog_bytes {
-        parts.push(format!("{} on disk", bytes_label(b)));
-    }
-    parts.push(if prunable == 0 {
-        "nothing to prune".into()
-    } else {
-        format!("{prunable} to prune")
-    });
-    parts.join("  ·  ")
 }
 
 impl Action {
@@ -178,11 +251,24 @@ impl SavesView {
     pub fn confirm(&self) -> Option<&Confirm> {
         self.confirm.as_ref()
     }
+    #[cfg(test)]
     pub fn copies_label(&self) -> String {
-        if self.backups.is_empty() {
-            "no backups yet".into()
-        } else {
-            count_of(self.backups.len(), "backup")
+        self.copies_label_in(crate::i18n::Language::English)
+    }
+    pub fn copies_label_in(&self, lang: crate::i18n::Language) -> String {
+        match lang {
+            crate::i18n::Language::English => {
+                if self.backups.is_empty() {
+                    "no backups yet".into()
+                } else {
+                    count_of(self.backups.len(), "backup")
+                }
+            }
+            crate::i18n::Language::Portuguese => match self.backups.len() {
+                0 => "ainda sem cópias".into(),
+                1 => "1 cópia".into(),
+                n => format!("{n} cópias"),
+            },
         }
     }
     pub fn folder_label(&self) -> String {

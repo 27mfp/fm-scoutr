@@ -139,7 +139,8 @@ only and is never shipped, invoked or required at runtime.
 
 **Catalog**:
 The single SQLite file (`~/.local/share/fm-scoutr/catalog.sqlite3`) that holds imported
-**snapshots**, their indexed rows, their compressed payloads and the name search.
+**snapshots**, their indexed rows, their compressed payloads and the name search. It also keeps
+the **Chat**'s **conversations**.
 _Avoid_: store, database, DB, cache
 _(`Catalog`, `crates/fm-store` — the crate name is history; the thing is the catalog)_
 
@@ -338,6 +339,47 @@ but never rewrite in exports, backups or the catalog.
 _Avoid_: internal value, base value
 
 ## The agent surface
+
+**Chat**:
+The window's conversation with a **chat agent** about the open career, answered through the
+**tool registry** under a host policy that pins the **fog of war** and, by default, hides write
+tools.
+_Avoid_: assistant (the game's assistant manager), AI agent (a player's agent, `FmAgent`)
+_(`crates/fm-app/src/chat/`; ADR 0015)_
+
+**Conversation**:
+One thread of the **Chat** with a **chat agent**, kept per career in the **catalog** with the agent's session id so it can be resumed.
+_Avoid_: chat history, thread (alone), session (the agent's own id for it)
+_(`chat_conversations` table, `crates/fm-store/src/chat.rs`)_
+
+**Chat agent**:
+An AI program the user already has and has logged in to — Claude Code, Codex, Antigravity (`agy`) or any
+other ACP agent — that the **Chat** starts over ACP. Not a player's agent and not `FmAgent`.
+_Avoid_: agent (alone), bot, assistant
+
+**Proposal** (Proposta):
+A change the **chat agent** suggests instead of making: a registered write tool, the arguments it
+would take and a one-sentence summary, recorded by the read-only `chat_propose` tool and shown in
+the **Conversation** as a card. Opening it fills the Manage form; the write is then previewed,
+passes the **write gate** and is confirmed like any other. Nothing is written until the user does
+that.
+_Avoid_: suggestion, draft, pending write, action (the engine's word for a tool run)
+_(`crates/fm-mcp/src/chat_propose.rs`; ADR 0015)_
+
+**Signal** (Sinal):
+Something on **Home** worth a question, worked out by Scoutr from the dashboard without the **Chat**:
+contracts ending within six months, injuries, suspensions, the next match. Each opens the **Chat**
+with a question already written.
+_Avoid_: alert, insight, notification
+_(`home_signals` in `crates/fm-app/src/app/chat.rs`)_
+
+**Fence** (Vedação):
+What keeps a **chat agent** to Scoutr's tools: the client's refusal of every other tool's permission
+request and its stop on a foreign call that runs unasked, plus what each preset removes or locks in
+the agent at startup. A custom agent has only the client's part.
+_Avoid_: sandbox (a Fence also covers the agent's own tools and mode), allowlist (alone), guard
+(the code module `guard.rs` is one part of it)
+_(`crates/fm-app/src/chat/guard.rs`, `hook.rs`, `mod.rs`; ADR 0015)_
 
 **Tool registry**:
 The list of tools `fm-mcp` advertises — each tool's schema, title, hints and whether this build

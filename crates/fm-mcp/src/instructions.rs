@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn initialize_sends_the_instructions() {
-        let result = crate::initialize_result();
+        let result = crate::initialize_result(&crate::Policy::default());
         assert_eq!(result["instructions"], INSTRUCTIONS);
     }
 

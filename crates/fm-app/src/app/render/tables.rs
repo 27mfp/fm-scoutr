@@ -31,9 +31,19 @@ impl FmScoutr {
         };
         let ic = [G::ChevronRight, G::ChevronDown][usize::from(open)];
         let ft = on!(cx, |t, cx| (t.tables.toggle_picker(), cx.notify()));
-        let tgl = ibtn("toggle-table-picker", ic, tv::PICKER_LABEL, Outline, ft);
+        let tgl = ibtn(
+            "toggle-table-picker",
+            ic,
+            self.tr(tv::PICKER_LABEL),
+            Outline,
+            ft,
+        );
         let tg = tagged("tables-picker-toggle", tgl.selected(open));
-        let cnt = format!("{} tables available", fm_core::tables::IMPLEMENTED.len());
+        let n_tbls = fm_core::tables::IMPLEMENTED.len();
+        let cnt = match self.display_preferences.language {
+            Language::English => format!("{n_tbls} tables available"),
+            Language::Portuguese => format!("{n_tbls} tabelas disponíveis"),
+        };
         let (t1, t2) = (title_sm(labels::label(tbl)), muted_xs(cnt, cx));
         let mut pkr = v_flex().w_full().min_w(px(0.)).gap_2();
         pkr = pkr.child(h2().flex_wrap().children([t1, t2, tg]));
@@ -51,23 +61,43 @@ impl FmScoutr {
             pkr = pkr.child(b.border_1().border_color(bdr).p_2());
         }
         let ssn = (tbl == tv::SEASON_TABLE).then(|| self.render_season_picker(rd, cx));
+        let lang = self.display_preferences.language;
         let body = match self.tables.state() {
             TableState::Idle => pmsg(muted_sm(
-                format!("No {tbl} rows read from this save yet."),
+                match lang {
+                    Language::English => format!("No {tbl} rows read from this save yet."),
+                    Language::Portuguese => {
+                        format!("Ainda não foram lidas linhas de {tbl} desta gravação.")
+                    }
+                },
                 cx,
             )),
             TableState::Reading { table: t } => {
                 let l = labels::label(t);
-                pmsg(muted_sm(format!("Reading {l} from the save file…"), cx))
+                pmsg(muted_sm(
+                    match lang {
+                        Language::English => format!("Reading {l} from the save file…"),
+                        Language::Portuguese => format!("A ler {l} do ficheiro da gravação…"),
+                    },
+                    cx,
+                ))
             }
-            TableState::Failed { error: e, .. } => {
-                pmsg(danger_xs(format!("Table read stopped: {e}"), cx).text_sm())
-            }
+            TableState::Failed { error: e, .. } => pmsg(
+                danger_xs(
+                    match lang {
+                        Language::English => format!("Table read stopped: {e}"),
+                        Language::Portuguese => format!("Leitura da tabela interrompida: {e}"),
+                    },
+                    cx,
+                )
+                .text_sm(),
+            ),
             TableState::Ready { data } => self.render_table_rows(w, data.clone(), cx),
         };
-        let sub = muted_xs("Read directly from the save file", cx);
-        let sub = sub.truncate().flex_1().min_w(px(0.));
-        let hdr = h2().gap_3().children([title_lg("Tables"), sub]);
+        let sub = ellipsis(muted_xs(self.tr("Read directly from the save file"), cx))
+            .flex_1()
+            .min_w(px(0.));
+        let hdr = h2().gap_3().children([title_lg(self.tr("Tables")), sub]);
         let sum_el = sum.map(|s| muted_xs(s, cx));
         let root = ds("tables-pane", v_flex().flex_1().min_h(px(0.)));
         let root = root.gap_2().children([hdr, ds("tables-picker", pkr)]);
@@ -84,10 +114,10 @@ impl FmScoutr {
         }
         cs.push(None);
         let mut row = h_flex().gap_1().items_center().flex_wrap();
-        row = row.child(muted_xs("Season", cx));
+        row = row.child(muted_xs(self.tr("Season"), cx));
         for (i, c) in cs.into_iter().enumerate() {
             let sel = c.map_or_else(|| "season-all".into(), |y| format!("season-{y}"));
-            let lbl = c.map_or_else(|| tv::ALL_SEASONS.into(), |y| y.to_string());
+            let lbl = c.map_or_else(|| self.tr(tv::ALL_SEASONS).into(), |y| y.to_string());
             let f = on!(cx, move |t, cx| t.pick_season(c, cx));
             let st = if c == picked { Primary } else { Ghost };
             let b = btn(("pick-season", i), lbl, st, f).disabled(rd);
@@ -101,13 +131,24 @@ impl FmScoutr {
         data: Rc<tv::TableData>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let lang = self.display_preferences.language;
         if data.rows.is_empty() {
             let t = self.tables.table();
-            let s = match self.tables.season() {
-                Some(y) => format!("for season {y}; the summary above is the read."),
-                None => "in this save; the summary above is the whole read.".into(),
+            let msg = match (lang, self.tables.season()) {
+                (Language::English, Some(y)) => {
+                    format!("{t} holds no rows for season {y}; the summary above is the read.")
+                }
+                (Language::English, None) => {
+                    format!("{t} holds no rows in this save; the summary above is the whole read.")
+                }
+                (Language::Portuguese, Some(y)) => {
+                    format!("{t} não tem linhas para a época {y}; o resumo acima mostra a leitura.")
+                }
+                (Language::Portuguese, None) => format!(
+                    "{t} não tem linhas nesta gravação; o resumo acima é a leitura completa."
+                ),
             };
-            return pmsg(muted_sm(format!("{t} holds no rows {s}"), cx));
+            return pmsg(muted_sm(msg, cx));
         }
         let (sel, fields, sort) = (self.tables.selected(), data.headers(), self.tables.sort());
         let t = cx.theme();
@@ -118,8 +159,8 @@ impl FmScoutr {
         for (c, f) in fields.iter().enumerate() {
             let lbl = sort.heading(c, &labels::label(f));
             let on_s = on!(cx, move |t, cx| t.sort_table_rows(c, cx));
-            let el = fx(muted_xs(lbl, cx), cw(c)).id(("table-sort", c));
-            let el = el.truncate().cursor_pointer().on_click(on_s);
+            let el = ellipsis(fx(muted_xs(lbl, cx), cw(c))).id(("table-sort", c));
+            let el = el.cursor_pointer().on_click(on_s);
             hdrs = hdrs.child(el.debug_selector(move || format!("table-sort-{c}")));
         }
         let mut list = v_flex().gap_0p5().p_1();
@@ -130,11 +171,17 @@ impl FmScoutr {
             let ok = row.note.is_none() && !fields.is_empty();
             if let Some(vs) = ok.then(|| data.cells.get(p)).flatten() {
                 for (c, v) in vs.iter().enumerate() {
-                    cs = cs.child(fx(text_xs(v.clone()), cw(c)).truncate());
+                    // A null stays readable as null (it differs from a missing field) but recedes.
+                    let t = if v == "null" {
+                        muted_xs("null", cx)
+                    } else {
+                        text_xs(v.clone())
+                    };
+                    cs = cs.child(ellipsis(fx(t, cw(c))));
                 }
             } else {
                 let d = text_xs(row.line.clone()).flex_1().min_w(px(0.));
-                cs = cs.child(d.truncate());
+                cs = cs.child(ellipsis(d));
             }
             let r = v_flex().id(("table-row", ix)).gap_0p5().px_2().py_1();
             let r = r.rounded_md().cursor_pointer().hover(move |s| s.bg(hov));
@@ -142,14 +189,20 @@ impl FmScoutr {
             let r = r.when(sel == Some(ix), |d| d.bg(act)).on_click(f);
             list = list.child(r.child(cs).children(nt(row.note.as_ref())));
         }
-        let cap = tv::cap_note(data.rows.len(), tv::ROW_CAP, data.counted());
+        let cap = tv::cap_note_in(data.rows.len(), tv::ROW_CAP, data.counted(), lang);
         let detail = match sel.and_then(|i| data.row(i)) {
             None => {
-                let m = muted_xs("Click a row to see every field it holds.", cx);
+                let m = muted_xs(self.tr("Click a row to see every field it holds."), cx);
                 div().p_3().child(m)
             }
             Some(row) => {
-                let h = bold_xs(format!("row {} of {}", row.index + 1, data.rows.len())).pb_1();
+                let h = bold_xs(match lang {
+                    Language::English => format!("row {} of {}", row.index + 1, data.rows.len()),
+                    Language::Portuguese => {
+                        format!("linha {} de {}", row.index + 1, data.rows.len())
+                    }
+                })
+                .pb_1();
                 let mut d = v_flex().gap_0p5().p_2().child(h);
                 d = d.children(nt(row.note.as_ref()));
                 for f in &row.fields {

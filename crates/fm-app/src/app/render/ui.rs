@@ -5,7 +5,7 @@ use gpui::{
     MouseButton, SharedString, Stateful, Window, div, prelude::*, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Icon, Selectable as _, Sizable, h_flex, v_flex};
 
 use crate::app::FmScoutr;
 use crate::icons::Glyph;
@@ -80,6 +80,11 @@ pub(crate) fn tbtn(
 
 pub(crate) fn text_xs(s: impl Into<SharedString>) -> Div {
     div().text_xs().child(s.into())
+}
+/// Single-line truncation that renders an ellipsis cleanly in GPUI 0.2.2 (unlike `.truncate()`,
+/// which sets `whitespace_nowrap()` and hits a layout-cache bug that clips mid-character).
+pub(crate) fn ellipsis(d: Div) -> Div {
+    d.overflow_hidden().line_clamp(1).text_ellipsis()
 }
 pub(crate) fn muted_xs(s: impl Into<SharedString>, cx: &App) -> Div {
     div()
@@ -211,7 +216,7 @@ pub(crate) fn kv_row(
         .justify_between()
         .py_0p5()
         .child(muted_xs(label, cx).flex_shrink_0())
-        .child(medium_xs(value).truncate())
+        .child(ellipsis(medium_xs(value)))
 }
 
 pub(crate) fn metric_chip(
@@ -257,6 +262,24 @@ pub(crate) fn small_icon(glyph: Glyph, color: Hsla) -> Icon {
         .text_color(color)
 }
 
+/// The logo and colour that stand for a chat agent (`claude`, `codex`, `gemini`, anything else
+/// is a custom command). The Chat's selector, its conversation list and Settings share it.
+pub(crate) fn agent_mark(id: &str, cx: &App) -> (Glyph, Hsla) {
+    let theme = cx.theme();
+    match id {
+        "claude" => (Glyph::BrandClaude, gpui::rgb(0xD97757).into()),
+        "codex" => (Glyph::BrandOpenAi, theme.foreground),
+        "gemini" => (Glyph::BrandGemini, gpui::rgb(0x8E75B2).into()),
+        _ => (Glyph::Terminal, theme.muted_foreground),
+    }
+}
+
+/// An agent's logo in its colour.
+pub(crate) fn agent_logo(id: &str, size: gpui_component::Size, cx: &App) -> Icon {
+    let (glyph, color) = agent_mark(id, cx);
+    Icon::new(glyph).with_size(size).text_color(color)
+}
+
 pub(crate) fn status_dot(connected: bool, cx: &App) -> Div {
     let color = if connected {
         cx.theme().success
@@ -264,14 +287,6 @@ pub(crate) fn status_dot(connected: bool, cx: &App) -> Div {
         cx.theme().muted_foreground
     };
     div().w(px(8.)).h(px(8.)).rounded_full().bg(color)
-}
-
-pub(crate) fn selected_btn(
-    id: impl Into<ElementId>,
-    active: bool,
-    label: impl Into<SharedString>,
-) -> Button {
-    Btn::tab(active).build(id, label)
 }
 
 pub(crate) fn tagged(selector: &'static str, child: impl IntoElement) -> Div {
@@ -290,8 +305,7 @@ pub(crate) fn section_header(title: impl Into<SharedString>, right: Option<AnyEl
         .children(right)
 }
 
-pub(crate) fn drawer_width(window: &Window, sidebar_w: f32, target: f32) -> (f32, bool) {
-    let main_width = f32::from(window.viewport_size().width) - sidebar_w - 36.;
+pub(crate) fn drawer_width_for(main_width: f32, target: f32) -> (f32, bool) {
     let full = main_width - target < 240.;
     (if full { main_width.max(210.) } else { target }, full)
 }
@@ -365,4 +379,60 @@ impl FmScoutr {
         )
         .into_any_element()
     }
+}
+
+/// An icon-only button; its tooltip says what the label would have.
+pub(crate) fn icon_btn(
+    id: impl Into<ElementId>,
+    glyph: Glyph,
+    tip: impl Into<SharedString>,
+    on: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    let b = Button::new(id).small().ghost().icon(glyph);
+    b.tooltip(tip.into()).selected(on).on_click(on_click)
+}
+
+/// A plain-text tooltip on an element that already has an id.
+pub(crate) fn with_tip(el: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div> {
+    let text: SharedString = text.into();
+    el.tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(text.clone()).build(w, cx))
+}
+
+/// A small tinted tag with a leading icon, such as the amber "Not imported yet".
+pub(crate) fn tag_icon(glyph: Glyph, text: impl Into<SharedString>, color: Hsla) -> Div {
+    let el = h_flex().gap_1().items_center().flex_shrink_0();
+    let el = el.px_1p5().py_0p5().rounded_full().bg(color.opacity(0.14));
+    let el = el
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(color);
+    el.child(small_icon(glyph, color)).child(text.into())
+}
+
+/// A left-aligned navigation row (icon, label, optional status dot) for the sidebar footer.
+pub(crate) fn nav_row(
+    id: impl Into<ElementId>,
+    glyph: Glyph,
+    label: impl Into<SharedString>,
+    active: bool,
+    dot: Option<Div>,
+    cx: &App,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let t = cx.theme();
+    let (hv, bg, fg) = (t.list_hover, t.list_active, t.foreground);
+    let color = if active { fg } else { t.muted_foreground };
+    let row = h_flex().id(id).w_full().gap_2().px_2().py_1p5();
+    let row = row.items_center().rounded_md().cursor_pointer();
+    let row = row
+        .text_sm()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(color);
+    let row = row
+        .hover(move |s| s.bg(hv).text_color(fg))
+        .on_click(on_click);
+    let row = row.when(active, |r| r.bg(bg).text_color(fg));
+    let lbl = div().flex_1().min_w(px(0.)).child(label.into());
+    row.child(small_icon(glyph, color)).child(lbl).children(dot)
 }

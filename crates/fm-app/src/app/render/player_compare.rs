@@ -19,8 +19,7 @@ impl FmScoutr {
         let Some(comp) = self.player_comparison.clone() else {
             return div().into_any_element();
         };
-        let sw = sidebar_width(w, self.sidebar_collapsed);
-        let narrow = f32::from(w.viewport_size().width) - sw - 44. < 720.;
+        let narrow = self.table_room(w, cx) < 720.;
         let groups = comp.groups();
         let fs = on!(cx, |t, cx| {
             t.player_comparison.as_mut().map(PC::swap);
@@ -30,13 +29,29 @@ impl FmScoutr {
             t.player_comparison = None;
             cx.notify();
         });
-        let sw_b = ibtn("swap-player-comparison", G::Compare, "Swap", Outline, fs);
-        let cl_b = ibtn("close-player-comparison", G::ArrowLeft, "Close", Ghost, fc);
+        let sw_b = ibtn(
+            "swap-player-comparison",
+            G::Compare,
+            self.tr("Swap"),
+            Outline,
+            fs,
+        );
+        let cl_b = ibtn(
+            "close-player-comparison",
+            G::ArrowLeft,
+            self.tr("Close"),
+            Ghost,
+            fc,
+        );
         let a1 = tagged("swap-player-comparison", sw_b);
         let a2 = tagged("player-comparison-close", cl_b);
         let rh = h_flex().gap_2().items_center().children([a1, a2]);
-        let hdr = h_flex().items_center().justify_between().gap_3();
-        let hdr = hdr.children([title_lg("Player comparison"), rh]);
+        let hdr = h_flex()
+            .items_center()
+            .justify_between()
+            .flex_wrap()
+            .gap_3();
+        let hdr = hdr.children([title_lg(self.tr("Player comparison")), rh]);
         let lc = id_card(&comp.left, &self.graphics, cx);
         let rc = id_card(&comp.right, &self.graphics, cx);
         let ids = if narrow {
@@ -47,15 +62,16 @@ impl FmScoutr {
             h_flex().gap_3().items_start().children(ks)
         };
         let p = &self.display_preferences;
-        let r = |lbl: &str, f: fn(&CP, &Preferences) -> Option<String>| {
+        let lang = p.language;
+        let r = |key: &'static str, f: fn(&CP, &Preferences) -> Option<String>| {
             let a = f(&comp.left, p).unwrap_or_else(|| "—".into());
             let b = f(&comp.right, p).unwrap_or_else(|| "—".into());
-            let h = if lbl == "Age" {
+            let h = if key == "Age" {
                 Higher::Equal
             } else {
                 higher_text(&a, &b)
             };
-            value_row(lbl, &a, &b, h, cx)
+            value_row(i18n::tr(lang, key), &a, &b, h, cx)
         };
         let ctx_rows = [
             r("Age", |q, _| q.age.map(|v| v.to_string())),
@@ -76,38 +92,48 @@ impl FmScoutr {
                 q.transfer_value.map(|v| p.money(v as i64))
             }),
             r("Height", |q, _| q.height_cm.map(|h| format!("{h} cm"))),
-            r("Preferred foot", |q, _| q.preferred_foot.map(str::to_owned)),
+            r("Preferred foot", |q, p| {
+                q.preferred_foot.map(|f| i18n::tr(p.language, f).to_owned())
+            }),
         ];
         let mut attrs = v_flex().gap_3();
         let t = cx.theme();
         let (mf, bg, bdr) = (t.muted_foreground, t.background, t.border);
         let dr = |v: Option<u64>| v.map_or_else(|| "—".into(), |n| n.to_string());
         for g in &groups {
-            let h = bold_xs(g.label.to_uppercase()).pt_2().text_color(mf);
+            let h = bold_xs(i18n::tr(lang, g.label).to_uppercase())
+                .pt_2()
+                .text_color(mf);
             let rs = g.rows.iter().map(|r| {
                 let (a, b) = (dr(r.left), dr(r.right));
-                value_row(&r.label, &a, &b, higher(r.left, r.right), cx)
+                let lbl = if r.label == "Balance" {
+                    match lang {
+                        Language::English => "Balance",
+                        Language::Portuguese => "Equilíbrio",
+                    }
+                } else {
+                    i18n::tr(lang, &r.label)
+                };
+                value_row(lbl, &a, &b, higher(r.left, r.right), cx)
             });
             attrs = attrs.child(v_flex().gap_1().child(h).children(rs));
         }
         let cl = v_flex().gap_1().children(ctx_rows);
         let ctx_c = border_card(cx)
             .gap_1()
-            .child(title_sm("Profile & contract"))
+            .child(title_sm(self.tr("Profile & contract")))
             .child(cl);
         let attr_c = border_card(cx).gap_1().child(attrs);
         let body = v_flex().id("player-comparison-scroll").flex_1();
         let body = body.min_h(px(0.)).overflow_y_scroll().gap_3();
         let body = body.children([ids, ctx_c, attr_c]);
-        let col_hdrs = [&comp.left.name, &comp.right.name].map(|n| {
-            let d = bold_xs(n.clone()).flex_1().min_w(px(0.));
-            d.text_right().truncate()
-        });
+        let col_hdrs = [&comp.left.name, &comp.right.name]
+            .map(|n| ellipsis(bold_xs(n.clone()).flex_1().min_w(px(0.))).text_right());
         let pad = div().w(px(132.)).flex_shrink_0();
         let ch = h_flex().gap_2().py_1().border_b_1().border_color(bdr);
         let ch = ch.child(pad).children(col_hdrs);
         let cols = div().debug_selector(|| String::from("player-comparison-columns"));
-        let note = "Read-only comparison from the selected imported snapshot. Missing values stay unavailable; they are not shown as zero.";
+        let note = self.tr("Read-only comparison from the selected imported snapshot. Missing values stay unavailable; they are not shown as zero.");
         let root = v_flex().debug_selector(|| String::from("player-comparison-popup"));
         let root = root.absolute().inset_0().occlude().gap_3().p_4();
         let root = root.bg(bg).border_l_1().border_color(bdr);
@@ -122,10 +148,10 @@ fn id_card(p: &CP, g: &crate::graphics::Graphics, cx: &App) -> Div {
     let pic = picture(p.unique_id.and_then(|u| g.face(u)), &p.name, 56., m, mf);
     let club = p.club.as_ref().map(|n| {
         let cr = crest(p.club_uid.and_then(|u| g.club(u)), n, 18., m, mf);
-        let nm = div().text_sm().truncate().child(n.clone());
+        let nm = ellipsis(div().text_sm()).child(n.clone());
         h_flex().gap_2().items_center().child(cr).child(nm)
     });
-    let nm = title_sm(p.name.clone()).truncate();
+    let nm = ellipsis(title_sm(p.name.clone()));
     let info = v_flex().gap_1().min_w(px(0.)).child(nm).children(club);
     let row = h_flex().gap_3().items_center().p_3().rounded_lg();
     let row = row.border_1().border_color(bdr).bg(gb);
@@ -199,7 +225,7 @@ fn value_row(label: &str, left: &str, right: &str, h: Higher, cx: &App) -> Div {
     let lbl = muted_xs(label.to_owned(), cx).w(px(132.)).flex_shrink_0();
     let (c1, c2) = (cell(Higher::Left, left, lc), cell(Higher::Right, right, rc));
     let row = h_flex().gap_2().py_1().border_b_1().border_color(bdr);
-    row.children([lbl.truncate(), c1, c2])
+    row.children([ellipsis(lbl), c1, c2])
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ pub fn run(_: &Value) -> ToolResult {
     status(fog::get())
 }
 
-pub(super) fn status(fog_of_war: FogOfWar) -> ToolResult {
+pub(crate) fn status(fog_of_war: FogOfWar) -> ToolResult {
     let roots = saves::roots();
     let found = saves::scan_in(&roots);
     let bridge = match bridge::ping() {

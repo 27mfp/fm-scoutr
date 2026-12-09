@@ -14,8 +14,10 @@ when `desktop-file-validate` is available.
 
 ## Discover and import saves
 
-The sidebar groups discovered saves by career. Each row shows the in-game date and file write
-time. Career groups start collapsed. Expand one to see its three most recent saves, then choose
+The sidebar groups discovered saves by career. A career is two lines: a disc with the career's
+initials and its name, then `in-game date · N saves`; the newest save's write time is in the row's
+tooltip, and the most recently played career carries a small green dot (tooltip **Last played**)
+instead of a badge. There is no subtitle under the **Scoutr** name. Career groups start collapsed. Expand one to see its three most recent saves, then choose
 **Show … older saves** to see the rest. Selecting a save shows its identity and import state.
 **Import save** appends a snapshot to `~/.local/share/fm-scoutr/catalog.sqlite3` and reports progress
 per table. Set `FM_SCOUTR_CATALOG` to use a different catalog. See the [save roots](developing.md#save-roots).
@@ -24,11 +26,13 @@ per table. Set `FM_SCOUTR_CATALOG` to use a different catalog. See the [save roo
 
 Three tables read that snapshot and seven further tabs work on comparisons, backups, raw tables,
 the squad, the live game, the manager overview and fixtures — ten tabs in total, switched by the
-tab bar above them or by `Alt+1` through `Alt+0` (`Alt+1` Players, `Alt+2` Clubs, `Alt+3` Staff,
+tab bar above them (underlined tabs with an icon, grouped by thin separators as career — Home, Squad,
+Fixtures; database — Players, Staff, Clubs, Compare; tools — Manage, Tables, Saves) or by `Alt+1` through `Alt+0` (`Alt+1` Players, `Alt+2` Clubs, `Alt+3` Staff,
 `Alt+4` Compare, `Alt+5` Saves, `Alt+6` Tables, `Alt+7` Squad, `Alt+8` Manage, `Alt+9` Home,
 `Alt+0` Fixtures), plus `Ctrl+K` for the **Command Palette** and `Ctrl+B` to toggle the sidebar:
 
-- **Players** — virtualized, with an FTS5 name search, club and position filters, a CA/PA range,
+- **Players** — virtualized, with an FTS5 name search, club and position filters (each marked by an
+  icon and a placeholder, with a clear button), a CA/PA range,
   subtle highlighting for the human manager's club, bidirectional live **shortlist** sync, and a CSV
   export of the filtered rows to `~/.local/share/fm-scoutr/exports/`. The rows are decoded through
   `fm-store`'s player reader, which resolves each club name once per snapshot.
@@ -88,15 +92,18 @@ and leaves the explanation to the main pane. The width transitions smoothly over
 without jumping, and retargets if the responsive breakpoint changes. The selected save, active
 tab and filters persist while it is collapsed; the
 table's available width now accounts for the rail instead of an always-open sidebar.
-The selected save's **Import save**, **Refresh data** or **Update data** action sits beside its identity.
-Beside that action, **Remove** opens an inline confirmation naming the exact save path. Confirming
+The selected save's header is its name, then one line of icons: in-game date, write time and size
+(the size's tooltip names the `.fm` file). A save not imported yet shows an amber **Not imported yet**
+tag on that line. The **Import save**, **Refresh data** or **Update data** action sits beside the
+identity, with a **⋯** menu after it. Its **Remove** item opens an inline confirmation naming the exact save path. Confirming
 **Move to Trash** invokes the system Trash/Recycle Bin on a worker thread. It checks the `.fm`
 extension, regular-file identity and recorded size/write time immediately before moving. A failed
 operation leaves the save in place and displays the error; success removes the row and selects the
 next available save. Snapshot imports, backups, filters and other careers are never deleted by
 this operation. A save already moved out of the scanned directories is not reintroduced by a
 stale watcher result.
-The sidebar footer contains **Manage Game** and **Settings**. Settings shows snapshot counts,
+The sidebar footer contains **Manage Game** and **Settings**, as left-aligned icon rows (the first
+carries a green dot while the game bridge is connected). Settings shows snapshot counts,
 the catalog path and graphics configuration, with technical paths under **Show technical details**.
 The UI ships a small embedded Lucide SVG icon set, so tabs and actions have consistent iconography
 without extra installation or network requests.
@@ -123,7 +130,9 @@ dashes. A re-import writes the columns and the fallback stops being read.
 The Players, Clubs and Staff tables calculate their starting text-column widths from loaded names,
 clubs, positions and staff jobs, allowing wider cells when content would otherwise be clipped.
 The name is pinned on the left, and its width is bounded by the remaining viewport so a narrow
-window still has a horizontally scrollable region. The built-in horizontal scrollbar remains
+window still has a horizontally scrollable region. The room a table fills is the window less the
+sidebar and, while it is open, the Chat panel. Room left over widens the name column first, up to
+300 px, and then one wide text column (the club, or the short name for Clubs). The built-in horizontal scrollbar remains
 visible, and the column dividers can be dragged to override starting widths. Search/filter and
 graphics refreshes do not reset manually chosen widths. The layout bends rather than truncates
 where it can: the ten tabs wrap onto a second line in a
@@ -330,12 +339,16 @@ pane was checked in the running window, not only compiled: it shows `affiliates 
 61 - - - no row key; compared by row content` and `clubs 34245 34246 20193 14052 14052 1 0
 14052`.
 
-**Advanced filters** extend the Players bar without a new catalog query. Each group folds behind
-a button whose words do not change: the open group's button is shown selected, and a folded group
-holding values says how many (`Ability filters · 2`). `Saved filters` counts something else — the
-filters kept under a name, none of them necessarily in force — so it reads `Saved filters (1
-saved)` rather than borrowing the active count's `· 1`. The toggles wrap together as one group.
-`Ability filters` holds CA and PA bounds; `More filters` holds age, maximum wage, contract end date, maximum transfer
+**Advanced filters** extend the Players bar without a new catalog query. The bar has no labels
+above its inputs: a search field with a magnifier, then compact **Club** and **Position** inputs,
+the `My club only`, `Shortlist only` and gender toggles, one **Filters** button and, only while
+a filter is in force, **Clear filters**. **Filters** opens the ability row and the more-filters row
+together (the two rows keep their own state) and says how many of their inputs hold values
+(`Filters · 2`). On the right, icon buttons with tooltips: **Sync shortlist from Live Game**, the
+managed-club highlight (shown selected while on), **Saved filters** (its tooltip counts them as `Saved
+filters (1 saved)` rather than borrowing the active count's `· 1`), **Columns** and **Export CSV**.
+Before the save is imported the view shows a database icon, a sentence and the **Import** button.
+The ability row holds CA and PA bounds; the second row holds age, maximum wage, contract end date, maximum transfer
 value and minimum position familiarity, which applies with the position filter. `My club only`
 uses the same managed-club UID as the row highlight, so youth teams come with the senior squad.
 When the **managed club**'s **club gender** is known, `Men only` (or `Women only`) hides players at
@@ -537,7 +550,109 @@ available even before a save is selected for checking the live game):
 
 **Command Palette (`Ctrl+K`).** Pressing `Ctrl+K` anywhere in the window opens a keyboard-driven
 launcher overlay (`Escape` closes it) that searches tabs, Settings, loaded players, clubs and
-staff from the active snapshot, and registered **Manage** actions.
+staff from the active snapshot, and registered **Manage** actions. The sidebar's **Search** row, under the career
+header, shows the shortcut and opens the same palette on click. On Home, **Reload** reads the
+dashboard from the save again; it does not re-import the save, which is what the header's
+**Refresh data** does. Staff and Clubs search with one field carrying a search icon and a clear
+button, like Players.
+
+## Chat
+
+The **Chat** is a panel docked to the right of any view, in which the user asks questions about
+the open career. The window runs no model: it starts the agent the user already has (Claude,
+Codex, or Gemini through `agy acp --sandbox`, or a custom ACP command), and the agent reads the
+save and the game only through Scoutr's tools ([ADR 0015](adr/0015-chat-through-the-users-own-agent-over-acp.md);
+the boundary is in the [architecture](architecture.md#the-chats-boundary)). Login stays with the
+agent's own CLI. The transport, fence, proposals, conversation model and the window's session are
+in `crates/fm-app/src/chat`; the panel is `app/chat.rs` and `app/render/chat.rs`.
+
+**Panel and states.** `Ctrl+J` shows or hides the panel in any view. It is resizable, and its width
+and whether it is open are kept in the preferences. The panel is in one of five states:
+*starting* (the agent is launching), *ready*, *answering* (a turn is running and can be
+cancelled), *no login* and *failed*. In *no login*, which the agent reports as `AuthRequired`
+(`-32000`), the panel shows the agent's own login command (for example `codex login`), a button
+for each sign-in method the agent offers that needs no terminal (the agent runs it, through
+`authenticate`), **I've signed in, try again** and **Choose another agent**. Scoutr never opens a
+terminal for it and never sees a credential. *Failed* shows
+the error and offers a restart; for Codex, if Scoutr cannot list the user's own MCP servers to
+disable them (which runs off the main thread while *starting*), the Chat fails closed with the
+reason and what to check rather than starting with an open fence. Every question carries a context block: the save, the managed
+club, the in-game date, the active view and the selection. The agent answers in the language the
+question is written in and falls back to the window's language (Settings → Language) when that is
+unclear, so a question in Portuguese gets a Portuguese answer in an English window.
+
+**Header and selector row.** The header has three icon buttons (conversations, new
+conversation, close, each with a tooltip) and a title that ends in an ellipsis when it is too long.
+Below it, one row holds the **agent chip** (the agent's logo, its name and a dot over the logo:
+green when ready or answering, amber while starting, muted otherwise), then the model, effort and
+speed dropdowns, and, right-aligned, two icons with tooltips: a lock (read-only: the agent proposes,
+you apply) and an eye (fog of war off or on). The agent's logo and colour come from one function,
+`agent_mark` in `app/render/ui.rs`, shared by the chip, the conversation list and Settings.
+
+**Conversations.** Each career has its own list of conversations, opened from the conversations
+icon in the header; each row starts with the logo of the agent that holds it.
+They are stored in the catalog with the agent's session id and removed with the save.
+Resuming one uses `session/load`, which resends the servers, options and mode, and the
+replayed history is not shown a second time. A conversation resumes only with the agent that
+held it. When the agent cannot load it, the opened conversation stays on screen and readable with
+a notice, and a new conversation starts only when there are questions waiting or the user sends
+the next one; the old conversation stays untouched in the list.
+
+**Selectors.** The model, the reasoning effort and the speed come from the agent's own
+`configOptions`, so each agent shows its own choices. Only options with a list of values are shown;
+an on/off option is not yet. `mode` and Codex's `collaboration_mode` are
+never shown, because changing them would open the fence.
+
+**Calls.** Scoutr tool calls that follow one another group into one collapsible block ("Consulted
+Scoutr · 3") with each call's state (a check, a cross, or a spinner while it runs). A call to any other tool is shown as its own red **Blocked**
+line, never inside a group: the agent asked for something outside Scoutr's tools, the request was
+refused without asking, or the call ran unasked and the turn was stopped. A permission card
+appears only for a Scoutr tool, with the options the agent sends (Allow, Always in this
+conversation, Reject). The agent's thinking, plan and answer, which is Markdown, are separate
+entries in the same conversation.
+
+**Proposals.** The agent never writes. When it wants a change, it calls the read-only
+`chat_propose` tool, and the window shows a card with the summary. The card has a blue accent edge, a lightbulb, the tool's name in monospace and an **Open in Manage**
+button. **Open in Manage** opens the
+Manage form for that write tool with the arguments filled in; saving it goes through the usual
+preview, write gate and confirmation. The card reads the proposal from the call's result, not its
+input. A write tool the fog of war hides cannot be proposed.
+
+**The `/` and `@` menus.** `/` lists Scoutr's own commands (squad summary, next opponent, who to
+renew, finances), each of which sends a question, and a fixed short list of the agent's commands:
+`compact`, `context`, `usage` and `cost`, when the agent offers them. No other agent command is
+passed on. `@` searches players, clubs and staff in the catalog and sends the ID with the name.
+`Enter` sends and `Shift+Enter` starts a new line; pressing `Enter` while an answer is still
+streaming leaves the typed text and pending `@` mentions in the box instead of clearing them. The
+send button's tooltip says so. The `@` and `/`
+icons under the text insert the character and focus the box. The empty panel lists the four commands
+as rows, each with an icon, its label and the `/command` in muted text.
+
+**Composer.** The input, the `@` and `/` buttons, the context meter and a round send button
+(a stop button while answering) share one rounded box. "Starting the agent…" and "Answering…" show
+small beside the meter.
+
+**Context meter.** The composer shows how much of the agent's context window is used, as `used / size`
+tokens from the agent's usage update (for example `38k / 300k`). It is not a cost: neither agent
+reports one.
+
+**Home and the palette.** **Home** shows signals the window computes itself from the dashboard,
+without the agent: contracts ending within six months, injuries, suspensions and the next match.
+**Ask the Chat** opens the Chat with a question already written; the next match also has
+**Briefing**, which asks at once. Morale is not a signal yet: the dashboard does not read it. In the
+Command Palette (`Ctrl+K`), starting with `?` turns the text into a question to the Chat, asked on
+`Enter` or by clicking its row. A player's
+profile has **Ask the Chat**, which opens the Chat with the player named as an `@` mention.
+
+**Settings → Chat.** The agent (Claude, Codex, Gemini or custom, each a card with its logo), the command it runs, the Claude
+account (subscription or API key), and whether write proposals are on. With an API key, Claude reads
+`ANTHROPIC_API_KEY` from the environment Scoutr starts from; Scoutr never stores the key, and the
+setting only says whether it is set. With the subscription, Scoutr removes `ANTHROPIC_API_KEY` from
+the environment Claude starts with, so a key exported for something else is not billed instead of
+the login. A custom command has no
+startup fence, only the client's refusal, and the panel warns about it. The preferences keep the
+agent, the custom command, the panel width and whether it is open, proposals on or off, and the
+last model and effort chosen for each agent.
 
 ## Window internals
 
