@@ -423,33 +423,96 @@ pub(super) fn child_dropdown(entry: &Element) -> Result<Option<Element>, ToolErr
     )
 }
 
-/// Hover the submenu toggle of `entry` and return the entries of the panel it opens (the menu's
-/// texts outside the panel `entry` sits in).
+/// The menu's levels (panels `{menu}/{n}`), each with the entries it shows: level 0 is the add
+/// menu itself, and each submenu a hover opens is a further level.
+pub(super) fn menu_levels(menu: &Element) -> Result<Vec<(String, Vec<Element>)>, ToolError> {
+    Ok(levels_of(&menu.path, texts_under(&menu.path)?))
+}
+
+/// [`menu_levels`] over the texts read under the menu at `menu_path`, in level order.
+pub(super) fn levels_of(menu_path: &str, texts: Vec<Element>) -> Vec<(String, Vec<Element>)> {
+    let prefix = format!("{menu_path}/");
+    let mut levels: Vec<(usize, String, Vec<Element>)> = Vec::new();
+    for text in texts {
+        if !named(&text, MENU_ENTRY) || plain(&text).is_none() {
+            continue;
+        }
+        let Some(level) = text
+            .path
+            .strip_prefix(&prefix)
+            .and_then(|rest| rest.split('/').next())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let index = level.parse().unwrap_or(usize::MAX);
+        let path = format!("{prefix}{level}");
+        match levels.iter_mut().find(|(_, listed, _)| *listed == path) {
+            Some((_, _, entries)) => entries.push(text),
+            None => levels.push((index, path, vec![text])),
+        }
+    }
+    levels.sort_by_key(|(index, _, _)| *index);
+    levels
+        .into_iter()
+        .map(|(_, path, entries)| (path, entries))
+        .collect()
+}
+
+/// A level's path with its labels, to tell a level a hover opened from one already showing.
+fn level_key(level: &(String, Vec<Element>)) -> (String, Vec<String>) {
+    (level.0.clone(), level.1.iter().filter_map(plain).collect())
+}
+
+/// Among `levels`, the panel a hover from the level at `own` opened: the deepest level, other
+/// than `own` and the levels above it, that was not showing in `before` as it shows now. Panels
+/// earlier hovers opened can stay in the menu, so any other level is never taken (#187).
+pub(super) fn opened_level(
+    levels: &[(String, Vec<Element>)],
+    own: &str,
+    before: &[(String, Vec<String>)],
+) -> Option<Vec<Element>> {
+    let own_at = levels.iter().position(|(path, _)| path == own);
+    levels
+        .iter()
+        .enumerate()
+        .filter(|(at, level)| {
+            own_at.is_none_or(|own_at| *at > own_at) && !before.contains(&level_key(level))
+        })
+        .map(|(_, (_, entries))| entries.clone())
+        .next_back()
+}
+
+/// The level (panel path) `entry` sits in under the menu at `menu_path`.
+fn level_of(menu_path: &str, entry: &Element) -> String {
+    let depth = menu_path.split('/').count() + 1;
+    entry
+        .path
+        .split('/')
+        .take(depth)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Hover the submenu toggle of `entry` and return the entries of the panel it opens: the level
+/// that was not showing before the hover. Panels an earlier hover opened may still show, and
+/// their entries are not this submenu's (#187).
 pub(super) fn open_choices(
     step: &str,
     entry: &Element,
     toggle: &Element,
 ) -> Result<Vec<Element>, ToolError> {
+    let before: Vec<(String, Vec<String>)> = match element_named(MENU)? {
+        Some(menu) => menu_levels(&menu)?.iter().map(level_key).collect(),
+        None => Vec::new(),
+    };
     bridge::ui_hover(&toggle.path, None)?;
     wait_for(step, "the submenu opening", || {
         let Some(menu) = element_named(MENU)? else {
             return Ok(None);
         };
-        let depth = menu.path.split('/').count() + 1;
-        let own: String = entry
-            .path
-            .split('/')
-            .take(depth)
-            .collect::<Vec<_>>()
-            .join("/");
-        let own = format!("{own}/");
-        let choices: Vec<Element> = texts_under(&menu.path)?
-            .into_iter()
-            .filter(|text| {
-                named(text, MENU_ENTRY) && !text.path.starts_with(&own) && plain(text).is_some()
-            })
-            .collect();
-        Ok((!choices.is_empty()).then_some(choices))
+        let own = level_of(&menu.path, entry);
+        Ok(opened_level(&menu_levels(&menu)?, &own, &before))
     })
 }
 

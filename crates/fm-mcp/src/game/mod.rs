@@ -6,6 +6,7 @@ pub mod bridge;
 pub(crate) mod career;
 pub(crate) mod club;
 pub(crate) mod feedback;
+pub(crate) mod internationals;
 mod label_ids;
 pub(crate) mod labels;
 pub(crate) mod lineup;

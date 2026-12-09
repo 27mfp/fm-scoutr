@@ -203,8 +203,44 @@ From the team choice screen the career is finished in two calls and saved with `
 3. For custom leagues and database options instead of Quick Start, `game_new_career_advanced` drives
    Advanced Career Setup from `GameCreationStartJourneyScreen`: selecting or deselecting playable
    nations, choosing database size and start date, and toggling advanced options; `apply: false`
-   inspects the setup without creating the world (implemented and unit-tested over scripted mock
-   bridges; pending live FM 27 proof).
+   inspects the setup without creating the world.
+   - The nations table has two league tabs, `SIButton`s under `MansOption` and `WomansOption`. The
+     one showing carries the class `buttongroup__button--active`, and each tab keeps its own table.
+   - A nation that plays only the other tab's leagues still lists, with "Nenhuma" / "None" as its
+     league and a disabled remove button (E.U.A. on the men's tab of a default world). The dry run
+     reads both tabs into `leagues`.
+   - The remove button on one tab drops only that tab's leagues while the other tab keeps some;
+     once none are left it removes the whole nation from both tabs. Adding a nation turns on its
+     men's and its women's leagues.
+   - `deselect_nations` removes a nation on every tab where it plays. `deselect_mens_leagues` and
+     `deselect_womens_leagues` drop one gender's leagues. A tab that still refuses after another
+     tab's removal (the nation is still playable there) is a `precondition_failed` naming it, not a
+     deselected nation. `nations` counts a nation as selected when either tab plays it and adds
+     the rest through `AddNationsModal`; the table's buttons only remove. In the 2026-12-09 world, removing the
+     women's leagues of England and the USA moved the start from 29/12/2025 to 13/7/2026.
+4. Once Advanced Setup has loaded its database, the game reports `phase: in_game` (flow
+   `AddingHumanManager`) with `GameCreationAdvancedSetupChooseTeamScreen` open; no career exists
+   yet, and `game_new_career_begin` refuses there. `game_new_career_club` drives this screen:
+   - It shows the `ClubTabButton` tab, if needed.
+   - The league dropdown is the `SIDropdown` under `SelectedleagueDropdown` /
+     `AdvancedSelectionClubSetter`. Its header shows the current choice: `NationName`, `CompName`
+     and the gender under `GenderSwitch`. The list drills nation → "Homens" / "Mulheres" (`gender`)
+     → competition, each level through a `ChildDropdown`. The gender level is told by its
+     structure (every row opens a nested list; competitions are leaves), and a row's gender by its
+     label through `label_ids.rs`, falling back to men's listed before women's. A nation with one
+     gender row (E.U.A. in a world with only its women's leagues) takes that row. Left out, the
+     gender is the header's while the nation stays and men's when it changes; the read back checks
+     the header's gender as well as its nation and competition.
+   - The club table and the nations table keep their scroll offset between reads, so every scan
+     first sets the scroll view to 0.
+   - The clubs are a streamed table: the names are `primary-text` under `ClubLink`, and a club is
+     selected by its row's radio `Toggle`; pressing the row, or the disabled `ClubButton`, does
+     nothing. The choice is confirmed by the `text` under `ClubSelected` / `IconAndName`.
+   - `ClubNext` leads to the profiles screen, where the start game button sits under
+     `newGameSelection` / `RightSideButtons` and opens `GameCreationLoadingScreen`. From there
+     `game_new_career_begin` works as after the quick start.
+   - Proven live on 2026-12-09 with Inglaterra, Premier League and Arsenal: the career opened on
+     Mon 13/7/2026.
 
 Live (2026-11-30), fresh boot in the isolated session, MCP calls only: a random profile
 ("Bernardo Quaresma", Montserratian, born in Jacó) came back with nine coaching and five mental
@@ -369,6 +405,15 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   but hides it, and the tool refuses with "every tactic slot is in use". The picker's other
   dropdown (`tactics-picker-focusser`) is the tactic's own menu ("Definir como Principal…",
   "Gravar", "Carregar…"); it is not the add control.
+  The game keeps the wizard on the page it was left on, even across screens (live 2026-12-09,
+  #171), so every call first walks it back to the style page with its back button ("<" beside
+  "Confirmar"): the enabled `SIButton` inside the wizard (one `ui_find` scoped to it, since the
+  tactics screen behind can fill the 200-match limit) that is no page's next button and not in
+  an option list. One whose name, or an ancestor's below the wizard, has "back"/"prev" as a word
+  wins (never `Background` or `*-no-background`), else the one nearest the next button; each step
+  back is confirmed by the previous page's options showing. A label a formation page refuses walks the
+  wizard back too (`wizard_rewound` in the error). A formation page opens on its "Sugerido" tab;
+  a label missing there is looked for again under "Todos" (the tab's text, by label id).
 - `game_tactic_choose` makes one of the three tactic slots the **active tactic** by pressing its
   number in the `tactics-picker`. The active slot sits under `active`: its number under `number`,
   its label the SIText `text` under `text-icon`; every other slot is a button whose SIText holds
@@ -486,6 +531,10 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   it stopped, so the reply says `concluded: false`. The pre-season expectations meeting runs past
   a dozen rounds on first options (league, cup, promises, code of conduct), and the first options
   make promises ("podemos alcançar o Play-off").
+  It also holds a `QuickChatDynamicCard` (asking an agent about a player's availability from
+  `game_player_action`, live 2026-12-09): the same answer buttons, ended by "Terminar conversa"
+  under `ExitButtonsVisible` inside the card, which concludes the chat (#183). The screen behind
+  the card keeps its own shown `continue-text`, which is never taken for the chat's exit.
 - `game_match_play` reads the stage from `open_panels` and the flow state, and resumes from it.
   With `apply: true` and the default mode it takes the team selection's instant result:
   "Jogos de Hoje" → "Confirmar Equipa" → `FullScreenTeamSelection` (quick pick when the
@@ -654,7 +703,9 @@ live). The report is opened by the player's link on the clauses card; a player o
 opened elsewhere, where the entry was often missing (#81). Release clauses and options to buy were
 not seen in a menu, and the entries match only their Portuguese or English label.
 `game_advice_apply` reports an action that opens a screen ("Abordar Para Assinar" opens the
-contract negotiation) as `opened`. They were verified live (2026-12-01, Houston career): an offer
+contract negotiation) as `opened`. Live (2026-12-09) the inbox tore the advice card down before
+`ContractNegotiationTool` listed in `open_panels`; a stale path while waiting counts as "not yet"
+(#191). They were verified live (2026-12-01, Houston career): an offer
 on the director's terms was sent, a fee was set and read back, and a staff contract was signed.
 
 The answers arrive in the inbox from the director of football over the next days, and the player's
@@ -780,6 +831,11 @@ The screens, in order:
    excluded by another term; at the promises stage the first lists promises and the second is
    absent. Some types (Bónus Competição, Bónus de Prémios, Prémio de Golo após atingir Marca na
    Época, Bónus de Época Por Assistências, Cláusula de Igualdade) open a further choice in the menu and add nothing on their own.
+   Each hover opens its panel as a further level of the menu (`0/19/1`, `0/19/2`, …), and on
+   2026-12-09 (Arsenal, Portuguese) the panels of earlier hovers stayed in the menu, so a type's
+   choices are the entries of the level its own hover opened. In "Bónus Competição",
+   "UEFA Champions League" carries its own `ChildDropdown` and opens a third level, the stage. A
+   row just added shows for a moment without its label, while the list binds.
    On a renewal of 2026-12-08 (Agustín Bouzat, Portuguese), hovering the row's `ChildDropdown`
    (`bridge::ui_hover`) opened a second panel (`0/19/1/…`) and pressing one of its entries added the
    row, labelled by that choice ("Prémio após conquistar Fair Play Individual - MLS (Exclui Época
@@ -827,7 +883,10 @@ The screens, in order:
    Proposta", "Rejeitar Proposta"; ours are "Apresentar Proposta", …), and reads it with
    `parse_offer`: `kind: "transfer"`, the club, the player, the terms (fee, instalments, add-ons,
    sell-on percentage), the fee and total, the director's bubbles as `advice` and the
-   `comments-list` notes (the decision deadline, the MLS sell-on share, solidarity). It also
+   `comments-list` notes (the decision deadline, the MLS sell-on share, solidarity). The card is
+   recognised by its actions before it binds the offering club (`club-player-text`): Inter's
+   offer for Mosquera read `club: null` straight after "Ver Prop." (live 2026-12-09), so the
+   tool reads a cash offer up to six more times until a club shows (#199). It also
    offers "Adiar Proposta" and "Discutir criação de interesse no mercado". It has no "Pedir
    opinião", so `advice` is a trade-only action. Accept and reject close the card at once, with no
    confirmation. A summary message ("Houston: Chegam propostas por Ennali") holds only "Aceitar/Rejeitar todas as
@@ -904,9 +963,14 @@ await live FM 27 verification in the isolated session:
 - `game_friendly_cancel` — cancels a scheduled friendly on `CalendarToolFixturesTab` via
   `EventFmxCancelFriendly` + modal confirmation + read-back, refusing competitive fixtures (to
   change a friendly, cancel it and call `game_friendly_arrange`).
-- `game_internationals_manage` — reads and sets international participation restrictions on
-  `PlayerReport` (`PlayerSetInternationalInstructions` via `ui::subtab_action_label` with PT/EN
-  fallback; dry-run preview by default).
+- `game_internationals_read` / `game_internationals_manage` — `SquadInternationalsTool` is a
+  virtualised list of competition tables (one per international fixture; FM27 keeps about three
+  alive and recycles them as it scrolls), so the read walks the list's `SIScrollView` and reads
+  cells by column index (the average rating draws no text). Instructions are set on that screen,
+  not on `PlayerReport`: select the row (`ExpandedToggle`), press the `DropdownMode` actions
+  dropdown, hover the entry's `ChildDropdown` in the `FloatingElement` menu, press an option; no
+  dialog follows and the cell shows a short form ("45 mins"). An `N/D` call-up hides the dropdown
+  and is refused with `precondition_failed`; dry-run preview by default.
 - `game_discipline_manage` — `mode: "code_of_conduct"` adjusts fines on `DisciplineTool ->
   CodeOfConductTab` (`EventFmxCodeOfConductIncrementFine`, `DecrementFine`, `ChangeFine`);
   `mode: "sanction"` runs player discipline and warning actions (`PersonDisciplinePlayer`,
@@ -932,6 +996,14 @@ one. `crates/fm-mcp/src/game/labels.rs` turns those literals into what the clien
 A literal without a safe id matches by its own text. `tools/lang/README.md` says how to capture
 the ids for a new label.
 
+The job market's `Filtrar` popover has no label ids and no names on its entries, so
+`game_job_market_read` finds a job type box by its section and place in `filterobjectlist`
+(section 0, boxes 1 to 3 for club, international and international youth jobs), and leaves box 0
+(`Emprego`) as the player set it. Section and place are read against the list's own
+`unity-content-container`s, so a section scrolled off does not shift the others; the list is
+looked for in every shown `FloatingElement`, since a tooltip is one too. Boxes are ticked before
+others are cleared, and a failed step puts them back and closes the popover.
+
 Confirmation dialogs are answered by their structure, not their words: `career::dialog_button`
 presses the button under `si-visible-primary` to confirm and `si-visible-secondary` to decline.
 
@@ -950,7 +1022,7 @@ words (with `ui_bindings` resolving subtab `ActionID`s, `ActionResponseValue` Fo
   `PersonMutualTerminationContract`, `PersonReleaseClubFreeTransfer`) and player action entries
   (`game_player_release`, `game_transfer_offer_withdraw`, `game_loan_recall`,
   `game_clause_activate`, `game_player_offer_to_clubs`, `game_contract_negotiate`,
-  `game_internationals_manage`, `game_discipline_manage`) now resolve via `ui::subtab_action_label`
+  `game_discipline_manage`) now resolve via `ui::subtab_action_label`
   (`FMSubtabActionEntry` `ActionID` through `ui_bindings(subtabs: true)`), keeping PT/EN text only
   as fallback for older bridges;
 - incoming offer actions (`recruitment/trade.rs`) and `game_player_offer_to_clubs` send
@@ -964,7 +1036,11 @@ words (with `ui_bindings` resolving subtab `ActionID`s, `ActionResponseValue` Fo
 - the `radars[].stats` keys of the opposition report, which are the labels as shown;
 - the meeting closing option on `TeamSpeakToDynamicCard` (`career.rs`): "End Meeting" resolves
   through `label_ids.rs`, while "Terminar conversa" / "End Conversation" has no label id
-  and falls back to its literal text (with `continue-text` as the structural exit).
+  and falls back to its literal text (with `continue-text` as the structural exit);
+- the gender rows of the Advanced Setup team choice screen's league dropdown ("Homens" /
+  "Mulheres", `profile.rs` `advanced_club`): keys into `label_ids.rs` with no captured id yet, so
+  they match in Portuguese and English. The level is found by structure, and in any other
+  language the row is taken by its place (men's first) until a capture gives the labels ids.
 
 A tool that reports a label as a key uses a fixed English key instead (`opposition_report`'s
 `manager` and `next_match`).

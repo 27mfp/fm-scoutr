@@ -335,6 +335,45 @@ fn chosen(arguments: &Value, items: &[Item]) -> Result<Vec<usize>, ToolError> {
 }
 
 /// The `game_advice_apply` tool: take the actions of chosen advice items of one message.
+/// Press one advice action and wait for what it did: `Ok(done)` once the row shows as actioned,
+/// `Err(panel)` when a screen opened over the message instead.
+///
+/// An action that approaches someone ("Abordar Para Assinar") opens its screen (a contract
+/// negotiation) over the message instead of marking the row. Live (2026-12-09, Francesc Cos) the
+/// inbox tore the card down before `ContractNegotiationTool` showed in `open_panels`, so a read of
+/// the rows raised "no longer resolves": that read counts as "not yet", and the next poll finds
+/// the screen that opened (#191).
+fn press_action(
+    attachments: &Element,
+    wanted: &Item,
+    path: &str,
+    subject: &str,
+) -> Result<Result<Option<String>, String>, ToolError> {
+    let before = open_panels()?;
+    bridge::ui_press(path, None, false)?;
+    wait_tries(
+        "advice",
+        &format!("the advice for {subject} showing as actioned"),
+        ACTIONED_TRIES,
+        || {
+            if let Some(panel) = open_panels()?
+                .into_iter()
+                .find(|panel| !before.contains(panel))
+            {
+                return Ok(Some(Err(panel)));
+            }
+            match all_items(attachments) {
+                Ok(items) => Ok(items
+                    .into_iter()
+                    .find(|item| item.same(wanted) && item.action.is_none())
+                    .map(|item| Ok(item.done))),
+                Err(error) if is_stale_path(&error) => Ok(None),
+                Err(error) => Err(error),
+            }
+        },
+    )
+}
+
 pub fn advice_apply(arguments: &Value) -> ToolResult {
     let apply = arguments
         .get("apply")
@@ -409,27 +448,7 @@ pub fn advice_apply(arguments: &Value) -> ToolResult {
             }));
             continue;
         }
-        let before = open_panels()?;
-        bridge::ui_press(&path, None, false)?;
-        // An action that approaches someone ("Abordar Para Assinar") opens its screen (a contract
-        // negotiation) over the message instead of marking the row.
-        let outcome = wait_tries(
-            "advice",
-            &format!("the advice for {} showing as actioned", current.subject),
-            ACTIONED_TRIES,
-            || {
-                if let Some(panel) = open_panels()?
-                    .into_iter()
-                    .find(|panel| !before.contains(panel))
-                {
-                    return Ok(Some(Err(panel)));
-                }
-                Ok(all_items(&attachments)?
-                    .into_iter()
-                    .find(|item| item.same(wanted) && item.action.is_none())
-                    .map(|item| Ok(item.done)))
-            },
-        )?;
+        let outcome = press_action(&attachments, wanted, &path, &current.subject)?;
         match outcome {
             Ok(done) => results.push(json!({
                 "index": n, "subject": current.subject, "action": label, "result": "applied", "done": done,
@@ -616,5 +635,72 @@ mod tests {
         assert!(chosen(&json!({}), &items).is_err());
         assert!(chosen(&json!({"items": []}), &items).is_err());
         assert!(chosen(&json!({"items": "some"}), &items).is_err());
+    }
+
+    #[test]
+    fn an_action_that_opens_a_screen_over_a_torn_down_card_reports_the_screen() {
+        use std::sync::{Arc, Mutex};
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+        // Live (2026-12-09): "Abordar Para Assinar" for Francesc Cos tore the advice card down
+        // before `ContractNegotiationTool` showed in `open_panels`.
+        let presses = Arc::new(Mutex::new(0usize));
+        let reads_after = Arc::new(Mutex::new(0usize));
+        let (p, r) = (presses.clone(), reads_after.clone());
+        let base = ["PortalScreen", "OverviewTitleBar"];
+        let server = ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let pressed = *p.lock().unwrap() > 0;
+            let reply = |result: Value| json!({"id": id_of(line), "ok": true, "result": result});
+            match request["op"].as_str().unwrap() {
+                "game_state" => {
+                    let mut panels = base.to_vec();
+                    if pressed {
+                        let mut reads = r.lock().unwrap();
+                        *reads += 1;
+                        // The first poll after the press still sees the old panels.
+                        if *reads > 1 {
+                            panels.push("ContractNegotiationTool");
+                        }
+                    }
+                    reply(json!({"open_panels": panels})).to_string()
+                }
+                "ui_press" => {
+                    *p.lock().unwrap() += 1;
+                    reply(json!({"pressed": true})).to_string()
+                }
+                "ui_find" if pressed => json!({
+                    "id": id_of(line),
+                    "ok": false,
+                    "error": "ArgumentException: path 0/6/0/attachments no longer resolves at step 43; call ui_find again"
+                })
+                .to_string(),
+                "ui_find" => reply(json!({"matches": [], "complete": true})).to_string(),
+                op => panic!("unexpected op {op}"),
+            }
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let attachments = Element::parse(&json!({
+            "path": "0/6/0/attachments", "name": ATTACHMENTS, "shown": true,
+        }));
+        let wanted = Item {
+            subject: "Francesc Cos".into(),
+            action: Some((
+                "Abordar Para Assinar".into(),
+                "0/6/0/attachments/7/action".into(),
+            )),
+            applies_at_once: true,
+            ..Item::default()
+        };
+        let outcome = press_action(
+            &attachments,
+            &wanted,
+            "0/6/0/attachments/7/action",
+            &wanted.subject,
+        )
+        .expect("a torn-down card is not an error once a screen opened");
+        assert_eq!(outcome, Err("ContractNegotiationTool".to_string()));
+        assert_eq!(*presses.lock().unwrap(), 1);
     }
 }

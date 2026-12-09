@@ -1129,7 +1129,15 @@ pub fn shortlist_manage(arguments: &Value) -> ToolResult {
 }
 
 const FOCUS_DIALOG: &str = "RecruitmentFocusDialogStepOne";
-const CREATE_FOCUS_BTN: &str = "create-focus-small-res-button";
+/// The Create Focus button's wrapper, one per window width. Live FM 27 (2026-12-09, 1920×1080
+/// fullscreen) names it `create-focus-max-res-button` ("Criar novo foco"); narrow or tiled
+/// windows swap it for `create-focus-small-res-button` ("Criar"); `create-focus-button` is the
+/// plain name kept for layouts in between (#179).
+const CREATE_FOCUS_BTNS: [&str; 3] = [
+    "create-focus-max-res-button",
+    "create-focus-button",
+    "create-focus-small-res-button",
+];
 const COMPLETE_FOCUS_BTN: &str = "complete-focus-button";
 const IP_TACTICS_PANEL: &str = "ip-TacticsPanel";
 
@@ -2095,10 +2103,8 @@ pub fn scouting_focus_manage(arguments: &Value) -> ToolResult {
             .unwrap_or_default();
 
         let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRY)?;
-        // FM 27 swaps `create-focus-button` for `create-focus-small-res-button` ("Criar") on
-        // narrow / tiled windows.
         let create_wrap = wait_for(FOCUS_TOOL, "Create Focus button showing", || {
-            for btn_name in [CREATE_FOCUS_BTN, "create-focus-small-res-button"] {
+            for btn_name in CREATE_FOCUS_BTNS {
                 if let Some(el) = find(json!({ "name": btn_name, "under": root, "limit": 5 }))?
                     .into_iter()
                     .find(|el| el.shown)
@@ -3089,25 +3095,79 @@ pub fn agent_offers_manage(arguments: &Value) -> ToolResult {
 
 const PLAYER_SEARCH_REPORT: &str = "PlayerSearchReport";
 
-/// Map canonical quick-filter names to their fixed 0-based slot in `quick-filters-dropdown`
-/// on `PlayerSearchReport` (recorded live on FM 27, 2026-12-06; language-independent).
-fn quick_filter_slot(name: &str) -> Option<(usize, &'static str)> {
-    match name.trim().to_lowercase().as_str() {
-        "transfer_listed" | "transfer" => Some((0, "transfer_listed")),
-        "loan_listed" | "loan" => Some((1, "loan_listed")),
-        "no_work_permit" => Some((2, "no_work_permit")),
-        "free_agents" | "expired_contract" | "expired" => Some((3, "expired_contract")),
-        "expiring_contract" | "expiring" => Some((4, "expiring_contract")),
-        "homegrown" => Some((5, "homegrown")),
-        "eu" => Some((6, "eu")),
-        "non_eu" => Some((7, "non_eu")),
-        "unhappy" => Some((8, "unhappy")),
-        "two_footed" => Some((9, "two_footed")),
-        "goalkeepers" | "gk" => Some((10, "goalkeepers")),
-        "defenders" | "def" => Some((11, "defenders")),
-        "midfielders" | "mid" => Some((12, "midfielders")),
-        "forwards" | "att" | "strikers" => Some((13, "forwards")),
-        "all" | "full" => Some((14, "all")),
+/// The canonical quick-filter names, in the order of the full `quick-filters-dropdown` menu on
+/// `PlayerSearchReport` (15 entries, recorded live on a Portuguese-league save, 2026-12-06).
+const QUICK_FILTERS: [&str; 15] = [
+    "transfer_listed",
+    "loan_listed",
+    "no_work_permit",
+    "expired_contract",
+    "expiring_contract",
+    "homegrown",
+    "eu",
+    "non_eu",
+    "unhappy",
+    "two_footed",
+    "goalkeepers",
+    "defenders",
+    "midfielders",
+    "forwards",
+    "all",
+];
+/// Entries every league's menu opens with (`transfer_listed`, `loan_listed`).
+const QUICK_FILTER_HEAD: usize = 2;
+/// Entries every league's menu ends with (`unhappy` through `all`).
+const QUICK_FILTER_TAIL: usize = 7;
+/// The menu without the EU entries (England after Brexit, live 2026-12-09, #178).
+const QUICK_FILTERS_WITHOUT_EU: usize = 13;
+
+/// The canonical name of a `quick_filter` argument, or `None` when it names no filter.
+fn quick_filter_canonical(name: &str) -> Option<&'static str> {
+    let canonical = match name.trim().to_lowercase().as_str() {
+        "transfer_listed" | "transfer" => "transfer_listed",
+        "loan_listed" | "loan" => "loan_listed",
+        "no_work_permit" => "no_work_permit",
+        "free_agents" | "expired_contract" | "expired" => "expired_contract",
+        "expiring_contract" | "expiring" => "expiring_contract",
+        "homegrown" => "homegrown",
+        "eu" => "eu",
+        "non_eu" => "non_eu",
+        "unhappy" => "unhappy",
+        "two_footed" => "two_footed",
+        "goalkeepers" | "gk" => "goalkeepers",
+        "defenders" | "def" => "defenders",
+        "midfielders" | "mid" => "midfielders",
+        "forwards" | "att" | "strikers" => "forwards",
+        "all" | "full" => "all",
+        _ => return None,
+    };
+    Some(canonical)
+}
+
+/// The 0-based entry of `canonical` in a Quick Filters menu of `count` entries, or `None` when
+/// this menu does not offer it.
+///
+/// The entries carry no name and their texts are built from game data, not the string table
+/// ("Ambidextro", "Contracto Expirado"), so they are told apart by position (ADR 0012, item 2;
+/// ADR 0013). The league decides which nation-specific entries exist: a Portuguese-league save
+/// shows all 15, an English one 13 (no EU / non-EU). The first two entries and the last seven are
+/// the same in every menu, so they are counted from their own end; the middle ones resolve only
+/// on a menu whose length is a recorded layout, never by a guessed shift.
+fn quick_filter_index(canonical: &str, count: usize) -> Option<usize> {
+    let full = QUICK_FILTERS.iter().position(|name| *name == canonical)?;
+    let tail_start = QUICK_FILTERS.len() - QUICK_FILTER_TAIL;
+    if count < QUICK_FILTER_HEAD + QUICK_FILTER_TAIL {
+        return None;
+    }
+    if full < QUICK_FILTER_HEAD {
+        return Some(full);
+    }
+    if full >= tail_start {
+        return Some(count - (QUICK_FILTERS.len() - full));
+    }
+    match count {
+        n if n == QUICK_FILTERS.len() => Some(full),
+        QUICK_FILTERS_WITHOUT_EU => (!matches!(canonical, "eu" | "non_eu")).then_some(full),
         _ => None,
     }
 }
@@ -3390,9 +3450,9 @@ pub fn player_search(arguments: &Value) -> ToolResult {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let slot = match quick_filter {
-        Some(q) => match quick_filter_slot(q) {
-            Some(pair) => Some(pair),
+    let canonical = match quick_filter {
+        Some(q) => match quick_filter_canonical(q) {
+            Some(canonical) => Some(canonical),
             None => {
                 return Err(ToolError::invalid(
                     format!("unknown quick_filter {q:?}"),
@@ -3405,7 +3465,7 @@ pub fn player_search(arguments: &Value) -> ToolResult {
     let clear = arguments
         .get("clear")
         .and_then(Value::as_bool)
-        .unwrap_or(slot.is_some());
+        .unwrap_or(canonical.is_some());
     let limit = arguments
         .get("limit")
         .and_then(Value::as_u64)
@@ -3441,10 +3501,12 @@ pub fn player_search(arguments: &Value) -> ToolResult {
     })?;
     pause();
 
+    // With nothing filtered the game keeps the Clear Filters button but disables it (#177).
     if clear
         && let Some(clear_btn) = shown(json!({ "name": "label", "under": root, "limit": 40 }))?
             .into_iter()
             .find(|el| el.under("clear-filter-enabled"))
+        && clear_btn.enabled
     {
         press(&clear_btn)?;
         pause();
@@ -3453,7 +3515,7 @@ pub fn player_search(arguments: &Value) -> ToolResult {
 
     let mut applied_filter: Option<&'static str> = None;
     let mut applied_label: Option<String> = None;
-    if let Some((idx, canonical)) = slot {
+    if let Some(canonical) = canonical {
         let dropdown = shown(json!({ "type": "SIText", "under": root, "limit": 120 }))?
             .into_iter()
             .find(|el| el.under("quick-filters-dropdown"))
@@ -3464,21 +3526,49 @@ pub fn player_search(arguments: &Value) -> ToolResult {
                 )
             })?;
         press(&dropdown)?;
-        let menu = wait_for(PLAYER_SEARCH_REPORT, "Quick Filters menu opening", || {
-            Ok(find(json!({ "name": MENU, "limit": 5 }))?
+        // `FloatingElement` can be shown a frame before the Quick Filters rows bind, so wait for
+        // a menu that holds children and labels, not just one that is shown.
+        let items = wait_for(PLAYER_SEARCH_REPORT, "Quick Filters menu opening", || {
+            let Some(menu) = find(json!({ "name": MENU, "limit": 5 }))?
                 .into_iter()
-                .find(|el| el.shown)
-                .map(|el| el.path))
+                .find(|el| el.shown && el.children > 0)
+            else {
+                return Ok(None);
+            };
+            let items = shown(json!({ "type": "SIText", "under": menu.path, "limit": 40 }))?;
+            Ok((!items.is_empty()).then_some(items))
         })?;
-        let items = shown(json!({ "type": "SIText", "under": menu, "limit": 40 }))?;
-        let Some(choice) = items.get(idx) else {
+        if items.len() < QUICK_FILTER_HEAD + QUICK_FILTER_TAIL {
+            // Not a Quick Filters menu (every league's has at least the shared head and tail):
+            // another popup, or one still binding. Close it and report, rather than blaming the
+            // filter the caller asked for.
+            let offered: Vec<String> = items.iter().filter_map(plain).collect();
+            let _ = press(&dropdown);
             return Err(not_confirmed(
                 PLAYER_SEARCH_REPORT,
                 format!(
-                    "Quick Filters menu had only {} entries (wanted slot {idx})",
-                    items.len()
+                    "the menu opened by quick-filters-dropdown holds {} entries ({}), fewer than any Quick Filters menu ({})",
+                    offered.len(),
+                    offered.join(", "),
+                    QUICK_FILTER_HEAD + QUICK_FILTER_TAIL
                 ),
             ));
+        }
+        let Some(choice) =
+            quick_filter_index(canonical, items.len()).and_then(|idx| items.get(idx))
+        else {
+            let offered: Vec<String> = items.iter().filter_map(plain).collect();
+            // Close the menu again; the dropdown toggles it.
+            let _ = press(&dropdown);
+            return Err(ToolError::invalid(
+                format!(
+                    "quick_filter {canonical:?} is not offered by this league's Quick Filters menu ({} entries: {})",
+                    offered.len(),
+                    offered.join(", ")
+                ),
+                "Pass another quick_filter, or search without one and filter with position, min_age, max_age, max_wage or name.",
+            )
+            .with_details(json!({ "offered": offered })));
         };
         applied_label = plain(choice);
         press(choice)?;
@@ -4193,5 +4283,436 @@ mod tests {
             "wage": "1,7m € - 2,1m € p/s",
             "recommendation": 18,
         })));
+    }
+
+    #[test]
+    fn quick_filters_resolve_by_structure_on_full_and_english_menus() {
+        // A Portuguese-league menu: every entry in its recorded slot.
+        for (slot, name) in QUICK_FILTERS.iter().enumerate() {
+            assert_eq!(quick_filter_index(name, 15), Some(slot), "{name} on 15");
+        }
+        // England after Brexit: 13 entries, no EU / non-EU (#178).
+        let england = [
+            ("transfer_listed", Some(0)),
+            ("loan_listed", Some(1)),
+            ("no_work_permit", Some(2)),
+            ("expired_contract", Some(3)),
+            ("expiring_contract", Some(4)),
+            ("homegrown", Some(5)),
+            ("eu", None),
+            ("non_eu", None),
+            ("unhappy", Some(6)),
+            ("two_footed", Some(7)),
+            ("goalkeepers", Some(8)),
+            ("defenders", Some(9)),
+            ("midfielders", Some(10)),
+            ("forwards", Some(11)),
+            ("all", Some(12)),
+        ];
+        for (name, want) in england {
+            assert_eq!(quick_filter_index(name, 13), want, "{name} on 13");
+        }
+        // An unrecorded length: only the shared head and tail resolve.
+        assert_eq!(quick_filter_index("loan_listed", 14), Some(1));
+        assert_eq!(quick_filter_index("all", 14), Some(13));
+        assert_eq!(quick_filter_index("two_footed", 14), Some(8));
+        assert_eq!(quick_filter_index("homegrown", 14), None);
+        assert_eq!(quick_filter_index("non_eu", 14), None);
+        assert_eq!(quick_filter_index("all", 5), None);
+        assert_eq!(
+            quick_filter_canonical("free_agents"),
+            Some("expired_contract")
+        );
+        assert_eq!(quick_filter_canonical("GK"), Some("goalkeepers"));
+        assert_eq!(quick_filter_canonical("left_footed"), None);
+    }
+
+    /// A scripted `PlayerSearchReport` with an English-league Quick Filters menu (13 entries) and
+    /// a Clear Filters button that is disabled until a filter is applied.
+    fn player_search_server(
+        clear_enabled: bool,
+    ) -> (
+        crate::game::bridge::tests::ScriptedServer,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        player_search_server_with(clear_enabled, &ENGLAND, 0)
+    }
+
+    const ENGLAND: [&str; 13] = [
+        "Colocado na Lista de Transferências",
+        "Colocado na Lista de Empréstimos",
+        "Licença de trabalho desnecessária",
+        "Contracto Expirado",
+        "Contrato a Expirar",
+        "Formado Localmente",
+        "Descontente",
+        "Ambidextro",
+        "Guarda-Redes",
+        "Defesas",
+        "Médios",
+        "Avançados",
+        "Todos os Jogadores",
+    ];
+
+    /// [`player_search_server`] with the entries the menu holds, and how many `ui_find` polls of
+    /// the open menu report a shown `FloatingElement` with no children yet (rows not bound).
+    fn player_search_server_with(
+        clear_enabled: bool,
+        labels: &'static [&'static str],
+        unbound_polls: usize,
+    ) -> (
+        crate::game::bridge::tests::ScriptedServer,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        use std::sync::{Arc, Mutex};
+
+        use crate::game::bridge::tests::{ScriptedServer, id_of};
+        use crate::game::ui::fake;
+
+        let pressed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let menu_open = Arc::new(Mutex::new(false));
+        let unbound = Arc::new(Mutex::new(unbound_polls));
+        let log = pressed.clone();
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let id = id_of(line);
+            let mut open = menu_open.lock().unwrap();
+            let mut clear = fake::element(
+                "0/ps/clear/label",
+                Some("label"),
+                "SIText",
+                Some("Limpar"),
+                &["clear-filter-enabled"],
+            );
+            clear["enabled"] = json!(clear_enabled);
+            let mut elements = vec![
+                fake::element("0/ps", Some(PLAYER_SEARCH_REPORT), "View", None, &[]),
+                clear,
+                fake::element(
+                    "0/ps/qf/text",
+                    None,
+                    "SIText",
+                    Some("Filtros Rápidos"),
+                    &["quick-filters-dropdown"],
+                ),
+            ];
+            let mut unbound = unbound.lock().unwrap();
+            let binding = *open && *unbound > 0;
+            if binding && req["name"] == json!(MENU) {
+                *unbound -= 1;
+            }
+            if binding {
+                // Shown a frame before its rows bind (#178 review).
+                elements.push(fake::element("0/menu", Some(MENU), "View", None, &[]));
+            } else if *open {
+                let mut menu = fake::element("0/menu", Some(MENU), "View", None, &[]);
+                menu["children"] = json!(labels.len());
+                elements.push(menu);
+                for (i, label) in labels.iter().enumerate() {
+                    elements.push(fake::element(
+                        &format!("0/menu/{i}"),
+                        None,
+                        "SIText",
+                        Some(label),
+                        &[MENU],
+                    ));
+                }
+            }
+            let result = match req["op"].as_str().unwrap() {
+                "game_state" => {
+                    json!({ "open_panels": [RECRUITMENT_SCREEN, PLAYER_SEARCH_REPORT] })
+                }
+                "ui_find" => fake::find(&elements, &req),
+                "ui_press" => {
+                    let path = req["path"].as_str().unwrap().to_string();
+                    log.lock().unwrap().push(path.clone());
+                    if path == "0/ps/clear/label" && !clear_enabled {
+                        return json!({
+                            "id": id,
+                            "ok": false,
+                            "error": "InvalidOperationException: the button is disabled",
+                        })
+                        .to_string();
+                    }
+                    if path == "0/ps/qf/text" {
+                        *open = !*open;
+                        if *open {
+                            *unbound = unbound_polls;
+                        }
+                    } else if path.starts_with("0/menu/") {
+                        *open = false;
+                    }
+                    json!({ "via": "SIButton.Submit" })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id, "ok": true, "result": result }).to_string()
+        });
+        (server, pressed)
+    }
+
+    #[test]
+    fn player_search_skips_a_disabled_clear_button() {
+        use crate::game::bridge::tests::BridgeEnv;
+
+        let (server, pressed) = player_search_server(false);
+        let _env = BridgeEnv::set(server.addr());
+        let reply = player_search(&json!({ "quick_filter": "transfer_listed", "limit": 10 }))
+            .expect("a disabled Clear Filters button is skipped (#177)");
+        assert_eq!(reply["quick_filter"], json!("transfer_listed"));
+        assert_eq!(
+            reply["quick_filter_label"],
+            json!("Colocado na Lista de Transferências")
+        );
+        assert_eq!(*pressed.lock().unwrap(), vec!["0/ps/qf/text", "0/menu/0"]);
+    }
+
+    #[test]
+    fn player_search_resolves_english_quick_filters_and_rejects_non_eu() {
+        use crate::game::bridge::tests::BridgeEnv;
+
+        let (server, pressed) = player_search_server(true);
+        let _env = BridgeEnv::set(server.addr());
+        let all = player_search(&json!({ "quick_filter": "all", "limit": 5 })).unwrap();
+        assert_eq!(all["quick_filter_label"], json!("Todos os Jogadores"));
+        let two = player_search(&json!({ "quick_filter": "two_footed", "limit": 5 })).unwrap();
+        assert_eq!(two["quick_filter_label"], json!("Ambidextro"));
+        pressed.lock().unwrap().clear();
+
+        let err = player_search(&json!({ "quick_filter": "non_eu", "limit": 5 }))
+            .expect_err("England offers no non-EU entry (#178)");
+        assert_eq!(err.code, Code::InvalidArgument);
+        assert!(err.message.contains("Ambidextro"), "{}", err.message);
+        let offered = &err.details.as_ref().unwrap()["offered"];
+        assert_eq!(offered.as_array().unwrap().len(), 13);
+        // Cleared, opened the menu, closed it again: no entry pressed.
+        assert_eq!(
+            *pressed.lock().unwrap(),
+            vec!["0/ps/clear/label", "0/ps/qf/text", "0/ps/qf/text"]
+        );
+    }
+
+    #[test]
+    fn player_search_waits_for_the_quick_filters_rows_to_bind() {
+        use crate::game::bridge::tests::BridgeEnv;
+
+        // The menu is shown with no children for two polls before its rows bind.
+        let (server, pressed) = player_search_server_with(false, &ENGLAND, 2);
+        let _env = BridgeEnv::set(server.addr());
+        let reply = player_search(&json!({ "quick_filter": "all", "limit": 5 }))
+            .expect("an unbound menu is waited for, not misread as an empty one");
+        assert_eq!(reply["quick_filter_label"], json!("Todos os Jogadores"));
+        assert_eq!(*pressed.lock().unwrap(), vec!["0/ps/qf/text", "0/menu/12"]);
+    }
+
+    #[test]
+    fn player_search_reports_a_short_popup_as_not_confirmed() {
+        use crate::game::bridge::tests::BridgeEnv;
+
+        const POPUP: [&str; 3] = ["Guardar", "Carregar", "Apagar"];
+        let (server, pressed) = player_search_server_with(false, &POPUP, 0);
+        let _env = BridgeEnv::set(server.addr());
+        let err = player_search(&json!({ "quick_filter": "transfer_listed", "limit": 5 }))
+            .expect_err("a 3-entry popup is not a Quick Filters menu");
+        assert_eq!(err.code, Code::NotConfirmed);
+        assert_eq!(err.backend, crate::reply::Backend::GameBridge);
+        assert!(err.message.contains("3 entries"), "{}", err.message);
+        // Opened, then closed again: no entry pressed.
+        assert_eq!(
+            *pressed.lock().unwrap(),
+            vec!["0/ps/qf/text", "0/ps/qf/text"]
+        );
+    }
+
+    #[test]
+    fn focus_create_presses_the_full_size_create_button() {
+        use std::sync::{Arc, Mutex};
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use crate::game::ui::fake;
+
+        #[derive(Default)]
+        struct State {
+            pressed: Vec<String>,
+            dialog: bool,
+            step_two: bool,
+        }
+        let state = Arc::new(Mutex::new(State::default()));
+        let st = state.clone();
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let mut st = st.lock().unwrap();
+            // A full-size window: `create-focus-button` shown, the narrow variant absent (#179).
+            let mut elements = vec![
+                fake::element("0/tool", Some(FOCUS_TOOL), "View", None, &[]),
+                fake::element(
+                    "0/tool/create",
+                    Some("create-focus-button"),
+                    "View",
+                    None,
+                    &[FOCUS_TOOL],
+                ),
+                fake::element(
+                    "0/tool/create/btn",
+                    None,
+                    "SIButton",
+                    None,
+                    &["create-focus-button"],
+                ),
+            ];
+            if st.dialog {
+                elements.push(fake::element(
+                    "0/dlg",
+                    Some(FOCUS_DIALOG),
+                    "View",
+                    None,
+                    &[],
+                ));
+                elements.push(fake::element(
+                    "0/dlg/next",
+                    None,
+                    "SIButton",
+                    None,
+                    &["NextButton"],
+                ));
+                if st.step_two {
+                    elements.push(fake::element(
+                        "0/dlg/confirm",
+                        None,
+                        "SIButton",
+                        None,
+                        &["ConfirmButtonVisible"],
+                    ));
+                }
+            }
+            let result = match req["op"].as_str().unwrap() {
+                "game_state" => {
+                    let mut panels = vec![RECRUITMENT_SCREEN, FOCUS_TOOL];
+                    if st.dialog {
+                        panels.push(FOCUS_DIALOG);
+                    }
+                    json!({ "open_panels": panels })
+                }
+                "ui_find" => fake::find(&elements, &req),
+                "ui_press" => {
+                    let path = req["path"].as_str().unwrap().to_string();
+                    match path.as_str() {
+                        "0/tool/create/btn" => st.dialog = true,
+                        "0/dlg/next" => st.step_two = true,
+                        "0/dlg/confirm" => st.dialog = false,
+                        _ => {}
+                    }
+                    st.pressed.push(path);
+                    json!({ "via": "SIButton.Submit" })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        let reply = scouting_focus_manage(&json!({ "action": "create", "apply": true }))
+            .expect("the full-size create button is found (#179)");
+        assert_eq!(reply["action"], json!("create"));
+        assert_eq!(
+            state.lock().unwrap().pressed,
+            vec!["0/tool/create/btn", "0/dlg/next", "0/dlg/confirm"]
+        );
+    }
+
+    /// Runs `game_scouting_focus_manage` `create` on a window that shows only `button` as the
+    /// Create Focus wrapper and returns the paths pressed.
+    fn create_focus_with(button: &'static str) -> Vec<String> {
+        use std::sync::{Arc, Mutex};
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use crate::game::ui::fake;
+
+        #[derive(Default)]
+        struct State {
+            pressed: Vec<String>,
+            dialog: bool,
+            step_two: bool,
+        }
+        let state = Arc::new(Mutex::new(State::default()));
+        let st = state.clone();
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let mut st = st.lock().unwrap();
+            let mut elements = vec![
+                fake::element("0/tool", Some(FOCUS_TOOL), "View", None, &[]),
+                fake::element("0/tool/create", Some(button), "View", None, &[FOCUS_TOOL]),
+                fake::element("0/tool/create/btn", None, "SIButton", None, &[button]),
+            ];
+            if st.dialog {
+                elements.push(fake::element(
+                    "0/dlg",
+                    Some(FOCUS_DIALOG),
+                    "View",
+                    None,
+                    &[],
+                ));
+                elements.push(fake::element(
+                    "0/dlg/next",
+                    None,
+                    "SIButton",
+                    None,
+                    &["NextButton"],
+                ));
+                if st.step_two {
+                    elements.push(fake::element(
+                        "0/dlg/confirm",
+                        None,
+                        "SIButton",
+                        None,
+                        &["ConfirmButtonVisible"],
+                    ));
+                }
+            }
+            let result = match req["op"].as_str().unwrap() {
+                "game_state" => {
+                    let mut panels = vec![RECRUITMENT_SCREEN, FOCUS_TOOL];
+                    if st.dialog {
+                        panels.push(FOCUS_DIALOG);
+                    }
+                    json!({ "open_panels": panels })
+                }
+                "ui_find" => fake::find(&elements, &req),
+                "ui_press" => {
+                    let path = req["path"].as_str().unwrap().to_string();
+                    match path.as_str() {
+                        "0/tool/create/btn" => st.dialog = true,
+                        "0/dlg/next" => st.step_two = true,
+                        "0/dlg/confirm" => st.dialog = false,
+                        _ => {}
+                    }
+                    st.pressed.push(path);
+                    json!({ "via": "SIButton.Submit" })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let reply = scouting_focus_manage(&json!({ "action": "create", "apply": true }))
+            .unwrap_or_else(|err| panic!("{button}: {err:?}"));
+        assert_eq!(reply["action"], json!("create"));
+        state.lock().unwrap().pressed.clone()
+    }
+
+    #[test]
+    fn focus_create_finds_the_create_button_at_every_window_width() {
+        // 1920×1080 fullscreen shows `create-focus-max-res-button` (#179, live 2026-12-09).
+        for button in [
+            "create-focus-max-res-button",
+            "create-focus-button",
+            "create-focus-small-res-button",
+        ] {
+            assert_eq!(
+                create_focus_with(button),
+                vec!["0/tool/create/btn", "0/dlg/next", "0/dlg/confirm"],
+                "{button}"
+            );
+        }
     }
 }
