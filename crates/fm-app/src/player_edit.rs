@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use fm_core::patch::{Field, FixedField};
+use fm_core::patch::{ContractField, Field, FixedField};
 use serde_json::Value;
 
 use crate::app::player_profile_data::{ATTRIBUTE_GROUPS, attribute_label};
@@ -14,6 +14,7 @@ pub enum EditKind {
     Condition,
     Sharpness,
     TransferValue,
+    ContractWage,
     Height,
     Reputation,
     Foot,
@@ -25,6 +26,7 @@ impl EditKind {
         self.spec().0
     }
     fn spec(self) -> ((u32, u32), u32, &'static str) {
+        use ContractField as C;
         use FixedField as F;
         match self {
             Self::Ability => (Field::AbilityCurrent.range(), 1, "Ability"),
@@ -32,6 +34,7 @@ impl EditKind {
             Self::Condition => (F::Condition.range(), 100, "Match readiness"),
             Self::Sharpness => (F::MatchSharpness.range(), 100, "Match readiness"),
             Self::TransferValue => (F::TransferValue.range(), 100_000, "Club & contract"),
+            Self::ContractWage => (C::Wage.range(), 500, "Club & contract"),
             Self::Height => (F::Height.range(), 1, "Club & contract"),
             Self::Reputation => (F::ReputationCurrent.range(), 100, "Reputation"),
             Self::Foot => (Field::Attribute(String::new()).range(), 1, "Feet"),
@@ -69,23 +72,14 @@ impl EditField {
         match self.kind {
             K::Condition | K::Sharpness => format!("{v} ({:.0}%)", f64::from(v) / 100.0),
             K::TransferValue => prefs.money(i64::from(v)),
+            K::ContractWage => prefs.wage(i64::from(v)),
             K::Height => format!("{v} cm"),
             K::Foot | K::Attribute => format!("{v}/20"),
             K::Reputation | K::Ability => v.to_string(),
         }
     }
     pub fn field(&self) -> Option<Field> {
-        let k = self.key.as_str();
-        match k {
-            "ability.current" => Some(Field::AbilityCurrent),
-            "ability.potential" => Some(Field::AbilityPotential),
-            _ => {
-                let a = k
-                    .strip_prefix("attribute.")
-                    .map(|a| Field::Attribute(a.into()));
-                a.or_else(|| FixedField::named(k).map(Field::Fixed))
-            }
-        }
+        Field::named(self.key.as_str())
     }
 }
 
@@ -124,8 +118,8 @@ impl PlayerEdit {
     ) -> Result<Self, String> {
         use EditKind::*;
         let k0 = [Ability, Attribute, Condition, Sharpness];
-        let k1 = [TransferValue, Height, Reputation, Foot];
-        const SPECS: &str = "ability.current|ability.current|Current ability|0;ability.potential|ability.potential|Potential ability|0;|||1;condition|raw_condition|Condition|2;match_sharpness|raw_match_sharpness|Match sharpness|3;transfer_value|transfer_value|Transfer value|4;height|height_cm|Height|5;reputation.home|reputation.home|Home reputation|6;reputation.current|reputation.current|Current reputation|6;reputation.world|reputation.world|World reputation|6;left_foot|left_foot|Left foot|7;right_foot|right_foot|Right foot|7";
+        let k1 = [TransferValue, Height, Reputation, Foot, ContractWage];
+        const SPECS: &str = "ability.current|ability.current|Current ability|0;ability.potential|ability.potential|Potential ability|0;|||1;condition|raw_condition|Condition|2;match_sharpness|raw_match_sharpness|Match sharpness|3;transfer_value|transfer_value|Transfer value|4;contract.wage|contract.wage|Weekly wage|8;height|height_cm|Height|5;reputation.home|reputation.home|Home reputation|6;reputation.current|reputation.current|Current reputation|6;reputation.world|reputation.world|World reputation|6;left_foot|left_foot|Left foot|7;right_foot|right_foot|Right foot|7";
         let val: Value = serde_json::from_str(json)
             .map_err(|e| format!("the archived profile is not valid JSON: {e}"))?;
         let obj_err = "the archived profile is not a JSON object";
@@ -245,6 +239,7 @@ mod tests {
             "raw_condition":9500,
             "raw_match_sharpness":8800,
             "transfer_value":42000000,
+            "contract":{"wage":15000},
             "height_cm":181,
             "left_foot":3,
             "right_foot":18,
@@ -268,6 +263,7 @@ mod tests {
             EditKind::TransferValue.range(),
             FixedField::TransferValue.range()
         );
+        assert_eq!(EditKind::ContractWage.range(), ContractField::Wage.range());
         assert_eq!(EditKind::Height.range(), FixedField::Height.range());
         assert_eq!(
             EditKind::Reputation.range(),
@@ -289,6 +285,7 @@ mod tests {
         assert!(keys.contains(&"condition"));
         assert!(keys.contains(&"match_sharpness"));
         assert!(keys.contains(&"transfer_value"));
+        assert!(keys.contains(&"contract.wage"));
         assert!(keys.contains(&"height"));
         assert!(keys.contains(&"reputation.home"));
         assert!(keys.contains(&"left_foot"));

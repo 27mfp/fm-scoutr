@@ -447,12 +447,13 @@ fn prop_bug_638d2b3_written_since_import_strict_instant() {
 /// Bug family 6 (e7ed9a0): `EditField::nudge` stays within `[min, max]` for ALL `i64` steps.
 #[test]
 fn prop_bug_e7ed9a0_edit_field_nudge_clamping_extremes() {
-    const KINDS: [EditKind; 8] = [
+    const KINDS: [EditKind; 9] = [
         EditKind::Ability,
         EditKind::Attribute,
         EditKind::Condition,
         EditKind::Sharpness,
         EditKind::TransferValue,
+        EditKind::ContractWage,
         EditKind::Height,
         EditKind::Reputation,
         EditKind::Foot,

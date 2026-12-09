@@ -240,7 +240,7 @@ fn write_name(out: &mut String, name: Option<&str>) {
     }
 }
 
-fn squad_status(code: u8) -> &'static str {
+pub(crate) fn squad_status(code: u8) -> &'static str {
     match code {
         1 => "star_player",
         2 => "important_player",
@@ -261,6 +261,31 @@ fn squad_status(code: u8) -> &'static str {
         21 => "goalkeeper_emergency_backup",
         22 => "surplus_to_requirements",
         _ => "unknown",
+    }
+}
+
+/// The raw squad status byte for a canonical name (e.g. `"star_player"` -> `Some(1)`).
+pub fn squad_status_code(name: &str) -> Option<u8> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "star_player" => Some(1),
+        "important_player" => Some(2),
+        "regular_starter" => Some(3),
+        "squad_player" => Some(4),
+        "impact_sub" => Some(5),
+        "fringe_player" => Some(7),
+        "emergency_backup" => Some(9),
+        "breakthrough_prospect" => Some(10),
+        "future_prospect" => Some(11),
+        "youngster" => Some(13),
+        "b_team_regular" => Some(14),
+        "first_choice_goalkeeper" => Some(15),
+        "cup_goalkeeper" => Some(16),
+        "domestic_cup_goalkeeper" => Some(17),
+        "continental_cup_goalkeeper" => Some(18),
+        "backup" => Some(20),
+        "goalkeeper_emergency_backup" => Some(21),
+        "surplus_to_requirements" => Some(22),
+        _ => None,
     }
 }
 

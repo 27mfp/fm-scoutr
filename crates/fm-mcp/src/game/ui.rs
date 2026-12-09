@@ -395,6 +395,13 @@ pub(crate) fn open_panels() -> Result<Vec<String>, ToolError> {
 /// `"PersonReleaseClubFreeTransfer"`, `"PersonOfferContract"`) via `ui_bindings(subtabs: true)`
 /// (#93, ADR 0012). Returns `Ok(None)` on an older bridge that predates `ui_bindings` or when the
 /// action is not valid for the current screen, so callers fall back cleanly.
+pub(crate) fn subtab_action_item(action_id: &str) -> Result<Option<Value>, ToolError> {
+    let Some(reply) = bridge::ui_bindings(&[], true)? else {
+        return Ok(None);
+    };
+    Ok(subtab_action_item_from(&reply, action_id).cloned())
+}
+
 pub(crate) fn subtab_action_label(action_id: &str) -> Result<Option<String>, ToolError> {
     let Some(reply) = bridge::ui_bindings(&[], true)? else {
         return Ok(None);
@@ -402,9 +409,9 @@ pub(crate) fn subtab_action_label(action_id: &str) -> Result<Option<String>, Too
     Ok(subtab_action_label_from(&reply, action_id))
 }
 
-/// Pure helper extracting the display text for `action_id` from a `ui_bindings(subtabs: true)`
-/// reply.
-pub(crate) fn subtab_action_label_from(reply: &Value, action_id: &str) -> Option<String> {
+/// Pure helper extracting the first item of a valid `action_id` entry from a
+/// `ui_bindings(subtabs: true)` reply.
+pub(crate) fn subtab_action_item_from<'a>(reply: &'a Value, action_id: &str) -> Option<&'a Value> {
     reply
         .get("subtabs")?
         .as_array()?
@@ -417,7 +424,14 @@ pub(crate) fn subtab_action_label_from(reply: &Value, action_id: &str) -> Option
                     .is_some_and(|a| a.eq_ignore_ascii_case(action_id))
         })
         .and_then(|entry| entry.get("items")?.as_array()?.first())
-        .and_then(|item| item.get("Text")?.as_str())
+}
+
+/// Pure helper extracting the display text for `action_id` from a `ui_bindings(subtabs: true)`
+/// reply.
+pub(crate) fn subtab_action_label_from(reply: &Value, action_id: &str) -> Option<String> {
+    subtab_action_item_from(reply, action_id)?
+        .get("Text")?
+        .as_str()
         .map(strip_markup)
         .filter(|s| !s.is_empty())
 }

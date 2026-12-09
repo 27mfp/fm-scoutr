@@ -231,6 +231,7 @@ translations! {
     "Wage period" => "Período salarial", "As stored" => "Como guardado",
     "Weekly" => "Semanal", "Monthly" => "Mensal", "Yearly" => "Anual",
     "Transfer value" => "Valor de transferência",
+    "Weekly wage" => "Salário semanal",
     "Display only. Scoutr never converts or rewrites the raw values in your save." =>
         "Apenas visualização. O Scoutr nunca converte nem reescreve os valores brutos da gravação.",
     "Checking installed graphics…" => "A verificar gráficos instalados…",

@@ -119,6 +119,8 @@ const UNDO_SWITCH: &str = "undo-enabled";
 const UNDO_BUTTON: &str = "button-base-leading-icon-label";
 /// A dropdown entry's text in the floating menu.
 const MENU_ENTRY: &str = "text";
+/// The toggle on a menu row whose type opens a submenu when hovered.
+const CHILD_DROPDOWN: &str = "ChildDropdown";
 /// Undo presses at most while restoring the card.
 const UNWIND_TRIES: u32 = 40;
 
@@ -128,6 +130,9 @@ pub(crate) struct TermRequest {
     pub(crate) section: Section,
     /// The type, as the section's add dropdown lists it.
     pub(crate) kind: String,
+    /// The entry of the type's own submenu, for a type that asks a further choice
+    /// (such as a loan's competition or award bonus).
+    pub(crate) choice: Option<String>,
     pub(crate) amount: Option<i64>,
     /// An index into each of the row's option dropdowns, in screen order; `None` keeps it.
     pub(crate) options: Vec<Option<usize>>,
@@ -175,12 +180,42 @@ pub(crate) fn parse_requests(
                     )
                 })?
                 .to_string();
+            let choice = match item.get("choice").filter(|value| !value.is_null()) {
+                None => None,
+                Some(choice) => Some(
+                    choice
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|choice| !choice.is_empty())
+                        .map(str::to_string)
+                        .ok_or_else(|| {
+                            ToolError::invalid(
+                                format!(
+                                    "{key} {kind:?}: choice must be the label of a submenu entry"
+                                ),
+                                "Pass choice exactly as the type's submenu lists it (an add without choice lists them in details.choices).",
+                            )
+                        })?,
+                ),
+            };
+            if choice.is_some() && section == Section::LoanTerms {
+                return Err(ToolError::invalid(
+                    format!("{key} {kind:?}: loan_terms rows take no submenu choice"),
+                    "Leave choice out for loan_terms; pass option for a row dropdown.",
+                ));
+            }
             if requests.iter().any(|other: &TermRequest| {
-                other.section == section && same_label(&other.kind, &kind)
+                other.section == section
+                    && same_label(&other.kind, &kind)
+                    && match (&other.choice, &choice) {
+                        (Some(a), Some(b)) => same_label(a, b),
+                        (None, None) => true,
+                        _ => false,
+                    }
             }) {
                 return Err(ToolError::invalid(
                     format!("{key} names {kind:?} twice"),
-                    "Pass each type once; one row per type is set.",
+                    "Pass each type once (or distinct choice values for submenu types); one row per entry is set.",
                 ));
             }
             let amount = match item.get("amount").filter(|value| !value.is_null()) {
@@ -244,15 +279,16 @@ pub(crate) fn parse_requests(
                     "Leave remove out; on a transfer, Undo is the way back.",
                 ));
             }
-            if remove && (amount.is_some() || !options.is_empty()) {
+            if remove && (amount.is_some() || !options.is_empty() || choice.is_some()) {
                 return Err(ToolError::invalid(
-                    format!("{key} {kind:?}: remove excludes amount and options"),
+                    format!("{key} {kind:?}: remove excludes amount, options and choice"),
                     "Pass remove alone to drop the row.",
                 ));
             }
             requests.push(TermRequest {
                 section,
                 kind,
+                choice,
                 amount,
                 options,
                 remove,
@@ -359,17 +395,69 @@ pub(super) fn menu_entries(step: &str) -> Result<Vec<Element>, ToolError> {
     })
 }
 
+/// Whether a dropdown menu currently shows entries.
+fn menu_open() -> Result<bool, ToolError> {
+    Ok(match element_named(MENU)? {
+        Some(menu) => texts_under(&menu.path)?
+            .iter()
+            .any(|text| named(text, MENU_ENTRY)),
+        None => false,
+    })
+}
+
+/// The submenu toggle (`ChildDropdown`) on the menu row of `entry`: a type that asks a further
+/// choice carries one beside its label, and pressing the label alone adds nothing.
+pub(super) fn child_dropdown(entry: &Element) -> Result<Option<Element>, ToolError> {
+    let Some(menu) = element_named(MENU)? else {
+        return Ok(None);
+    };
+    Ok(
+        shown(json!({ "name": CHILD_DROPDOWN, "under": menu.path, "limit": 60 }))?
+            .into_iter()
+            .find(|toggle| {
+                toggle
+                    .path
+                    .rsplit_once('/')
+                    .is_some_and(|(row, _)| entry.path.starts_with(&format!("{row}/")))
+            }),
+    )
+}
+
+/// Hover the submenu toggle of `entry` and return the entries of the panel it opens (the menu's
+/// texts outside the panel `entry` sits in).
+pub(super) fn open_choices(
+    step: &str,
+    entry: &Element,
+    toggle: &Element,
+) -> Result<Vec<Element>, ToolError> {
+    bridge::ui_hover(&toggle.path, None)?;
+    wait_for(step, "the submenu opening", || {
+        let Some(menu) = element_named(MENU)? else {
+            return Ok(None);
+        };
+        let depth = menu.path.split('/').count() + 1;
+        let own: String = entry
+            .path
+            .split('/')
+            .take(depth)
+            .collect::<Vec<_>>()
+            .join("/");
+        let own = format!("{own}/");
+        let choices: Vec<Element> = texts_under(&menu.path)?
+            .into_iter()
+            .filter(|text| {
+                named(text, MENU_ENTRY) && !text.path.starts_with(&own) && plain(text).is_some()
+            })
+            .collect();
+        Ok((!choices.is_empty()).then_some(choices))
+    })
+}
+
 /// Close the dropdown `opener` opened: a second press hides it (`SIDropdown.HideDropdown`).
 pub(super) fn close_dropdown(step: &str, opener: &Element) -> Result<(), ToolError> {
     press(opener)?;
     wait_for(step, "the dropdown closing", || {
-        let open = match element_named(MENU)? {
-            Some(menu) => texts_under(&menu.path)?
-                .iter()
-                .any(|text| named(text, MENU_ENTRY)),
-            None => false,
-        };
-        Ok((!open).then_some(()))
+        Ok((!menu_open()?).then_some(()))
     })
 }
 
@@ -637,6 +725,39 @@ fn wait_for_row(section: Section, kind: &str) -> Result<Row, ToolError> {
     })
 }
 
+/// Row labels as a multiset: how many rows in a section bear each label.
+fn row_counts(rows: &[Row]) -> Vec<(String, usize)> {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for row in rows {
+        let Some(label) = row.kind() else { continue };
+        match counts.iter_mut().find(|(seen, _)| same_label(seen, label)) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((label.to_string(), 1)),
+        }
+    }
+    counts
+}
+
+/// Wait for a submenu add to introduce one new row into `section` relative to `before`.
+fn wait_for_added_row(section: Section, before: &[(String, usize)]) -> Result<Row, ToolError> {
+    wait_tries(
+        section.key(),
+        "the added row showing",
+        READ_BACK_TRIES,
+        || {
+            let now = rows(section)?;
+            let fresh = super::contract_terms::new_labels(before, &row_counts(&now));
+            Ok(match fresh.as_slice() {
+                [label] => now
+                    .into_iter()
+                    .rev()
+                    .find(|row| row.kind().is_some_and(|listed| same_label(listed, label))),
+                _ => None,
+            })
+        },
+    )
+}
+
 /// Add or update the row a request names, then read it back. Returns `{type, added, chosen,
 /// amount, options}` as the card then shows it.
 pub(crate) fn apply(request: &TermRequest) -> Result<Value, ToolError> {
@@ -646,9 +767,12 @@ pub(crate) fn apply(request: &TermRequest) -> Result<Value, ToolError> {
         return remove(request);
     }
     let existing = rows_of(section, &request.kind)?;
-    let added = existing.is_empty();
+    let added = request.choice.is_some() || existing.is_empty();
     let mut opened = None;
+    let mut before_counts = Vec::new();
+    let mut used_submenu = false;
     if added {
+        before_counts = row_counts(&rows(section)?);
         let opener = add_opener(section)?.ok_or_else(|| locked(section))?;
         press(&opener)?;
         let entries = menu_entries(key)?;
@@ -669,27 +793,60 @@ pub(crate) fn apply(request: &TermRequest) -> Result<Value, ToolError> {
                 "The game does not allow this type on this deal now; leave it out.",
             ));
         }
-        press(&entries[at])?;
+        match (child_dropdown(&entries[at])?, request.choice.as_deref()) {
+            (None, None) => {
+                press(&entries[at])?;
+            }
+            (None, Some(choice)) => {
+                close_dropdown(key, &opener)?;
+                return Err(ToolError::invalid(
+                    format!(
+                        "{key} {:?} takes no choice, so {choice:?} has no submenu to pick from",
+                        request.kind
+                    ),
+                    "Leave choice out for a type that adds its row at once.",
+                ));
+            }
+            (Some(toggle), choice) => {
+                let options = open_choices(key, &entries[at], &toggle)?;
+                let choice_labels: Vec<String> = options.iter().filter_map(plain).collect();
+                let picked = choice.and_then(|choice| {
+                    options.iter().find(|option| {
+                        plain(option).is_some_and(|label| same_label(&label, choice))
+                    })
+                });
+                let Some(picked) = picked else {
+                    close_dropdown(key, &opener)?;
+                    return Err(match choice {
+                        Some(choice) => invalid_choice(key, choice, &choice_labels),
+                        None => ToolError::invalid(
+                            format!("{:?} asks a further choice in its submenu", request.kind),
+                            "Pass choice exactly as one of the entries listed in details.choices.",
+                        )
+                        .with_details(json!({ "type": request.kind, "choices": choice_labels })),
+                    });
+                };
+                press(picked)?;
+                used_submenu = true;
+            }
+        }
         opened = Some(opener);
     }
-    let mut row = match wait_for_row(section, &request.kind) {
+    let waited = if used_submenu {
+        wait_for_added_row(section, &before_counts)
+    } else {
+        wait_for_row(section, &request.kind)
+    };
+    let mut row = match waited {
         Ok(row) => row,
         Err(error) => {
-            // A type with a further choice (a loan's competition and award bonuses) opens its
-            // submenu and leaves the add menu open, adding nothing.
-            let menu_open = match element_named(MENU)? {
-                Some(menu) => texts_under(&menu.path)?
-                    .iter()
-                    .any(|text| named(text, MENU_ENTRY)),
-                None => false,
-            };
-            if let (true, Some(opener)) = (menu_open, &opened) {
+            if let (true, Some(opener)) = (menu_open()?, &opened) {
                 close_dropdown(key, opener)?;
                 return Err(ToolError::new(
                     Code::NotConfirmed,
                     Backend::GameBridge,
                     format!("the {key} type {:?} added no row", request.kind),
-                    "This type asks a further choice in its menu, which this tool does not drive: leave it out.",
+                    "This type may ask a further choice in its menu; check its submenu choices or leave it out.",
                 ));
             }
             return Err(error.next(format!(
@@ -698,11 +855,16 @@ pub(crate) fn apply(request: &TermRequest) -> Result<Value, ToolError> {
             )));
         }
     };
+    // A submenu may stay open after its entry is chosen.
+    if let (true, Some(opener)) = (menu_open()?, &opened) {
+        close_dropdown(key, opener)?;
+    }
+    let row_kind = row.kind().unwrap_or(&request.kind).to_string();
     if !row.element.enabled {
         return Err(ToolError::new(
             Code::PreconditionFailed,
             Backend::GameBridge,
-            format!("the {key} row {:?} is disabled on the card", request.kind),
+            format!("the {key} row {row_kind:?} is disabled on the card"),
             "Set the row it depends on first, earlier in the same list (a preferred role after its preferred position), or leave it out.",
         ));
     }
@@ -714,7 +876,7 @@ pub(crate) fn apply(request: &TermRequest) -> Result<Value, ToolError> {
             .next()
             .ok_or_else(|| {
                 ToolError::invalid(
-                    format!("the {key} row {:?} takes no amount", request.kind),
+                    format!("the {key} row {row_kind:?} takes no amount"),
                     "Leave amount out for this type.",
                 )
             })?;
@@ -724,7 +886,7 @@ pub(crate) fn apply(request: &TermRequest) -> Result<Value, ToolError> {
             "the amount showing on the row",
             READ_BACK_TRIES,
             || {
-                Ok(one_row(section, &request.kind)?.filter(|row| {
+                Ok(one_row(section, &row_kind)?.filter(|row| {
                     row.reading["amount"]["euros"]
                         .as_i64()
                         .is_some_and(|shown| shows_set(shown, euros, before.as_slice()))
@@ -738,8 +900,7 @@ pub(crate) fn apply(request: &TermRequest) -> Result<Value, ToolError> {
         let opener = openers.get(n).ok_or_else(|| {
             ToolError::invalid(
                 format!(
-                    "the {key} row {:?} has {} option dropdowns, not {}",
-                    request.kind,
+                    "the {key} row {row_kind:?} has {} option dropdowns, not {}",
                     openers.len(),
                     n + 1
                 ),
@@ -753,8 +914,7 @@ pub(crate) fn apply(request: &TermRequest) -> Result<Value, ToolError> {
             close_dropdown(key, opener)?;
             return Err(ToolError::invalid(
                 format!(
-                    "the {key} row {:?} offers {} options, so index {wanted} is out of range",
-                    request.kind,
+                    "the {key} row {row_kind:?} offers {} options, so index {wanted} is out of range",
                     labels.len()
                 ),
                 "Pass the index of one of the options listed in details.",
@@ -768,7 +928,7 @@ pub(crate) fn apply(request: &TermRequest) -> Result<Value, ToolError> {
             "the chosen option showing on the row",
             READ_BACK_TRIES,
             || {
-                Ok(one_row(section, &request.kind)?
+                Ok(one_row(section, &row_kind)?
                     .filter(|row| row.reading["chosen"][n].as_str() == Some(label.as_str())))
             },
         )?;

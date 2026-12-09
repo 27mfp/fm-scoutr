@@ -695,17 +695,19 @@ pub fn list() -> Vec<Value> {
                 "entry": {"type": "string", "description": "The transfer menu entry to open, exactly as the game labels it; default the first offer entry it holds."},
                 "fees": {"type": "array", "items": {"type": "object", "required": ["type"], "additionalProperties": false, "properties": {
                     "type": {"type": "string", "description": "The type exactly as the add menu lists it (fee_types or clause_types from a preview)."},
+                    "choice": {"type": "string", "description": "Submenu entry label for a type that opens a submenu (leave out first to get details.choices)."},
                     "amount": {"type": "integer", "minimum": 0, "description": "The amount in euros, for types that take one."},
                     "option": {"type": "integer", "minimum": 0, "description": "Zero-based index into the row's first option list, chosen after the amount is set."},
                     "options": {"type": "array", "items": {"type": ["integer", "null"], "minimum": 0}, "description": "Zero-based index per option list of the row, null to leave one; excludes option."}
                 }}, "description": "Additional fees to add or update, one per type; transfers only."},
                 "clauses": {"type": "array", "items": {"type": "object", "required": ["type"], "additionalProperties": false, "properties": {
                     "type": {"type": "string", "description": "The type exactly as a row on the card or the add menu shows it (clauses and clause_types from a preview)."},
+                    "choice": {"type": "string", "description": "Submenu entry label for a type that opens a submenu (such as loan competition or award bonuses; leave out first to get details.choices)."},
                     "amount": {"type": "integer", "minimum": 0, "description": "The amount in euros, for types that take one."},
                     "option": {"type": "integer", "minimum": 0, "description": "Zero-based index into the row's first option list, chosen after the amount is set."},
                     "options": {"type": "array", "items": {"type": ["integer", "null"], "minimum": 0}, "description": "Zero-based index per option list of the row, null to leave one; excludes option."},
-                    "remove": {"type": "boolean", "description": "Loans only: drop the row with its remove button; excludes amount and options."}
-                }}, "description": "Clauses to add or update, one per type, in the order given: a transfer's additional clauses, or a loan's clauses (a preferred role after its preferred position)."},
+                    "remove": {"type": "boolean", "description": "Loans only: drop the row with its remove button; excludes amount, options and choice."}
+                }}, "description": "Clauses to add or update, one per type (or distinct choice), in the order given: a transfer's additional clauses, or a loan's clauses (a preferred role after its preferred position)."},
                 "loan_terms": {"type": "array", "items": {"type": "object", "required": ["type"], "additionalProperties": false, "properties": {
                     "type": {"type": "string", "description": "The row's label as loan_terms lists it from a preview."},
                     "amount": {"type": "integer", "minimum": 0, "description": "The amount in euros, for a monthly fee."},
@@ -749,14 +751,14 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "game_loan_recall",
-            "End the loan of a player the club has out on loan, through his report's transfer \
-             menu (\"Retornar do Empréstimo\" / \"Recall From Loan\"), enabled only when his \
-             loan lets the club recall him. apply: false (default) only checks the entry is \
-             there and enabled, pressing nothing; apply: true runs it, accepts the game's \
-             question, acknowledges its notice, and reads the menu again until the entry is no \
-             longer enabled. The player returns over the next days. A recall cannot be undone.",
+            "End the loan of a player the club has out on loan (\"Retornar do Empréstimo\" / \
+             \"Recall From Loan\") or loaned in (\"Terminar Empréstimo\" / \"Terminate Loan\"), \
+             through his report's transfer menu, enabled only when the loan can be ended now. \
+             apply: false (default) only checks the entry is there and enabled, pressing nothing; \
+             apply: true runs it, accepts the game's question, acknowledges any notice, and reads \
+             the menu again until the entry is no longer enabled. Ending a loan cannot be undone.",
             json!({
-                "name": {"type": "string", "description": "The player's name as the game shows it, for example from save_youth_and_loans_list (loaned_out)."}
+                "name": {"type": "string", "description": "The player's name as the game shows it, for example from save_youth_and_loans_list (loaned_out or loaned_in)."}
             }),
             json!(["name"]),
         ),
@@ -876,12 +878,14 @@ pub fn list() -> Vec<Value> {
                 "fee": {"type": "integer", "minimum": 0, "description": "counter on a transfer only: the fee in euros, confirmed by the amount shown."},
                 "fees": {"type": "array", "items": {"type": "object", "required": ["type"], "additionalProperties": false, "properties": {
                     "type": {"type": "string"},
+                    "choice": {"type": "string"},
                     "amount": {"type": "integer", "minimum": 0},
                     "option": {"type": "integer", "minimum": 0},
                     "options": {"type": "array", "items": {"type": ["integer", "null"], "minimum": 0}}
                 }}, "description": "counter on a transfer only: additional fees to add or update, as in game_transfer_offer."},
                 "clauses": {"type": "array", "items": {"type": "object", "required": ["type"], "additionalProperties": false, "properties": {
                     "type": {"type": "string"},
+                    "choice": {"type": "string"},
                     "amount": {"type": "integer", "minimum": 0},
                     "option": {"type": "integer", "minimum": 0},
                     "options": {"type": "array", "items": {"type": ["integer", "null"], "minimum": 0}},
@@ -3148,8 +3152,8 @@ pub fn list() -> Vec<Value> {
                 "journal": {"description": "Path of the patch journal.", "type": "string", "minLength": 1},
                 "allow_borrowed_layout": {"description": "Allow editing a save on a borrowed layout.", "type": "boolean", "default": false},
                 "edits": {"description": "List of player field edits.", "type": "array", "items": {"type": "object", "properties": {"uid": {"description": "Player UID.", "type": "integer", "minimum": 0, "maximum": u32::MAX},
-                "field": {"description": "Writable field name.", "type": "string", "minLength": 1},
-                "value": {"description": "New value.", "type": "integer", "minimum": 0, "maximum": u32::MAX}}, "required": ["uid", "field", "value"], "additionalProperties": false}, "minItems": 1, "maxItems": 500}
+                "field": {"description": "Writable field name (see save_presets_list).", "type": "string", "minLength": 1},
+                "value": {"description": "New value (integer, YYYY-MM-DD for contract.start/contract.end/loan.end, or squad status name/code for contract.squad_status).", "type": ["integer", "string"]}}, "required": ["uid", "field", "value"], "additionalProperties": false}, "minItems": 1, "maxItems": 500}
             }),
             json!(["save", "output", "journal", "edits"]),
         ),
@@ -3390,6 +3394,7 @@ pub fn output(name: &str) -> Value {
         }),
         "game_loan_recall" => json!({
             "player": {"type": "string"},
+            "direction": {"type": "string", "enum": ["loan_out", "loan_in"], "description": "Whether the ended loan was a player loaned out (recall) or loaned in (terminate)."},
             "entry": {"type": "string", "description": "The menu entry as the game labels it."},
             "recallable": {"type": "boolean", "description": "Whether the entry is still enabled after the call."},
             "recalled": {"type": "boolean"},

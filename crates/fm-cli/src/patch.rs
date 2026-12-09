@@ -449,14 +449,12 @@ fn bulk_plan(preset: &Preset, uids: &[u32], save: &str) -> Vec<String> {
     ]
 }
 
-/// `12306.ability.current=180`, and every other field name this build writes.
+/// `12306.ability.current=180`, `14078687.contract.end=2026-12-31`, and every other field name
+/// this build writes.
 fn parse_set(text: &str) -> Result<Set, String> {
-    let (target, value) = text
+    let (target, raw_value) = text
         .rsplit_once('=')
         .ok_or_else(|| format!("{text:?} is not UID.FIELD=VALUE"))?;
-    let value: u32 = value
-        .parse()
-        .map_err(|_| format!("{value:?} is not a number a field can hold"))?;
     let (uid, field) = target
         .split_once('.')
         .ok_or_else(|| format!("{target:?} is not UID.FIELD"))?;
@@ -469,6 +467,7 @@ fn parse_set(text: &str) -> Result<Set, String> {
             fm_core::patch::field_names()
         )
     })?;
+    let value = field.parse_value(raw_value)?;
     Ok(Set { uid, field, value })
 }
 
@@ -636,7 +635,13 @@ struct Described {
 
 /// Apply `sets` to an in-memory copy of the save and say what each one does. Nothing is written.
 fn describe(container: &Container, info: &SaveInfo, sets: &[Set]) -> Result<Described, String> {
-    let mut db = GameDb::read(container, info).map_err(|error| error.to_string())?;
+    let contract_uids: Vec<u32> = sets
+        .iter()
+        .filter(|set| set.field.needs_contracts())
+        .map(|set| set.uid)
+        .collect();
+    let mut db =
+        GameDb::read_for(container, info, &contract_uids).map_err(|error| error.to_string())?;
     let mut described = Described {
         lines: Vec::new(),
         unchanged: 0,

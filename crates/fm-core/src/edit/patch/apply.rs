@@ -120,7 +120,12 @@ pub fn apply_with_progress(
     let container = Container::open(save)?;
     let info = SaveInfo::read(&container)?;
     gate(&info, allow_borrowed_layout)?;
-    let mut db = GameDb::read(&container, &info)?;
+    let contract_uids: Vec<u32> = edits
+        .iter()
+        .filter(|(_, field, _)| field.needs_contracts())
+        .map(|(uid, _, _)| *uid)
+        .collect();
+    let mut db = GameDb::read_for(&container, &info, &contract_uids)?;
 
     let mut applied = Vec::with_capacity(edits.len());
     let mut records = Vec::with_capacity(edits.len());
@@ -247,7 +252,12 @@ pub(super) fn gate(info: &SaveInfo, allow: bool) -> Result<()> {
 fn reread(candidate: &Path, changed: &[(u32, Field, FieldValue)]) -> Result<()> {
     let container = Container::open(candidate)?;
     let info = SaveInfo::read(&container)?;
-    let db = GameDb::read(&container, &info)?;
+    let contract_uids: Vec<u32> = changed
+        .iter()
+        .filter(|(_, field, _)| field.needs_contracts())
+        .map(|(uid, _, _)| *uid)
+        .collect();
+    let db = GameDb::read_for(&container, &info, &contract_uids)?;
     for (uid, field, expected) in changed {
         let read_back = field.read(&db, *uid)?;
         if read_back != *expected {
