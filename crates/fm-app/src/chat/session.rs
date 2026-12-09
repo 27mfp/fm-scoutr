@@ -190,6 +190,25 @@ struct StoredRow {
     source: Option<String>,
 }
 
+/// The catalog row and highest snapshot sequence already written for one open conversation.
+#[derive(Default)]
+struct PersistState {
+    row: Option<StoredRow>,
+    last_written_seq: u64,
+}
+
+/// One immutable conversation snapshot queued for the catalog.
+struct PersistSnapshot {
+    catalog: PathBuf,
+    career: String,
+    source: Option<String>,
+    agent: String,
+    session_id: Option<String>,
+    title: String,
+    entries: String,
+    sent_instructions: Option<String>,
+}
+
 /// The Chat's agent and conversation.
 pub struct ChatSession {
     settings: Settings,
@@ -201,9 +220,12 @@ pub struct ChatSession {
     /// The panel's list, kept in step with [`Thread::entries`].
     pub list: ListState,
     save: Option<Save>,
-    /// The catalog row of this conversation once it is stored. Shared with the writes in flight,
-    /// which run one at a time, so the first creates the row and the rest update it.
-    stored: Arc<Mutex<Option<StoredRow>>>,
+    /// The catalog row and write watermark of this conversation. Shared with the writes in flight,
+    /// which run under the lock and skip any snapshot older than `last_written_seq`.
+    stored: Arc<Mutex<PersistState>>,
+    /// Monotonic sequence assigned to each [`ChatSession::persist`] snapshot so out-of-order
+    /// background tasks can never overwrite a newer write with an older one.
+    persist_seq: u64,
     /// The agent's session id, kept with the conversation for `session/load`.
     session_id: Option<String>,
     /// The agent the conversation was held with, for resuming it.
@@ -250,6 +272,7 @@ impl ChatSession {
             list: new_list(0),
             save: None,
             stored: Arc::default(),
+            persist_seq: 0,
             session_id: None,
             agent_of_conversation: None,
             commands: Vec::new(),
@@ -348,13 +371,20 @@ impl ChatSession {
             .flatten();
         let mut stored = lock(&self.stored);
         let matches = stored
+            .row
             .as_ref()
             .and_then(|row| row.source.as_deref())
             .is_some_and(|src| {
                 removed_source.as_deref() == Some(src) || Path::new(src) == removed_path
-            });
+            })
+            || (stored.row.is_none()
+                && removed_source
+                    .as_deref()
+                    .is_some_and(|src| Path::new(src) == removed_path));
         if matches {
-            *stored = None;
+            self.persist_seq += 1;
+            stored.row = None;
+            stored.last_written_seq = self.persist_seq;
         }
     }
 
@@ -419,10 +449,19 @@ impl ChatSession {
                         this.thread =
                             Thread::restore(super::SERVER_NAME, Some(conversation.title), entries);
                         this.list = new_list(this.thread.entries.len());
-                        this.stored = Arc::new(Mutex::new(Some(StoredRow {
-                            id: conversation.id,
-                            source: conversation.source,
-                        })));
+                        {
+                            let mut prev = lock(&this.stored);
+                            if prev.row.as_ref().map(|row| row.id) == Some(conversation.id) {
+                                prev.last_written_seq = u64::MAX;
+                            }
+                        }
+                        this.stored = Arc::new(Mutex::new(PersistState {
+                            row: Some(StoredRow {
+                                id: conversation.id,
+                                source: conversation.source,
+                            }),
+                            last_written_seq: 0,
+                        }));
                         this.session_id = conversation.session_id;
                         this.agent_of_conversation = Some(conversation.agent);
                         this.sent_instructions = conversation.instructions;
@@ -463,7 +502,16 @@ impl ChatSession {
 
     /// Delete a kept conversation; the open one is cleared.
     pub fn delete_conversation(&mut self, id: i64, cx: &mut Context<Self>) {
-        if lock(&self.stored).as_ref().map(|row| row.id) == Some(id) {
+        let deleting_open = {
+            let mut stored = lock(&self.stored);
+            if stored.row.as_ref().map(|row| row.id) == Some(id) {
+                stored.last_written_seq = u64::MAX;
+                true
+            } else {
+                false
+            }
+        };
+        if deleting_open {
             self.new_conversation(cx);
         }
         if let Some(history) = &mut self.history {
@@ -988,7 +1036,8 @@ impl ChatSession {
             .splice(splice.start..splice.start + splice.removed, splice.inserted);
     }
 
-    /// Keep the conversation in the catalog. Writes run one at a time off the window's thread.
+    /// Keep the conversation in the catalog. Writes run one at a time off the window's thread,
+    /// and a slower earlier snapshot is skipped if a newer one has already landed.
     fn persist(&mut self, cx: &mut Context<Self>) {
         let Some(save) = self.save.clone() else {
             return;
@@ -1013,44 +1062,71 @@ impl ChatSession {
             .agent_of_conversation
             .clone()
             .unwrap_or_else(|| self.settings.chat.agent.clone());
-        let session_id = self.session_id.clone();
-        let sent_instructions = self.sent_instructions.clone();
-        let catalog = self.settings.catalog.clone();
+        self.persist_seq += 1;
+        let seq = self.persist_seq;
+        let snapshot = PersistSnapshot {
+            catalog: self.settings.catalog.clone(),
+            career: save.career,
+            source: save.source,
+            agent,
+            session_id: self.session_id.clone(),
+            title,
+            entries,
+            sent_instructions: self.sent_instructions.clone(),
+        };
         let stored = Arc::clone(&self.stored);
         cx.background_spawn(async move {
-            let mut row = lock(&stored);
-            let result = Catalog::open(&catalog).and_then(|c| {
-                if let Some(existing) = row.as_ref()
-                    && c.save_conversation(
-                        existing.id,
-                        session_id.as_deref(),
-                        &title,
-                        &entries,
-                        sent_instructions.as_deref(),
-                    )?
-                {
-                    return Ok(());
-                }
-                let id = c.create_conversation(&save.career, save.source.as_deref(), &agent)?;
-                *row = Some(StoredRow {
-                    id,
-                    source: save.source.clone(),
-                });
-                c.save_conversation(
-                    id,
-                    session_id.as_deref(),
-                    &title,
-                    &entries,
-                    sent_instructions.as_deref(),
-                )?;
-                Ok(())
-            });
-            if let Err(e) = result {
+            if let Err(e) = write_persist_snapshot(&stored, seq, &snapshot) {
                 eprintln!("[chat] couldn't keep the conversation: {e}");
             }
         })
         .detach();
     }
+}
+
+/// Write `snapshot` to the catalog if no newer sequence has already been persisted for this
+/// conversation. Returns `Ok(true)` when written, `Ok(false)` when skipped as stale.
+fn write_persist_snapshot(
+    stored: &Mutex<PersistState>,
+    seq: u64,
+    snapshot: &PersistSnapshot,
+) -> fm_store::Result<bool> {
+    let mut state = lock(stored);
+    if seq <= state.last_written_seq {
+        return Ok(false);
+    }
+    let catalog = Catalog::open(&snapshot.catalog)?;
+    let updated = if let Some(existing) = state.row.as_ref() {
+        catalog.save_conversation(
+            existing.id,
+            snapshot.session_id.as_deref(),
+            &snapshot.title,
+            &snapshot.entries,
+            snapshot.sent_instructions.as_deref(),
+        )?
+    } else {
+        false
+    };
+    if !updated {
+        let id = catalog.create_conversation(
+            &snapshot.career,
+            snapshot.source.as_deref(),
+            &snapshot.agent,
+        )?;
+        state.row = Some(StoredRow {
+            id,
+            source: snapshot.source.clone(),
+        });
+        catalog.save_conversation(
+            id,
+            snapshot.session_id.as_deref(),
+            &snapshot.title,
+            &snapshot.entries,
+            snapshot.sent_instructions.as_deref(),
+        )?;
+    }
+    state.last_written_seq = seq;
+    Ok(true)
 }
 
 impl Drop for ChatSession {
@@ -1780,5 +1856,124 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(session.read_with(cx, |s, _| s.last_launch.is_some()));
+    }
+
+    #[test]
+    fn an_older_persist_snapshot_cannot_overwrite_a_newer_one() {
+        let catalog_path = temp_catalog("ordered-persist");
+        let stored = Mutex::new(PersistState::default());
+
+        let q1 = vec![Entry::Question {
+            text: "Primeira pergunta".to_owned(),
+        }];
+        let q1_a1 = vec![
+            Entry::Question {
+                text: "Primeira pergunta".to_owned(),
+            },
+            Entry::Answer {
+                text: "Resposta".to_owned(),
+            },
+        ];
+        let q1_a1_q2 = vec![
+            Entry::Question {
+                text: "Primeira pergunta".to_owned(),
+            },
+            Entry::Answer {
+                text: "Resposta".to_owned(),
+            },
+            Entry::Question {
+                text: "Segunda pergunta".to_owned(),
+            },
+        ];
+
+        let snapshot = |session_id: Option<&str>, title: &str, entries: &[Entry]| PersistSnapshot {
+            catalog: catalog_path.clone(),
+            career: "Benfica".to_owned(),
+            source: Some("/saves/a.fm".to_owned()),
+            agent: "claude".to_owned(),
+            session_id: session_id.map(str::to_owned),
+            title: title.to_owned(),
+            entries: serde_json::to_string(entries).unwrap(),
+            sent_instructions: None,
+        };
+
+        let older = snapshot(None, "Primeira pergunta", &q1);
+        let newer = snapshot(Some("sess-1"), "Plantel", &q1_a1);
+        let newest = snapshot(Some("sess-1"), "Plantel", &q1_a1_q2);
+
+        // Newer snapshot (seq 2) lands before the earlier snapshot (seq 1).
+        assert!(write_persist_snapshot(&stored, 2, &newer).unwrap());
+        assert!(!write_persist_snapshot(&stored, 1, &older).unwrap());
+
+        let catalog = Catalog::open(&catalog_path).unwrap();
+        let rows = catalog.conversations("Benfica").unwrap();
+        assert_eq!(rows.len(), 1);
+        let kept = catalog.conversation(rows[0].id).unwrap().unwrap();
+        assert_eq!(kept.session_id.as_deref(), Some("sess-1"));
+        assert_eq!(kept.title, "Plantel");
+        assert_eq!(
+            serde_json::from_str::<Vec<Entry>>(&kept.entries).unwrap(),
+            q1_a1
+        );
+
+        // A later snapshot (seq 3) still updates the same catalog row cleanly.
+        assert!(write_persist_snapshot(&stored, 3, &newest).unwrap());
+        let rows = catalog.conversations("Benfica").unwrap();
+        assert_eq!(rows.len(), 1);
+        let kept = catalog.conversation(rows[0].id).unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Vec<Entry>>(&kept.entries).unwrap(),
+            q1_a1_q2
+        );
+
+        let _ = std::fs::remove_file(&catalog_path);
+    }
+
+    #[gpui::test]
+    fn save_removed_skips_stale_in_flight_persist(cx: &mut gpui::TestAppContext) {
+        let catalog_path = temp_catalog("save-removed-stale");
+        let mut s = settings("custom");
+        s.chat.custom_command = "/nonexistent/scoutr-test-agent".to_owned();
+        s.catalog = catalog_path.clone();
+        let session = cx.new(|_| ChatSession::new(s));
+
+        let (stored_handle, stale_seq) = session.update(cx, |s, cx| {
+            s.set_save(
+                Some(Save {
+                    career: "Benfica".to_owned(),
+                    source: Some("/saves/a.fm".to_owned()),
+                }),
+                cx,
+            );
+            s.persist_seq += 1;
+            let seq = s.persist_seq;
+            let stored = Arc::clone(&s.stored);
+            // Save is trashed before the queued snapshot gets a chance to write.
+            s.save_removed(Path::new("/saves/a.fm"), true);
+            (stored, seq)
+        });
+
+        let stale = PersistSnapshot {
+            catalog: catalog_path.clone(),
+            career: "Benfica".to_owned(),
+            source: Some("/saves/a.fm".to_owned()),
+            agent: "custom".to_owned(),
+            session_id: None,
+            title: "Stale".to_owned(),
+            entries: serde_json::to_string(&[Entry::Question {
+                text: "Stale".to_owned(),
+            }])
+            .unwrap(),
+            sent_instructions: None,
+        };
+        assert!(!write_persist_snapshot(&stored_handle, stale_seq, &stale).unwrap());
+        assert!(
+            Catalog::open(&catalog_path)
+                .unwrap()
+                .conversations("Benfica")
+                .unwrap()
+                .is_empty()
+        );
+        let _ = std::fs::remove_file(&catalog_path);
     }
 }
