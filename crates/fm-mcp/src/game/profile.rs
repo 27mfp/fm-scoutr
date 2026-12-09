@@ -1627,23 +1627,48 @@ mod advanced_setup {
 
     /// Scan all loaded nations in `NationsTableGameCreation` (scrolling through the virtualised
     /// table and then returning to the top so subsequent operations start cleanly).
-    fn read_all_table_nations(initial_buttons: &[Element]) -> Result<Vec<SetupToggle>, ToolError> {
-        let mut seen: Vec<SetupToggle> = visible_table_nations(initial_buttons)?;
-        if seen.is_empty() {
-            return Ok(seen);
+    fn read_all_table_nations() -> Result<Vec<SetupToggle>, ToolError> {
+        Ok(scan_table(false)?.0)
+    }
+
+    /// The nations table's rows, and each nation's league as `(nation, league)`.
+    type TableScan = (Vec<SetupToggle>, Vec<(String, String)>);
+
+    /// [`read_all_table_nations`] with each nation's league, read on the same scroll page.
+    fn read_all_table_rows() -> Result<TableScan, ToolError> {
+        scan_table(true)
+    }
+
+    /// Every nation row from the table's top: the scroll view is reset to 0 first, as the table
+    /// keeps the offset of the last scan (or of the other league tab), and again at the end.
+    fn scan_table(with_leagues: bool) -> Result<TableScan, ToolError> {
+        let scroll_path = nations_table_scroll_container()?;
+        if let Some(path) = scroll_path.as_deref() {
+            let _ = bridge::ui_set_value(path, json!(0.0));
+            pause();
         }
-        let Some(scroll_path) = nations_table_scroll_container()? else {
-            return Ok(seen);
+        let page = || -> Result<TableScan, ToolError> {
+            let buttons = shown(json!({ "type": "SIButton", "limit": 120 }))?;
+            let nations = visible_table_nations(&buttons)?;
+            let leagues = if with_leagues {
+                visible_row_leagues()?
+            } else {
+                Vec::new()
+            };
+            Ok((nations, leagues))
+        };
+        let (mut seen, mut leagues) = page()?;
+        let Some(scroll_path) = scroll_path.filter(|_| !seen.is_empty()) else {
+            return Ok((seen, leagues));
         };
         let mut offset = 0.0_f64;
         for _ in 0..16 {
             offset += 240.0;
             let _ = bridge::ui_set_value(&scroll_path, json!(offset));
             pause();
-            let btns = shown(json!({ "type": "SIButton", "limit": 120 }))?;
-            let page = visible_table_nations(&btns)?;
+            let (nations, page_leagues) = page()?;
             let mut added_any = false;
-            for entry in page {
+            for entry in nations {
                 if !seen
                     .iter()
                     .any(|s| s.label.eq_ignore_ascii_case(&entry.label))
@@ -1652,13 +1677,18 @@ mod advanced_setup {
                     added_any = true;
                 }
             }
+            for (nation, league) in page_leagues {
+                if !leagues.iter().any(|(n, _)| n.eq_ignore_ascii_case(&nation)) {
+                    leagues.push((nation, league));
+                }
+            }
             if !added_any {
                 break;
             }
         }
         let _ = bridge::ui_set_value(&scroll_path, json!(0.0));
         pause();
-        Ok(seen)
+        Ok((seen, leagues))
     }
 
     /// The league tab buttons above FM 27's nations table ("Ligas Masculinas" / "Men's Leagues"
@@ -1761,9 +1791,8 @@ mod advanced_setup {
         let mut rows = Vec::new();
         for (gender, _) in &tabs {
             show_league_tab(gender)?;
-            let buttons = shown(json!({ "type": "SIButton", "limit": 120 }))?;
-            let leagues = visible_row_leagues()?;
-            for toggle in read_all_table_nations(&buttons)? {
+            let (toggles, leagues) = read_all_table_rows()?;
+            for toggle in toggles {
                 let league = leagues
                     .iter()
                     .find(|(nation, _)| nation.eq_ignore_ascii_case(&toggle.label))
@@ -1791,6 +1820,30 @@ mod advanced_setup {
             }
         }
         out
+    }
+
+    /// The wanted `nations` that no league tab plays yet, which the add-nations modal must add.
+    /// The table's buttons only remove (`EventDeselectNation`), and a nation active only on the
+    /// other tab lists with a disabled one, so the table is read, never pressed, to add.
+    pub(super) fn nations_to_add(rows: &[LeagueRow], nations: &[String]) -> Vec<String> {
+        let active = active_nations(rows);
+        nations
+            .iter()
+            .filter(|want| {
+                let candidates = matching_candidates(want, &[]);
+                let exact = active
+                    .iter()
+                    .any(|n| candidates.contains(&n.trim().to_lowercase()));
+                let partial = || {
+                    active.iter().any(|n| {
+                        let n = n.trim().to_lowercase();
+                        candidates.iter().any(|c| n.contains(c.as_str()))
+                    })
+                };
+                !(exact || partial())
+            })
+            .cloned()
+            .collect()
     }
 
     /// `{men: [{nation, league, active}], women: [...]}`, or null on a screen without league tabs.
@@ -1846,6 +1899,7 @@ mod advanced_setup {
         let mut removed_label: Option<String> = None;
         let mut removed_on: Vec<&'static str> = Vec::new();
         let mut disabled: Vec<(String, &'static str)> = Vec::new();
+        let mut late_disabled: Vec<&'static str> = Vec::new();
         for target in &targets {
             if let Some(gender) = target {
                 show_league_tab(gender)?;
@@ -1858,7 +1912,11 @@ mod advanced_setup {
                     }
                 }
                 TableRemoval::Disabled(label) => {
-                    disabled.push((label, target.unwrap_or("current")));
+                    let tab = target.unwrap_or("current");
+                    if removed_label.is_some() {
+                        late_disabled.push(tab);
+                    }
+                    disabled.push((label, tab));
                 }
                 TableRemoval::Missing => {}
             }
@@ -1869,6 +1927,25 @@ mod advanced_setup {
             show_league_tab(gender)?;
         }
         if let Some(label) = removed_label {
+            // A tab refused after another removed: the nation still plays there, so it is not
+            // deselected. A refusal before the first removal is the tab it never played on.
+            if !late_disabled.is_empty() {
+                return Err(ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    format!(
+                        "nation {label:?} lost its {} leagues but its remove button stayed disabled on the {} tab(s): it is still playable there",
+                        removed_on.join(" and "),
+                        late_disabled.join(" and ")
+                    ),
+                    "Call game_new_career_advanced with confirm false to read the leagues field, then remove the remaining tab's leagues by hand with game_ui_press, or keep the nation.",
+                )
+                .with_details(json!({
+                    "nation": label,
+                    "removed": removed_on,
+                    "tabs": late_disabled,
+                })));
+            }
             return Ok((label, removed_on));
         }
         if let Some((label, _)) = disabled.first() {
@@ -2042,7 +2119,7 @@ mod advanced_setup {
         }
 
         if nations.is_empty() {
-            nations = read_all_table_nations(&buttons)?;
+            nations = read_all_table_nations()?;
         }
 
         if !extra_buttons.is_empty() {
@@ -3021,7 +3098,15 @@ mod advanced_setup {
         // 4. Apply nation additions (inline toggles OR FM 27 AddNationsModal).
         let mut added_nations: Vec<String> = Vec::new();
         let mut modal_nations_to_add: Vec<String> = Vec::new();
-        for want in &args.nations {
+        let inline_nations: &[String] = if snapshot.add_nations_button.is_some() {
+            // FM 27's table: a nation counts as selected when any league tab plays it, and is
+            // otherwise added through the modal; its row's button is never pressed to add.
+            modal_nations_to_add = nations_to_add(&league_rows, &args.nations);
+            &[]
+        } else {
+            &args.nations
+        };
+        for want in inline_nations {
             if let Some(ctrl) = find_toggle_match(&snapshot.nations, want, &[]) {
                 if !ctrl.selected
                     || ctrl
@@ -3041,8 +3126,6 @@ mod advanced_setup {
                     pause();
                     added_nations.push(ctrl.label.clone());
                 }
-            } else if snapshot.add_nations_button.is_some() {
-                modal_nations_to_add.push(want.clone());
             } else {
                 return Err(invalid_choice("nations", want, &available_nations));
             }
@@ -3509,32 +3592,24 @@ mod advanced_club {
     const CLUB_HEADER_NAME: &str = "IconAndName";
     const NEXT_ANCESTOR: &str = "ClubNext";
 
-    /// The labels the gender rows carry, by gender, in the languages the client ships.
+    /// The gender row labels, keyed into `label_ids.rs` (ADR 0013): they match in Portuguese and
+    /// English now, and in every captured language once `tools/lang/label_ids.py` gives them ids.
+    const MEN_LABELS: [&str; 2] = ["Homens", "Men"];
+    const WOMEN_LABELS: [&str; 2] = ["Mulheres", "Women"];
+
+    /// Which gender a gender row's (or the header's `GenderSwitch`) label names, through the
+    /// game's string table. The gender level itself is told by structure ([`gender_level`]).
     pub(super) fn gender_of(label: &str) -> Option<&'static str> {
-        let l = label.trim().to_lowercase();
-        const MEN: [&str; 8] = [
-            "men",
-            "men's",
-            "homens",
-            "masculino",
-            "hombres",
-            "masculin",
-            "herren",
-            "uomini",
-        ];
-        const WOMEN: [&str; 8] = [
-            "women", "women's", "mulheres", "feminino", "mujeres", "féminin", "damen", "donne",
-        ];
-        if MEN.contains(&l.as_str()) {
+        if crate::game::labels::is_label(label, &MEN_LABELS) {
             Some(MENS)
-        } else if WOMEN.contains(&l.as_str()) {
+        } else if crate::game::labels::is_label(label, &WOMEN_LABELS) {
             Some(WOMENS)
         } else {
             None
         }
     }
 
-    fn parse_gender(arguments: &Value) -> Result<Option<&'static str>, ToolError> {
+    pub(super) fn parse_gender(arguments: &Value) -> Result<Option<&'static str>, ToolError> {
         match text_arg(arguments, "gender") {
             None => Ok(None),
             Some(g) => match g.trim().to_lowercase().as_str() {
@@ -3551,7 +3626,8 @@ mod advanced_club {
     /// `(gender, nation, competition)` as the league dropdown's header shows them.
     type ShownLeague = (Option<String>, Option<String>, Option<String>);
 
-    /// The league the dropdown shows now.
+    /// The league the dropdown shows now. The gender is the first text under `GenderSwitch`,
+    /// whatever it reads.
     fn dropdown_league() -> Result<ShownLeague, ToolError> {
         let texts: Vec<Element> = shown(json!({ "type": "SIText", "limit": 200 }))?
             .into_iter()
@@ -3566,7 +3642,7 @@ mod advanced_club {
         let gender = texts
             .iter()
             .filter(|t| t.under(GENDER_SWITCH))
-            .find_map(|t| plain(t).filter(|text| gender_of(text).is_some()));
+            .find_map(plain);
         Ok((gender, named(NATION_NAME), named(COMPETITION_NAME)))
     }
 
@@ -3595,8 +3671,49 @@ mod advanced_club {
         })
     }
 
+    /// Whether a nation's list is its gender level: every row opens a nested list of its own
+    /// (`ChildDropdown`), where a competition row is a leaf.
+    fn gender_level(rows: &[Element]) -> Result<bool, ToolError> {
+        if rows.is_empty() {
+            return Ok(false);
+        }
+        for row in rows {
+            if find(json!({ "name": CHILD_DROPDOWN, "under": row.path, "limit": 2 }))?.is_empty() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The gender row to open: the one `want` names, or the sole row when the nation plays one
+    /// gender only and the caller named none.
+    pub(super) fn gender_row(
+        labels: &[String],
+        want: Option<&'static str>,
+        default: &'static str,
+    ) -> Result<usize, ToolError> {
+        if want.is_none() && labels.len() == 1 {
+            return Ok(0);
+        }
+        let want = want.unwrap_or(default);
+        if let Some(index) = labels.iter().position(|l| gender_of(l) == Some(want)) {
+            return Ok(index);
+        }
+        // In a language whose gender labels have no id yet, neither row reads as a gender: the
+        // game lists men's before women's, as its league tabs (`MansOption`, `WomansOption`).
+        if labels.len() == 2 && labels.iter().all(|l| gender_of(l).is_none()) {
+            return Ok(usize::from(want == WOMENS));
+        }
+        Err(invalid_choice("gender", want, labels))
+    }
+
+    fn same_text(a: &str, b: &str) -> bool {
+        a.trim().eq_ignore_ascii_case(b.trim())
+    }
+
     /// Choose `nation`, `gender` and `league` through the dropdown's nested lists (nation →
-    /// gender → competition). A part left out keeps what the dropdown shows.
+    /// gender → competition). A part left out keeps what the dropdown shows, except the gender
+    /// when the nation changes: it is then men's, or the only one the nation plays.
     fn choose_league(
         nation: Option<&str>,
         gender: Option<&'static str>,
@@ -3607,12 +3724,10 @@ mod advanced_club {
         let (shown_gender, shown_nation, shown_league) = dropdown_league()?;
         let shown_gender_key = shown_gender.as_deref().and_then(gender_of);
         let same = |want: Option<&str>, now: &Option<String>| {
-            want.is_none_or(|w| {
-                now.as_deref()
-                    .is_some_and(|n| n.trim().eq_ignore_ascii_case(w.trim()))
-            })
+            want.is_none_or(|w| now.as_deref().is_some_and(|n| same_text(n, w)))
         };
-        if same(nation, &shown_nation)
+        let same_nation = same(nation, &shown_nation);
+        if same_nation
             && gender.is_none_or(|g| shown_gender_key == Some(g))
             && same(league, &shown_league)
             && let (Some(g), Some(n), Some(l)) = (&shown_gender, &shown_nation, &shown_league)
@@ -3620,23 +3735,32 @@ mod advanced_club {
             return Ok((n.clone(), g.clone(), l.clone()));
         }
         let want_nation = nation.map(str::to_owned).or_else(|| shown_nation.clone());
-        let want_gender = gender.or(shown_gender_key).unwrap_or(MENS);
+        // Another nation's gender says nothing about this one: start again from men's.
+        let default_gender = if same_nation {
+            shown_gender_key.unwrap_or(MENS)
+        } else {
+            MENS
+        };
         let dropdown = league_dropdown()?;
         let level0 = open_list(step, || press(&dropdown))?;
         let (nation_row, nation_label) =
             choose_row("nation", &level0, want_nation.as_deref(), rng)?;
         let mut list = open_child(step, &nation_row)?;
         let (rows, row_labels) = list_rows(&list)?;
-        let gender_label;
-        if row_labels.iter().any(|l| gender_of(l).is_some()) {
-            let index = row_labels
-                .iter()
-                .position(|l| gender_of(l) == Some(want_gender))
-                .ok_or_else(|| invalid_choice("gender", want_gender, &row_labels))?;
+        let mut gender_label = String::new();
+        if gender_level(&rows)? {
+            let index = gender_row(&row_labels, gender, default_gender)?;
             gender_label = row_labels[index].clone();
             list = open_child(step, &rows[index])?;
-        } else {
-            gender_label = shown_gender.clone().unwrap_or_default();
+        } else if let Some(want) = gender {
+            // A nation without a gender level plays one gender: the header says which.
+            if !same_nation || shown_gender_key != Some(want) {
+                return Err(invalid_choice(
+                    "gender",
+                    want,
+                    &shown_gender.clone().into_iter().collect::<Vec<_>>(),
+                ));
+            }
         }
         let want_league = match league {
             Some(l) => Some(l.to_owned()),
@@ -3658,16 +3782,18 @@ mod advanced_club {
         };
         press(&league_row)?;
         pause();
-        wait_for(step, "the dropdown showing the league", || {
-            let (_, n, l) = dropdown_league()?;
-            Ok((n
-                .as_deref()
-                .is_some_and(|n| n.trim() == nation_label.trim())
-                && l.as_deref()
-                    .is_some_and(|l| l.trim() == league_label.trim()))
-            .then_some(()))
+        let shown_gender = wait_for(step, "the dropdown showing the league", || {
+            let (g, n, l) = dropdown_league()?;
+            let ok = n.as_deref().is_some_and(|n| same_text(n, &nation_label))
+                && l.as_deref().is_some_and(|l| same_text(l, &league_label))
+                && (gender_label.is_empty()
+                    || g.as_deref().is_some_and(|g| same_text(g, &gender_label)));
+            Ok(ok.then_some(g))
         })?;
         pause();
+        if gender_label.is_empty() {
+            gender_label = shown_gender.unwrap_or_default();
+        }
         Ok((nation_label, gender_label, league_label))
     }
 
@@ -3700,13 +3826,25 @@ mod advanced_club {
             .collect())
     }
 
-    /// Every club of the league, scrolling the streamed table so each row is reached; stops at
-    /// `want` when it shows.
+    /// Every club of the league, scrolling the streamed table from its top so each row is
+    /// reached; stops at `want` when it shows.
     fn find_club(want: Option<&str>, rng: &mut Rng) -> Result<(String, Element), ToolError> {
-        let first = wait_for("club", "the league's clubs listing", || {
-            let rows = club_rows()?;
-            Ok((!rows.is_empty()).then_some(rows))
-        })?;
+        let listing = || {
+            wait_for("club", "the league's clubs listing", || {
+                let rows = club_rows()?;
+                Ok((!rows.is_empty()).then_some(rows))
+            })
+        };
+        let mut first = listing()?;
+        // The table keeps the offset of the last league shown: start from its top.
+        let scroll = scroll_of(&first[0].1)?;
+        let mut max = 0.0_f64;
+        if let Some(scroll) = scroll.as_deref() {
+            let top = bridge::ui_set_value(scroll, json!(0.0))?;
+            max = top["max"].as_f64().unwrap_or(0.0).max(0.0);
+            pause();
+            first = listing()?;
+        }
         let Some(want) = want else {
             let index = rng.below(first.len());
             return Ok(first[index].clone());
@@ -3718,25 +3856,20 @@ mod advanced_club {
         if let Some(index) = position(&seen, want) {
             return Ok(first[index].clone());
         }
-        let scroll = scroll_of(&first[0].1)?;
         if let Some(scroll) = scroll.as_deref() {
             let mut offset = 0.0_f64;
-            for _ in 0..20 {
-                offset += SCROLL_STEP / 2.0;
+            while offset < max {
+                offset = (offset + SCROLL_STEP / 2.0).min(max);
                 bridge::ui_set_value(scroll, json!(offset))?;
                 pause();
                 let rows = club_rows()?;
                 if let Some(index) = position(&labels_of(&rows), want) {
                     return Ok(rows[index].clone());
                 }
-                let before = seen.len();
                 for label in labels_of(&rows) {
                     if !seen.contains(&label) {
                         seen.push(label);
                     }
-                }
-                if seen.len() == before {
-                    break;
                 }
             }
             bridge::ui_set_value(scroll, json!(0.0))?;
@@ -5545,11 +5678,43 @@ mod tests {
     struct LeagueTabs {
         active: usize,
         tabs: [Vec<TabRow>; 2],
+        /// The first row the streamed table shows, set by its scroll view (one row per 240).
+        first: usize,
+        /// How many rows show at once (`usize::MAX` for the whole table).
+        page: usize,
+        /// A nation whose other tab refuses removal once one tab removed its leagues, as for the
+        /// last playable nation.
+        lock_after_remove: Option<String>,
+        pressed: Vec<String>,
     }
 
     impl LeagueTabs {
+        fn new(tabs: [Vec<TabRow>; 2]) -> Self {
+            LeagueTabs {
+                active: 0,
+                tabs,
+                first: 0,
+                page: usize::MAX,
+                lock_after_remove: None,
+                pressed: Vec::new(),
+            }
+        }
+
+        fn scroll(&mut self, value: f64) {
+            let len = self.tabs[self.active].len();
+            let last = len.saturating_sub(self.page.min(len));
+            self.first = ((value / 240.0) as usize).min(last);
+        }
+
         fn elements(&self) -> Vec<Value> {
-            let mut out = Vec::new();
+            let mut out = vec![scripted(
+                "0/tbl",
+                None,
+                "SIScrollView",
+                None,
+                &["NationsTableGameCreation"],
+                json!({}),
+            )];
             for (index, (path, anchor)) in
                 [("0/tabs/m", "MansOption"), ("0/tabs/w", "WomansOption")]
                     .into_iter()
@@ -5569,7 +5734,12 @@ mod tests {
                     json!({ "classes": classes }),
                 ));
             }
-            for (i, (nation, league, enabled)) in self.tabs[self.active].iter().enumerate() {
+            for (i, (nation, league, enabled)) in self.tabs[self.active]
+                .iter()
+                .enumerate()
+                .skip(self.first)
+                .take(self.page)
+            {
                 let row = format!("0/tbl/r{i}");
                 out.push(scripted(
                     &format!("{row}/a/b/c/d/e/f/g/h"),
@@ -5608,6 +5778,7 @@ mod tests {
         }
 
         fn press(&mut self, path: &str) {
+            self.pressed.push(path.to_owned());
             match path {
                 "0/tabs/m" => self.active = 0,
                 "0/tabs/w" => self.active = 1,
@@ -5624,7 +5795,12 @@ mod tests {
                         .iter()
                         .any(|(n, _, on)| *n == nation && *on)
                     {
-                        self.tabs[self.active][index] = (nation, "Nenhuma".into(), false);
+                        self.tabs[self.active][index] = (nation.clone(), "Nenhuma".into(), false);
+                        if self.lock_after_remove.as_deref() == Some(nation.as_str()) {
+                            for row in self.tabs[other].iter_mut().filter(|r| r.0 == nation) {
+                                row.2 = false;
+                            }
+                        }
                     } else {
                         for tab in &mut self.tabs {
                             tab.retain(|(n, _, _)| *n != nation);
@@ -5635,32 +5811,17 @@ mod tests {
         }
     }
 
-    #[test]
-    fn advanced_setup_reads_and_removes_leagues_on_both_tabs() {
-        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
-        use std::sync::{Arc, Mutex};
+    fn row(nation: &str, league: &str, on: bool) -> TabRow {
+        (nation.to_owned(), league.to_owned(), on)
+    }
 
-        let row = |n: &str, l: &str, on: bool| (n.to_owned(), l.to_owned(), on);
-        // The world of the playthrough: England in both, the USA only in women's leagues.
-        let screen = Arc::new(Mutex::new(LeagueTabs {
-            active: 0,
-            tabs: [
-                vec![
-                    row("Inglaterra", "Sky Bet League Two e superiores", true),
-                    row("E.U.A.", "Nenhuma", false),
-                ],
-                vec![
-                    row(
-                        "Inglaterra",
-                        "Barclays Women's Super League 2 e superiores",
-                        true,
-                    ),
-                    row("E.U.A.", "Apenas a National Women's Soccer League", true),
-                ],
-            ],
-        }));
+    /// A bridge serving `screen`'s nations table: finds, presses and the table's scroll view.
+    fn league_tabs_server(
+        screen: &std::sync::Arc<std::sync::Mutex<LeagueTabs>>,
+    ) -> crate::game::bridge::tests::ScriptedServer {
+        use crate::game::bridge::tests::{ScriptedServer, id_of};
         let srv = screen.clone();
-        let server = ScriptedServer::start(move |line| {
+        ScriptedServer::start(move |line| {
             let req: Value = serde_json::from_str(line).unwrap();
             let mut screen = srv.lock().unwrap();
             let result = match req["op"].as_str().unwrap() {
@@ -5669,10 +5830,38 @@ mod tests {
                     screen.press(req["path"].as_str().unwrap());
                     json!({ "pressed": true })
                 }
+                "ui_set_value" => {
+                    assert_eq!(req["path"], json!("0/tbl"));
+                    screen.scroll(req["value"].as_f64().unwrap());
+                    json!({ "value": req["value"], "max": 2400.0 })
+                }
                 other => panic!("unexpected op {other}"),
             };
             json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
-        });
+        })
+    }
+
+    #[test]
+    fn advanced_setup_reads_and_removes_leagues_on_both_tabs() {
+        use crate::game::bridge::tests::BridgeEnv;
+        use std::sync::{Arc, Mutex};
+
+        // The world of the playthrough: England in both, the USA only in women's leagues.
+        let screen = Arc::new(Mutex::new(LeagueTabs::new([
+            vec![
+                row("Inglaterra", "Sky Bet League Two e superiores", true),
+                row("E.U.A.", "Nenhuma", false),
+            ],
+            vec![
+                row(
+                    "Inglaterra",
+                    "Barclays Women's Super League 2 e superiores",
+                    true,
+                ),
+                row("E.U.A.", "Apenas a National Women's Soccer League", true),
+            ],
+        ])));
+        let server = league_tabs_server(&screen);
         let _env = BridgeEnv::set(server.addr());
 
         let rows = advanced_setup::read_league_rows().unwrap();
@@ -5739,6 +5928,116 @@ mod tests {
         );
     }
 
+    /// Finding 6 of PR #169: the table keeps the offset of an earlier scan. Every scan starts
+    /// from the top, and each row's league is read on the page that shows it.
+    #[test]
+    fn league_rows_are_read_from_the_tables_top_with_each_pages_leagues() {
+        use crate::game::bridge::tests::BridgeEnv;
+        use std::sync::{Arc, Mutex};
+
+        let men: Vec<TabRow> = ["Inglaterra", "Escócia", "País de Gales", "Irlanda do Norte"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| row(n, &format!("Liga {i}"), true))
+            .collect();
+        let women: Vec<TabRow> = men
+            .iter()
+            .map(|(n, l, _)| row(n, &format!("{l} Feminina"), true))
+            .collect();
+        let mut tabs = LeagueTabs::new([men, women]);
+        tabs.page = 2;
+        tabs.first = 2; // left scrolled down by an earlier scan
+        let screen = Arc::new(Mutex::new(tabs));
+        let server = league_tabs_server(&screen);
+        let _env = BridgeEnv::set(server.addr());
+
+        let rows = advanced_setup::read_league_rows().unwrap();
+        let men: Vec<(String, Option<String>)> = rows
+            .iter()
+            .filter(|r| r.gender == MENS)
+            .map(|r| (r.nation.clone(), r.league.clone()))
+            .collect();
+        assert_eq!(
+            men,
+            vec![
+                ("Inglaterra".to_owned(), Some("Liga 0".to_owned())),
+                ("Escócia".to_owned(), Some("Liga 1".to_owned())),
+                ("País de Gales".to_owned(), Some("Liga 2".to_owned())),
+                ("Irlanda do Norte".to_owned(), Some("Liga 3".to_owned())),
+            ],
+            "every row, from the top, with the league of its own page"
+        );
+        assert_eq!(rows.iter().filter(|r| r.gender == WOMENS).count(), 4);
+        assert!(rows.iter().all(|r| r.league.is_some()));
+        assert_eq!(screen.lock().unwrap().first, 0, "the scan ends at the top");
+    }
+
+    /// Finding 5 of PR #169: a tab that refuses after another removed leaves the nation playable,
+    /// which is an error naming that tab, not a deselected nation.
+    #[test]
+    fn a_tab_refusing_after_a_removal_is_reported_not_swallowed() {
+        use crate::game::bridge::tests::BridgeEnv;
+        use std::sync::{Arc, Mutex};
+
+        let mut tabs = LeagueTabs::new([
+            vec![row("Inglaterra", "Premier League", true)],
+            vec![row("Inglaterra", "Women's Super League", true)],
+        ]);
+        tabs.lock_after_remove = Some("Inglaterra".to_owned());
+        let screen = Arc::new(Mutex::new(tabs));
+        let server = league_tabs_server(&screen);
+        let _env = BridgeEnv::set(server.addr());
+
+        let available = vec!["Inglaterra".to_owned()];
+        let error =
+            advanced_setup::remove_nation_leagues("Inglaterra", &[MENS, WOMENS], &available)
+                .unwrap_err();
+        assert_eq!(error.code, Code::PreconditionFailed);
+        let details = error.details.as_deref().unwrap();
+        assert_eq!(details["nation"], json!("Inglaterra"));
+        assert_eq!(details["removed"], json!(["men"]));
+        assert_eq!(details["tabs"], json!(["women"]));
+        assert!(error.message.contains("women"), "{}", error.message);
+        let screen = screen.lock().unwrap();
+        assert_eq!(screen.active, 0, "the men's tab shows again");
+        assert_eq!(
+            screen.tabs[1][0],
+            row("Inglaterra", "Women's Super League", false)
+        );
+    }
+
+    /// Finding 1 of PR #169: on the nations table a wanted nation that some tab plays is already
+    /// selected (E.U.A., women's only, with a disabled men's button); one no tab lists goes to the
+    /// add-nations modal. The table's buttons are never pressed to add.
+    #[test]
+    fn a_nation_active_on_either_tab_is_not_added_again() {
+        let league = |gender, nation: &str, active| advanced_setup::LeagueRow {
+            gender,
+            nation: nation.to_owned(),
+            league: None,
+            active,
+        };
+        let rows = vec![
+            league(MENS, "Inglaterra", true),
+            league(MENS, "E.U.A.", false),
+            league(WOMENS, "Inglaterra", true),
+            league(WOMENS, "E.U.A.", true),
+        ];
+        let want =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|n| (*n).to_owned()).collect() };
+        assert!(advanced_setup::nations_to_add(&rows, &want(&["E.U.A.", "inglaterra"])).is_empty());
+        assert_eq!(
+            advanced_setup::nations_to_add(&rows, &want(&["E.U.A.", "Brasil", "Portugal"])),
+            want(&["Brasil", "Portugal"])
+        );
+        // Listed on the men's tab only with a disabled button and nowhere active: add it.
+        let inactive = vec![league(MENS, "Escócia", false)];
+        assert_eq!(
+            advanced_setup::nations_to_add(&inactive, &want(&["Escócia"])),
+            want(&["Escócia"])
+        );
+    }
+
     #[test]
     fn a_league_dropdown_gender_reads_in_any_language() {
         assert_eq!(advanced_club::gender_of("Homens"), Some(MENS));
@@ -5757,199 +6056,386 @@ mod tests {
         assert!(!creating_career(&["PortalScreen", "Watermark"]));
     }
 
-    #[test]
-    fn new_career_club_on_the_advanced_choose_team_screen_over_scripted_bridge() {
-        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
-        use std::sync::{Arc, Mutex};
+    /// A league of the Advanced Setup team choice screen's dropdown: `(nation, gender rows)`,
+    /// each gender row `(label, competitions)`. A nation with one `None` gender has no gender
+    /// level: its competitions list straight under it.
+    type LeagueTree = Vec<(&'static str, Vec<(Option<&'static str>, Vec<&'static str>)>)>;
 
-        /// 0 = advanced team choice, 1 = profiles, 2 = world creation; then the club picked and
-        /// the club table's scroll offset.
-        struct Screen {
-            stage: u8,
-            selected: Option<usize>,
-            offset: f64,
-            pressed: Vec<String>,
+    /// FM 27's `GameCreationAdvancedSetupChooseTeamScreen`, as measured live on 2026-12-09.
+    struct ChooseTeam {
+        /// 0 = team choice, 1 = profiles, 2 = world creation.
+        stage: u8,
+        club_tab: bool,
+        tree: LeagueTree,
+        /// The header: `(gender, nation, competition)`.
+        header: (String, String, String),
+        /// The open list: `None` closed, else the indices drilled so far (nation, gender).
+        open: Option<Vec<usize>>,
+        /// The club table's scroll offset, which the game keeps between leagues.
+        offset: f64,
+        selected: Option<usize>,
+        /// The game leaves the header's gender as it was (a gender row that did not take).
+        stale_gender: bool,
+        pressed: Vec<String>,
+    }
+
+    const CLUB_MAX: f64 = 600.0;
+
+    impl ChooseTeam {
+        fn clubs(&self) -> Vec<String> {
+            match self.header.2.as_str() {
+                "Premier League" => ["Aston Villa", "Bournemouth", "Arsenal", "Chelsea"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                comp => vec![format!("{comp} A"), format!("{comp} B")],
+            }
         }
-        const CLUBS: [&str; 4] = ["Aston Villa", "Bournemouth", "Arsenal", "Chelsea"];
-        let setter = "AdvancedSelectionClubSetter";
-        let dropdown = "SelectedleagueDropdown";
-        let screen = Arc::new(Mutex::new(Screen {
-            stage: 0,
-            selected: None,
-            offset: 0.0,
-            pressed: Vec::new(),
-        }));
-        let srv = screen.clone();
-        let server = ScriptedServer::start(move |line| {
-            let req: Value = serde_json::from_str(line).unwrap();
-            let mut s = srv.lock().unwrap();
-            let elements = match s.stage {
-                0 => {
-                    let mut els = vec![
+
+        /// The rows of the open list: `(label, opens a nested list)`.
+        fn list(&self) -> Option<Vec<(String, bool)>> {
+            let open = self.open.as_ref()?;
+            let rows = match open.as_slice() {
+                [] => self
+                    .tree
+                    .iter()
+                    .map(|(n, _)| (n.to_string(), true))
+                    .collect(),
+                [n] => {
+                    let genders = &self.tree[*n].1;
+                    match genders.as_slice() {
+                        [(None, comps)] => comps.iter().map(|c| (c.to_string(), false)).collect(),
+                        _ => genders
+                            .iter()
+                            .map(|(g, _)| (g.unwrap().to_owned(), true))
+                            .collect(),
+                    }
+                }
+                [n, g] => self.tree[*n].1[*g]
+                    .1
+                    .iter()
+                    .map(|c| (c.to_string(), false))
+                    .collect(),
+                _ => unreachable!(),
+            };
+            Some(rows)
+        }
+
+        fn elements(&self) -> Vec<Value> {
+            let setter = "AdvancedSelectionClubSetter";
+            let dropdown = "SelectedleagueDropdown";
+            match self.stage {
+                0 => {}
+                1 => {
+                    return vec![
                         scripted(
-                            "0/club/dd",
+                            "0/prof/p0",
                             None,
-                            "SIDropdown",
+                            "SIRadioButton",
                             None,
-                            &[dropdown, setter],
-                            json!({}),
+                            &[],
+                            json!({ "value": "true" }),
                         ),
                         scripted(
-                            "0/club/dd/g",
-                            None,
+                            "0/prof/p0/fn",
+                            Some(PROFILE_FIRST_NAME),
                             "SIText",
-                            Some("Homens"),
-                            &["GenderSwitch", dropdown, setter],
+                            Some("Aurelio"),
+                            &[],
                             json!({}),
                         ),
+                        // After Advanced Setup the start game button takes the start career
+                        // button's place.
                         scripted(
-                            "0/club/dd/n",
-                            Some("NationName"),
-                            "SIText",
-                            Some("Inglaterra"),
-                            &[dropdown, setter],
-                            json!({}),
-                        ),
-                        scripted(
-                            "0/club/dd/c",
-                            Some("CompName"),
-                            "SIText",
-                            Some("Premier League"),
-                            &[dropdown, setter],
-                            json!({}),
-                        ),
-                        scripted(
-                            "0/club/sv",
-                            None,
-                            "SIScrollView",
-                            None,
-                            &[setter],
-                            json!({}),
-                        ),
-                        scripted(
-                            "0/club/next",
-                            None,
+                            "0/prof/start",
+                            Some(NEXT_BUTTON),
                             "SIButton",
                             None,
-                            &["ClubNext"],
-                            json!({ "enabled": s.selected.is_some() }),
+                            &[START_CAREER_ANCESTOR, START_GAME_ANCESTOR],
+                            json!({}),
                         ),
                     ];
-                    // Two rows show at a time; scrolling brings the next two.
-                    let first = if s.offset > 0.0 { 2 } else { 0 };
-                    for (i, club) in CLUBS.iter().enumerate().skip(first).take(2) {
-                        let row = format!("0/club/sv/rows/r{i}");
-                        els.push(scripted(
-                            &format!("{row}/link/t"),
-                            Some("primary-text"),
-                            "SIText",
-                            Some(club),
-                            &["ClubLink", setter],
-                            json!({}),
-                        ));
-                        let on = if s.selected == Some(i) {
-                            "true"
-                        } else {
-                            "false"
-                        };
-                        els.push(scripted(
-                            &format!("{row}/radio"),
-                            None,
-                            "Toggle",
-                            None,
-                            &[setter],
-                            json!({ "value": on }),
-                        ));
-                    }
-                    if let Some(i) = s.selected {
-                        els.push(scripted(
-                            "0/club/head/t",
-                            Some("text"),
-                            "SIText",
-                            Some(CLUBS[i]),
-                            &["IconAndName", "ClubSelected"],
-                            json!({}),
-                        ));
-                    }
-                    els
                 }
-                1 => vec![
-                    scripted(
-                        "0/prof/p0",
-                        None,
-                        "SIRadioButton",
-                        None,
-                        &[],
-                        json!({ "value": "true" }),
-                    ),
-                    scripted(
-                        "0/prof/p0/fn",
-                        Some(PROFILE_FIRST_NAME),
-                        "SIText",
-                        Some("Aurelio"),
-                        &[],
-                        json!({}),
-                    ),
-                    // After Advanced Setup the start game button takes the start career button's place.
-                    scripted(
-                        "0/prof/start",
-                        Some(NEXT_BUTTON),
+                _ => return Vec::new(),
+            }
+            let mut els = vec![scripted(
+                "0/tabs/club",
+                Some("ClubTabButton"),
+                "SIButton",
+                None,
+                &[],
+                json!({}),
+            )];
+            if !self.club_tab {
+                return els;
+            }
+            let (gender, nation, comp) = &self.header;
+            els.extend([
+                scripted(
+                    "0/club/dd",
+                    None,
+                    "SIDropdown",
+                    None,
+                    &[dropdown, setter],
+                    json!({}),
+                ),
+                scripted(
+                    "0/club/dd/g",
+                    None,
+                    "SIText",
+                    Some(gender),
+                    &["GenderSwitch", dropdown, setter],
+                    json!({}),
+                ),
+                scripted(
+                    "0/club/dd/n",
+                    Some("NationName"),
+                    "SIText",
+                    Some(nation),
+                    &[dropdown, setter],
+                    json!({}),
+                ),
+                scripted(
+                    "0/club/dd/c",
+                    Some("CompName"),
+                    "SIText",
+                    Some(comp),
+                    &[dropdown, setter],
+                    json!({}),
+                ),
+                scripted(
+                    "0/club/sv",
+                    None,
+                    "SIScrollView",
+                    None,
+                    &[setter],
+                    json!({}),
+                ),
+                scripted(
+                    "0/club/next",
+                    None,
+                    "SIButton",
+                    None,
+                    &["ClubNext"],
+                    json!({ "enabled": self.selected.is_some() }),
+                ),
+            ]);
+            for (i, (label, nested)) in self.list().unwrap_or_default().iter().enumerate() {
+                let row = format!("0/popup/list/r{i}");
+                els.push(scripted(&row, None, "DropdownRow", None, &[], json!({})));
+                els.push(scripted(
+                    &format!("{row}/t"),
+                    None,
+                    "SIText",
+                    Some(label),
+                    &[],
+                    json!({}),
+                ));
+                if *nested {
+                    els.push(scripted(
+                        &format!("{row}/child"),
+                        Some(CHILD_DROPDOWN),
                         "SIButton",
                         None,
-                        &[START_CAREER_ANCESTOR, START_GAME_ANCESTOR],
+                        &[],
                         json!({}),
-                    ),
-                ],
-                _ => Vec::new(),
-            };
+                    ));
+                }
+            }
+            // Two rows show at a time; the second half of the table from half its range on.
+            let clubs = self.clubs();
+            let first = if self.offset >= CLUB_MAX / 2.0 { 2 } else { 0 };
+            for (i, club) in clubs.iter().enumerate().skip(first).take(2) {
+                let row = format!("0/club/sv/rows/r{i}");
+                els.push(scripted(
+                    &format!("{row}/link/t"),
+                    Some("primary-text"),
+                    "SIText",
+                    Some(club),
+                    &["ClubLink", setter],
+                    json!({}),
+                ));
+                let on = if self.selected == Some(i) {
+                    "true"
+                } else {
+                    "false"
+                };
+                els.push(scripted(
+                    &format!("{row}/radio"),
+                    None,
+                    "Toggle",
+                    None,
+                    &[setter],
+                    json!({ "value": on }),
+                ));
+            }
+            if let Some(i) = self.selected {
+                els.push(scripted(
+                    "0/club/head/t",
+                    Some("text"),
+                    "SIText",
+                    Some(&clubs[i]),
+                    &["IconAndName", "ClubSelected"],
+                    json!({}),
+                ));
+            }
+            els
+        }
+
+        fn press(&mut self, path: &str) {
+            self.pressed.push(path.to_owned());
+            match path {
+                "0/tabs/club" => self.club_tab = true,
+                "0/club/dd" => self.open = Some(Vec::new()),
+                "0/club/next" => self.stage = 1,
+                "0/prof/start" => self.stage = 2,
+                _ => {
+                    if let Some(rest) = path.strip_prefix("0/popup/list/r") {
+                        let (index, child) = match rest.strip_suffix("/child") {
+                            Some(i) => (i.parse::<usize>().unwrap(), true),
+                            None => (rest.parse().unwrap(), false),
+                        };
+                        let open = self.open.as_mut().expect("a row of a closed list");
+                        if child {
+                            open.push(index);
+                            return;
+                        }
+                        let open = self.open.take().unwrap();
+                        let (nation, genders) = &self.tree[open[0]];
+                        let (gender, comps) = &genders[*open.get(1).unwrap_or(&0)];
+                        if !self.stale_gender {
+                            self.header.0 = gender.unwrap_or("Homens").to_owned();
+                        }
+                        self.header.1 = nation.to_string();
+                        self.header.2 = comps[index].to_owned();
+                        self.selected = None;
+                        return;
+                    }
+                    let i = path
+                        .strip_prefix("0/club/sv/rows/r")
+                        .and_then(|r| r.strip_suffix("/radio"))
+                        .and_then(|i| i.parse().ok())
+                        .unwrap_or_else(|| panic!("unexpected press {path}"));
+                    self.selected = Some(i);
+                }
+            }
+        }
+    }
+
+    fn choose_team_server(
+        screen: &std::sync::Arc<std::sync::Mutex<ChooseTeam>>,
+    ) -> crate::game::bridge::tests::ScriptedServer {
+        use crate::game::bridge::tests::{ScriptedServer, id_of};
+        let srv = screen.clone();
+        ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let mut s = srv.lock().unwrap();
             let result = match req["op"].as_str().unwrap() {
                 "game_state" => {
                     let panel = [ADVANCED_CHOOSE_TEAM, PROFILES, WORLD_CREATION][s.stage as usize];
                     json!({ "phase": "in_game", "flow_state": "AddingHumanManager", "open_panels": ["GameWorldBackground", panel] })
                 }
-                "ui_find" => crate::game::ui::fake::find(&elements, &req),
-                "ui_set_value" => {
-                    assert_eq!(req["path"], json!("0/club/sv"));
-                    s.offset = req["value"].as_f64().unwrap();
-                    json!({ "value": s.offset, "max": 600.0 })
-                }
-                "ui_press" => {
-                    let path = req["path"].as_str().unwrap().to_owned();
-                    s.pressed.push(path.clone());
-                    match path.as_str() {
-                        "0/club/next" => s.stage = 1,
-                        "0/prof/start" => s.stage = 2,
-                        radio => {
-                            let i = radio
-                                .strip_prefix("0/club/sv/rows/r")
-                                .and_then(|r| r.strip_suffix("/radio"))
-                                .and_then(|i| i.parse().ok())
-                                .unwrap_or_else(|| panic!("unexpected press {radio}"));
-                            s.selected = Some(i);
-                        }
+                "ui_find" => crate::game::ui::fake::find(&s.elements(), &req),
+                "ui_set_value" => match req["path"].as_str().unwrap() {
+                    "0/popup" => json!({ "value": 0.0, "max": 0.0 }),
+                    "0/club/sv" => {
+                        let value = req["value"].as_f64().unwrap();
+                        assert!(
+                            (0.0..=CLUB_MAX).contains(&value),
+                            "scrolled the club table to {value}, past its range"
+                        );
+                        s.offset = value;
+                        json!({ "value": value, "max": CLUB_MAX })
                     }
+                    other => panic!("unexpected scroll {other}"),
+                },
+                "ui_press" => {
+                    s.press(req["path"].as_str().unwrap());
                     json!({ "pressed": true })
                 }
                 other => panic!("unexpected op {other}"),
             };
             json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
-        });
+        })
+    }
+
+    #[test]
+    fn new_career_club_on_the_advanced_choose_team_screen_over_scripted_bridge() {
+        use crate::game::bridge::tests::BridgeEnv;
+        use std::sync::{Arc, Mutex};
+
+        let tree: LeagueTree = vec![
+            (
+                "Inglaterra",
+                vec![
+                    (Some("Homens"), vec!["Premier League", "Championship"]),
+                    (Some("Mulheres"), vec!["Women's Super League"]),
+                ],
+            ),
+            // Women's leagues only: one gender row.
+            ("E.U.A.", vec![(Some("Mulheres"), vec!["NWSL"])]),
+            // A language whose gender labels have no id yet.
+            (
+                "France",
+                vec![
+                    (Some("Hommes"), vec!["Ligue 1"]),
+                    (Some("Femmes"), vec!["D1 Arkema"]),
+                ],
+            ),
+            // No gender level: the competitions list straight under the nation.
+            ("Gibraltar", vec![(None, vec!["National League"])]),
+        ];
+        // The nation tab shows; the dropdown remembers a women's league; the club table is still
+        // scrolled down from an earlier league.
+        let screen = Arc::new(Mutex::new(ChooseTeam {
+            stage: 0,
+            club_tab: false,
+            tree,
+            header: (
+                "Mulheres".into(),
+                "Inglaterra".into(),
+                "Women's Super League".into(),
+            ),
+            open: None,
+            offset: CLUB_MAX,
+            selected: None,
+            stale_gender: false,
+            pressed: Vec::new(),
+        }));
+        let server = choose_team_server(&screen);
         let _env = BridgeEnv::set(server.addr());
+        let restart = |s: &Arc<Mutex<ChooseTeam>>| {
+            let mut s = s.lock().unwrap();
+            s.stage = 0;
+            s.selected = None;
+            // A refused choice leaves the list open; the caller closes it before a retry.
+            s.open = None;
+            s.pressed.clear();
+        };
 
         // The game says in_game here, but no career exists yet: begin points at the club tool.
         let error = begin(&json!({})).unwrap_err();
         assert_eq!(error.code, Code::PreconditionFailed);
         assert!(error.next_step.contains("game_new_career_club"));
 
-        let error = choose_club(
-            &json!({ "club": "Zzz United", "nation": "Inglaterra", "league": "Premier League" }),
-        )
-        .unwrap_err();
-        assert_eq!(error.details.as_deref().unwrap()["options"], json!(CLUBS));
-        screen.lock().unwrap().offset = 0.0;
+        // The quick start's arguments are refused before anything is pressed.
+        for args in [
+            json!({ "continent": "Europa" }),
+            json!({ "random_nation": true }),
+            json!({ "random_league": true }),
+        ] {
+            let error = choose_club(&args).unwrap_err();
+            assert_eq!(error.code, Code::InvalidArgument, "{args}");
+            assert!(error.message.contains("quick start"), "{}", error.message);
+        }
+        let error = choose_club(&json!({ "gender": "mixed" })).unwrap_err();
+        assert_eq!(error.code, Code::InvalidArgument);
+        assert!(screen.lock().unwrap().pressed.is_empty());
 
+        // Men's Premier League by name: the club tab opens, the dropdown drills Inglaterra →
+        // Homens → Premier League, and the club table is read from its top.
         let out = choose_club(&json!({
             "nation": "Inglaterra",
+            "gender": "men",
             "league": "Premier League",
             "club": "Arsenal",
         }))
@@ -5958,11 +6444,127 @@ mod tests {
         assert_eq!(out["nation"]["nation"], json!("Inglaterra"));
         assert_eq!(out["gender"], json!("Homens"));
         assert_eq!(out["league"], json!("Premier League"));
+        assert_eq!(out["game_setup"], Value::Null);
         assert_eq!(out["profile"], json!("Aurelio"));
         assert_eq!(out["screen"], json!(WORLD_CREATION));
         assert_eq!(
             screen.lock().unwrap().pressed,
-            vec!["0/club/sv/rows/r2/radio", "0/club/next", "0/prof/start"]
+            vec![
+                "0/tabs/club",
+                "0/club/dd",
+                "0/popup/list/r0/child",
+                "0/popup/list/r0/child",
+                "0/popup/list/r0",
+                "0/club/sv/rows/r2/radio",
+                "0/club/next",
+                "0/prof/start",
+            ]
+        );
+
+        // A club the league does not list names every club of the table.
+        restart(&screen);
+        let error = choose_club(&json!({ "club": "Zzz United" })).unwrap_err();
+        assert_eq!(error.code, Code::InvalidArgument);
+        assert_eq!(
+            error.details.as_deref().unwrap()["options"],
+            json!(["Aston Villa", "Bournemouth", "Arsenal", "Chelsea"])
+        );
+
+        // The table was left scrolled down: the first club is found from the top again.
+        restart(&screen);
+        screen.lock().unwrap().offset = CLUB_MAX;
+        let out = choose_club(&json!({ "club": "Aston Villa" })).unwrap();
+        assert_eq!(out["club"], json!("Aston Villa"));
+
+        // Finding 2: shown women's football says nothing about a new nation; France falls back
+        // to men's, found by its rows' order since "Hommes" has no label id yet (finding 4).
+        restart(&screen);
+        screen.lock().unwrap().header = (
+            "Mulheres".into(),
+            "Inglaterra".into(),
+            "Women's Super League".into(),
+        );
+        let out = choose_club(&json!({ "nation": "France", "club": "Ligue 1 B" })).unwrap();
+        assert_eq!(out["gender"], json!("Hommes"));
+        assert_eq!(out["league"], json!("Ligue 1"));
+        restart(&screen);
+        let out = choose_club(&json!({ "nation": "France", "gender": "women" })).unwrap();
+        assert_eq!(out["gender"], json!("Femmes"));
+        assert_eq!(out["league"], json!("D1 Arkema"));
+
+        // A nation playing one gender only: its sole row, with no gender asked.
+        restart(&screen);
+        let out = choose_club(&json!({ "nation": "E.U.A." })).unwrap();
+        assert_eq!(out["gender"], json!("Mulheres"));
+        assert_eq!(out["league"], json!("NWSL"));
+        // ...but asking the gender it does not play names the one it does.
+        restart(&screen);
+        let error = choose_club(&json!({ "nation": "E.U.A.", "gender": "men" })).unwrap_err();
+        assert_eq!(error.code, Code::InvalidArgument);
+        assert_eq!(
+            error.details.as_deref().unwrap()["options"],
+            json!(["Mulheres"])
+        );
+
+        // Without a gender level the competitions list under the nation; the gender is the
+        // header's once the league shows.
+        restart(&screen);
+        let out = choose_club(&json!({ "nation": "Gibraltar" })).unwrap();
+        assert_eq!(out["gender"], json!("Homens"));
+        assert_eq!(out["league"], json!("National League"));
+
+        // Finding 2: the dropdown must show the gender picked, not only the nation and league.
+        restart(&screen);
+        {
+            let mut s = screen.lock().unwrap();
+            s.header = (
+                "Homens".into(),
+                "Inglaterra".into(),
+                "Premier League".into(),
+            );
+            s.stale_gender = true;
+        }
+        let error = choose_club(&json!({ "gender": "women" })).unwrap_err();
+        assert_eq!(error.code, Code::NotConfirmed);
+        assert_eq!(error.details.as_deref().unwrap()["step"], json!("league"));
+    }
+
+    #[test]
+    fn a_gender_argument_reads_as_men_or_women() {
+        let parse = |g: &str| advanced_club::parse_gender(&json!({ "gender": g }));
+        assert_eq!(parse("men").unwrap(), Some(MENS));
+        assert_eq!(parse(" Women's ").unwrap(), Some(WOMENS));
+        assert_eq!(parse("female").unwrap(), Some(WOMENS));
+        assert_eq!(advanced_club::parse_gender(&json!({})).unwrap(), None);
+        assert_eq!(parse("mixed").unwrap_err().code, Code::InvalidArgument);
+    }
+
+    #[test]
+    fn a_gender_row_is_picked_by_label_or_by_its_place() {
+        let rows = |ls: &[&str]| -> Vec<String> { ls.iter().map(|l| (*l).to_owned()).collect() };
+        let pt = rows(&["Homens", "Mulheres"]);
+        assert_eq!(
+            advanced_club::gender_row(&pt, Some(WOMENS), MENS).unwrap(),
+            1
+        );
+        assert_eq!(advanced_club::gender_row(&pt, None, MENS).unwrap(), 0);
+        assert_eq!(advanced_club::gender_row(&pt, None, WOMENS).unwrap(), 1);
+        // English, in either order the game might list them.
+        let en = rows(&["Women", "Men"]);
+        assert_eq!(advanced_club::gender_row(&en, Some(MENS), MENS).unwrap(), 1);
+        // No label id yet: men's first, as the league tabs.
+        let nl = rows(&["Mannen", "Vrouwen"]);
+        assert_eq!(
+            advanced_club::gender_row(&nl, Some(WOMENS), MENS).unwrap(),
+            1
+        );
+        // One row: taken when no gender is asked, refused when the other is.
+        let one = rows(&["Mulheres"]);
+        assert_eq!(advanced_club::gender_row(&one, None, MENS).unwrap(), 0);
+        let error = advanced_club::gender_row(&one, Some(MENS), MENS).unwrap_err();
+        assert_eq!(
+            error.details.as_deref().unwrap()["options"],
+            json!(["Mulheres"])
         );
     }
 }

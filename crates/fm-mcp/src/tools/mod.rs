@@ -1679,6 +1679,52 @@ mod tests {
         }
     }
 
+    /// PR #169 finding 3: after Advanced Setup there is no game setup screen, so the club tool
+    /// replies `game_setup: null`; its advertised schema must admit that and the quick start's
+    /// string.
+    #[test]
+    fn new_career_club_output_schema_admits_both_team_choice_screens() {
+        let tool = describe()
+            .into_iter()
+            .find(|t| t["name"] == "game_new_career_club")
+            .unwrap();
+        let props = &tool["outputSchema"]["properties"];
+        let admits = |field: &str, value: &Value| {
+            let types: Vec<&str> = match &props[field]["type"] {
+                Value::String(t) => vec![t.as_str()],
+                Value::Array(ts) => ts.iter().filter_map(Value::as_str).collect(),
+                other => panic!("{field} has type {other}"),
+            };
+            let kind = match value {
+                Value::Null => "null",
+                Value::String(_) => "string",
+                Value::Object(_) => "object",
+                Value::Number(_) => "integer",
+                other => panic!("unexpected {other}"),
+            };
+            types.contains(&kind)
+        };
+        let advanced = json!({
+            "nation": { "continent": null, "nation": "Inglaterra" },
+            "gender": "Homens",
+            "league": "Premier League",
+            "club": "Arsenal",
+            "game_setup": null,
+            "profile": "Aurelio",
+            "seed": 7,
+            "screen": "GameCreationLoadingScreen",
+        });
+        let quick = json!({ "game_setup": "Arsenal (Premier League)", "gender": null });
+        for reply in [&advanced, &quick] {
+            for (field, value) in reply.as_object().unwrap() {
+                assert!(
+                    admits(field, value),
+                    "{field}: {value} is outside the schema"
+                );
+            }
+        }
+    }
+
     #[test]
     fn every_tool_advertises_an_output_schema_with_the_error_shape() {
         for tool in describe() {

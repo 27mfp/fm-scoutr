@@ -213,7 +213,10 @@ From the team choice screen the career is finished in two calls and saved with `
      once none are left it removes the whole nation from both tabs. Adding a nation turns on its
      men's and its women's leagues.
    - `deselect_nations` removes a nation on every tab where it plays. `deselect_mens_leagues` and
-     `deselect_womens_leagues` drop one gender's leagues. In the 2026-12-09 world, removing the
+     `deselect_womens_leagues` drop one gender's leagues. A tab that still refuses after another
+     tab's removal (the nation is still playable there) is a `precondition_failed` naming it, not a
+     deselected nation. `nations` counts a nation as selected when either tab plays it and adds
+     the rest through `AddNationsModal`; the table's buttons only remove. In the 2026-12-09 world, removing the
      women's leagues of England and the USA moved the start from 29/12/2025 to 13/7/2026.
 4. Once Advanced Setup has loaded its database, the game reports `phase: in_game` (flow
    `AddingHumanManager`) with `GameCreationAdvancedSetupChooseTeamScreen` open; no career exists
@@ -222,7 +225,14 @@ From the team choice screen the career is finished in two calls and saved with `
    - The league dropdown is the `SIDropdown` under `SelectedleagueDropdown` /
      `AdvancedSelectionClubSetter`. Its header shows the current choice: `NationName`, `CompName`
      and the gender under `GenderSwitch`. The list drills nation → "Homens" / "Mulheres" (`gender`)
-     → competition, each level through a `ChildDropdown`.
+     → competition, each level through a `ChildDropdown`. The gender level is told by its
+     structure (every row opens a nested list; competitions are leaves), and a row's gender by its
+     label through `label_ids.rs`, falling back to men's listed before women's. A nation with one
+     gender row (E.U.A. in a world with only its women's leagues) takes that row. Left out, the
+     gender is the header's while the nation stays and men's when it changes; the read back checks
+     the header's gender as well as its nation and competition.
+   - The club table and the nations table keep their scroll offset between reads, so every scan
+     first sets the scroll view to 0.
    - The clubs are a streamed table: the names are `primary-text` under `ClubLink`, and a club is
      selected by its row's radio `Toggle`; pressing the row, or the disabled `ClubButton`, does
      nothing. The choice is confirmed by the `text` under `ClubSelected` / `IconAndName`.
@@ -990,7 +1000,11 @@ words (with `ui_bindings` resolving subtab `ActionID`s, `ActionResponseValue` Fo
 - the `radars[].stats` keys of the opposition report, which are the labels as shown;
 - the meeting closing option on `TeamSpeakToDynamicCard` (`career.rs`): "End Meeting" resolves
   through `label_ids.rs`, while "Terminar conversa" / "End Conversation" has no label id
-  and falls back to its literal text (with `continue-text` as the structural exit).
+  and falls back to its literal text (with `continue-text` as the structural exit);
+- the gender rows of the Advanced Setup team choice screen's league dropdown ("Homens" /
+  "Mulheres", `profile.rs` `advanced_club`): keys into `label_ids.rs` with no captured id yet, so
+  they match in Portuguese and English. The level is found by structure, and in any other
+  language the row is taken by its place (men's first) until a capture gives the labels ids.
 
 A tool that reports a label as a key uses a fixed English key instead (`opposition_report`'s
 `manager` and `next_match`).

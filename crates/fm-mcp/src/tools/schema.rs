@@ -1223,7 +1223,7 @@ pub fn list() -> Vec<Value> {
                 "random_nation": {"type": "boolean", "default": false, "description": "Draw the nation (and its continent, unless given) at random."},
                 "league": {"type": "string", "description": "A league of the nation as the screen lists it, for example Liga Portugal 2; left out, the league selected on screen."},
                 "random_league": {"type": "boolean", "default": false, "description": "Draw the league at random among the nation's."},
-                "gender": {"type": "string", "enum": ["men", "women"], "description": "After Advanced Setup only: men's or women's football for the league; left out, the one on screen (men's when the nation changes)."},
+                "gender": {"type": "string", "enum": ["men", "women"], "description": "After Advanced Setup only: men's or women's football for the league; left out, the one on screen; when the nation changes, men's, or the only gender the nation plays."},
                 "club": {"type": "string", "description": "A club as the team choice screen lists it for the league, for example Austin FC; left out, a random one."},
                 "seed": {"type": "integer", "minimum": 0, "description": "Seed for the random club; the reply gives the one used."}
             }),
@@ -3691,7 +3691,7 @@ pub fn output(name: &str) -> Value {
             "nation": {"type": ["object", "null"], "description": "{continent, nation} when a nation was chosen; null when the screen's was kept."},
             "league": {"type": "string"},
             "club": {"type": "string"},
-            "game_setup": {"type": "string", "description": "The game setup screen's line naming the club."},
+            "game_setup": {"type": ["string", "null"], "description": "The quick start's game setup screen line naming the club; null after Advanced Setup, which has no such screen."},
             "profile": {"type": ["string", "null"]},
             "seed": {"type": "integer"},
             "gender": {"type": ["string", "null"], "description": "After Advanced Setup: the gender row chosen, as the game labels it."},
