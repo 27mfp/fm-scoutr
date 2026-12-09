@@ -1579,7 +1579,8 @@ pub fn list() -> Vec<Value> {
         tool(
             "save_next_match",
             "Report the club's next match and the one after it: date, kick-off, competition id, \
-             opponent, venue and stadium, from the save's fixture list. Read-only.",
+             opponent, venue and stadium, from the save's fixture list. Only the first team's \
+             matches count unless team_slot names another squad (U21, U18, B team). Read-only.",
             json!({
                 "save": {
                     "type": "string",
@@ -1587,7 +1588,13 @@ pub fn list() -> Vec<Value> {
                 },
                 "club": {
                     "type": "string",
-                    "description": "Club name or club uid; omit for the club the save says you manage."
+                    "description": "Club name, short name or uid; omit for the club the save says you manage. A name that matches no club is invalid_argument."
+                },
+                "team_slot": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 0,
+                    "description": "Which of the club's teams: 0 is the first team (default); higher slots are its reserve and youth teams."
                 }
             }),
         ),
@@ -2728,9 +2735,12 @@ pub fn list() -> Vec<Value> {
         tool(
             "game_job_market_read",
             "Open JobMarketReport (PortalScreen -> Carreira -> Vagas para Treinador) and read \
-             manager job security and available club vacancies. Read-only.",
+             manager job security and vacancies for clubs and national teams. The whole table is \
+             read (it is scrolled), so a vacancy below the rows on show is not missed. \
+             Read-only: a job_type filter is put back as it was after the read.",
             json!({
-                "available_only": {"type": "boolean", "default": false, "description": "When true, return only currently vacant/available manager positions."}
+                "available_only": {"type": "boolean", "default": false, "description": "When true, return only currently vacant/available manager positions."},
+                "job_type": {"type": "string", "enum": ["all", "club", "international", "international_youth"], "description": "Which jobs to read, through the table's own filter (Tipo de Cargo): club jobs, senior national teams, youth national teams, or all three. Omit to read the table as its filter stands."}
             }),
         ),
         tool_requiring(
@@ -3061,7 +3071,7 @@ pub fn list() -> Vec<Value> {
             json!({
                 "save": {"type": "string", "description": "Path to a .fm save file (defaults to the newest local save)."},
                 "competition_id": {"type": "integer", "minimum": 0, "description": "Optional competition ID from league-tables (defaults to the managed club's league)."},
-                "club": {"type": "string", "description": "Optional club name or UID to resolve the league (or restrict to that club when club_only is true)."},
+                "club": {"type": "string", "description": "Optional club name, short name or UID to resolve the league (or restrict to that club when club_only is true). A name that matches no club is invalid_argument."},
                 "club_only": {"type": "boolean", "default": false, "description": "When true, rank only players of the resolved club instead of the entire league."},
                 "kind": {"type": "string", "enum": ["league", "overall", "cup", "continental", "international"], "default": "league", "description": "Season statistics split (default \"league\")."},
                 "stat": {"type": "string", "default": "average_rating", "description": "Season stat to rank by (e.g. expected_goals, xg, xg_per_90, expected_assists, tackles_completed, key_passes, progressive_passes, interceptions, average_rating)."},
@@ -3831,6 +3841,10 @@ pub fn output(name: &str) -> Value {
         }),
         "game_job_market_read" => json!({
             "summary": {"type": ["string", "null"]},
+            "available_only": {"type": "boolean"},
+            "job_type": {"type": ["string", "null"], "description": "The job_type the read filtered on, or null when the filter was left as it stood."},
+            "rows_read": {"type": "integer", "description": "Distinct table rows read across every scrolled view, before available_only."},
+            "complete": {"type": "boolean", "description": "Whether the read scrolled to the bottom of the table."},
             "count": {"type": "integer"},
             "jobs": {"type": "array", "items": {"type": "object"}}
         }),
@@ -4168,6 +4182,7 @@ pub fn output(name: &str) -> Value {
             "tactics": {"type": "array", "items": {"type": "object"}}
         })),
         "save_next_match" => with(json!({
+            "team_slot": {"type": "integer"},
             "next_match": {},
             "following": {},
             "upcoming_count": {"type": "integer"}

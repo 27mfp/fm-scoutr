@@ -932,6 +932,11 @@ one. `crates/fm-mcp/src/game/labels.rs` turns those literals into what the clien
 A literal without a safe id matches by its own text. `tools/lang/README.md` says how to capture
 the ids for a new label.
 
+The job market's `Filtrar` popover has no label ids and no names on its entries, so
+`game_job_market_read` finds a job type box by its section and place in `filterobjectlist`
+(section 0, boxes 1 to 3 for club, international and international youth jobs), and leaves box 0
+(`Emprego`) as the player set it.
+
 Confirmation dialogs are answered by their structure, not their words: `career::dialog_button`
 presses the button under `si-visible-primary` to confirm and `si-visible-secondary` to decline.
 

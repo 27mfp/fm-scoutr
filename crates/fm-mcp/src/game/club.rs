@@ -5266,7 +5266,9 @@ impl JobRow {
 /// Parse one row from the texts under its container, in tree order: the manager ("-" when
 /// vacant) and the reputation sit under `container`, club and competition are the two
 /// `primary-text`s under `content-container`, the nation under `NationLink`, the league position
-/// is named `Position`, and the two texts under none of these are the status and the finances.
+/// is named `Position`, and the last two texts under none of these are the status and the
+/// finances. A national team's row draws a "-" with no anchor where it has no competition or no
+/// league position; those come first, so only the last two unanchored texts are read.
 fn parse_job_row(cell: &str, selected: bool, texts: &[Element]) -> Option<JobRow> {
     let mut row = JobRow {
         cell: cell.to_string(),
@@ -5274,6 +5276,7 @@ fn parse_job_row(cell: &str, selected: bool, texts: &[Element]) -> Option<JobRow
         ..JobRow::default()
     };
     let mut names: Vec<String> = Vec::new();
+    let mut unanchored: Vec<String> = Vec::new();
     for el in texts.iter().filter(|el| el.shown) {
         let Some(text) = plain(el) else { continue };
         if el.name.as_deref() == Some("primary-text") && el.under("content-container") {
@@ -5288,11 +5291,16 @@ fn parse_job_row(cell: &str, selected: bool, texts: &[Element]) -> Option<JobRow
             } else if row.reputation.is_none() {
                 row.reputation = Some(text);
             }
-        } else if row.security.is_none() {
-            row.security = Some(text);
-        } else if row.finances.is_none() {
-            row.finances = Some(text);
+        } else {
+            unanchored.push(text);
         }
+    }
+    let mut tail = unanchored.into_iter().rev();
+    row.finances = tail.next();
+    row.security = tail.next();
+    if row.security.is_none() {
+        // One text alone is the status: a row's finances cell is the one the game leaves out.
+        row.security = row.finances.take();
     }
     let mut names = names.into_iter();
     row.club = names.next()?;
@@ -5341,18 +5349,284 @@ fn leading_count(summary: Option<&str>) -> Option<u32> {
     digits.parse().ok()
 }
 
+/// Which jobs `game_job_market_read` asks the table for: the `Tipo de Cargo` section of the
+/// `Filtrar` popover.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum JobType {
+    All,
+    Club,
+    International,
+    InternationalYouth,
+}
+
+impl JobType {
+    fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_lowercase().replace(['-', ' '], "_").as_str() {
+            "all" => Some(Self::All),
+            "club" => Some(Self::Club),
+            "international" => Some(Self::International),
+            "international_youth" => Some(Self::InternationalYouth),
+            _ => None,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Club => "club",
+            Self::International => "international",
+            Self::InternationalYouth => "international_youth",
+        }
+    }
+
+    /// The wanted state of the section's club, international and international-youth boxes.
+    fn boxes(self) -> [bool; 3] {
+        match self {
+            Self::All => [true, true, true],
+            Self::Club => [true, false, false],
+            Self::International => [false, true, false],
+            Self::InternationalYouth => [false, false, true],
+        }
+    }
+}
+
+/// The job market's `Filtrar` popover. Its entries are `SIText`s with no label id and no name,
+/// and its checkboxes are all `CheckboxDefault`, so a box is found by its place (ADR 0012 item
+/// 2): the popover's `filterobjectlist` holds one section per filter, and each section one box per
+/// entry, in the order the game draws them (pt, live 2026-12-09): section 0 is `Tipo de Cargo`
+/// with `Emprego`, `Clube`, `Internacional`, `Internacional (Camadas Jovens)`; section 1 is
+/// `Segurança do Emprego` with `Livre`, `Incerto`, `Seguro`; then the nations and divisions.
+const JOB_FILTER_POPOVER: &str = "FloatingElement";
+const JOB_FILTER_LIST: &str = "filterobjectlist";
+/// The `Filtrar` button sits alone in the table header's actions.
+const JOB_TABLE_ACTIONS: &str = "header-actions";
+const JOB_TYPE_SECTION: usize = 0;
+/// `Clube`, `Internacional`, `Internacional (Camadas Jovens)`. Box 0 (`Emprego`) is left as the
+/// player set it: clearing `Clube` alone took every club off the table with it still ticked.
+const JOB_TYPE_BOXES: [usize; 3] = [1, 2, 3];
+/// How far one view of the job table scrolls, and how many views a read takes at most. A row is
+/// about 60 units tall and a view shows about 21, so 520 overlaps two views by several rows.
+const JOB_TABLE_STEP: f64 = 520.0;
+const JOB_TABLE_VIEWS: u32 = 80;
+
+/// The popover's checkboxes grouped by section, each in drawing order. A box's section and place
+/// are the path segments right after what all boxes, then all boxes of its section, share.
+fn filter_sections(boxes: &[Element]) -> Vec<Vec<Element>> {
+    fn segment_after(path: &str, prefix: &str) -> Option<usize> {
+        path.strip_prefix(prefix)?
+            .trim_start_matches('/')
+            .split('/')
+            .next()?
+            .parse()
+            .ok()
+    }
+    let root = common_prefix(boxes.iter().map(|el| el.path.as_str()));
+    let mut sections: std::collections::BTreeMap<usize, Vec<Element>> = Default::default();
+    for el in boxes {
+        if let Some(section) = segment_after(&el.path, &root) {
+            sections.entry(section).or_default().push(el.clone());
+        }
+    }
+    sections
+        .into_values()
+        .map(|mut section| {
+            let prefix = common_prefix(section.iter().map(|el| el.path.as_str()));
+            section.sort_by_key(|el| segment_after(&el.path, &prefix).unwrap_or(usize::MAX));
+            section
+        })
+        .collect()
+}
+
+fn filter_boxes() -> Result<Vec<Element>, ToolError> {
+    let Some(popover) = find(json!({ "name": JOB_FILTER_POPOVER, "limit": 3 }))?
+        .into_iter()
+        .next()
+    else {
+        return Ok(Vec::new());
+    };
+    Ok(
+        shown(json!({ "type": "SICheckBox", "under": popover.path, "limit": 60 }))?
+            .into_iter()
+            .filter(|el| el.under(JOB_FILTER_LIST))
+            .collect(),
+    )
+}
+
+fn filter_button(root: &str) -> Result<Element, ToolError> {
+    let actions = find(json!({ "name": JOB_TABLE_ACTIONS, "under": root, "limit": 3 }))?;
+    for container in actions {
+        if let Some(button) =
+            shown(json!({ "type": "SIText", "under": container.path, "limit": 5 }))?
+                .into_iter()
+                .next()
+        {
+            return Ok(button);
+        }
+    }
+    Err(not_confirmed(
+        JOB_MARKET_REPORT,
+        "the job market's filter button is not on screen",
+    ))
+}
+
+/// The `Tipo de Cargo` boxes [`JOB_TYPE_BOXES`] with the popover open.
+fn job_type_boxes() -> Result<Option<[Element; 3]>, ToolError> {
+    let sections = filter_sections(&filter_boxes()?);
+    let Some(section) = sections.get(JOB_TYPE_SECTION) else {
+        return Ok(None);
+    };
+    let pick = |slot: usize| section.get(slot).cloned();
+    Ok(match JOB_TYPE_BOXES.map(pick) {
+        [Some(club), Some(international), Some(youth)] => Some([club, international, youth]),
+        _ => None,
+    })
+}
+
+fn ticked(el: &Element) -> bool {
+    el.value.as_deref() == Some("true")
+}
+
+/// Tick the `Tipo de Cargo` boxes to `wanted` and close the popover again, returning how they
+/// were before. Each press is read back.
+fn set_job_type_boxes(root: &str, wanted: [bool; 3]) -> Result<[bool; 3], ToolError> {
+    let button = filter_button(root)?;
+    if filter_boxes()?.is_empty() {
+        press(&button)?;
+    }
+    let (opened, boxes) = read_until(MENU_TRIES, job_type_boxes, Option::is_some)?;
+    let boxes = match (opened, boxes) {
+        (true, Some(boxes)) => boxes,
+        _ => {
+            return Err(not_confirmed(
+                JOB_MARKET_REPORT,
+                "the job market's filter did not show its job type boxes",
+            ));
+        }
+    };
+    let before = [ticked(&boxes[0]), ticked(&boxes[1]), ticked(&boxes[2])];
+    for (index, el) in boxes.iter().enumerate() {
+        if before[index] != wanted[index] {
+            press(el)?;
+        }
+    }
+    let (landed, _) = read_until(READ_BACK_TRIES, job_type_boxes, |boxes| {
+        boxes.as_ref().is_some_and(|boxes| {
+            boxes
+                .iter()
+                .zip(wanted)
+                .all(|(el, want)| ticked(el) == want)
+        })
+    })?;
+    if !filter_boxes()?.is_empty() {
+        press(&button)?;
+        pause();
+    }
+    if !landed {
+        return Err(not_confirmed(
+            JOB_MARKET_REPORT,
+            "the job market's job type boxes did not take the asked state",
+        ));
+    }
+    Ok(before)
+}
+
+/// The table's scroll view: the innermost `SIScrollView` holding the first row.
+fn job_table_scroll(root: &str, cell: &str) -> Result<Option<String>, ToolError> {
+    Ok(
+        find(json!({ "type": "SIScrollView", "under": root, "limit": 20 }))?
+            .into_iter()
+            .filter(|scroll| cell.starts_with(&format!("{}/", scroll.path)))
+            .max_by_key(|scroll| scroll.path.len())
+            .map(|scroll| scroll.path),
+    )
+}
+
+fn job_key(row: &JobRow) -> (String, Option<String>, Option<String>, Option<String>) {
+    (
+        row.club.clone(),
+        row.competition.clone(),
+        row.nation.clone(),
+        row.manager.clone(),
+    )
+}
+
+/// Every row of the job table: the table builds only the rows on show (about 21), so the read
+/// scrolls it top to bottom and puts it back at the top. Returns the rows and whether the read
+/// reached the bottom.
+fn all_job_rows(root: &str) -> Result<(Vec<JobRow>, bool), ToolError> {
+    let first = job_rows(root)?;
+    let Some(scroll) = first
+        .first()
+        .map(|row| job_table_scroll(root, &row.cell))
+        .transpose()?
+        .flatten()
+    else {
+        return Ok((first, true));
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut rows = Vec::new();
+    let max = bridge::ui_set_value(&scroll, json!(0))?["max"]
+        .as_f64()
+        .unwrap_or(0.0);
+    let mut offset = 0.0_f64;
+    let mut complete = false;
+    for _ in 0..JOB_TABLE_VIEWS {
+        pause();
+        for row in job_rows(root)? {
+            if seen.insert(job_key(&row)) {
+                rows.push(row);
+            }
+        }
+        if offset >= max {
+            complete = true;
+            break;
+        }
+        offset = (offset + JOB_TABLE_STEP).min(max);
+        bridge::ui_set_value(&scroll, json!(offset))?;
+    }
+    let _ = bridge::ui_set_value(&scroll, json!(0));
+    Ok((rows, complete))
+}
+
 /// The `game_job_market_read` tool: open `JobMarketReport` (`PortalScreen` -> `Carreira` ->
-/// `Vagas para Treinador`) and read the job security / available manager positions table.
+/// `Vagas para Treinador`) and read the job security / available manager positions table, all of
+/// it: the table is scrolled so a vacancy below the rows on show is not missed. `job_type` ticks
+/// the filter's job type boxes for the read and puts them back afterwards.
 pub fn job_market_read(arguments: &Value) -> ToolResult {
     let available_only = arguments
         .get("available_only")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let job_type = match arguments.get("job_type").and_then(Value::as_str) {
+        None => None,
+        Some(text) => Some(JobType::parse(text).ok_or_else(|| {
+            ToolError::invalid(
+                format!("unknown job_type {text:?}"),
+                "Pass job_type as all, club, international or international_youth, or omit it to \
+                 read the table as its filter stands.",
+            )
+        })?),
+    };
 
     let root_path =
         open_portal_secondary_entry(JOB_MARKET_REPORT, &CAREER_TAB_LABELS, &JOB_MARKET_LABELS)?;
-    let summary = job_market_summary(&root_path)?;
-    let jobs: Vec<Value> = job_rows(&root_path)?
+    let restore = match job_type {
+        Some(job_type) => Some(set_job_type_boxes(&root_path, job_type.boxes())?),
+        None => None,
+    };
+    let read = (|| {
+        let summary = job_market_summary(&root_path)?;
+        let (rows, complete) = all_job_rows(&root_path)?;
+        Ok::<_, ToolError>((summary, rows, complete))
+    })();
+    if let Some(before) = restore
+        && Some(before) != job_type.map(JobType::boxes)
+    {
+        set_job_type_boxes(&root_path, before)?;
+    }
+    let (summary, rows, complete) = read?;
+    let rows_read = rows.len();
+    let jobs: Vec<Value> = rows
         .iter()
         .filter(|row| !available_only || row.available())
         .map(JobRow::to_json)
@@ -5361,6 +5635,9 @@ pub fn job_market_read(arguments: &Value) -> ToolResult {
     Ok(json!({
         "summary": summary,
         "available_only": available_only,
+        "job_type": job_type.map(JobType::key),
+        "rows_read": rows_read,
+        "complete": complete,
         "count": jobs.len(),
         "jobs": jobs,
     }))
@@ -9313,6 +9590,437 @@ mod tests {
             super::parse_job_row("cell", false, &fulham_row()[3..]),
             None
         );
+    }
+
+    /// A national team's row as the live table drew it (pt, 2026-12-09): "-" with no anchor where
+    /// the team has no competition and no league position.
+    fn national_row(club: &str, competition: Option<&str>) -> Vec<super::Element> {
+        let mut texts = vec![
+            el(None, "Jürgen Klopp", &["container", "View"]),
+            el(
+                Some("primary-text"),
+                club,
+                &["content-container", "root", "View"],
+            ),
+        ];
+        match competition {
+            Some(competition) => texts.push(el(
+                Some("primary-text"),
+                competition,
+                &["content-container", "root", "View"],
+            )),
+            None => texts.push(el(None, "-", &["View"])),
+        }
+        texts.extend([
+            el(None, "Global", &["container", "View"]),
+            el(
+                Some("primary-text"),
+                "GER",
+                &["NationLink", "not-null", "View"],
+            ),
+            el(None, "-", &["PositionInvalid", "View"]),
+            el(None, "Estável", &["View", "unity-content-container"]),
+            el(None, "-", &["View", "unity-content-container"]),
+        ]);
+        texts
+    }
+
+    #[test]
+    fn a_national_teams_row_keeps_security_and_finances_in_their_columns() {
+        // Espanha: a competition, no league position.
+        let row = super::parse_job_row("cell", false, &national_row("Espanha", Some("World Cup")))
+            .unwrap();
+        assert_eq!(row.competition.as_deref(), Some("World Cup"));
+        assert_eq!(row.position, None);
+        assert_eq!(row.security.as_deref(), Some("Estável"));
+        assert_eq!(row.finances.as_deref(), Some("-"));
+        // Alemanha: neither a competition nor a league position.
+        let row = super::parse_job_row("cell", false, &national_row("Alemanha", None)).unwrap();
+        assert_eq!(row.club, "Alemanha");
+        assert_eq!(row.competition, None);
+        assert_eq!(row.reputation.as_deref(), Some("Global"));
+        assert_eq!(row.nation.as_deref(), Some("GER"));
+        assert_eq!(row.security.as_deref(), Some("Estável"));
+        assert_eq!(row.finances.as_deref(), Some("-"));
+        assert!(!row.available());
+    }
+
+    #[test]
+    fn the_filter_popover_groups_its_boxes_by_section_in_drawing_order() {
+        // The live paths of the Tipo de Cargo and Segurança do Emprego boxes (2026-12-09),
+        // handed over out of order.
+        let base = "0/19/0/0/1/0/0/0/0/0/0/0";
+        let path = |section: usize, slot: usize| {
+            format!("{base}/{section}/0/0/1/0/0/0/{slot}/0/0/0/0/0/0")
+        };
+        let mut boxes = Vec::new();
+        for (section, count) in [(1, 3), (0, 4), (3, 5), (2, 2)] {
+            for slot in (0..count).rev() {
+                let mut el = el(Some("CheckboxDefault"), "", &["filterobjectlist"]);
+                el.path = path(section, slot);
+                boxes.push(el);
+            }
+        }
+        let sections = super::filter_sections(&boxes);
+        assert_eq!(
+            sections.iter().map(Vec::len).collect::<Vec<_>>(),
+            [4, 3, 2, 5]
+        );
+        assert_eq!(sections[0][2].path, path(0, 2), "Internacional");
+        assert_eq!(sections[1][0].path, path(1, 0), "Livre");
+    }
+
+    #[test]
+    fn a_job_type_names_the_boxes_it_ticks() {
+        use super::JobType;
+        assert_eq!(
+            JobType::parse("International"),
+            Some(JobType::International)
+        );
+        assert_eq!(
+            JobType::parse("international-youth"),
+            Some(JobType::InternationalYouth)
+        );
+        assert_eq!(JobType::parse("national"), None);
+        assert_eq!(JobType::Club.boxes(), [true, false, false]);
+        assert_eq!(JobType::International.boxes(), [false, true, false]);
+        assert_eq!(JobType::All.boxes(), [true, true, true]);
+    }
+
+    /// A job market with 30 club rows and 6 national teams, of which only Portugal (the 33rd
+    /// row) is vacant. The table builds 21 rows at a time, 60 units each; the filter's boxes
+    /// decide which rows the table lists.
+    mod job_market_bridge {
+        use std::sync::{Arc, Mutex};
+
+        use serde_json::{Value, json};
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+        const ROOT: &str = "0/jm";
+        const SCROLL: &str = "0/jm/table/scroll";
+        const BUTTON: &str = "0/jm/header/actions/filter";
+        const POPOVER: &str = "0/19";
+        const ROW_HEIGHT: f64 = 60.0;
+        const ON_SHOW: usize = 21;
+
+        struct Market {
+            popover: bool,
+            /// Emprego, Clube, Internacional, Internacional (Camadas Jovens).
+            job_type: [bool; 4],
+            offset: f64,
+            presses: Vec<String>,
+            offsets: Vec<f64>,
+        }
+
+        struct Job {
+            club: String,
+            manager: &'static str,
+            international: bool,
+        }
+
+        fn jobs(state: &Market) -> Vec<Job> {
+            let mut all: Vec<Job> = (0..30)
+                .map(|n| Job {
+                    club: format!("Clube {n:02}"),
+                    manager: "Treinador",
+                    international: false,
+                })
+                .collect();
+            for (name, manager) in [
+                ("Alemanha", "Jürgen Klopp"),
+                ("Espanha", "Luis De la Fuente"),
+                ("Portugal", "-"),
+                ("Brasil", "Carlo Ancelotti"),
+                ("Argentina", "Lionel Scaloni"),
+                ("Bélgica", "Mark van Bommel"),
+            ] {
+                all.push(Job {
+                    club: name.to_string(),
+                    manager,
+                    international: true,
+                });
+            }
+            all.into_iter()
+                .filter(|job| {
+                    if job.international {
+                        state.job_type[2]
+                    } else {
+                        state.job_type[1]
+                    }
+                })
+                .collect()
+        }
+
+        fn element(
+            path: String,
+            kind: &str,
+            name: Option<&str>,
+            text: &str,
+            ancestors: &[&str],
+        ) -> Value {
+            json!({
+                "path": path, "type": kind, "name": name, "text": text,
+                "shown": true, "enabled": true, "ancestors": ancestors,
+            })
+        }
+
+        fn elements(state: &Market) -> Vec<Value> {
+            let mut out = vec![
+                element(
+                    ROOT.into(),
+                    "VisualElement",
+                    Some("JobMarketReport"),
+                    "",
+                    &[],
+                ),
+                element(
+                    "0/jm/header/actions".into(),
+                    "VisualElement",
+                    Some("header-actions"),
+                    "",
+                    &["header", "JobMarketTableBlock"],
+                ),
+                element(
+                    BUTTON.into(),
+                    "SIText",
+                    None,
+                    "Filtrar",
+                    &["header-actions", "header", "JobMarketTableBlock"],
+                ),
+                element(
+                    SCROLL.into(),
+                    "SIScrollView",
+                    None,
+                    "",
+                    &["JobMarketTableBlock"],
+                ),
+                element(
+                    POPOVER.into(),
+                    "VisualElement",
+                    Some("FloatingElement"),
+                    "",
+                    &[],
+                ),
+            ];
+            let jobs = jobs(state);
+            let vacant = jobs.iter().filter(|job| job.manager == "-").count();
+            out.push(element(
+                "0/jm/header/title".into(),
+                "SIText",
+                Some("text"),
+                &format!("{vacant} Cargos Disponíveis"),
+                &["header", "JobMarketTableBlock"],
+            ));
+            let first = (state.offset / ROW_HEIGHT).floor() as usize;
+            for (slot, job) in jobs.iter().skip(first).take(ON_SHOW).enumerate() {
+                let row = format!("{SCROLL}/{slot}");
+                out.push(element(
+                    format!("{row}/cell"),
+                    "SelectionCell",
+                    None,
+                    "",
+                    &["View"],
+                ));
+                out.push(element(
+                    format!("{row}/0"),
+                    "SIText",
+                    None,
+                    job.manager,
+                    &["container", "View"],
+                ));
+                out.push(element(
+                    format!("{row}/1"),
+                    "SIText",
+                    Some("primary-text"),
+                    &job.club,
+                    &["content-container", "View"],
+                ));
+                if job.international {
+                    out.push(element(format!("{row}/2"), "SIText", None, "-", &["View"]));
+                } else {
+                    out.push(element(
+                        format!("{row}/2"),
+                        "SIText",
+                        Some("primary-text"),
+                        "Premier League",
+                        &["content-container", "View"],
+                    ));
+                }
+                out.push(element(
+                    format!("{row}/3"),
+                    "SIText",
+                    None,
+                    "Global",
+                    &["container", "View"],
+                ));
+                out.push(element(format!("{row}/4"), "SIText", None, "-", &["View"]));
+                let security = if job.manager == "-" {
+                    "Disponível"
+                } else {
+                    "Estável"
+                };
+                out.push(element(
+                    format!("{row}/5"),
+                    "SIText",
+                    None,
+                    security,
+                    &["View", "unity-content-container"],
+                ));
+                out.push(element(
+                    format!("{row}/6"),
+                    "SIText",
+                    None,
+                    "-",
+                    &["View", "unity-content-container"],
+                ));
+            }
+            if state.popover {
+                let base = format!("{POPOVER}/0/0/1/0/0/0/0/0/0/0");
+                for (section, count) in [(0, 4), (1, 3), (2, 2)] {
+                    for slot in 0..count {
+                        let ticked = if section == 0 {
+                            state.job_type[slot]
+                        } else {
+                            true
+                        };
+                        let mut el = element(
+                            format!("{base}/{section}/0/0/1/0/0/0/{slot}/0/0/0/0/0/0"),
+                            "SICheckBox",
+                            Some("CheckboxDefault"),
+                            "",
+                            &[
+                                "inputs-switch-checkbox-default",
+                                "filterobjectlist",
+                                "FloatingElement",
+                            ],
+                        );
+                        el["value"] = json!(if ticked { "true" } else { "false" });
+                        out.push(el);
+                    }
+                }
+            }
+            out
+        }
+
+        fn server(state: Arc<Mutex<Market>>) -> ScriptedServer {
+            ScriptedServer::start(move |line| {
+                let request: Value = serde_json::from_str(line).unwrap();
+                let mut st = state.lock().unwrap();
+                let result = match request["op"].as_str().unwrap() {
+                    "game_state" => json!({ "open_panels": ["PortalScreen", "JobMarketReport"] }),
+                    "ui_find" => {
+                        let kind = request["type"].as_str();
+                        let name = request["name"].as_str();
+                        let under = request["under"].as_str().map(|u| format!("{u}/"));
+                        let matches: Vec<Value> = elements(&st)
+                            .into_iter()
+                            .filter(|el| kind.is_none_or(|kind| el["type"] == kind))
+                            .filter(|el| name.is_none_or(|name| el["name"] == name))
+                            .filter(|el| {
+                                under.as_deref().is_none_or(|under| {
+                                    el["path"].as_str().unwrap().starts_with(under)
+                                })
+                            })
+                            .collect();
+                        json!({ "matches": matches })
+                    }
+                    "ui_set_value" => {
+                        assert_eq!(request["path"], SCROLL);
+                        let rows = jobs(&st).len();
+                        let max = (rows.saturating_sub(ON_SHOW) as f64) * ROW_HEIGHT;
+                        st.offset = request["value"].as_f64().unwrap().min(max);
+                        let offset = st.offset;
+                        st.offsets.push(offset);
+                        json!({ "value": offset, "max": max })
+                    }
+                    "ui_press" => {
+                        let path = request["path"].as_str().unwrap().to_string();
+                        if path == BUTTON {
+                            st.popover = !st.popover;
+                        } else {
+                            assert!(st.popover, "a box is pressed with the popover open");
+                            let slot: usize = path.split('/').nth(19).unwrap().parse().unwrap();
+                            let section: usize = path.split('/').nth(12).unwrap().parse().unwrap();
+                            assert_eq!(section, 0, "only the job type boxes are pressed");
+                            st.job_type[slot] = !st.job_type[slot];
+                        }
+                        st.presses.push(path);
+                        json!({ "pressed": true })
+                    }
+                    op => panic!("unexpected op {op}"),
+                };
+                json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
+            })
+        }
+
+        fn market() -> Arc<Mutex<Market>> {
+            Arc::new(Mutex::new(Market {
+                popover: false,
+                job_type: [true, true, true, true],
+                offset: 0.0,
+                presses: Vec::new(),
+                offsets: Vec::new(),
+            }))
+        }
+
+        #[test]
+        fn available_only_finds_a_vacancy_below_the_rows_on_show() {
+            let state = market();
+            let server = server(state.clone());
+            let _env = BridgeEnv::set(server.addr());
+            let read = super::super::job_market_read(&json!({ "available_only": true })).unwrap();
+            assert_eq!(
+                read["rows_read"], 36,
+                "every row of the table, not the 21 on show"
+            );
+            assert_eq!(read["complete"], true);
+            assert_eq!(read["count"], 1);
+            assert_eq!(read["jobs"][0]["club"], "Portugal");
+            assert_eq!(read["jobs"][0]["security"], "Disponível");
+            assert_eq!(read["job_type"], Value::Null);
+            let st = state.lock().unwrap();
+            assert!(
+                st.presses.is_empty(),
+                "no job_type: the filter is not touched"
+            );
+            assert_eq!(st.offset, 0.0, "the table is scrolled back to the top");
+        }
+
+        #[test]
+        fn job_type_reads_through_the_filter_and_puts_it_back() {
+            let state = market();
+            let server = server(state.clone());
+            let _env = BridgeEnv::set(server.addr());
+            let read =
+                super::super::job_market_read(&json!({ "job_type": "international" })).unwrap();
+            assert_eq!(read["job_type"], "international");
+            assert_eq!(read["rows_read"], 6);
+            let clubs: Vec<&str> = read["jobs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|job| job["club"].as_str().unwrap())
+                .collect();
+            assert_eq!(clubs[0], "Alemanha");
+            assert!(clubs.iter().all(|club| !club.starts_with("Clube")));
+            assert_eq!(read["jobs"][1]["security"], "Estável");
+            assert_eq!(read["jobs"][1]["finances"], "-");
+            let st = state.lock().unwrap();
+            assert_eq!(
+                st.job_type,
+                [true, true, true, true],
+                "the filter is put back"
+            );
+            assert!(!st.popover, "the popover is closed");
+        }
+
+        #[test]
+        fn an_unknown_job_type_is_refused_before_the_game_is_touched() {
+            let error =
+                super::super::job_market_read(&json!({ "job_type": "national" })).unwrap_err();
+            assert_eq!(error.code, crate::reply::Code::InvalidArgument);
+        }
     }
 
     #[test]

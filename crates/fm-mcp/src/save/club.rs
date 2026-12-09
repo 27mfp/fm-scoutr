@@ -30,23 +30,121 @@ fn rows(save: &SaveFile, name: &str) -> Result<Vec<Value>, ToolError> {
         .unwrap_or_default())
 }
 
+/// One club a requested name may mean, as the clubs table names it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ClubName {
+    pub(crate) uid: u32,
+    pub(crate) name: String,
+    pub(crate) short_name: String,
+    pub(crate) reputation: Option<u32>,
+}
+
+/// The club a caller's name means: the club whose full or short name it is (ignoring case), or
+/// else the clubs whose name contains it. Among several, the managed club wins, then the best
+/// known one, so "Arsenal" is Arsenal FC rather than Arsenal Tula.
+pub(crate) fn pick_club<'a>(
+    clubs: &'a [ClubName],
+    wanted: &str,
+    managed: Option<u32>,
+) -> Option<&'a ClubName> {
+    let wanted = wanted.trim().to_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    let best = |candidates: Vec<&'a ClubName>| {
+        candidates
+            .iter()
+            .find(|club| Some(club.uid) == managed)
+            .copied()
+            .or_else(|| {
+                candidates
+                    .iter()
+                    .max_by_key(|club| (club.reputation.unwrap_or(0), std::cmp::Reverse(club.uid)))
+                    .copied()
+            })
+    };
+    let exact: Vec<&ClubName> = clubs
+        .iter()
+        .filter(|club| {
+            club.name.to_lowercase() == wanted || club.short_name.to_lowercase() == wanted
+        })
+        .collect();
+    if !exact.is_empty() {
+        return best(exact);
+    }
+    let partial: Vec<&ClubName> = clubs
+        .iter()
+        .filter(|club| {
+            club.name.to_lowercase().contains(&wanted)
+                || club.short_name.to_lowercase().contains(&wanted)
+        })
+        .collect();
+    best(partial)
+}
+
+/// Every club in the save with its names, or `None` when the clubs table does not decode.
+fn club_names(save: &SaveFile) -> Option<Vec<ClubName>> {
+    let table = fm_core::clubs::read_table(save.container(), save.info()).ok()?;
+    Some(
+        table
+            .read
+            .index
+            .clubs
+            .iter()
+            .map(|club| ClubName {
+                uid: club.uid,
+                name: club.name.clone(),
+                short_name: club.short_name.clone(),
+                reputation: club.reputation,
+            })
+            .collect(),
+    )
+}
+
+fn managed_club(save: &SaveFile) -> Result<Option<(String, u32)>, ToolError> {
+    let managed =
+        fm_core::managed_clubs::read(save.container(), save.info()).map_err(save_failed)?;
+    Ok(managed
+        .clubs
+        .first()
+        .map(|club| (club.club_name.clone(), club.club_uid)))
+}
+
 /// The club to answer about: the one asked for, or the managed club in the save summary.
+///
+/// A uid is taken as given (named from the clubs table when it decodes). A name resolves through
+/// the clubs table by [`pick_club`]; a name that matches no club is an `invalid_argument`, so a
+/// caller never gets an answer about every club when it asked about one.
 pub(crate) fn club(
     save: &SaveFile,
     requested: Option<&str>,
 ) -> Result<(String, Option<u32>), ToolError> {
     if let Some(name) = requested.map(str::trim).filter(|name| !name.is_empty()) {
+        let clubs = club_names(save);
         if let Ok(uid) = name.parse::<u32>() {
-            return Ok((format!("club {uid}"), Some(uid)));
+            let named = clubs
+                .as_deref()
+                .and_then(|clubs| clubs.iter().find(|club| club.uid == uid))
+                .map(|club| club.name.clone());
+            return Ok((named.unwrap_or_else(|| format!("club {uid}")), Some(uid)));
         }
-        return Ok((name.to_string(), None));
+        let Some(clubs) = clubs else {
+            // No clubs table to resolve against: match rows by name, as before.
+            return Ok((name.to_string(), None));
+        };
+        let managed = managed_club(save).ok().flatten().map(|(_, uid)| uid);
+        return match pick_club(&clubs, name, managed) {
+            Some(club) => Ok((club.name.clone(), Some(club.uid))),
+            None => Err(ToolError::invalid(
+                format!("no club in this save is named {name:?}"),
+                "Pass the club's full or short name as the game shows it (\"Arsenal\", \
+                 \"Arsenal FC\"), or its uid from save_squad_list; omit club for the managed club.",
+            )
+            .with_details(json!({ "club": name }))),
+        };
     }
-    let managed =
-        fm_core::managed_clubs::read(save.container(), save.info()).map_err(save_failed)?;
-    managed
-        .clubs
-        .first()
-        .map(|club| (club.club_name.clone(), Some(club.club_uid)))
+    managed_club(save)?
+        .map(|(name, uid)| (name, Some(uid)))
         .ok_or_else(|| {
             ToolError::new(
                 Code::NotFound,
@@ -139,45 +237,75 @@ pub(crate) fn belongs_to(
         })
 }
 
+/// The unplayed fixtures of one of the club's teams from `today` on, soonest first.
+///
+/// A club's reserve and youth teams play under the same club uid, so a fixture counts only when
+/// the club's side of it is the team in `team_slot` (0 is the first team). On the Arsenal save
+/// of 2026-09-01 the U21 (slot 1) and U18 (slot 2) played before the first team's next match.
+/// A row whose slot did not decode counts as the first team's.
+pub(crate) fn upcoming_fixtures<'a>(
+    fixtures: &'a [Value],
+    club_name: &str,
+    club_uid: Option<u32>,
+    team_slot: u64,
+    today: Option<&str>,
+) -> Vec<&'a Value> {
+    let side_is_ours = |row: &Value, side: &str| {
+        let ours = match club_uid {
+            Some(uid) => {
+                row.get(format!("{side}_club_uid")).and_then(Value::as_u64) == Some(u64::from(uid))
+            }
+            None => row
+                .get(format!("{side}_club_name"))
+                .and_then(Value::as_str)
+                .is_some_and(|name| name.eq_ignore_ascii_case(club_name)),
+        };
+        let slot = row
+            .get(format!("{side}_team_slot"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        ours && slot == team_slot
+    };
+    let mut upcoming: Vec<&Value> = fixtures
+        .iter()
+        .filter(|row| row.get("played").and_then(Value::as_bool) == Some(false))
+        .filter(|row| side_is_ours(row, "home") || side_is_ours(row, "away"))
+        .filter(
+            |row| match (today, row.get("date").and_then(Value::as_str)) {
+                (Some(today), Some(date)) => date >= today,
+                _ => true,
+            },
+        )
+        .collect();
+    upcoming.sort_by_key(|row| {
+        (
+            row.get("date").and_then(Value::as_str).unwrap_or(""),
+            row.get("kick_off_time")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        )
+    });
+    upcoming
+}
+
 /// The club's next match, and the one after it, with the competition named where the save knows it.
-pub fn next_match_json(path: &Path, requested: Option<&str>) -> Result<Value, ToolError> {
+pub fn next_match_json(
+    path: &Path,
+    requested: Option<&str>,
+    team_slot: u64,
+) -> Result<Value, ToolError> {
     let save = open(path)?;
     let (club_name, club_uid) = club(&save, requested)?;
     let game_date = save.info().game_date.map(|date| date.to_string());
 
     let fixtures = rows(&save, "fixtures")?;
-    let mut upcoming: Vec<&Value> = fixtures
-        .iter()
-        .filter(|row| row.get("played").and_then(Value::as_bool) == Some(false))
-        .filter(|row| {
-            let home = row.get("home_club_uid").and_then(Value::as_u64);
-            let away = row.get("away_club_uid").and_then(Value::as_u64);
-            match club_uid {
-                Some(uid) => home == Some(u64::from(uid)) || away == Some(u64::from(uid)),
-                None => {
-                    let home = row
-                        .get("home_club_name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let away = row
-                        .get("away_club_name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    home.eq_ignore_ascii_case(&club_name) || away.eq_ignore_ascii_case(&club_name)
-                }
-            }
-        })
-        .filter(|row| {
-            match (
-                game_date.as_deref(),
-                row.get("date").and_then(Value::as_str),
-            ) {
-                (Some(today), Some(date)) => date >= today,
-                _ => true,
-            }
-        })
-        .collect();
-    upcoming.sort_by_key(|row| row.get("date").and_then(Value::as_str).unwrap_or(""));
+    let upcoming = upcoming_fixtures(
+        &fixtures,
+        &club_name,
+        club_uid,
+        team_slot,
+        game_date.as_deref(),
+    );
 
     let describe = |row: &Value| {
         let home = row
@@ -217,6 +345,7 @@ pub fn next_match_json(path: &Path, requested: Option<&str>) -> Result<Value, To
         "club": club_name,
         "club_uid": club_uid,
         "game_date": game_date,
+        "team_slot": team_slot,
         "save_next_match": upcoming.first().map(|row| describe(row)),
         "following": upcoming.get(1).map(|row| describe(row)),
         "upcoming_count": upcoming.len(),
@@ -611,5 +740,81 @@ mod tests {
             day: 1,
         }));
         assert_eq!(june.expect("a date").label(), "2027/28");
+    }
+
+    fn arsenals() -> Vec<ClubName> {
+        let club = |uid, name: &str, short: &str, reputation| ClubName {
+            uid,
+            name: name.to_string(),
+            short_name: short.to_string(),
+            reputation: Some(reputation),
+        };
+        // As the Arsenal save of 2026-09-01 names them.
+        vec![
+            club(130501, "Arsenal Tula", "Arsenal Tula", 4700),
+            club(602, "Arsenal FC", "Arsenal", 8950),
+            club(2000104098, "Arsenal", "Arsenal", 8850),
+            club(
+                102475,
+                "Arsenal Fútbol Club de Sarandí",
+                "Arsenal (Sarandí)",
+                5400,
+            ),
+            club(667, "Chelsea", "Chelsea", 8700),
+        ]
+    }
+
+    #[test]
+    fn a_club_name_resolves_by_full_short_or_partial_name() {
+        let clubs = arsenals();
+        let uid = |wanted: &str, managed| pick_club(&clubs, wanted, managed).map(|club| club.uid);
+        assert_eq!(uid("Arsenal FC", None), Some(602));
+        assert_eq!(uid("arsenal fc", None), Some(602));
+        // Two clubs are called "Arsenal": the managed one wins, else the better known one.
+        assert_eq!(uid("Arsenal", Some(602)), Some(602));
+        assert_eq!(uid("Arsenal", None), Some(602));
+        assert_eq!(uid("Arsenal", Some(2000104098)), Some(2000104098));
+        assert_eq!(uid("Sarandí", None), Some(102475));
+        assert_eq!(uid("Tula", None), Some(130501));
+        assert_eq!(uid("  chelsea ", None), Some(667));
+        assert_eq!(uid("Real Madrid", None), None);
+        assert_eq!(uid("", None), None);
+    }
+
+    fn fixture(date: &str, time: &str, home: (u64, u64), away: (u64, u64), played: bool) -> Value {
+        json!({
+            "date": date,
+            "kick_off_time": time,
+            "played": played,
+            "home_club_uid": home.0,
+            "home_team_slot": home.1,
+            "home_club_name": format!("club {}", home.0),
+            "away_club_uid": away.0,
+            "away_team_slot": away.1,
+            "away_club_name": format!("club {}", away.0),
+        })
+    }
+
+    #[test]
+    fn the_next_match_is_the_first_teams_not_its_youth_teams() {
+        // Arsenal's calendar on 2026-09-01: U21 (slot 1) and U18 (slot 2) play first.
+        let fixtures = vec![
+            fixture("2026-09-04", "19:00:00", (602, 1), (91, 1), false),
+            fixture("2026-09-05", "11:00:00", (602, 2), (92, 2), false),
+            fixture("2026-09-05", "12:30:00", (602, 0), (667, 0), false),
+            fixture("2026-09-08", "20:00:00", (93, 0), (602, 0), false),
+            fixture("2026-08-30", "15:00:00", (602, 0), (94, 0), true),
+        ];
+        let first = upcoming_fixtures(&fixtures, "Arsenal FC", Some(602), 0, Some("2026-09-01"));
+        let dates: Vec<&str> = first
+            .iter()
+            .map(|row| row["date"].as_str().unwrap())
+            .collect();
+        assert_eq!(dates, ["2026-09-05", "2026-09-08"]);
+        assert_eq!(first[0]["away_club_uid"], 667);
+
+        let u21 = upcoming_fixtures(&fixtures, "Arsenal FC", Some(602), 1, Some("2026-09-01"));
+        assert_eq!(u21.len(), 1);
+        assert_eq!(u21[0]["date"], "2026-09-04");
     }
 }
