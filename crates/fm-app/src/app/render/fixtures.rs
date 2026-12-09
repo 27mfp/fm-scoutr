@@ -69,7 +69,11 @@ impl FmScoutr {
             pad_m(self.tr("Reading fixtures from the save file…"), cx)
         } else if let Some(err) = self.fixtures.error.clone() {
             let rb = ibtn("fixtures-retry", G::Refresh, rlbl, Outline, mk_ref());
-            let msg = danger_xs(format!("Fixtures read stopped: {err}"), cx).text_sm();
+            let err_s = match self.display_preferences.language {
+                Language::English => format!("Fixtures read stopped: {err}"),
+                Language::Portuguese => format!("Leitura do calendário interrompida: {err}"),
+            };
+            let msg = danger_xs(err_s, cx).text_sm();
             card_lg(cx).child(msg).child(rb).into_any_element()
         } else {
             let vis = self.fixtures.visible_fixtures();
@@ -185,11 +189,13 @@ impl FmScoutr {
         let k_hdr = h_flex().gap_1p5().items_center();
         let k_hdr = k_hdr.child(small_icon(G::Activity, pri));
         let k_hdr = k_hdr.child(bold_xs(self.tr("MATCH PLAYER STATS")).text_color(mf));
+        let lang = self.display_preferences.language;
         let sc = sel.score.as_deref().unwrap_or("—").to_owned();
         let opp = bsm(format!("vs {}", sel.opponent));
         let p = tinted_pill(tag, tbg, tfg);
         let m_row = hc().flex_wrap().children([opp, bsm(sc), p]);
-        let d_txt = muted_xs(format!("{date} · {}", sel.venue), cx);
+        let venue = venue_label(&sel.venue, lang);
+        let d_txt = muted_xs(format!("{date} · {venue}"), cx);
         let meta = h_flex().gap_1p5().items_center().flex_wrap();
         let meta = meta.children([d_txt, comp_chip(&sel.competition, cx)]);
         let hl = fl1(v_flex().gap_0p5()).children([k_hdr, m_row, meta]);
@@ -203,7 +209,7 @@ impl FmScoutr {
                 let cs = "Pos:40:0,Min:34:1,G:24:1,A:24:1,Rat:38:1,Sub:56:1";
                 let th_cs = cs.split(',').map(|c| {
                     let mut it = c.split(':');
-                    let l = it.next().unwrap_or("");
+                    let l = i18n::tr(lang, it.next().unwrap_or(""));
                     let w = it.next().unwrap_or("0").parse().unwrap_or(0.);
                     let r = it.next() == Some("1");
                     let d = fx(div(), w).when(r, |d| d.text_right());
@@ -214,7 +220,7 @@ impl FmScoutr {
                 let th = th.text_color(mf).child(fl1(div()).child(self.tr("Player")));
                 let rows = stats.iter().map(|s| {
                     let top = top_r.is_some_and(|b| s.rating.is_some_and(|r| (r - b).abs() < 1e-4));
-                    stat_row(s, top, cx)
+                    stat_row(s, top, lang, cx)
                 });
                 let sc = v_flex().id("fixture-match-depth-rows").flex_1();
                 let sc = sc.min_h(px(0.)).overflow_y_scroll().gap_1();
@@ -232,12 +238,22 @@ impl FmScoutr {
         p.into_any_element()
     }
 }
+fn venue_label(v: &str, lang: Language) -> &str {
+    if v.eq_ignore_ascii_case("home") {
+        match lang {
+            Language::English => "Home",
+            Language::Portuguese => "Casa",
+        }
+    } else {
+        i18n::tr(lang, v)
+    }
+}
 fn comp_chip(comp: &str, cx: &App) -> Div {
     let t = cx.theme();
     let c = h_flex().gap_1().items_center().px_1p5().py_0p5();
     let c = c.rounded_sm().bg(t.secondary).min_w(px(0.));
     let c = c.child(small_icon(G::Trophy, t.muted_foreground));
-    c.child(muted_xs(comp.to_owned(), cx).truncate())
+    c.child(ellipsis(muted_xs(comp.to_owned(), cx)))
 }
 fn stat_num(n: u32, w: f32) -> Div {
     let (fw, txt) = match n > 0 {
@@ -246,28 +262,30 @@ fn stat_num(n: u32, w: f32) -> Div {
     };
     fx(div(), w).text_right().font_weight(fw).child(txt)
 }
-fn stat_row(s: &MatchPlayerStat, top: bool, cx: &App) -> Div {
+fn stat_row(s: &MatchPlayerStat, top: bool, lang: Language, cx: &App) -> Div {
     let t = cx.theme();
     let rcol = match s.rating {
         Some(r) if r >= 7.5 => t.success,
         Some(r) if r < 6.3 => t.danger,
         _ => t.foreground,
     };
-    let sub = match (s.started, s.entered, s.left) {
-        (false, Some(m), _) => format!("On {m}'"),
-        (false, None, _) => String::from("Sub"),
-        (true, _, Some(off)) => format!("Off {off}'"),
-        (true, _, None) => String::from("XI"),
+    let sub = match (lang, s.started, s.entered, s.left) {
+        (Language::English, false, Some(m), _) => format!("On {m}'"),
+        (Language::Portuguese, false, Some(m), _) => format!("Ent. {m}'"),
+        (_, false, None, _) => i18n::tr(lang, "Sub").into(),
+        (Language::English, true, _, Some(off)) => format!("Off {off}'"),
+        (Language::Portuguese, true, _, Some(off)) => format!("Saiu {off}'"),
+        (_, true, _, None) => String::from("XI"),
     };
     let fw = pick(top, FW::SEMIBOLD, pick(s.started, FW::MEDIUM, FW::NORMAL));
-    let nm = fl1(div()).truncate().font_weight(fw);
+    let nm = ellipsis(fl1(div())).font_weight(fw);
     let ic = top.then(|| small_icon(G::Award, t.warning_active));
     let nbox = fl1(h_flex().gap_1().items_center());
     let nbox = nbox.children(ic).child(nm.child(s.player.clone()));
     let mins = s.minutes.map_or_else(|| "—".into(), |m| format!("{m}'"));
     let rat = s.rating.map_or_else(|| "—".into(), |r| format!("{r:.1}"));
     let r_el = fx(div(), 38.).text_right().font_weight(FW::SEMIBOLD);
-    let pos_el = fx(muted_xs(s.position.clone(), cx), 40.).truncate();
+    let pos_el = ellipsis(fx(muted_xs(s.position.clone(), cx), 40.));
     let min_el = fx(div(), 34.).text_right().child(mins);
     let sub_el = fx(muted_xs(sub, cx), 56.).text_right();
     let (g, a) = (

@@ -304,9 +304,7 @@ impl FmScoutr {
             ui::with_tip(d.p_1(), self.tr("Last played"))
         });
         let top = top.children(dot);
-        let p_el = ui::muted_xs(pri.join(" · "), cx)
-            .whitespace_nowrap()
-            .truncate();
+        let p_el = ui::ellipsis(ui::muted_xs(pri.join(" · "), cx));
         let meta = h_flex().pl(px(46.)).child(p_el);
         let cb = upd(cx, move |t| toggle(&mut t.expanded_careers, &toggled));
         let el = v_flex()
@@ -336,7 +334,7 @@ impl FmScoutr {
         let units = saves_list::name_units(&saves_list::row_name(entry, career));
         let units = units.into_iter().map(|u| {
             let s = u.replace(' ', "\u{a0}");
-            div().min_w(px(0.)).whitespace_nowrap().truncate().child(s)
+            ui::ellipsis(div().min_w(px(0.))).child(s)
         });
         let ne = h_flex().id(("save-name", i)).flex_1().min_w(px(0.));
         let ne = ne.flex_wrap().text_sm().font_weight(FW::SEMIBOLD);

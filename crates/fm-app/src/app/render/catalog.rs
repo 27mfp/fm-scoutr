@@ -23,7 +23,8 @@ impl FmScoutr {
         let (total, vis, state) = (s.rows.len(), s.visible.len(), s.state.clone());
         let hint = matches!(&s.table, Some(t) if t.read(cx).delegate().overflows(avail));
         let ready = matches!(state, LoadState::Ready);
-        let mut sum = catalog_table::count_label(vis, total, self.view.noun());
+        let lang = self.display_preferences.language;
+        let mut sum = catalog_table::count_label_in(vis, total, self.view.noun(), lang);
         hint.then(|| sum += self.tr(" · Scroll sideways for more columns"));
         sum += match self.view {
             View::Catalog(CatalogView::Clubs) if vis > 0 => {
@@ -115,7 +116,8 @@ impl FmScoutr {
             let (h, r, v) = (s.headers, s.rows.clone(), s.visible.clone());
             let (g, n) = (self.graphics.clone(), self.view.row_noun());
             let room = self.table_room(w, cx);
-            let t = cx.new(|cx| catalog_table::state(h, r, v, g, n, room, w, cx));
+            let lang = self.display_preferences.language;
+            let t = cx.new(|cx| catalog_table::state(h, r, v, g, n, room, lang, w, cx));
             let sub = cx.subscribe(&t, |this, tbl, ev: &E, cx| match ev {
                 E::ColumnWidthsChanged(_) => {
                     tbl.update(cx, |s, _| s.delegate_mut().resized_by_hand())

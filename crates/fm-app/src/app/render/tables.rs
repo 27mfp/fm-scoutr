@@ -131,13 +131,24 @@ impl FmScoutr {
         data: Rc<tv::TableData>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let lang = self.display_preferences.language;
         if data.rows.is_empty() {
             let t = self.tables.table();
-            let s = match self.tables.season() {
-                Some(y) => format!("for season {y}; the summary above is the read."),
-                None => "in this save; the summary above is the whole read.".into(),
+            let msg = match (lang, self.tables.season()) {
+                (Language::English, Some(y)) => {
+                    format!("{t} holds no rows for season {y}; the summary above is the read.")
+                }
+                (Language::English, None) => {
+                    format!("{t} holds no rows in this save; the summary above is the whole read.")
+                }
+                (Language::Portuguese, Some(y)) => {
+                    format!("{t} não tem linhas para a época {y}; o resumo acima mostra a leitura.")
+                }
+                (Language::Portuguese, None) => format!(
+                    "{t} não tem linhas nesta gravação; o resumo acima é a leitura completa."
+                ),
             };
-            return pmsg(muted_sm(format!("{t} holds no rows {s}"), cx));
+            return pmsg(muted_sm(msg, cx));
         }
         let (sel, fields, sort) = (self.tables.selected(), data.headers(), self.tables.sort());
         let t = cx.theme();
@@ -148,8 +159,8 @@ impl FmScoutr {
         for (c, f) in fields.iter().enumerate() {
             let lbl = sort.heading(c, &labels::label(f));
             let on_s = on!(cx, move |t, cx| t.sort_table_rows(c, cx));
-            let el = fx(muted_xs(lbl, cx), cw(c)).id(("table-sort", c));
-            let el = el.truncate().cursor_pointer().on_click(on_s);
+            let el = ellipsis(fx(muted_xs(lbl, cx), cw(c))).id(("table-sort", c));
+            let el = el.cursor_pointer().on_click(on_s);
             hdrs = hdrs.child(el.debug_selector(move || format!("table-sort-{c}")));
         }
         let mut list = v_flex().gap_0p5().p_1();
@@ -166,11 +177,11 @@ impl FmScoutr {
                     } else {
                         text_xs(v.clone())
                     };
-                    cs = cs.child(fx(t, cw(c)).truncate());
+                    cs = cs.child(ellipsis(fx(t, cw(c))));
                 }
             } else {
                 let d = text_xs(row.line.clone()).flex_1().min_w(px(0.));
-                cs = cs.child(d.truncate());
+                cs = cs.child(ellipsis(d));
             }
             let r = v_flex().id(("table-row", ix)).gap_0p5().px_2().py_1();
             let r = r.rounded_md().cursor_pointer().hover(move |s| s.bg(hov));
@@ -178,14 +189,20 @@ impl FmScoutr {
             let r = r.when(sel == Some(ix), |d| d.bg(act)).on_click(f);
             list = list.child(r.child(cs).children(nt(row.note.as_ref())));
         }
-        let cap = tv::cap_note(data.rows.len(), tv::ROW_CAP, data.counted());
+        let cap = tv::cap_note_in(data.rows.len(), tv::ROW_CAP, data.counted(), lang);
         let detail = match sel.and_then(|i| data.row(i)) {
             None => {
                 let m = muted_xs(self.tr("Click a row to see every field it holds."), cx);
                 div().p_3().child(m)
             }
             Some(row) => {
-                let h = bold_xs(format!("row {} of {}", row.index + 1, data.rows.len())).pb_1();
+                let h = bold_xs(match lang {
+                    Language::English => format!("row {} of {}", row.index + 1, data.rows.len()),
+                    Language::Portuguese => {
+                        format!("linha {} de {}", row.index + 1, data.rows.len())
+                    }
+                })
+                .pb_1();
                 let mut d = v_flex().gap_0p5().p_2().child(h);
                 d = d.children(nt(row.note.as_ref()));
                 for f in &row.fields {

@@ -506,8 +506,12 @@ const COMPARE_WIDTHS: [f32; 9] = [210., 86., 86., 86., 86., 86., 86., 86., 86.];
 
 fn compare_cell(text: impl Into<Sh>, col: usize) -> Div {
     let c = div().w(px(COMPARE_WIDTHS[col])).flex_shrink_0();
-    c.child(text.into())
-        .when(col != 0, |c| c.truncate().text_right())
+    c.child(text.into()).when(col != 0, |c| {
+        c.overflow_hidden()
+            .line_clamp(1)
+            .text_ellipsis()
+            .text_right()
+    })
 }
 fn action_line(a: &saves_view::Action, run: &'static str, pfx: &str, cx: &Cx<'_>) -> AnyElement {
     let (th, fg) = (cx.theme(), cx.theme().muted_foreground);
@@ -537,6 +541,7 @@ impl FmScoutr {
             return;
         }
         self.placeholders_language = lang;
+        self.sync_language_to_tables(cx);
         self.inputs.apply_language(lang, w, cx);
         let pairs: [(&Inp, &'static str); 8] = [
             (&self.chat_input, "Ask about your save…"),

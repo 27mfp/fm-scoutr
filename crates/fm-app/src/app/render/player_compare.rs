@@ -92,17 +92,29 @@ impl FmScoutr {
                 q.transfer_value.map(|v| p.money(v as i64))
             }),
             r("Height", |q, _| q.height_cm.map(|h| format!("{h} cm"))),
-            r("Preferred foot", |q, _| q.preferred_foot.map(str::to_owned)),
+            r("Preferred foot", |q, p| {
+                q.preferred_foot.map(|f| i18n::tr(p.language, f).to_owned())
+            }),
         ];
         let mut attrs = v_flex().gap_3();
         let t = cx.theme();
         let (mf, bg, bdr) = (t.muted_foreground, t.background, t.border);
         let dr = |v: Option<u64>| v.map_or_else(|| "—".into(), |n| n.to_string());
         for g in &groups {
-            let h = bold_xs(g.label.to_uppercase()).pt_2().text_color(mf);
+            let h = bold_xs(i18n::tr(lang, g.label).to_uppercase())
+                .pt_2()
+                .text_color(mf);
             let rs = g.rows.iter().map(|r| {
                 let (a, b) = (dr(r.left), dr(r.right));
-                value_row(&r.label, &a, &b, higher(r.left, r.right), cx)
+                let lbl = if r.label == "Balance" {
+                    match lang {
+                        Language::English => "Balance",
+                        Language::Portuguese => "Equilíbrio",
+                    }
+                } else {
+                    i18n::tr(lang, &r.label)
+                };
+                value_row(lbl, &a, &b, higher(r.left, r.right), cx)
             });
             attrs = attrs.child(v_flex().gap_1().child(h).children(rs));
         }
@@ -136,10 +148,10 @@ fn id_card(p: &CP, g: &crate::graphics::Graphics, cx: &App) -> Div {
     let pic = picture(p.unique_id.and_then(|u| g.face(u)), &p.name, 56., m, mf);
     let club = p.club.as_ref().map(|n| {
         let cr = crest(p.club_uid.and_then(|u| g.club(u)), n, 18., m, mf);
-        let nm = div().text_sm().truncate().child(n.clone());
+        let nm = ellipsis(div().text_sm()).child(n.clone());
         h_flex().gap_2().items_center().child(cr).child(nm)
     });
-    let nm = title_sm(p.name.clone()).truncate();
+    let nm = ellipsis(title_sm(p.name.clone()));
     let info = v_flex().gap_1().min_w(px(0.)).child(nm).children(club);
     let row = h_flex().gap_3().items_center().p_3().rounded_lg();
     let row = row.border_1().border_color(bdr).bg(gb);
@@ -213,7 +225,7 @@ fn value_row(label: &str, left: &str, right: &str, h: Higher, cx: &App) -> Div {
     let lbl = muted_xs(label.to_owned(), cx).w(px(132.)).flex_shrink_0();
     let (c1, c2) = (cell(Higher::Left, left, lc), cell(Higher::Right, right, rc));
     let row = h_flex().gap_2().py_1().border_b_1().border_color(bdr);
-    row.children([lbl.truncate(), c1, c2])
+    row.children([ellipsis(lbl), c1, c2])
 }
 
 #[cfg(test)]

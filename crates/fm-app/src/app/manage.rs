@@ -61,19 +61,29 @@ fn mutate_structured(cur: &str, n: &str, k: SK, op: StructOp) -> Res<Option<Stri
     };
     Ok(Some(out))
 }
-fn struct_pair(act: &str, name: &str, schema: &Value) -> Option<(String, String)> {
+fn struct_pair(act: &str, name: &str, schema: &Value, lang: Language) -> Option<(String, String)> {
     let ps = mf::param_schema(schema, name);
     match mf::structured_kind(act, name, ps) {
-        SK::StringList => Some((
-            format!("Add {} item…", name.replace('_', " ")),
-            String::new(),
-        )),
-        SK::IntList => Some(("Add integer (e.g. 1)…".into(), String::new())),
+        SK::StringList => {
+            let lbl = name.replace('_', " ");
+            let ph = match lang {
+                Language::English => format!("Add {lbl} item…"),
+                Language::Portuguese => format!("Adicionar item ({lbl})…"),
+            };
+            Some((ph, String::new()))
+        }
+        SK::IntList => {
+            let ph = match lang {
+                Language::English => "Add integer (e.g. 1)…",
+                Language::Portuguese => "Adicionar inteiro (ex.: 1)…",
+            };
+            Some((ph.into(), String::new()))
+        }
         SK::KeyValueList {
             key_label: k,
             val_label: v,
             ..
-        } => Some((k.into(), v.into())),
+        } => Some((i18n::tr(lang, k).into(), i18n::tr(lang, v).into())),
         SK::RawJson => None,
     }
 }
@@ -164,6 +174,7 @@ impl FmScoutr {
         let f = some!(self.manage.form.as_ref());
         let (act, schema) = (f.spec.name, f.spec.input_schema.clone());
         let (params, existing) = (f.spec.params.clone(), f.text_values.clone());
+        let lang = self.display_preferences.language;
         for p in params {
             let ph = match &p.kind {
                 PK::Boolean | PK::Enum(_) => continue,
@@ -174,7 +185,7 @@ impl FmScoutr {
                 PK::Integer { .. } => "integer".into(),
                 PK::Number => "number".into(),
                 PK::Json => {
-                    if let Some((kp, vp)) = struct_pair(act, &p.name, &schema) {
+                    if let Some((kp, vp)) = struct_pair(act, &p.name, &schema, lang) {
                         let kv = (new_input(kp, None, w, cx), new_input(vp, None, w, cx));
                         self.manage_struct_inputs.insert(p.name.clone(), kv);
                     }
@@ -352,8 +363,36 @@ impl FmScoutr {
     pub(crate) fn tr(&self, key: &'static str) -> &'static str {
         i18n::tr(self.display_preferences.language, key)
     }
+    pub(super) fn sync_language_to_tables(&mut self, cx: &mut Cx<'_>) {
+        let lang = self.display_preferences.language;
+        if let Some(table) = self.table.clone() {
+            table.update(cx, |s, cx| {
+                s.delegate_mut().set_language(lang);
+                s.refresh(cx);
+            });
+        }
+        for slot_table in [
+            self.clubs_catalog.table.clone(),
+            self.staff_catalog.table.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            slot_table.update(cx, |s, cx| {
+                s.delegate_mut().set_language(lang);
+                s.refresh(cx);
+            });
+        }
+        if let Some(p) = self.club_profile.as_mut() {
+            p.format_with(&self.display_preferences);
+        }
+        if let Some(p) = self.staff_profile.as_mut() {
+            p.format_with(&self.display_preferences);
+        }
+    }
     pub(super) fn set_language(&mut self, lang: Language, cx: &mut Cx<'_>) {
         self.update_prefs(cx, |t| t.display_preferences.language = lang);
+        self.sync_language_to_tables(cx);
     }
     pub(super) fn set_auto_poll_live(&mut self, on: bool, cx: &mut Cx<'_>) {
         self.update_prefs(cx, |t| {

@@ -1,5 +1,6 @@
 //! The Tables tab: reading, formatting, sorting, and inspecting one save table.
 
+use crate::i18n::Language;
 use crate::labels;
 use crate::panes::Sort;
 use serde_json::{Map, Value};
@@ -392,10 +393,31 @@ pub fn shorten(text: &str, limit: usize) -> String {
     s
 }
 
+#[allow(dead_code)]
 pub fn cap_note(shown: usize, cap: usize, counted: Option<usize>) -> Option<String> {
-    (shown >= cap).then(|| match counted {
-        Some(total) if total > shown => format!("The list holds the first {cap} of the {} rows counted above.", crate::preferences::group_thousands(total as i64)),
-        _ => format!("The list holds the first {cap} rows; the read stops decoding there, so the table may hold more."),
+    cap_note_in(shown, cap, counted, Language::English)
+}
+pub fn cap_note_in(
+    shown: usize,
+    cap: usize,
+    counted: Option<usize>,
+    lang: Language,
+) -> Option<String> {
+    (shown >= cap).then(|| match (lang, counted) {
+        (Language::English, Some(total)) if total > shown => format!(
+            "The list holds the first {cap} of the {} rows counted above.",
+            crate::preferences::group_thousands(total as i64)
+        ),
+        (Language::English, _) => format!(
+            "The list holds the first {cap} rows; the read stops decoding there, so the table may hold more."
+        ),
+        (Language::Portuguese, Some(total)) if total > shown => format!(
+            "A lista mostra as primeiras {cap} das {} linhas contadas acima.",
+            crate::preferences::group_thousands(total as i64)
+        ),
+        (Language::Portuguese, _) => format!(
+            "A lista mostra as primeiras {cap} linhas; a leitura para aqui, pelo que a tabela pode ter mais."
+        ),
     })
 }
 

@@ -200,7 +200,7 @@ impl FmScoutr {
                 CheckStatus::Fail => ("FAIL", t.danger),
             };
             let b_el = ui::bold_xs(format!("[{bg}] {}", chk.name)).text_color(col);
-            let det = flex_el(ui::text_xs(chk.detail.clone())).truncate();
+            let det = ui::ellipsis(flex_el(ui::text_xs(chk.detail.clone())));
             let top = h2().children([b_el, det]);
             let nxt = chk.next.as_deref();
             let fix = nxt.map(|n| ui::muted_xs(format!("Fix: {n}"), cx).pl_2());
@@ -523,13 +523,13 @@ impl FmScoutr {
         }
         let (sel_n, p_tog, p_add) = (pn.to_owned(), pn.to_owned(), pn.to_owned());
         let hint = match sk {
-            SK::IntList => "List of integers".into(),
-            SK::StringList | SK::RawJson => "List of items".into(),
+            SK::IntList => self.tr("List of integers").into(),
+            SK::StringList | SK::RawJson => self.tr("List of items").into(),
             SK::KeyValueList {
                 key_label: k,
                 val_label: v,
                 ..
-            } => format!("{k} / {v}"),
+            } => format!("{} / {}", self.tr(k), self.tr(v)),
         };
         let t_cb = on!(cx, move |t, cx| {
             t.manage_raw_json_params.insert(p_tog.clone());
@@ -554,8 +554,8 @@ impl FmScoutr {
             let es = manage_forms::parse_entries(&raw, pn);
             for (ii, e) in es.into_iter().enumerate() {
                 let val = yn(e.value.is_empty(), "—".into(), e.value);
-                let k = flex_el(ui::medium_xs(e.key)).truncate();
-                let v = flex_el(ui::muted_xs(val, cx)).truncate();
+                let k = ui::ellipsis(flex_el(ui::medium_xs(e.key)));
+                let v = ui::ellipsis(flex_el(ui::muted_xs(val, cx)));
                 let r = h2().px_2().py_0p5().rounded_sm().bg(sec_bg);
                 kids.push(r.children([k, v]).child(rm_btn(ii, cx)));
             }
@@ -641,7 +641,7 @@ impl FmScoutr {
         }
         let (bd, mf) = (cx.theme().border, cx.theme().muted_foreground);
         let st = cx.theme().secondary.opacity(0.35);
-        let cell = |s: String| ui::text_xs(s).flex_1().min_w(px(70.)).truncate();
+        let cell = |s: String| ui::ellipsis(ui::text_xs(s).flex_1().min_w(px(70.)));
         for tbl in &fmt.tables {
             let more = tbl.total_rows > tbl.rows.len();
             let extra = yn(more, format!(", showing {}", tbl.rows.len()), String::new());
@@ -677,7 +677,7 @@ impl FmScoutr {
         let rows = runs.into_iter().map(|run| {
             let (rc, name, args) = (run.clone(), run.action_name.clone(), run.arguments.clone());
             let col = yn(run.outcome.is_err(), dg, mf);
-            let sum = flex_el(ui::text_xs(run.summary_line())).truncate();
+            let sum = ui::ellipsis(flex_el(ui::text_xs(run.summary_line())));
             let cb = on_w!(cx, move |t, w, cx| {
                 t.manage.last_run = Some(rc.clone());
                 t.select_manage_action(&name, Some(&args), false, w, cx);
