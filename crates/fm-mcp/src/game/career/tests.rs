@@ -1155,11 +1155,13 @@ fn a_player_and_agent_meeting_is_driven_through_sub_actions_and_exit() {
 
 /// An agent's availability chat (`QuickChatDynamicCard`, live 2026-12-09 on Nico Williams): two
 /// rounds of answer buttons, then only "Terminar conversa" under `ExitButtonsVisible`.
-#[test]
-fn a_quick_chat_is_listed_and_driven_to_terminar_conversa() {
+///
+/// With `background` the screen behind the card keeps a shown `continue-text` in its title bar, as
+/// the player report and the portal do live: it must never be taken for the chat's exit.
+fn quick_chat_server(background: bool) -> ScriptedServer {
     let mut round = 0usize;
     let mut open = true;
-    let server = ScriptedServer::start(move |line| {
+    ScriptedServer::start(move |line| {
         let request: Value = serde_json::from_str(line).unwrap();
         let anchors = [
             "StandardButton",
@@ -1177,6 +1179,15 @@ fn a_quick_chat_is_listed_and_driven_to_terminar_conversa() {
                 &["NPCBubbleFrame"],
             ),
         ];
+        if background {
+            elements.push(el(
+                "1/0/3",
+                "SIText",
+                "continue-text",
+                "Continuar",
+                &["TitleBar", "PlayerReport"],
+            ));
+        }
         match round {
             0 => {
                 elements.push(el(
@@ -1230,7 +1241,12 @@ fn a_quick_chat_is_listed_and_driven_to_terminar_conversa() {
             op => panic!("unexpected op {op}"),
         };
         reply(line, result)
-    });
+    })
+}
+
+#[test]
+fn a_quick_chat_is_listed_and_driven_to_terminar_conversa() {
+    let server = quick_chat_server(false);
     let _env = BridgeEnv::set(server.addr());
     let listed = meeting(&json!({"list_only": true})).unwrap();
     assert_eq!(listed["panel"], json!("QuickChatDynamicCard"));
@@ -1254,6 +1270,24 @@ fn a_quick_chat_is_listed_and_driven_to_terminar_conversa() {
     assert_eq!(
         open_screen_tool(&["QuickChatDynamicCard".to_string()]),
         Some("game_meeting")
+    );
+}
+
+/// The screen behind a quick chat keeps a shown `continue-text`: the chat is still held round by
+/// round and ended by "Terminar conversa", and the background button is never pressed.
+#[test]
+fn a_quick_chat_ignores_the_continue_button_of_the_screen_behind_it() {
+    let server = quick_chat_server(true);
+    let _env = BridgeEnv::set(server.addr());
+    let listed = meeting(&json!({"list_only": true})).unwrap();
+    assert_eq!(listed["exit_only"], json!(false));
+    let held = meeting(&json!({"choices": [1, "Concordar"]})).unwrap();
+    assert_eq!(held["concluded"], json!(true));
+    assert_eq!(held["ended_with"], json!("Terminar conversa"));
+    assert_eq!(held["rounds"], json!(2));
+    assert_eq!(
+        presses(&server.requests()),
+        ["0/4/0/1/0", "0/4/0/0/0", "0/7/0/0"]
     );
 }
 

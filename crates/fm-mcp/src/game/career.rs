@@ -212,18 +212,34 @@ fn first_named(name: &str) -> Result<Option<Element>, ToolError> {
 }
 
 /// The meeting card's exit and the label it reads: a meeting's `continue-text` ("Sair da
-/// reunião"), or a quick chat's button under [`QUICK_CHAT_EXIT`] ("Terminar conversa"), which ends
-/// the conversation rather than leaving it half held.
-fn meeting_exit() -> Result<Option<(String, Element)>, ToolError> {
-    if let Some(exit) = first_named(MEETING_EXIT)? {
-        return Ok(Some(("exit".to_string(), exit)));
+/// reunião"), or, on a quick chat, the button under [`QUICK_CHAT_EXIT`] ("Terminar conversa"),
+/// which ends the conversation rather than leaving it half held.
+///
+/// A quick chat is a card over another screen (the player report, the portal) whose own title bar
+/// keeps a shown `continue-text`, so on [`QUICK_CHAT`] only its `ExitButtonsVisible`, looked up
+/// under the card itself, counts as the exit; `continue-text` would leave the chat between rounds
+/// and press the screen behind it.
+fn meeting_exit(panel: &str) -> Result<Option<(String, Element)>, ToolError> {
+    if panel != QUICK_CHAT {
+        return Ok(first_named(MEETING_EXIT)?.map(|exit| ("exit".to_string(), exit)));
     }
-    let Some(container) = first_named(QUICK_CHAT_EXIT)? else {
+    let Some(card) = shown(json!({ "name": panel, "limit": 2 }))?
+        .into_iter()
+        .next()
+    else {
+        return Ok(None);
+    };
+    let Some(container) =
+        shown(json!({ "name": QUICK_CHAT_EXIT, "under": card.path, "limit": 2 }))?
+            .into_iter()
+            .next()
+    else {
         return Ok(None);
     };
     Ok(
         shown(json!({ "type": "SIText", "under": container.path, "limit": 20 }))?
             .into_iter()
+            .filter(|text| text.under(OPTION_BUTTON))
             .find_map(|text| {
                 let label = strip_markup(text.text.as_deref()?).trim().to_string();
                 (!label.is_empty()).then_some((label, text))
@@ -2071,7 +2087,10 @@ fn read_meeting() -> Result<Vec<Group>, ToolError> {
             }
             if text.name.as_deref() == Some(GROUP_TITLE) {
                 titles.push((text.path.clone(), label));
-            } else if text.name.as_deref() == Some(OPTION_TEXT) && text.under(OPTION_BUTTON) {
+            } else if text.name.as_deref() == Some(OPTION_TEXT)
+                && text.under(OPTION_BUTTON)
+                && !text.under(QUICK_CHAT_EXIT)
+            {
                 raw_options.push((option_button_key(&text), text.path.clone(), label));
             }
         }
@@ -2087,7 +2106,9 @@ fn read_meeting() -> Result<Vec<Group>, ToolError> {
                 if !seen.insert(text.path.clone()) {
                     continue;
                 }
-                if text.name.as_deref() == Some(OPTION_TEXT) || text.under(OPTION_BUTTON) {
+                if (text.name.as_deref() == Some(OPTION_TEXT) || text.under(OPTION_BUTTON))
+                    && !text.under(QUICK_CHAT_EXIT)
+                {
                     raw_options.push((option_button_key(&text), text.path.clone(), label));
                 }
             }
@@ -2156,7 +2177,7 @@ enum Card {
 }
 
 /// Read the card, giving the next set of options a few polls to appear.
-fn read_card() -> Result<Card, ToolError> {
+fn read_card(panel: &str) -> Result<Card, ToolError> {
     for _ in 0..OPTION_TRIES {
         if !meeting_open()? {
             return Ok(Card::Closed);
@@ -2165,7 +2186,7 @@ fn read_card() -> Result<Card, ToolError> {
         if !groups.is_empty() {
             return Ok(Card::Options(groups));
         }
-        if meeting_exit()?.is_some() {
+        if meeting_exit(panel)?.is_some() {
             return Ok(Card::Exit);
         }
         pause();
@@ -2186,7 +2207,7 @@ fn end_meeting(panel: &str, groups: &[Group]) -> Result<String, ToolError> {
             option.label.clone(),
             Element::parse(&json!({ "path": option.path, "shown": true })),
         ),
-        None => match meeting_exit()? {
+        None => match meeting_exit(panel)? {
             Some(exit) => exit,
             None => {
                 return Err(not_confirmed(
@@ -2224,7 +2245,7 @@ pub fn meeting(arguments: &Value) -> ToolResult {
         ));
     };
     if list_only {
-        let card = read_card()?;
+        let card = read_card(&meeting_panel)?;
         let groups = match &card {
             Card::Options(groups) => groups_json(groups),
             _ => Vec::new(),
@@ -2244,7 +2265,7 @@ pub fn meeting(arguments: &Value) -> ToolResult {
     let mut transcript: Vec<Value> = Vec::new();
     let mut round = 0usize;
     let ended_with = loop {
-        let groups = match read_card()? {
+        let groups = match read_card(&meeting_panel)? {
             Card::Closed => break None,
             Card::Exit => break Some(end_meeting(&meeting_panel, &[])?),
             Card::Options(groups) => groups,
@@ -2304,7 +2325,7 @@ pub fn meeting(arguments: &Value) -> ToolResult {
                 .into_iter()
                 .map(|option| (option.path.as_str(), option.label.as_str()))
                 .collect();
-            let exit = after.is_empty() && meeting_exit()?.is_some();
+            let exit = after.is_empty() && meeting_exit(&meeting_panel)?.is_some();
             Ok((exit || (!after.is_empty() && after != before)).then_some(()))
         })
         .map_err(|error| with_extra(error, vec![("transcript", json!(transcript))]))?;

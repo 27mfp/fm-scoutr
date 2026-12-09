@@ -3131,11 +3131,13 @@ fn open_talk_topic_level() -> Result<Option<(String, Vec<String>)>, ToolError> {
 
 /// Open the topic level of an Interacção category (`label` is its row's text, `dd` its
 /// `ChildDropdown`) and return the level's path, or `None` when it would not open. A folder of
-/// the floating menu opens its level on hover, as the actions menu does (`player_actions.rs`);
-/// pressing the `ChildDropdown` only highlighted "Conselho" on Max Dowman's report (live
-/// 2026-12-09), so the row is hovered first and pressed only as a fallback, twice in case the
-/// first press toggled a level the hover had opened. A level counts as opened only when its rows
-/// differ from the ones open before.
+/// the floating menu opens its level on hover, as the actions menu does (`player_actions.rs`,
+/// `offer_terms.rs`); pressing the `ChildDropdown` only highlighted "Conselho" on Max Dowman's
+/// report (live 2026-12-09). The plugin's hover walks up from its target and never down into its
+/// children, so the `ChildDropdown` itself is hovered first, then its `DropdownRow`; a hover the
+/// bridge refuses is not fatal. Pressing `dd` is the fallback, twice in case the first press
+/// toggled a level the hover had opened. A level counts as opened only when its rows differ from
+/// the ones open before.
 fn open_talk_category(
     inter_menu: &str,
     label: &Element,
@@ -3144,8 +3146,7 @@ fn open_talk_category(
     let row = find(json!({ "type": "DropdownRow", "under": inter_menu, "limit": 50 }))?
         .into_iter()
         .find(|row| row.shown && label.path.starts_with(&format!("{}/", row.path)))
-        .map(|row| row.path)
-        .unwrap_or_else(|| label.path.clone());
+        .map(|row| row.path);
     let before = open_talk_topic_level()?.map(|(_, labels)| labels);
     let opened = || {
         poll_for(MENU_TRIES, || {
@@ -3154,9 +3155,14 @@ fn open_talk_category(
                 .map(|(path, _)| path))
         })
     };
-    bridge::ui_hover(&row, None)?;
-    if let Some(path) = opened()? {
-        return Ok(Some(path));
+    let mut targets = vec![dd.path.clone()];
+    targets.extend(row.filter(|row| row != &dd.path));
+    for target in &targets {
+        if bridge::ui_hover(target, None).is_ok()
+            && let Some(path) = opened()?
+        {
+            return Ok(Some(path));
+        }
     }
     for _ in 0..2 {
         press(dd)?;
@@ -3263,6 +3269,9 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
             }
             if let Some(dd) = cat_dd {
                 let Some(topic_menu) = open_talk_category(&inter_menu, &cat_el, &dd)? else {
+                    // Its press fallback may have closed the level an earlier category opened,
+                    // so that level can no longer be reused without reopening it.
+                    last_opened_cat = None;
                     // One stubborn category must not hide the others' topics.
                     categories_out.push(json!({
                         "category": cat_label,
@@ -3344,10 +3353,16 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
             // If the matched category is already the last opened submenu (e.g. when `category`
             // filtered the loop to one item, or the match was in the final category), pressing
             // `dd` again would toggle it closed (#135). Reuse the already-open submenu directly.
-            let already_open = last_opened_cat
+            // The level is reused only while it is still the one on screen and lists the topic.
+            let already_open = match last_opened_cat
                 .as_ref()
                 .filter(|(label, _)| matched_cat_name.as_deref() == Some(label.as_str()))
-                .map(|(_, path)| path.clone());
+            {
+                Some((_, path)) => open_talk_topic_level()?
+                    .filter(|(open, labels)| open == path && labels.contains(&m_topic))
+                    .map(|(open, _)| open),
+                None => None,
+            };
             if let Some(topic_menu) = already_open {
                 dropdown_rows_under(&topic_menu)?
                     .into_iter()
@@ -9230,7 +9245,7 @@ pub use pending_actions::{
 };
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use serde_json::json;
 
     use super::{Element, in_slot, tile_with_icon};
@@ -11874,8 +11889,11 @@ mod tests {
 
     /// A Yes/No question the game replaces at once with an informational notice (live 2026-12-09,
     /// "Oferecer período de experiência a Luuk de Jong?" then "Teste Proposto … [Ok]"): the panel
-    /// name `GenericModalDialog` never leaves `open_panels` in between.
-    fn question_then_notice_server() -> (
+    /// name `GenericModalDialog` never leaves `open_panels` in between. With `followup_asks` the
+    /// second dialog is itself a Yes/No question, which must be left open for the caller.
+    pub(crate) fn question_then_notice_server(
+        followup_asks: bool,
+    ) -> (
         crate::game::bridge::tests::ScriptedServer,
         std::sync::Arc<std::sync::Mutex<u8>>,
     ) {
@@ -11896,6 +11914,17 @@ mod tests {
                         "0/m/1",
                         "dialog-description",
                         "Oferecer período de experiência a Luuk de Jong?",
+                        &[],
+                    ),
+                    text("0/m/2/0", "text", "Sim", &["si-visible-primary"]),
+                    text("0/m/3/0", "text", "Não", &["si-visible-secondary"]),
+                ],
+                1 if followup_asks => vec![
+                    text("0/m/0", "dialog-title", "Período de Experiência", &[]),
+                    text(
+                        "0/m/1",
+                        "dialog-description",
+                        "Luuk de Jong pede alojamento pago pelo clube. Aceitar?",
                         &[],
                     ),
                     text("0/m/2/0", "text", "Sim", &["si-visible-primary"]),
@@ -11935,6 +11964,10 @@ mod tests {
                 "ui_press" => {
                     let path = request["path"].as_str().unwrap();
                     assert_eq!(path, "0/m/2/0", "only the primary button is pressed");
+                    assert!(
+                        !(followup_asks && *stage == 1),
+                        "a follow-up question is never answered for the caller"
+                    );
                     *stage += 1;
                     json!({"via": "SIButton.Invoke"})
                 }
@@ -11948,7 +11981,7 @@ mod tests {
     #[test]
     fn an_informational_notice_replacing_the_answered_question_is_acknowledged_too() {
         use crate::game::bridge::tests::BridgeEnv;
-        let (server, stage) = question_then_notice_server();
+        let (server, stage) = question_then_notice_server(false);
         let _env = BridgeEnv::set(server.addr());
         let modal = super::wait_for_modal().unwrap().unwrap();
         assert_eq!(modal.title.as_deref(), Some("Período de Experiência"));
@@ -11963,20 +11996,34 @@ mod tests {
     fn answering_only_the_question_leaves_the_notice_stranded() {
         // What game_player_action did before this fix: the notice keeps the panel open.
         use crate::game::bridge::tests::BridgeEnv;
-        let (server, stage) = question_then_notice_server();
+        let (server, stage) = question_then_notice_server(false);
         let _env = BridgeEnv::set(server.addr());
         let modal = super::wait_for_modal().unwrap().unwrap();
         assert!(!super::answer_modal(&modal, true).unwrap());
         assert_eq!(*stage.lock().unwrap(), 1);
     }
 
+    /// The talk menu mock's state: (on the report, menu depth, open category, quick chat open).
+    type TalkMenuState =
+        std::sync::Arc<std::sync::Mutex<(bool, usize, Option<&'static str>, bool)>>;
+
+    /// How a category that ignores the hover answers a press of its `ChildDropdown`.
+    #[derive(Clone, Copy)]
+    enum Stubborn {
+        /// The press opens its topic level.
+        OpensOnPress,
+        /// The press closes the topic level that was open and opens nothing.
+        ClosesOnPress,
+    }
+
     /// The player report's Dados Pessoais -> Interacção menu as on Max Dowman (live 2026-12-09):
-    /// each category (Conselho, Elogiar, Avisar) opens its topic level when its row is hovered,
-    /// while pressing its `ChildDropdown` only highlights the row.
-    fn talk_menu_server() -> (
-        crate::game::bridge::tests::ScriptedServer,
-        std::sync::Arc<std::sync::Mutex<(bool, usize, Option<&'static str>, bool)>>,
-    ) {
+    /// each category (Conselho, Elogiar, Avisar) opens its topic level when its `ChildDropdown`
+    /// is hovered (the plugin's hover walks up from its target, never down, so hovering the
+    /// `DropdownRow` reaches nothing), while pressing the `ChildDropdown` only highlights the row.
+    /// A `stubborn` category refuses the hover with a bridge error and answers presses its own way.
+    fn talk_menu_server(
+        stubborn: Option<(&'static str, Stubborn)>,
+    ) -> (crate::game::bridge::tests::ScriptedServer, TalkMenuState) {
         use crate::game::bridge::tests::{ScriptedServer, id_of};
         const CATS: [(&str, &str, [&str; 2]); 3] = [
             (
@@ -12094,9 +12141,19 @@ mod tests {
                 }
                 "ui_hover" => {
                     let path = req["path"].as_str().unwrap();
-                    if let Some((key, ..)) = CATS
-                        .iter()
-                        .find(|(key, ..)| path == format!("0/menu/1/{key}"))
+                    let hovered = CATS.iter().find(|(key, ..)| {
+                        path == format!("0/menu/1/{key}/child") || path == format!("0/menu/1/{key}")
+                    });
+                    if let Some((key, ..)) = hovered
+                        && stubborn.is_some_and(|(stub, _)| stub == *key)
+                    {
+                        return json!({"id": id_of(line), "ok": false,
+                            "error": "hover delivered no pointer event"})
+                        .to_string();
+                    }
+                    if let Some((key, ..)) = hovered
+                        && path.ends_with("/child")
+                        && st.1 >= 2
                     {
                         st.1 = 3;
                         st.2 = Some(key);
@@ -12110,12 +12167,25 @@ mod tests {
                         "0/pr/tabs/dp" => st.1 = 1,
                         "0/menu/0/inter/child" => st.1 = 2,
                         "0/qc/exit" => st.3 = false,
-                        p if p.starts_with("0/menu/2/t") => {
+                        p if p.starts_with("0/menu/2/t") && st.1 >= 3 => {
                             st.1 = 0;
                             st.3 = true;
                         }
-                        // A category's ChildDropdown: highlighted, nothing opens.
-                        _ => {}
+                        p => match stubborn {
+                            Some((key, how)) if p == format!("0/menu/1/{key}/child") => match how {
+                                Stubborn::OpensOnPress => {
+                                    st.1 = 3;
+                                    st.2 = Some(key);
+                                }
+                                Stubborn::ClosesOnPress if st.1 >= 3 => {
+                                    st.1 = 2;
+                                    st.2 = None;
+                                }
+                                Stubborn::ClosesOnPress => {}
+                            },
+                            // A category's ChildDropdown: highlighted, nothing opens.
+                            _ => {}
+                        },
                     }
                     json!({"via": "SIButton.Invoke"})
                 }
@@ -12129,7 +12199,7 @@ mod tests {
     #[test]
     fn player_talk_lists_every_category_whose_topics_open_on_hover() {
         use crate::game::bridge::tests::BridgeEnv;
-        let (server, _state) = talk_menu_server();
+        let (server, _state) = talk_menu_server(None);
         let _env = BridgeEnv::set(server.addr());
         let listed = super::player_talk(&json!({"player": "Max Dowman"})).unwrap();
         assert_eq!(listed["started"], json!(false));
@@ -12147,7 +12217,7 @@ mod tests {
     #[test]
     fn player_talk_reopens_an_earlier_category_by_hover_to_start_its_topic() {
         use crate::game::bridge::tests::BridgeEnv;
-        let (server, state) = talk_menu_server();
+        let (server, state) = talk_menu_server(None);
         let _env = BridgeEnv::set(server.addr());
         let talked = super::player_talk(&json!({
             "player": "Max Dowman",
@@ -12166,5 +12236,107 @@ mod tests {
             .map(|r| r["path"].as_str().unwrap().to_string())
             .collect();
         assert!(pressed.contains(&"0/menu/2/t1/lbl".to_string()));
+    }
+
+    #[test]
+    fn player_talk_hovers_the_child_dropdown_not_its_row() {
+        use crate::game::bridge::tests::BridgeEnv;
+        let (server, _state) = talk_menu_server(None);
+        let _env = BridgeEnv::set(server.addr());
+        super::player_talk(&json!({"player": "Max Dowman"})).unwrap();
+        let hovered: Vec<String> = server
+            .requests()
+            .iter()
+            .filter(|r| r["op"] == json!("ui_hover"))
+            .map(|r| r["path"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            hovered,
+            [
+                "0/menu/1/cons/child",
+                "0/menu/1/elog/child",
+                "0/menu/1/avis/child"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_category_that_refuses_the_hover_is_opened_by_pressing_its_dropdown() {
+        use crate::game::bridge::tests::BridgeEnv;
+        let (server, _state) = talk_menu_server(Some(("avis", Stubborn::OpensOnPress)));
+        let _env = BridgeEnv::set(server.addr());
+        let listed = super::player_talk(&json!({"player": "Max Dowman"})).unwrap();
+        assert_eq!(listed["count"], json!(6));
+        assert_eq!(
+            listed["categories"][2],
+            json!({"category": "Avisar", "topics": ["Avisar sobre conduta", "Avisar sobre treinos"]})
+        );
+        let pressed: Vec<String> = server
+            .requests()
+            .iter()
+            .filter(|r| r["op"] == json!("ui_press"))
+            .map(|r| r["path"].as_str().unwrap().to_string())
+            .collect();
+        assert!(pressed.contains(&"0/menu/1/avis/child".to_string()));
+    }
+
+    #[test]
+    fn a_category_that_never_opens_is_listed_unopened_beside_the_others() {
+        use crate::game::bridge::tests::BridgeEnv;
+        let (server, _state) = talk_menu_server(Some(("avis", Stubborn::ClosesOnPress)));
+        let _env = BridgeEnv::set(server.addr());
+        let listed = super::player_talk(&json!({"player": "Max Dowman"})).unwrap();
+        assert_eq!(listed["count"], json!(4));
+        assert_eq!(
+            listed["categories"][2],
+            json!({"category": "Avisar", "topics": [], "opened": false})
+        );
+    }
+
+    /// Elogiar opens its level, then Avisar's press fallback closes it and opens nothing: the
+    /// matched Elogiar level is reopened rather than read from its stale path.
+    #[test]
+    fn a_level_closed_by_a_later_stubborn_category_is_reopened_before_the_topic() {
+        use crate::game::bridge::tests::BridgeEnv;
+        let (server, state) = talk_menu_server(Some(("avis", Stubborn::ClosesOnPress)));
+        let _env = BridgeEnv::set(server.addr());
+        let talked = super::player_talk(&json!({
+            "player": "Max Dowman",
+            "topic": "Elogiar conduta",
+        }))
+        .unwrap();
+        assert_eq!(talked["started"], json!(true));
+        assert_eq!(talked["category"], json!("Elogiar"));
+        assert!(!state.lock().unwrap().3, "the quick chat was ended");
+        let hovered: Vec<String> = server
+            .requests()
+            .iter()
+            .filter(|r| r["op"] == json!("ui_hover"))
+            .map(|r| r["path"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            hovered.last().map(String::as_str),
+            Some("0/menu/1/elog/child")
+        );
+    }
+
+    #[test]
+    fn a_follow_up_question_is_reported_and_left_open() {
+        use crate::game::bridge::tests::BridgeEnv;
+        let (server, stage) = question_then_notice_server(true);
+        let _env = BridgeEnv::set(server.addr());
+        let modal = super::wait_for_modal().unwrap().unwrap();
+        let (closed, followup) = super::answer_modal_chain(&modal, true).unwrap();
+        assert!(!closed, "the follow-up question is still on screen");
+        let followup = followup.expect("the follow-up question is reported");
+        assert_eq!(
+            followup.message.as_deref(),
+            Some("Luuk de Jong pede alojamento pago pelo clube. Aceitar?")
+        );
+        assert_eq!(
+            *stage.lock().unwrap(),
+            1,
+            "only the first question was answered"
+        );
     }
 }

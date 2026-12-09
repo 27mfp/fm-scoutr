@@ -488,7 +488,8 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   make promises ("podemos alcançar o Play-off").
   It also holds a `QuickChatDynamicCard` (asking an agent about a player's availability from
   `game_player_action`, live 2026-12-09): the same answer buttons, ended by "Terminar conversa"
-  under `ExitButtonsVisible`, which concludes the chat (#183).
+  under `ExitButtonsVisible` inside the card, which concludes the chat (#183). The screen behind
+  the card keeps its own shown `continue-text`, which is never taken for the chat's exit.
 - `game_match_play` reads the stage from `open_panels` and the flow state, and resumes from it.
   With `apply: true` and the default mode it takes the team selection's instant result:
   "Jogos de Hoje" → "Confirmar Equipa" → `FullScreenTeamSelection` (quick pick when the

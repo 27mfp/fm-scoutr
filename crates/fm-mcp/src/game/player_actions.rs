@@ -379,19 +379,8 @@ pub fn player_action(arguments: &Value) -> ToolResult {
                 format!("pressing {walked:?} went through {via:?}, which does not run an action"),
             ));
         }
-        // A Yes/No question may be replaced at once by an informational notice ("Período de
-        // Experiência?" then "Teste Proposto … [Ok]", live 2026-12-09); both are answered so no
-        // dialog is left on screen.
-        let (dialog_title, dialog_message, dialog_closed, followup) = match wait_for_modal()? {
-            None => (None, None, false, None),
-            Some(modal) => {
-                let (closed, followup) = answer_modal_chain(&modal, true)?;
-                (modal.title, modal.message, closed, followup)
-            }
-        };
-        let followup_dialog = followup.map(
-            |next| json!({ "title": next.title, "message": next.message, "closed": dialog_closed }),
-        );
+        let (dialog_title, dialog_message, dialog_closed, followup_dialog) =
+            answer_action_dialog()?;
         let after = open_panels()?;
         let opened: Vec<String> = after
             .iter()
@@ -411,6 +400,24 @@ pub fn player_action(arguments: &Value) -> ToolResult {
         }));
     }
     Err(not_confirmed(STEP, "the path ended without an action"))
+}
+
+/// An action's dialog as answered: title, message, whether every dialog closed, the follow-up.
+type ActionDialog = (Option<String>, Option<String>, bool, Option<Value>);
+
+/// Answer the dialog an action raised, if any: its title, its message, whether every dialog is
+/// closed, and the dialog that replaced it. A Yes/No question may be replaced at once by an
+/// informational notice ("Período de Experiência?" then "Teste Proposto … [Ok]", live
+/// 2026-12-09), which is acknowledged too; a follow-up that asks another question is reported
+/// with `closed: false` and left for the caller to answer.
+fn answer_action_dialog() -> Result<ActionDialog, ToolError> {
+    let Some(modal) = wait_for_modal()? else {
+        return Ok((None, None, false, None));
+    };
+    let (closed, followup) = answer_modal_chain(&modal, true)?;
+    let followup = followup
+        .map(|next| json!({ "title": next.title, "message": next.message, "closed": closed }));
+    Ok((modal.title, modal.message, closed, followup))
 }
 
 /// The entry of the transfer folder that withdraws an offer, if the folder lists one.
@@ -1880,6 +1887,39 @@ mod tests {
         assert_eq!(
             labels,
             vec!["Oferecer via TransferRoom", "Offer via TransferRoom"]
+        );
+    }
+
+    #[test]
+    fn an_action_dialog_followed_by_a_notice_is_closed() {
+        use crate::game::bridge::tests::BridgeEnv;
+        let (server, _stage) = crate::game::club::tests::question_then_notice_server(false);
+        let _env = BridgeEnv::set(server.addr());
+        let (title, _, closed, followup) = answer_action_dialog().unwrap();
+        assert_eq!(title.as_deref(), Some("Período de Experiência"));
+        assert!(closed);
+        let followup = followup.unwrap();
+        assert_eq!(followup["title"], json!("Teste Proposto"));
+        assert_eq!(followup["closed"], json!(true));
+    }
+
+    #[test]
+    fn an_action_dialog_followed_by_a_question_is_left_open_unconfirmed() {
+        use crate::game::bridge::tests::BridgeEnv;
+        let (server, stage) = crate::game::club::tests::question_then_notice_server(true);
+        let _env = BridgeEnv::set(server.addr());
+        let (_, _, closed, followup) = answer_action_dialog().unwrap();
+        assert!(!closed);
+        let followup = followup.unwrap();
+        assert_eq!(followup["closed"], json!(false));
+        assert_eq!(
+            followup["message"],
+            json!("Luuk de Jong pede alojamento pago pelo clube. Aceitar?")
+        );
+        assert_eq!(
+            *stage.lock().unwrap(),
+            1,
+            "the follow-up question was not answered"
         );
     }
 }
