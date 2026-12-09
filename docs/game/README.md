@@ -904,9 +904,14 @@ await live FM 27 verification in the isolated session:
 - `game_friendly_cancel` — cancels a scheduled friendly on `CalendarToolFixturesTab` via
   `EventFmxCancelFriendly` + modal confirmation + read-back, refusing competitive fixtures (to
   change a friendly, cancel it and call `game_friendly_arrange`).
-- `game_internationals_manage` — reads and sets international participation restrictions on
-  `PlayerReport` (`PlayerSetInternationalInstructions` via `ui::subtab_action_label` with PT/EN
-  fallback; dry-run preview by default).
+- `game_internationals_read` / `game_internationals_manage` — `SquadInternationalsTool` is a
+  virtualised list of competition tables (one per international fixture; FM27 keeps about three
+  alive and recycles them as it scrolls), so the read walks the list's `SIScrollView` and reads
+  cells by column index (the average rating draws no text). Instructions are set on that screen,
+  not on `PlayerReport`: select the row (`ExpandedToggle`), press the `DropdownMode` actions
+  dropdown, hover the entry's `ChildDropdown` in the `FloatingElement` menu, press an option; no
+  dialog follows and the cell shows a short form ("45 mins"). An `N/D` call-up hides the dropdown
+  and is refused with `precondition_failed`; dry-run preview by default.
 - `game_discipline_manage` — `mode: "code_of_conduct"` adjusts fines on `DisciplineTool ->
   CodeOfConductTab` (`EventFmxCodeOfConductIncrementFine`, `DecrementFine`, `ChangeFine`);
   `mode: "sanction"` runs player discipline and warning actions (`PersonDisciplinePlayer`,
@@ -950,7 +955,7 @@ words (with `ui_bindings` resolving subtab `ActionID`s, `ActionResponseValue` Fo
   `PersonMutualTerminationContract`, `PersonReleaseClubFreeTransfer`) and player action entries
   (`game_player_release`, `game_transfer_offer_withdraw`, `game_loan_recall`,
   `game_clause_activate`, `game_player_offer_to_clubs`, `game_contract_negotiate`,
-  `game_internationals_manage`, `game_discipline_manage`) now resolve via `ui::subtab_action_label`
+  `game_discipline_manage`) now resolve via `ui::subtab_action_label`
   (`FMSubtabActionEntry` `ActionID` through `ui_bindings(subtabs: true)`), keeping PT/EN text only
   as fallback for older bridges;
 - incoming offer actions (`recruitment/trade.rs`) and `game_player_offer_to_clubs` send

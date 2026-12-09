@@ -1001,7 +1001,7 @@ pub const TOOLS: &[Tool] = &[
         backend: Backend::GameBridge,
         read_only: true,
         destructive: false,
-        run: game_club::internationals_read,
+        run: crate::game::internationals::internationals_read,
     },
     Tool {
         name: "game_internationals_manage",
@@ -1009,7 +1009,7 @@ pub const TOOLS: &[Tool] = &[
         backend: Backend::GameBridge,
         read_only: false,
         destructive: false,
-        run: game_club::internationals_manage,
+        run: crate::game::internationals::internationals_manage,
     },
     Tool {
         name: "game_discipline_read",

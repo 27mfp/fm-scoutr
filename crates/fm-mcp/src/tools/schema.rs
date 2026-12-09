@@ -2666,19 +2666,24 @@ pub fn list() -> Vec<Value> {
         ),
         tool(
             "game_internationals_read",
-            "Open SquadInternationalsTool (SquadScreen -> Equipa Principal -> Internacionais) \
-             and read called-up international players with nation, squad, caps, goals, \
-             expectations and happiness. Read-only.",
+            "Open SquadInternationalsTool (SquadScreen -> Equipa Principal -> Internacionais), \
+             scroll its virtualised list and read every competition table (one per international \
+             fixture): each called-up player with competition, nation, squad, caps, goals, youth \
+             caps and goals, average rating, expectations, happiness and international \
+             instructions (\"N/D\" when the call-up cannot be restricted). `complete` is false \
+             when the walk could not reach the end of the list. Read-only.",
             json!({}),
         ),
         tool_requiring(
             "game_internationals_manage",
-            "Open a squad player's PlayerReport and read or set international participation \
-             restrictions via PlayerSetInternationalInstructions (e.g. 45 minutes max or withdraw \
-             from friendly squad). Omit instruction or leave apply: false to list available \
-             options without changing anything; pass instruction and apply: true to apply and \
-             confirm any modal dialog. Refuses cleanly when the player has no active international \
-             call-up.",
+            "Read or set a called-up player's international instructions on the Internationals \
+             screen (SquadInternationalsTool): selects the player's row, opens the actions \
+             dropdown and its instructions submenu (e.g. Nenhum, 45 mins por jogo, Retirar dos \
+             plantel). Omit instruction or leave apply: false to list the options and the one in \
+             force without changing anything; pass instruction and apply: true to choose it and \
+             confirm it by read-back (row cell and ticked option). Refuses with \
+             precondition_failed when the player is not called up or the call-up cannot be \
+             restricted (instructions \"N/D\", e.g. competitive fixtures).",
             json!({
                 "player": {"type": "string", "description": "Squad player name as listed by save_squad_list or game_internationals_read."},
                 "instruction": {"type": ["string", "integer"], "description": "Optional international instruction option label/substring or 0-based index from the preview."}
@@ -3808,12 +3813,23 @@ pub fn output(name: &str) -> Value {
         }),
         "game_internationals_read" => json!({
             "count": {"type": "integer"},
-            "players": {"type": "array", "items": {"type": "object"}}
+            "competitions": {"type": "array", "items": {"type": "object"}},
+            "players": {"type": "array", "items": {"type": "object"}},
+            "complete": {"type": "boolean"}
         }),
         "game_internationals_manage" => json!({
             "changed": {"type": "boolean"},
             "confirmed": {"type": "boolean"},
-            "player": {"type": "string"}
+            "player": {"type": "string"},
+            "competition": {"type": ["string", "null"]},
+            "action_entry": {"type": "string"},
+            "instruction": {"type": "string"},
+            "current": {"type": ["string", "null"]},
+            "instructions": {"type": ["string", "null"]},
+            "instructions_before": {"type": ["string", "null"]},
+            "options": {"type": "array", "items": {"type": "object"}},
+            "selected_preview": {"type": ["string", "null"]},
+            "row_present": {"type": "boolean"}
         }),
         "game_discipline_read" => json!({
             "tab": {"type": "string"},

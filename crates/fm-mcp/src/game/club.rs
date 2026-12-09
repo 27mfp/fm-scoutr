@@ -3965,7 +3965,7 @@ const CAPTAINS_LABELS: [&str; 2] = ["Capitães", "Captains"];
 const MEDICAL_LABELS: [&str; 2] = ["Departamento Médico", "Medical Centre"];
 const COMPETITIONS_TAB_LABELS: [&str; 2] = ["Competições", "Competitions"];
 
-fn open_squad_first_team_entry(
+pub(crate) fn open_squad_first_team_entry(
     entry_labels: &[&str],
     target_panel: &str,
 ) -> Result<String, ToolError> {
@@ -4749,14 +4749,12 @@ pub fn standings_read(arguments: &Value) -> ToolResult {
 
 const SUPPORTERS_CARD: &str = "ClubSupportersCard";
 const PROMISES_CARD: &str = "SquadPromisesCard";
-const INTERNATIONALS_TOOL: &str = "SquadInternationalsTool";
 const DISCIPLINE_TOOL: &str = "DisciplineTool";
 const HOLIDAY_CARD: &str = "GoOnHolidayCard";
 
 const SUPPORTERS_LABELS: [&str; 2] = ["Adeptos", "Supporters"];
 const DYNAMICS_TAB_LABELS: [&str; 2] = ["Dinâmica", "Dynamics"];
 const PROMISES_LABELS: [&str; 2] = ["Promessas", "Promises"];
-const INTERNATIONALS_LABELS: [&str; 2] = ["Internacionais", "Internationals"];
 const DISCIPLINE_LABELS: [&str; 2] = ["Disciplina", "Discipline"];
 const CALENDAR_TAB_LABELS: [&str; 2] = ["Calendário", "Calendar"];
 const HOLIDAY_LABELS: [&str; 2] = ["Ir de Férias", "Go on Holiday"];
@@ -4908,62 +4906,6 @@ pub fn promises_read(_arguments: &Value) -> ToolResult {
         "empty": empty,
         "lines_count": texts.len(),
         "lines": texts,
-    }))
-}
-
-/// The `game_internationals_read` tool: open `SquadInternationalsTool` (`SquadScreen` ->
-/// `Equipa Principal` -> `Internacionais`) and read called-up international players with nation,
-/// squad level, caps, goals, expectations and happiness.
-pub fn internationals_read(_arguments: &Value) -> ToolResult {
-    let root_path = open_squad_first_team_entry(&INTERNATIONALS_LABELS, INTERNATIONALS_TOOL)?;
-    let texts = shown(json!({ "type": "SIText", "under": root_path, "limit": 160 }))?;
-
-    let mut players: Vec<Value> = Vec::new();
-    let mut i = 0;
-    while i < texts.len() {
-        let el = &texts[i];
-        if el.name.as_deref() == Some("primary-text") && el.under("player-name-button-template") {
-            let player = plain(el).unwrap_or_default();
-            let mut nation = None;
-            let mut rest: Vec<String> = Vec::new();
-            let mut j = i + 1;
-            while j < texts.len() && j <= i + 10 {
-                let next = &texts[j];
-                if next.name.as_deref() == Some("primary-text")
-                    && next.under("player-name-button-template")
-                {
-                    break;
-                }
-                if let Some(nt) = plain(next) {
-                    if next.under("NationLink") && nation.is_none() {
-                        nation = Some(nt);
-                    } else {
-                        rest.push(nt);
-                    }
-                }
-                j += 1;
-            }
-            players.push(json!({
-                "player": player,
-                "nation": nation,
-                "squad": rest.first(),
-                "caps": rest.get(1),
-                "goals": rest.get(2),
-                "youth_caps": rest.get(3),
-                "youth_goals": rest.get(4),
-                "avg_rating": rest.get(5),
-                "expectations": rest.get(6),
-                "happiness": rest.get(7),
-            }));
-            i = j;
-            continue;
-        }
-        i += 1;
-    }
-
-    Ok(json!({
-        "count": players.len(),
-        "players": players,
     }))
 }
 
@@ -7054,14 +6996,6 @@ mod pending_actions {
         }))
     }
 
-    const INTERNATIONAL_INSTRUCTIONS_ACTION_ID: &str = "PlayerSetInternationalInstructions";
-    const INTERNATIONAL_INSTRUCTIONS_LABELS: [&str; 4] = [
-        "Definir instruções internacionais",
-        "Instruções internacionais",
-        "Set International Instructions",
-        "International Instructions",
-    ];
-
     fn resolve_choice_index(labels: &[String], choice: &Value) -> Option<usize> {
         if let Some(idx) = choice.as_u64() {
             let idx = idx as usize;
@@ -7246,227 +7180,6 @@ mod pending_actions {
             }
             Ok(Some(sub_path))
         })
-    }
-
-    /// The `game_internationals_manage` tool: open `player`'s `PlayerReport`, locate the
-    /// `PlayerSetInternationalInstructions` menu entry, list available international participation
-    /// restriction options on dry-run (`confirm: false` or `instruction` omitted), or apply the chosen
-    /// `instruction` (by 0-based index or label) with modal confirmation (`confirm: true`).
-    pub fn internationals_manage(arguments: &Value) -> ToolResult {
-        let player = arguments
-            .get("player")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                ToolError::invalid(
-                    "player is required",
-                    "Pass the squad player's name (for example from game_internationals_read).",
-                )
-            })?;
-        let want_instruction = match arguments.get("instruction") {
-            None | Some(Value::Null) => None,
-            Some(Value::Number(n)) if n.as_u64().is_some() => Some(Value::Number(n.clone())),
-            Some(Value::String(s)) if !s.trim().is_empty() => {
-                Some(Value::String(s.trim().to_string()))
-            }
-            Some(_) => {
-                return Err(ToolError::invalid(
-                    "instruction must be a non-empty label or 0-based integer index",
-                    "Omit instruction to list available international restriction options.",
-                ));
-            }
-        };
-        let confirm = arguments
-            .get("confirm")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
-        let matched_player = open_squad_player_report(player)?;
-        let bound_label =
-            crate::game::ui::subtab_action_label(INTERNATIONAL_INSTRUCTIONS_ACTION_ID)?;
-        let parent_hint = subtab_parent_hint(INTERNATIONAL_INSTRUCTIONS_ACTION_ID)?;
-        let preferred_parents: Vec<String> = parent_hint.into_iter().collect();
-        let tabs = ordered_player_report_tabs(
-            &preferred_parents,
-            &[
-                "Internacional",
-                "International",
-                "Dados Pessoais",
-                "Personal Details",
-                "Desenvolvimento",
-                "Development",
-            ],
-        )?;
-
-        let mut found: Option<(Element, String, Element, Option<Element>, usize)> = None;
-        for (_, tab_el) in &tabs {
-            let Some(menu) = open_player_tab_menu(tab_el)? else {
-                continue;
-            };
-            let top_rows = dropdown_rows_under(&format!("{}/0", menu.path))?;
-            if let Some((lbl, el, child_dd)) = top_rows.iter().find(|(lbl, _, _)| {
-                entry_matches_bound_or_fallback(
-                    lbl,
-                    bound_label.as_deref(),
-                    &INTERNATIONAL_INSTRUCTIONS_LABELS,
-                )
-            }) {
-                found = Some((tab_el.clone(), lbl.clone(), el.clone(), child_dd.clone(), 2));
-                break;
-            }
-            // Check 1-level ChildDropdown submenus (e.g. Internacional / Interacção).
-            for (_, _, maybe_dd) in &top_rows {
-                let Some(dd) = maybe_dd else {
-                    continue;
-                };
-                let Some(sub_path) = open_child_submenu(dd, 2)? else {
-                    continue;
-                };
-                let sub_rows = dropdown_rows_under(&sub_path)?;
-                if let Some((lbl, el, child_dd)) = sub_rows.into_iter().find(|(lbl, _, _)| {
-                    entry_matches_bound_or_fallback(
-                        lbl,
-                        bound_label.as_deref(),
-                        &INTERNATIONAL_INSTRUCTIONS_LABELS,
-                    )
-                }) {
-                    found = Some((tab_el.clone(), lbl, el, child_dd, 3));
-                    break;
-                }
-            }
-            if found.is_some() {
-                break;
-            }
-            close_floating_menu(Some(tab_el))?;
-        }
-
-        let Some((owner_tab, entry_label, entry_el, child_dd, next_depth)) = found else {
-            return Err(ToolError::new(
-                Code::PreconditionFailed,
-                Backend::GameBridge,
-                format!(
-                    "international instructions ({INTERNATIONAL_INSTRUCTIONS_ACTION_ID}) are unavailable for {matched_player}"
-                ),
-                "The player must be called up for international duty and eligible for international instructions.",
-            ));
-        };
-
-        if !entry_el.enabled {
-            close_floating_menu(Some(&owner_tab))?;
-            return Err(ToolError::new(
-                Code::PreconditionFailed,
-                Backend::GameBridge,
-                format!("{entry_label:?} is disabled for {matched_player}"),
-                "The player must have an active international call-up to set international restrictions.",
-            ));
-        }
-
-        if let Some(dd) = child_dd {
-            let Some(opt_menu) = open_child_submenu(&dd, next_depth)? else {
-                close_floating_menu(Some(&owner_tab))?;
-                return Err(not_confirmed(
-                    PLAYER_REPORT,
-                    format!("{entry_label:?} submenu did not open"),
-                ));
-            };
-            let opt_rows = dropdown_rows_under(&opt_menu)?;
-            let option_labels: Vec<String> = opt_rows.iter().map(|(l, _, _)| l.clone()).collect();
-
-            if want_instruction.is_none() || !confirm {
-                let selected_preview = if let Some(ref choice) = want_instruction {
-                    let Some(idx) = resolve_choice_index(&option_labels, choice) else {
-                        close_floating_menu(Some(&owner_tab))?;
-                        return Err(ToolError::invalid(
-                            format!("no international instruction matching {choice}"),
-                            format!("Available options: {}", option_labels.join(", ")),
-                        )
-                        .with_details(json!({ "options": option_labels })));
-                    };
-                    Some(option_labels[idx].clone())
-                } else {
-                    None
-                };
-                close_floating_menu(Some(&owner_tab))?;
-                return Ok(json!({
-                    "changed": false,
-                    "confirmed": false,
-                    "player": matched_player,
-                    "action_entry": entry_label,
-                    "options": option_labels,
-                    "selected_preview": selected_preview,
-                    "note": "Dry run: pass instruction and apply: true to set international restrictions.",
-                }));
-            }
-
-            let choice = want_instruction.as_ref().unwrap();
-            let Some(idx) = resolve_choice_index(&option_labels, choice) else {
-                close_floating_menu(Some(&owner_tab))?;
-                return Err(ToolError::invalid(
-                    format!("no international instruction matching {choice}"),
-                    format!("Available options: {}", option_labels.join(", ")),
-                )
-                .with_details(json!({ "options": option_labels })));
-            };
-            let (matched_opt_label, opt_el, _) = &opt_rows[idx];
-            if !opt_el.enabled {
-                close_floating_menu(Some(&owner_tab))?;
-                return Err(ToolError::new(
-                    Code::PreconditionFailed,
-                    Backend::GameBridge,
-                    format!(
-                        "international instruction {matched_opt_label:?} is disabled for {matched_player}"
-                    ),
-                    "Choose an enabled option from the international instructions menu.",
-                ));
-            }
-            press(opt_el)?;
-            let (dialog_title, dialog_message, dialog_confirmed) = wait_for_modal_and_handle(true)?;
-            return Ok(json!({
-                "changed": true,
-                "confirmed": true,
-                "player": matched_player,
-                "action_entry": entry_label,
-                "instruction": matched_opt_label,
-                "dialog_title": dialog_title,
-                "dialog_message": dialog_message,
-                "dialog_confirmed": dialog_confirmed,
-            }));
-        }
-
-        // Leaf entry (no submenu): never mutate on dry-run.
-        if want_instruction.is_none() || !confirm {
-            close_floating_menu(Some(&owner_tab))?;
-            return Ok(json!({
-                "changed": false,
-                "confirmed": false,
-                "player": matched_player,
-                "action_entry": entry_label,
-                "options": [],
-                "note": "Dry run: pass instruction and apply: true to apply international instructions.",
-            }));
-        }
-
-        press(&entry_el)?;
-        let (dialog_title, dialog_message, dialog_confirmed) = wait_for_modal_and_handle(true)?;
-        let instruction_text = want_instruction
-            .as_ref()
-            .and_then(|v| {
-                v.as_str()
-                    .map(str::to_string)
-                    .or_else(|| Some(v.to_string()))
-            })
-            .unwrap_or_else(|| entry_label.clone());
-        Ok(json!({
-            "changed": true,
-            "confirmed": true,
-            "player": matched_player,
-            "action_entry": entry_label,
-            "instruction": instruction_text,
-            "dialog_title": dialog_title,
-            "dialog_message": dialog_message,
-            "dialog_confirmed": dialog_confirmed,
-        }))
     }
 
     const COC_INCREMENT_EVENT: &str = "EventFmxCodeOfConductIncrementFine";
@@ -9130,9 +8843,7 @@ pub fn finances_read(_arguments: &Value) -> ToolResult {
 }
 
 #[allow(unused_imports)]
-pub use pending_actions::{
-    discipline_manage, friendly_cancel, internationals_manage, medical_manage,
-};
+pub use pending_actions::{discipline_manage, friendly_cancel, medical_manage};
 
 #[cfg(test)]
 mod tests {
@@ -9770,16 +9481,6 @@ mod tests {
             crate::reply::Code::InvalidArgument
         );
         assert_eq!(
-            super::internationals_manage(&json!({})).unwrap_err().code,
-            crate::reply::Code::InvalidArgument
-        );
-        assert_eq!(
-            super::internationals_manage(&json!({ "player": "A. Silva", "instruction": "" }))
-                .unwrap_err()
-                .code,
-            crate::reply::Code::InvalidArgument
-        );
-        assert_eq!(
             super::discipline_manage(&json!({ "mode": "bogus" }))
                 .unwrap_err()
                 .code,
@@ -10036,250 +9737,6 @@ mod tests {
         // 3. Competitive fixture (FC Porto): no CancelFriendly button -> PreconditionFailed.
         let err = super::friendly_cancel(&json!({
             "opponent": "FC Porto",
-            "confirm": true,
-        }))
-        .unwrap_err();
-        assert_eq!(err.code, crate::reply::Code::PreconditionFailed);
-    }
-
-    #[test]
-    fn internationals_manage_lists_applies_and_refuses_ineligible_via_mock_bridge() {
-        use std::sync::{Arc, Mutex};
-
-        use serde_json::Value;
-
-        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
-
-        #[derive(Default)]
-        struct State {
-            on_report: bool,
-            eligible: bool,
-            menu_depth: usize,
-            modal_open: bool,
-            applied_path: Option<String>,
-        }
-
-        let state = Arc::new(Mutex::new(State {
-            eligible: true,
-            ..State::default()
-        }));
-        let srv_state = state.clone();
-        let server = ScriptedServer::start(move |line| {
-            let req: Value = serde_json::from_str(line).unwrap();
-            let op = req["op"].as_str().unwrap();
-            let mut st = srv_state.lock().unwrap();
-            let result = match op {
-                "open_tab" => {
-                    st.on_report = false;
-                    st.menu_depth = 0;
-                    json!({ "ok": true })
-                }
-                "ui_follow_link" => {
-                    st.on_report = true;
-                    st.menu_depth = 0;
-                    json!({ "ok": true })
-                }
-                "game_state" => {
-                    let mut panels = vec![super::SQUAD_SCREEN];
-                    if st.on_report {
-                        panels.push(super::PLAYER_REPORT);
-                    }
-                    if st.modal_open {
-                        panels.push(super::MODAL_DIALOG);
-                    }
-                    json!({ "open_panels": panels })
-                }
-                "ui_bindings" => {
-                    let subtabs = if st.eligible {
-                        json!([{
-                            "parent": "Internacional",
-                            "is_valid": true,
-                            "action": "PlayerSetInternationalInstructions",
-                            "items": [{ "Text": "Definir instruções internacionais" }]
-                        }])
-                    } else {
-                        json!([])
-                    };
-                    json!({ "items": [], "subtabs": subtabs })
-                }
-                "ui_find" => {
-                    let name = req.get("name").and_then(Value::as_str);
-                    let kind = req.get("type").and_then(Value::as_str);
-                    let under = req.get("under").and_then(Value::as_str).unwrap_or("");
-                    let mut matches = Vec::new();
-                    if name == Some("primary-text") && !st.on_report {
-                        matches.push(json!({
-                            "path": "0/squad/row0/name",
-                            "name": "primary-text",
-                            "text": "<link=\"0\">António Silva</link>",
-                            "shown": true,
-                            "enabled": true,
-                            "ancestors": ["player-name-button-template"],
-                        }));
-                    } else if name == Some(super::MODAL_DIALOG) && st.modal_open {
-                        matches.push(json!({
-                            "path": "0/modal",
-                            "name": super::MODAL_DIALOG,
-                            "shown": true,
-                            "enabled": true,
-                        }));
-                    } else if under == "0/modal" && kind == Some("SIText") && st.modal_open {
-                        matches.push(json!({
-                            "path": "0/modal/title",
-                            "name": "dialog-title",
-                            "text": "Instruções Internacionais",
-                            "shown": true,
-                            "enabled": true,
-                        }));
-                        matches.push(json!({
-                            "path": "0/modal/confirm",
-                            "name": "label",
-                            "text": "Confirmar",
-                            "shown": true,
-                            "enabled": true,
-                        }));
-                    } else if name == Some(super::MENU) {
-                        if st.menu_depth > 0 {
-                            matches.push(json!({
-                                "path": "0/menu",
-                                "name": super::MENU,
-                                "shown": true,
-                                "enabled": true,
-                                "children": st.menu_depth,
-                            }));
-                        }
-                    } else if kind == Some("SIText") && under.is_empty() && st.on_report {
-                        matches.push(json!({
-                            "path": "0/pr/tabs/intl",
-                            "name": "text",
-                            "text": "Internacional",
-                            "shown": true,
-                            "enabled": true,
-                            "ancestors": [super::SECONDARY_TABS],
-                        }));
-                    } else if kind == Some("DropdownRow") && under == "0/menu/0" {
-                        if st.eligible {
-                            matches.push(json!({
-                                "path": "0/menu/0/row0",
-                                "name": "DropdownRow",
-                                "shown": true,
-                                "enabled": true,
-                            }));
-                        }
-                    } else if kind == Some("SIText") && under == "0/menu/0/row0" {
-                        matches.push(json!({
-                            "path": "0/menu/0/row0/lbl",
-                            "name": "text",
-                            "text": "Definir instruções internacionais",
-                            "shown": true,
-                            "enabled": true,
-                        }));
-                    } else if name == Some(super::CHILD_DROPDOWN) && under == "0/menu/0/row0" {
-                        matches.push(json!({
-                            "path": "0/menu/0/row0/child",
-                            "name": super::CHILD_DROPDOWN,
-                            "shown": true,
-                            "enabled": true,
-                        }));
-                    } else if kind == Some("DropdownRow") && under == "0/menu/1" {
-                        matches.push(json!({
-                            "path": "0/menu/1/opt0",
-                            "name": "DropdownRow",
-                            "shown": true,
-                            "enabled": true,
-                        }));
-                        matches.push(json!({
-                            "path": "0/menu/1/opt1",
-                            "name": "DropdownRow",
-                            "shown": true,
-                            "enabled": true,
-                        }));
-                    } else if kind == Some("SIText") && under == "0/menu/1/opt0" {
-                        matches.push(json!({
-                            "path": "0/menu/1/opt0/lbl",
-                            "name": "text",
-                            "text": "45 minutos no máximo",
-                            "shown": true,
-                            "enabled": true,
-                        }));
-                    } else if kind == Some("SIText") && under == "0/menu/1/opt1" {
-                        matches.push(json!({
-                            "path": "0/menu/1/opt1/lbl",
-                            "name": "text",
-                            "text": "Retirar do plantel",
-                            "shown": true,
-                            "enabled": true,
-                        }));
-                    }
-                    json!({ "matches": matches })
-                }
-                "ui_press" | "ui_hover" => {
-                    let path = req["path"].as_str().unwrap_or("");
-                    match path {
-                        "0/squad/row0/name" => {
-                            st.on_report = true;
-                            st.menu_depth = 0;
-                        }
-                        "0/pr/tabs/intl" => {
-                            st.menu_depth = if st.menu_depth == 0 { 1 } else { 0 };
-                        }
-                        "0/menu/0/row0/child" => {
-                            st.menu_depth = 2;
-                        }
-                        "0/menu/1/opt0/lbl" | "0/menu/1/opt1/lbl" => {
-                            st.applied_path = Some(path.to_string());
-                            st.menu_depth = 0;
-                            st.modal_open = true;
-                        }
-                        "0/modal/confirm" => {
-                            st.modal_open = false;
-                        }
-                        _ => {}
-                    }
-                    json!({ "via": "SIButton.Invoke" })
-                }
-                other => panic!("unexpected op {other}"),
-            };
-            json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
-        });
-        let _env = BridgeEnv::set(server.addr());
-
-        // 1. Dry-run lists options and closes menu cleanly without applying.
-        let preview = super::internationals_manage(&json!({
-            "player": "António Silva",
-            "confirm": false,
-        }))
-        .unwrap();
-        assert_eq!(preview["changed"], json!(false));
-        assert_eq!(preview["confirmed"], json!(false));
-        assert_eq!(
-            preview["options"],
-            json!(["45 minutos no máximo", "Retirar do plantel"])
-        );
-        assert_eq!(state.lock().unwrap().menu_depth, 0);
-        assert!(state.lock().unwrap().applied_path.is_none());
-
-        // 2. Confirmed apply selects option and confirms modal.
-        let applied = super::internationals_manage(&json!({
-            "player": "António Silva",
-            "instruction": "45 minutos",
-            "confirm": true,
-        }))
-        .unwrap();
-        assert_eq!(applied["changed"], json!(true));
-        assert_eq!(applied["confirmed"], json!(true));
-        assert_eq!(applied["instruction"], json!("45 minutos no máximo"));
-        assert_eq!(applied["dialog_confirmed"], json!(true));
-        assert_eq!(
-            state.lock().unwrap().applied_path.as_deref(),
-            Some("0/menu/1/opt0/lbl")
-        );
-
-        // 3. Ineligible player (no international call-up) returns PreconditionFailed.
-        state.lock().unwrap().eligible = false;
-        let err = super::internationals_manage(&json!({
-            "player": "António Silva",
-            "instruction": 0,
             "confirm": true,
         }))
         .unwrap_err();
