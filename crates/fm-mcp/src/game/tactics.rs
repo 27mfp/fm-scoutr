@@ -1415,13 +1415,35 @@ pub fn penalties_manage(arguments: &Value) -> ToolResult {
         )
     })?;
 
+    let names: Vec<String> = before_rows.iter().map(|(_, p, _)| p.clone()).collect();
+    let at = names.iter().position(|p| *p == matched_player).unwrap_or(0);
+    let expected = expected_takers(&names, at, act);
+
     press(&btn)?;
 
-    let (_, after) = read_until(
+    // The list rebinds after the press: a read mid-rebind shows some rows only (#185), and that
+    // already differs from before. Wait for the whole list in the order the press gives.
+    let (settled, after_rows) = read_until(
         READ_BACK_TRIES,
-        || Ok(to_json(&read_penalty_takers(&rhs.path)?)),
-        |after| *after != before,
+        || read_penalty_takers(&rhs.path),
+        |rows| {
+            expected
+                .as_deref()
+                .is_some_and(|want| shows_takers(rows, want))
+        },
     )?;
+    let after = to_json(&after_rows);
+    if !settled {
+        return Err(not_confirmed(
+            PENALTIES_TOOL,
+            format!("the takers list did not settle on the expected order after {act} on {matched_player}"),
+        )
+        .with_details(json!({
+            "before": before,
+            "expected": expected,
+            "takers": after,
+        })));
+    }
 
     Ok(json!({
         "changed": after != before,
@@ -1815,6 +1837,39 @@ fn lists(rows: &Takers, player: &str) -> bool {
     rows.iter().any(|(_, shown, _)| same_player(shown, player))
 }
 
+/// The takers' names in the order a press of `act` on the taker at `at` leaves them: `None` for
+/// an action this list does not take.
+fn expected_takers(names: &[String], at: usize, act: &str) -> Option<Vec<String>> {
+    let mut out = names.to_vec();
+    match act.to_lowercase().as_str() {
+        "move_up" | "up" if at > 0 && at < out.len() => out.swap(at - 1, at),
+        "move_down" | "down" if at + 1 < out.len() => out.swap(at, at + 1),
+        "remove" if at < out.len() => {
+            out.remove(at);
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
+/// Whether the takers read are exactly `want`, in order: a list caught mid-rebind shows some
+/// rows only (#185).
+fn shows_takers(rows: &Takers, want: &[String]) -> bool {
+    rows.len() == want.len()
+        && rows
+            .iter()
+            .zip(want)
+            .all(|((_, shown, _), want)| shown == want)
+}
+
+/// Whether an add has settled: `added` is listed and so is every taker from `before`, so a read
+/// mid-rebind, which shows some rows only, is never taken (#185).
+fn add_settled(rows: &Takers, before: &Takers, added: &str) -> bool {
+    rows.len() > before.len()
+        && lists(rows, added)
+        && before.iter().all(|(_, player, _)| lists(rows, player))
+}
+
 /// One row of a taker screen's player list: the name its link shows, its selection cell, whether
 /// it is selected, and whether it is enabled (the penalty list greys out its takers).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -2027,17 +2082,31 @@ fn add_penalty_taker(
     let (added, after) = read_until(
         READ_BACK_TRIES,
         || read_penalty_takers(rhs),
-        |rows| lists(rows, &row.name),
+        |rows| add_settled(rows, before, &row.name),
     )?;
     if !added {
+        // A list that never came back whole is not passed off as the takers, nor is `before`:
+        // the read says whether the player showed at all.
+        let listed = lists(&after, &row.name);
         return Err(not_confirmed(
             PENALTIES_TOOL,
-            format!(
-                "the add button was pressed with {} selected, but the takers do not list the player",
-                row.name
-            ),
+            if listed {
+                format!(
+                    "{} shows among the takers, but the list never settled with every earlier taker",
+                    row.name
+                )
+            } else {
+                format!(
+                    "the add button was pressed with {} selected, but the takers do not list the player",
+                    row.name
+                )
+            },
         )
-        .with_details(json!({ "takers": taker_names(&after) })));
+        .with_details(json!({
+            "player_listed": listed,
+            "before": taker_names(before),
+            "takers": taker_names(&after),
+        })));
     }
     Ok(json!({
         "changed": true,
@@ -2966,6 +3035,369 @@ mod tests {
             .path,
             "0/tabs/0/txt"
         );
+    }
+
+    /// The penalty takers on `OnThePitchPenaltiesTool`: each row a rank, a name and its up, down
+    /// and remove buttons. After a press the list rebinds: the next `partial_reads` reads show
+    /// only the last row, as live (#185), before the whole list draws in its new order.
+    mod penalties {
+        use std::sync::{Arc, Mutex};
+
+        use serde_json::{Value, json};
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use crate::game::ui::fake;
+        use crate::reply::Code;
+
+        struct Takers {
+            names: Vec<String>,
+            rebinding: usize,
+            partial_reads: usize,
+            /// A press the game reorders wrongly: the list settles on this order instead.
+            settles_on: Option<Vec<String>>,
+            /// The player list (`LHSPanel`) beside the takers, and the row selected in it.
+            squad: Vec<String>,
+            selected: Option<usize>,
+            presses: usize,
+        }
+
+        /// The player list: a row per squad player, its selection cell and toggle, and the
+        /// penalty list's add button.
+        fn squad_elements(state: &Takers) -> Vec<Value> {
+            let mut out = vec![fake::element(
+                "0/pt/lhs",
+                Some("LHSPanel"),
+                "VisualElement",
+                None,
+                &[],
+            )];
+            for (i, name) in state.squad.iter().enumerate() {
+                let row = format!("0/pt/lhs/l{i}");
+                let mut root = fake::element(&row, None, "BindingRoot", None, &[]);
+                root["classes"] = json!(["streamed-table__row"]);
+                out.push(root);
+                out.push(fake::element(
+                    &format!("{row}/c"),
+                    None,
+                    "SelectionCell",
+                    None,
+                    &[],
+                ));
+                let mut toggle = fake::element(&format!("{row}/c/tg"), None, "Toggle", None, &[]);
+                toggle["value"] = json!((state.selected == Some(i)).to_string());
+                out.push(toggle);
+                out.push(fake::element(
+                    &format!("{row}/n/t"),
+                    Some("primary-text"),
+                    "SIText",
+                    Some(name),
+                    &["player-name-button-template"],
+                ));
+            }
+            out.push(fake::element(
+                "0/pt/lhs/b/add",
+                None,
+                "SIButton",
+                None,
+                &["Buttons"],
+            ));
+            out
+        }
+
+        fn elements(state: &mut Takers, counting: bool) -> Vec<Value> {
+            let mut out = vec![
+                fake::element(
+                    "0/pt",
+                    Some("OnThePitchPenaltiesTool"),
+                    "VisualElement",
+                    None,
+                    &[],
+                ),
+                fake::element("0/pt/rhs", Some("RHSPanel"), "VisualElement", None, &[]),
+            ];
+            out.extend(squad_elements(state));
+            let n = state.names.len();
+            let first = if state.rebinding > 0 {
+                if counting {
+                    state.rebinding -= 1;
+                }
+                n.saturating_sub(1)
+            } else {
+                0
+            };
+            for i in first..n {
+                let row = format!("0/pt/rhs/r{i}");
+                let rank = (i + 1).to_string();
+                out.push(fake::element(
+                    &format!("{row}/rank"),
+                    None,
+                    "SIText",
+                    Some(&rank),
+                    &[],
+                ));
+                out.push(fake::element(
+                    &format!("{row}/n/t"),
+                    Some("primary-text"),
+                    "SIText",
+                    Some(&state.names[i]),
+                    &["player-name-button-template"],
+                ));
+                if i > 0 {
+                    out.push(fake::element(
+                        &format!("{row}/up"),
+                        None,
+                        "SIButton",
+                        None,
+                        &["upenabled"],
+                    ));
+                }
+                if i + 1 < n {
+                    out.push(fake::element(
+                        &format!("{row}/down"),
+                        None,
+                        "SIButton",
+                        None,
+                        &["downenabled"],
+                    ));
+                }
+                out.push(fake::element(
+                    &format!("{row}/rm"),
+                    None,
+                    "SIButton",
+                    None,
+                    &[],
+                ));
+            }
+            out
+        }
+
+        fn server(partial_reads: usize, settles_on: Option<Vec<String>>) -> ScriptedServer {
+            server_counting(partial_reads, settles_on).0
+        }
+
+        fn server_counting(
+            partial_reads: usize,
+            settles_on: Option<Vec<String>>,
+        ) -> (ScriptedServer, Arc<Mutex<Takers>>) {
+            let state = Arc::new(Mutex::new(Takers {
+                names: ["Viktor Gyökeres", "Bukayo Saka", "Martin Ødegaard"]
+                    .map(String::from)
+                    .to_vec(),
+                rebinding: 0,
+                partial_reads,
+                settles_on,
+                squad: vec!["Kai Havertz".to_string()],
+                selected: None,
+                presses: 0,
+            }));
+            let shared = state.clone();
+            let server = ScriptedServer::start(move |line| {
+                let request: Value = serde_json::from_str(line).unwrap();
+                let mut state = shared.lock().unwrap();
+                let result = match request["op"].as_str().unwrap() {
+                    "game_state" => json!({"open_panels": ["OnThePitchPenaltiesTool"]}),
+                    "ui_find" => {
+                        // One read of the takers is the SIText query under the panel.
+                        let counting =
+                            request["type"] == "SIText" && request["under"] == "0/pt/rhs";
+                        fake::find(&elements(&mut state, counting), &request)
+                    }
+                    "ui_press" => {
+                        let path = request["path"].as_str().unwrap();
+                        state.presses += 1;
+                        if path == "0/pt/lhs/b/add" {
+                            let pick = state.selected.expect("add with nothing selected");
+                            let added = state.squad[pick].clone();
+                            state.names.push(added);
+                            state.rebinding = state.partial_reads;
+                            let id = id_of(line);
+                            return json!({"id": id, "ok": true, "result": {"pressed": true}})
+                                .to_string();
+                        }
+                        if let Some(row) = path
+                            .strip_prefix("0/pt/lhs/l")
+                            .and_then(|rest| rest.strip_suffix("/c"))
+                        {
+                            state.selected = Some(row.parse().unwrap());
+                            let id = id_of(line);
+                            return json!({"id": id, "ok": true, "result": {"pressed": true}})
+                                .to_string();
+                        }
+                        let (row, button) = path
+                            .strip_prefix("0/pt/rhs/r")
+                            .and_then(|rest| rest.split_once('/'))
+                            .unwrap();
+                        let i: usize = row.parse().unwrap();
+                        match button {
+                            "up" => state.names.swap(i - 1, i),
+                            "down" => state.names.swap(i, i + 1),
+                            _ => {
+                                state.names.remove(i);
+                            }
+                        }
+                        if let Some(order) = state.settles_on.take() {
+                            state.names = order;
+                        }
+                        state.rebinding = state.partial_reads;
+                        json!({"pressed": true})
+                    }
+                    op => panic!("unexpected op {op}"),
+                };
+                json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+            });
+            (server, state)
+        }
+
+        fn names(takers: &Value) -> Vec<&str> {
+            takers
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["player"].as_str().unwrap())
+                .collect()
+        }
+
+        #[test]
+        fn a_move_waits_for_the_whole_list_not_a_read_mid_rebind() {
+            // Live (2026-12-09, #185): the reply listed only "Martin Ødegaard" rank 3.
+            let server = server(2, None);
+            let _env = BridgeEnv::set(server.addr());
+            let reply = super::super::penalties_manage(
+                &json!({"player": "Bukayo Saka", "action": "move_up", "apply": true}),
+            )
+            .unwrap();
+            assert_eq!(
+                names(&reply["takers"]),
+                ["Bukayo Saka", "Viktor Gyökeres", "Martin Ødegaard"]
+            );
+            assert_eq!(reply["takers"][0]["rank"], "1");
+            assert_eq!(reply["changed"], json!(true));
+            crate::tools::assert_reply_declared("game_penalties_manage", &reply);
+        }
+
+        #[test]
+        fn a_remove_waits_for_the_list_one_shorter() {
+            let server = server(2, None);
+            let _env = BridgeEnv::set(server.addr());
+            let reply = super::super::penalties_manage(
+                &json!({"player": "Viktor Gyökeres", "action": "remove", "apply": true}),
+            )
+            .unwrap();
+            assert_eq!(names(&reply["takers"]), ["Bukayo Saka", "Martin Ødegaard"]);
+        }
+
+        #[test]
+        fn a_list_that_never_settles_on_the_expected_order_is_not_confirmed() {
+            let wrong = ["Martin Ødegaard", "Viktor Gyökeres", "Bukayo Saka"]
+                .map(String::from)
+                .to_vec();
+            let server = server(0, Some(wrong));
+            let _env = BridgeEnv::set(server.addr());
+            let error = super::super::penalties_manage(
+                &json!({"player": "Bukayo Saka", "action": "move_up", "apply": true}),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, Code::NotConfirmed);
+            let details = error.details.as_deref().unwrap();
+            assert_eq!(names(&details["takers"]).len(), 3);
+        }
+
+        #[test]
+        fn a_move_still_rebinding_when_the_read_back_ends_is_not_confirmed_not_before() {
+            // The rebind outlasts every read-back: neither the partial list nor `before` is
+            // given as the takers.
+            let server = server(100, None);
+            let _env = BridgeEnv::set(server.addr());
+            let error = super::super::penalties_manage(
+                &json!({"player": "Bukayo Saka", "action": "move_up", "apply": true}),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, Code::NotConfirmed);
+            let details = error.details.as_deref().unwrap();
+            assert_eq!(names(&details["takers"]), ["Martin Ødegaard"]);
+            assert_eq!(
+                details["expected"],
+                json!(["Bukayo Saka", "Viktor Gyökeres", "Martin Ødegaard"])
+            );
+        }
+
+        #[test]
+        fn an_add_waits_for_every_earlier_taker_and_the_new_one() {
+            let server = server(2, None);
+            let _env = BridgeEnv::set(server.addr());
+            let reply = super::super::penalties_manage(
+                &json!({"player": "Kai Havertz", "action": "add", "confirm": true}),
+            )
+            .unwrap();
+            assert_eq!(
+                names(&reply["takers"]),
+                [
+                    "Viktor Gyökeres",
+                    "Bukayo Saka",
+                    "Martin Ødegaard",
+                    "Kai Havertz"
+                ]
+            );
+            assert_eq!(names(&reply["before"]).len(), 3);
+            crate::tools::assert_reply_declared("game_penalties_manage", &reply);
+        }
+
+        #[test]
+        fn an_add_whose_list_never_comes_back_whole_is_not_confirmed() {
+            // Live (#185): mid-rebind the list shows the last row only, the added player. That
+            // partial list is not the takers.
+            let server = server(100, None);
+            let _env = BridgeEnv::set(server.addr());
+            let error = super::super::penalties_manage(
+                &json!({"player": "Kai Havertz", "action": "add", "confirm": true}),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, Code::NotConfirmed);
+            let details = error.details.as_deref().unwrap();
+            assert_eq!(details["player_listed"], json!(true));
+            assert_eq!(names(&details["takers"]), ["Kai Havertz"]);
+            assert_eq!(names(&details["before"]).len(), 3);
+        }
+
+        #[test]
+        fn an_add_of_a_listed_taker_is_refused_without_a_press() {
+            let (server, state) = server_counting(0, None);
+            let _env = BridgeEnv::set(server.addr());
+            let error = super::super::penalties_manage(
+                &json!({"player": "Bukayo Saka", "action": "add", "confirm": true}),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, Code::PreconditionFailed);
+            assert_eq!(state.lock().unwrap().presses, 0);
+        }
+    }
+
+    #[test]
+    fn the_expected_takers_follow_the_action() {
+        let names: Vec<String> = ["A", "B", "C"].map(String::from).to_vec();
+        assert_eq!(
+            expected_takers(&names, 1, "move_up").unwrap(),
+            ["B", "A", "C"]
+        );
+        assert_eq!(expected_takers(&names, 1, "down").unwrap(), ["A", "C", "B"]);
+        assert_eq!(expected_takers(&names, 0, "remove").unwrap(), ["B", "C"]);
+        assert!(expected_takers(&names, 0, "move_up").is_none());
+        assert!(expected_takers(&names, 2, "move_down").is_none());
+        let rows = |n: &[&str]| -> Vec<(String, String, String)> {
+            n.iter()
+                .map(|p| (String::new(), p.to_string(), String::new()))
+                .collect()
+        };
+        assert!(!shows_takers(
+            &rows(&["C"]),
+            &["B".into(), "A".into(), "C".into()]
+        ));
+        assert!(add_settled(
+            &rows(&["A", "B", "D"]),
+            &rows(&["A", "B"]),
+            "D"
+        ));
+        assert!(!add_settled(&rows(&["D"]), &rows(&["A", "B"]), "D"));
     }
 
     #[test]

@@ -466,7 +466,8 @@ _Avoid_: match flow, game day
 _(`crates/fm-mcp/src/game/match_day.rs`)_
 
 **Team meeting**:
-A conversation with the squad on `TeamSpeakToDynamicCard`, held round by round with `game_meeting`.
+A conversation with the squad on `TeamSpeakToDynamicCard`, held round by round with `game_meeting`,
+which also holds one-on-one meetings and quick chats (`QuickChatDynamicCard`).
 It is **concluded** when the game's end option closes it; leaving by the exit keeps its message
 waiting, and reopening it resumes where it stopped.
 _Avoid_: team talk (the pre-match speech on **match day**), squad meeting
@@ -862,7 +863,8 @@ _(`crates/fm-mcp/src/game/recruitment/trade.rs`)_
 **Job market**:
 The vacancies the manager can go for, on `JobMarketReport` ("26 Available Jobs"): one row per job
 with the club, its competition, reputation, nation, league position and status ("Available",
-"Applied"). Selecting a row shows its **job advert**. `game_job_market_read` reads it.
+"Applied"). Clubs and national teams share the table, and its `Filtrar` popover narrows it by job
+type and job security. Selecting a row shows its **job advert**. `game_job_market_read` reads it.
 _Avoid_: job centre (that is the staff adverts card), vacancies list
 _(`crates/fm-mcp/src/game/club.rs`)_
 

@@ -797,7 +797,9 @@ fn a_set_piece_step_that_does_not_advance_is_not_confirmed() {
 /// The tactic wizard. Stage 0 is the style page, a virtualised list of 11 rows in a scroll view
 /// that binds six rows at a time (rows 0 to 5 at the top, 5 to 10 at the bottom, offset 400);
 /// stage 1 and 2 are the formation pages, plain lists; stage 3 is the closed wizard. The next
-/// button is disabled until an option is chosen.
+/// button is disabled until an option is chosen. A formation page opens on its "Sugerido" tab
+/// (three rows) and has a "Todos" tab (six rows) and a nameless back button beside its next
+/// button, which goes back a page.
 fn tactic_server() -> ScriptedServer {
     tactic_server_from(0)
 }
@@ -805,10 +807,30 @@ fn tactic_server() -> ScriptedServer {
 /// [`tactic_server`] starting at stage -1: the tactics screen on an existing tactic, whose
 /// picker's Add dropdown opens a floating menu; its first row opens the wizard.
 fn tactic_server_from(start: i32) -> ScriptedServer {
-    let (mut stage, mut offset, mut chosen, mut menu) = (start, 0.0_f64, false, false);
+    tactic_server_with(start, false)
+}
+
+/// [`tactic_server_from`]; `cluttered` puts the wizard the way the live tree can: behind more
+/// shown buttons than one `ui_find` returns, inside a container named `Background`, with its
+/// formation tabs as buttons under a `BackgroundStyleSetter` and named `tab-no-background`.
+fn tactic_server_with(start: i32, cluttered: bool) -> ScriptedServer {
+    const WIZARD: &str = "TacticalPlannerCreateNewTactic";
+    let (mut stage, mut offset, mut chosen, mut menu, mut all) =
+        (start, 0.0_f64, false, false, false);
     ScriptedServer::start(move |line| {
         let request: Value = serde_json::from_str(line).unwrap();
         let mut elements = Vec::new();
+        if cluttered && (0..3).contains(&stage) {
+            for button in 0..250 {
+                elements.push(el(
+                    &format!("0/1/{button}"),
+                    "SIButton",
+                    "",
+                    "",
+                    &["TacticalPlannerTool", "Background"],
+                ));
+            }
+        }
         if stage < 0 {
             let mut add = el("0/7/0", "VisualElement", "Add", "", &["tactics-picker"]);
             // Stage -2: every slot used, the Add control hidden.
@@ -848,12 +870,35 @@ fn tactic_server_from(start: i32) -> ScriptedServer {
                 let range = if offset == 0.0 { 0..6 } else { 5..11 };
                 range.map(|row| (row, format!("Style {row}"))).collect()
             }
-            1 => (0..3)
+            1 => (0..if all { 6 } else { 3 })
                 .map(|row| (row, format!("Formation {row}")))
                 .collect(),
-            2 => (0..3).map(|row| (row, format!("Defence {row}"))).collect(),
+            2 => (0..if all { 6 } else { 3 })
+                .map(|row| (row, format!("Defence {row}")))
+                .collect(),
             _ => Vec::new(),
         };
+        if (1..3).contains(&stage) {
+            elements.push(el("0/2/5/0", "SIText", "", "Todos", &[]));
+            elements.push(el("0/2/5/1", "SIText", "", "Sugerido", &[]));
+            if cluttered {
+                for tab in ["0/2/5/2", "0/2/5/3"] {
+                    elements.push(el(
+                        tab,
+                        "SIButton",
+                        "tab-no-background",
+                        "",
+                        &["BackgroundStyleSetter", WIZARD, "Background"],
+                    ));
+                }
+            }
+            let ancestors: &[&str] = if cluttered {
+                &[WIZARD, "Background"]
+            } else {
+                &[]
+            };
+            elements.push(el("0/2/8", "SIButton", "", "", ancestors));
+        }
         let (anchor, base, next) = match stage {
             0 => ("tac-styles-options", "0/2/0/0", "ip-vis"),
             1 => ("ip-formation", "0/2/1/0", "oop-vis"),
@@ -901,7 +946,12 @@ fn tactic_server_from(start: i32) -> ScriptedServer {
                     stage = 0;
                 } else if path == "0/2/9" {
                     stage += 1;
-                    chosen = false;
+                    (chosen, all) = (false, false);
+                } else if path == "0/2/8" {
+                    stage -= 1;
+                    (chosen, all) = (false, false);
+                } else if path == "0/2/5/0" {
+                    all = true;
                 } else {
                     chosen = true;
                 }
@@ -995,6 +1045,125 @@ fn the_tactic_wizard_refuses_a_label_it_does_not_offer_and_presses_nothing() {
     assert_eq!(details["options"].as_array().unwrap().len(), 11);
     assert_eq!(details["step"], json!("style"));
     assert!(presses(&server.requests()).is_empty());
+}
+
+#[test]
+fn the_tactic_wizard_left_on_a_formation_page_is_walked_back_to_the_style_first() {
+    // Live (2026-12-09): the game kept the wizard on page 3 after a refused call, even across
+    // screens, and every later call waited for the style page in vain.
+    let server = tactic_server_from(2);
+    let _env = BridgeEnv::set(server.addr());
+    let reply = tactic_create(&json!({"style": "Style 1"})).unwrap();
+    assert_eq!(reply["created"], json!(true));
+    assert_eq!(reply["style"], json!("Style 1"));
+    assert_eq!(
+        presses(&server.requests()),
+        [
+            "0/2/8",
+            "0/2/8", // back to page 2, back to page 1
+            "0/2/0/0/1",
+            "0/2/9",
+            "0/2/1/0/0",
+            "0/2/9",
+            "0/2/2/0/0",
+            "0/2/9",
+        ]
+    );
+}
+
+#[test]
+fn the_back_button_is_found_among_tab_buttons_under_background_containers() {
+    // "Background" holds "back" but is not the back button; and the screen behind the wizard
+    // holds more shown buttons than one unscoped `ui_find` returns.
+    let server = tactic_server_with(2, true);
+    let _env = BridgeEnv::set(server.addr());
+    let reply = tactic_create(&json!({"style": "Style 1"})).unwrap();
+    assert_eq!(reply["created"], json!(true));
+    assert_eq!(&presses(&server.requests())[..2], ["0/2/8", "0/2/8"]);
+}
+
+#[test]
+fn says_back_reads_words_not_substrings() {
+    for name in [
+        "Back",
+        "back-button",
+        "BackButton",
+        "btn_prev",
+        "PreviousStep",
+        "<back>",
+    ] {
+        assert!(says_back(name), "{name}");
+    }
+    for name in [
+        "Background",
+        "BackgroundStyleSetter",
+        "tab-no-background",
+        "feedback",
+        "fallback",
+        "playback",
+        "Preview",
+    ] {
+        assert!(!says_back(name), "{name}");
+    }
+}
+
+#[test]
+fn a_refused_formation_walks_the_wizard_back_so_the_retry_starts_clean() {
+    let server = tactic_server();
+    let _env = BridgeEnv::set(server.addr());
+    let error = tactic_create(&json!({"out_of_possession": "4-4-2"})).unwrap_err();
+    assert_eq!(error.code, Code::InvalidArgument);
+    let details = error.details.clone().unwrap();
+    assert_eq!(details["step"], json!("out_of_possession"));
+    assert_eq!(details["wizard_rewound"], json!(true));
+    assert_eq!(
+        details["options"],
+        json!([
+            "Defence 0",
+            "Defence 1",
+            "Defence 2",
+            "Defence 3",
+            "Defence 4",
+            "Defence 5"
+        ]),
+        "the refusal lists every formation, from the Todos tab"
+    );
+    assert_eq!(
+        &presses(&server.requests())[4..],
+        ["0/2/5/0", "0/2/8", "0/2/8"],
+        "Todos tried, then back twice; nothing chosen on page 3"
+    );
+
+    let reply = tactic_create(&json!({"out_of_possession": "Defence 1"})).unwrap();
+    assert_eq!(reply["created"], json!(true));
+    assert_eq!(reply["out_of_possession"], json!("Defence 1"));
+}
+
+#[test]
+fn a_formation_missing_from_the_suggested_tab_is_taken_from_todos() {
+    let server = tactic_server();
+    let _env = BridgeEnv::set(server.addr());
+    let reply = tactic_create(&json!({
+        "in_possession": "Formation 4", "out_of_possession": "Defence 2",
+    }))
+    .unwrap();
+    assert_eq!(reply["in_possession"], json!("Formation 4"));
+    assert_eq!(reply["out_of_possession"], json!("Defence 2"));
+    assert_eq!(
+        reply["options"]["in_possession"].as_array().unwrap().len(),
+        6,
+        "the options of the tab it was chosen from"
+    );
+    assert_eq!(
+        &presses(&server.requests())[2..],
+        [
+            "0/2/5/0",
+            "0/2/1/0/4",
+            "0/2/9", // Todos, formation 4, next
+            "0/2/2/0/2",
+            "0/2/9", // defence 2 is suggested: no tab press
+        ]
+    );
 }
 
 #[test]
@@ -1150,6 +1319,144 @@ fn a_player_and_agent_meeting_is_driven_through_sub_actions_and_exit() {
     assert_eq!(
         presses(&server.requests()),
         ["0/5/0/sub/0/0", "0/5/0/exit/0/0"]
+    );
+}
+
+/// An agent's availability chat (`QuickChatDynamicCard`, live 2026-12-09 on Nico Williams): two
+/// rounds of answer buttons, then only "Terminar conversa" under `ExitButtonsVisible`.
+///
+/// With `background` the screen behind the card keeps a shown `continue-text` in its title bar, as
+/// the player report and the portal do live: it must never be taken for the chat's exit.
+fn quick_chat_server(background: bool) -> ScriptedServer {
+    let mut round = 0usize;
+    let mut open = true;
+    ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let anchors = [
+            "StandardButton",
+            "SpeakToMeetingAnswerActionButton",
+            "NewsResponseOptionalButtons",
+        ];
+        let option = |path: &str, text: &str| el(path, "SIText", "text", text, &anchors);
+        let mut elements = vec![
+            el("0", "SIElement", "QuickChatDynamicCard", "", &[]),
+            el(
+                "0/6/2",
+                "SIText",
+                "text",
+                "Qual o interesse do seu clube em Nico Williams?",
+                &["NPCBubbleFrame"],
+            ),
+        ];
+        if background {
+            elements.push(el(
+                "1/0/3",
+                "SIText",
+                "continue-text",
+                "Continuar",
+                &["TitleBar", "PlayerReport"],
+            ));
+        }
+        match round {
+            0 => {
+                elements.push(el(
+                    "0/4",
+                    "SIElement",
+                    "NewsResponseOptionalButtons",
+                    "",
+                    &[],
+                ));
+                elements.push(option("0/4/0/0/0", "Muito interessado"));
+                elements.push(option("0/4/0/1/0", "Interessado"));
+                elements.push(option("0/4/0/2/0", "Ligeiramente interessado"));
+            }
+            1 => {
+                elements.push(el(
+                    "0/4",
+                    "SIElement",
+                    "NewsResponseOptionalButtons",
+                    "",
+                    &[],
+                ));
+                elements.push(option("0/4/0/0/0", "Concordar"));
+                elements.push(option("0/4/0/1/0", "Contestar"));
+            }
+            _ => {
+                elements.push(el("0/7", "SIElement", "ExitButtonsVisible", "", &[]));
+                elements.push(el(
+                    "0/7/0/0",
+                    "SIText",
+                    "text",
+                    "Terminar conversa",
+                    &["StandardButton", "ExitButtonsVisible"],
+                ));
+            }
+        }
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => game_state(if open {
+                &["PortalScreen", "QuickChatDynamicCard"]
+            } else {
+                &["PortalScreen"]
+            }),
+            "ui_find" => find_in(&elements, &request),
+            "ui_press" => {
+                if request["path"] == json!("0/7/0/0") {
+                    open = false;
+                } else {
+                    round += 1;
+                }
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        reply(line, result)
+    })
+}
+
+#[test]
+fn a_quick_chat_is_listed_and_driven_to_terminar_conversa() {
+    let server = quick_chat_server(false);
+    let _env = BridgeEnv::set(server.addr());
+    let listed = meeting(&json!({"list_only": true})).unwrap();
+    assert_eq!(listed["panel"], json!("QuickChatDynamicCard"));
+    assert_eq!(listed["groups"][0]["options"].as_array().unwrap().len(), 3);
+    assert!(
+        listed["prompts"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Qual o interesse do seu clube em Nico Williams?"))
+    );
+
+    let held = meeting(&json!({"choices": [1, "Concordar"]})).unwrap();
+    assert_eq!(held["closed"], json!(true));
+    assert_eq!(held["concluded"], json!(true));
+    assert_eq!(held["ended_with"], json!("Terminar conversa"));
+    assert_eq!(held["rounds"], json!(2));
+    assert_eq!(
+        presses(&server.requests()),
+        ["0/4/0/1/0", "0/4/0/0/0", "0/7/0/0"]
+    );
+    assert_eq!(
+        open_screen_tool(&["QuickChatDynamicCard".to_string()]),
+        Some("game_meeting")
+    );
+}
+
+/// The screen behind a quick chat keeps a shown `continue-text`: the chat is still held round by
+/// round and ended by "Terminar conversa", and the background button is never pressed.
+#[test]
+fn a_quick_chat_ignores_the_continue_button_of_the_screen_behind_it() {
+    let server = quick_chat_server(true);
+    let _env = BridgeEnv::set(server.addr());
+    let listed = meeting(&json!({"list_only": true})).unwrap();
+    assert_eq!(listed["exit_only"], json!(false));
+    let held = meeting(&json!({"choices": [1, "Concordar"]})).unwrap();
+    assert_eq!(held["concluded"], json!(true));
+    assert_eq!(held["ended_with"], json!("Terminar conversa"));
+    assert_eq!(held["rounds"], json!(2));
+    assert_eq!(
+        presses(&server.requests()),
+        ["0/4/0/1/0", "0/4/0/0/0", "0/7/0/0"]
     );
 }
 

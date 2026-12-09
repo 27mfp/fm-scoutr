@@ -831,8 +831,8 @@ pub fn list() -> Vec<Value> {
                 "wage": {"type": "integer", "minimum": 0, "description": "The weekly wage in euros to offer, set before the action."},
                 "set_terms": {"type": "array", "description": "Rows to change, by label or 0-based index from term_rows (pass occurrence or index to disambiguate duplicate labels): {term?, index?, occurrence?, amount} in euros, or {term?, index?, occurrence?, option} with a 0-based choice index.", "items": {"type": "object", "properties": {"term": {"type": "string"}, "index": {"type": "integer", "minimum": 0}, "occurrence": {"type": "integer", "minimum": 0}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}}},
                 "promises": {"type": "array", "description": "At the promises stage: promises to add, each {type} exactly as promise_types lists it, with an optional amount or option for the new row.", "items": {"type": "object", "properties": {"type": {"type": "string"}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}, "required": ["type"]}},
-                "bonuses": {"type": "array", "description": "At the contract stage: bonuses to add, each {type} exactly as bonus_types lists it, with an optional amount or option for the new row. A type that asks a further choice in a submenu (bonus_types lists its choices) needs choice, one of those entries; without it the call is refused and lists them.", "items": {"type": "object", "properties": {"type": {"type": "string"}, "choice": {"type": "string"}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}, "required": ["type"]}},
-                "clauses": {"type": "array", "description": "Contract clauses to add, each {type} exactly as clause_types lists it, with an optional amount or option for the new row. A type that asks a further choice in a submenu needs choice, one of the entries clause_types lists for it.", "items": {"type": "object", "properties": {"type": {"type": "string"}, "choice": {"type": "string"}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}, "required": ["type"]}},
+                "bonuses": {"type": "array", "description": "At the contract stage: bonuses to add, each {type} exactly as bonus_types lists it, with an optional amount or option for the new row. A type that asks a further choice in a submenu (bonus_types lists its choices) needs choice, one of those entries; without it the call is refused and lists them. A choice that opens one more level (listed under further_choices, e.g. a competition's stage) is passed as an array, one entry per level: [\"UEFA Champions League\", \"<stage>\"].", "items": {"type": "object", "properties": {"type": {"type": "string"}, "choice": {"type": ["string", "array"], "minLength": 1, "items": {"type": "string", "minLength": 1}, "minItems": 1, "description": "One submenu entry, or an array naming one entry per level."}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}, "required": ["type"]}},
+                "clauses": {"type": "array", "description": "Contract clauses to add, each {type} exactly as clause_types lists it, with an optional amount or option for the new row. A type that asks a further choice in a submenu needs choice, one of the entries clause_types lists for it (an array, one entry per level, for a choice listed under further_choices).", "items": {"type": "object", "properties": {"type": {"type": "string"}, "choice": {"type": ["string", "array"], "minLength": 1, "items": {"type": "string", "minLength": 1}, "minItems": 1, "description": "One submenu entry, or an array naming one entry per level."}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}, "required": ["type"]}},
                 "remove_terms": {"type": "array", "items": {"oneOf": [{"type": "string"}, {"type": "integer", "minimum": 0}, {"type": "object", "properties": {"term": {"type": "string"}, "index": {"type": "integer", "minimum": 0}, "occurrence": {"type": "integer", "minimum": 0}}}]}, "description": "Rows to remove (only rows term_rows marks removable): each entry may be a label string, a 0-based row index integer, or {term?, index?, occurrence?} to target a specific duplicate row."}
             }),
         ),
@@ -905,8 +905,9 @@ pub fn list() -> Vec<Value> {
         ),
         tool(
             "game_meeting",
-            "Hold the team, player/agent, or board meeting that is open (TeamSpeakToDynamicCard, \
-             PlayerAndAgentMeetingDynamicCard, BoardMeetingDynamicCard), round by round: each \
+            "Hold the team, player/agent, or board meeting or quick chat that is open \
+             (TeamSpeakToDynamicCard, PlayerAndAgentMeetingDynamicCard, BoardMeetingDynamicCard, \
+             QuickChatDynamicCard such as an agent's availability chat), round by round: each \
              round picks one option of the groups shown, then the meeting is ended with its end \
              option or its exit and the card's closing is confirmed. Returns the transcript: the \
              prompts, options seen and the one chosen in every round. First options may make \
@@ -1189,14 +1190,18 @@ pub fn list() -> Vec<Value> {
              database_size \"small\" (matches \"Small\" / \"Pequena\" bilingually) for fast test \
              and dogfooding saves. With apply: false (default) inspects the screen's available \
              game mode, database version, database size, nations, start date and options without \
-             creating the world; with apply: true applies the requested selections and starts game \
-             creation (next: game_new_career_begin).",
+             creating the world; leagues lists each nation on FM27's men's and women's league tabs \
+             with active true where it plays, and selected_nations is every nation active on \
+             either tab. With apply: true applies the requested selections and loads the \
+             database (next: game_new_career_club on the team choice screen it opens).",
             json!({
                 "profile": {"type": "string", "description": "Optional manager profile first name, as on game_new_career."},
                 "game_mode": {"type": "string", "description": "Optional career start mode (e.g. Original, Real World / Mundo Real, Your World / O Teu Mundo; matched bilingually)."},
                 "database_version": {"type": "string", "description": "Optional database type/version option label (e.g. Football Manager 27.1 or a custom editor database)."},
                 "nations": {"type": "array", "items": {"type": "string"}, "description": "Optional nation names to select as playable leagues."},
-                "deselect_nations": {"type": "array", "items": {"type": "string"}, "description": "Optional nation names to deselect."},
+                "deselect_nations": {"type": "array", "items": {"type": "string"}, "description": "Optional nation names to deselect entirely: their leagues are removed on both the men's and the women's league tab, wherever they are active."},
+                "deselect_mens_leagues": {"type": "array", "items": {"type": "string"}, "description": "Optional nations whose men's leagues to remove, keeping their women's leagues."},
+                "deselect_womens_leagues": {"type": "array", "items": {"type": "string"}, "description": "Optional nations whose women's leagues to remove, keeping their men's leagues (for example a nation added for its men's leagues, which FM27 also activates for women's)."},
                 "database_size": {"type": "string", "description": "Optional database size option label (Small/Medium/Large/Custom or Pequena/Média/Grande/Personalizada; matched bilingually; use \"small\" for fast test saves)."},
                 "start_date": {"type": "string", "description": "Optional game start date dropdown option label."},
                 "options": {"type": "array", "items": {"type": "string"}, "description": "Optional advanced setup option/checkbox labels to toggle."}
@@ -1209,13 +1214,17 @@ pub fn list() -> Vec<Value> {
              club named or one drawn at random from that league. Confirms the \
              club on the game setup screen once the database has loaded (up to a few minutes), \
              keeps the selected profile, and presses start game, so the game begins creating the \
-             world. Returns while it does; next, game_new_career_begin.",
+             world. Returns while it does; next, game_new_career_begin. Also works on the team \
+             choice screen game_new_career_advanced opens \
+             (GameCreationAdvancedSetupChooseTeamScreen), whose league list is nation, then \
+             gender, then competition among the playable nations only.",
             json!({
                 "continent": {"type": "string", "description": "The nation dropdown's continent, for example Europa; narrows the search for nation."},
                 "nation": {"type": "string", "description": "A nation as the dropdown lists it, for example Portugal; left out, the nation on screen. Searched in every continent unless continent is given."},
                 "random_nation": {"type": "boolean", "default": false, "description": "Draw the nation (and its continent, unless given) at random."},
                 "league": {"type": "string", "description": "A league of the nation as the screen lists it, for example Liga Portugal 2; left out, the league selected on screen."},
                 "random_league": {"type": "boolean", "default": false, "description": "Draw the league at random among the nation's."},
+                "gender": {"type": "string", "enum": ["men", "women"], "description": "After Advanced Setup only: men's or women's football for the league; left out, the one on screen; when the nation changes, men's, or the only gender the nation plays."},
                 "club": {"type": "string", "description": "A club as the team choice screen lists it for the league, for example Austin FC; left out, a random one."},
                 "seed": {"type": "integer", "minimum": 0, "description": "Seed for the random club; the reply gives the one used."}
             }),
@@ -1579,7 +1588,8 @@ pub fn list() -> Vec<Value> {
         tool(
             "save_next_match",
             "Report the club's next match and the one after it: date, kick-off, competition id, \
-             opponent, venue and stadium, from the save's fixture list. Read-only.",
+             opponent, venue and stadium, from the save's fixture list. Only the first team's \
+             matches count unless team_slot names another squad (U21, U18, B team). Read-only.",
             json!({
                 "save": {
                     "type": "string",
@@ -1587,7 +1597,13 @@ pub fn list() -> Vec<Value> {
                 },
                 "club": {
                     "type": "string",
-                    "description": "Club name or club uid; omit for the club the save says you manage."
+                    "description": "Club name, short name or uid; omit for the club the save says you manage. A name that matches no club is invalid_argument."
+                },
+                "team_slot": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 0,
+                    "description": "Which of the club's teams: 0 is the first team (default); higher slots are its reserve and youth teams."
                 }
             }),
         ),
@@ -2413,7 +2429,10 @@ pub fn list() -> Vec<Value> {
              QuickChatDynamicCard. Omit `topic` to list all available interaction categories and \
              topics; pass `topic` without `choices` to start the chat and read the available \
              statements; pass `choices` (1-based indices or substrings) or `auto: true` to speak \
-             and close the conversation (Terminar conversa).",
+             and close the conversation (Terminar conversa). A topic listed with `folder: true` \
+             (Discutir Preocupações >) holds sub-topics: pass its `category` to list them, then \
+             `topic` and `subtopic` to start one. A sub-topic that opens a player meeting \
+             instead of a quick chat is handed to game_meeting.",
             json!({
                 "player": {
                     "type": "string",
@@ -2425,7 +2444,11 @@ pub fn list() -> Vec<Value> {
                 },
                 "topic": {
                     "type": "string",
-                    "description": "Optional interaction topic to start (e.g. Elogiar conduta, Elogiar treinos/evolução)."
+                    "description": "Optional interaction topic to start (e.g. Elogiar conduta, Elogiar treinos/evolução). \"Topic > Sub-topic\" names a folder topic's sub-topic."
+                },
+                "subtopic": {
+                    "type": "string",
+                    "description": "Sub-topic of a folder topic (one listed with folder: true, e.g. under Discutir Preocupações) to start."
                 },
                 "choices": {
                     "type": "array",
@@ -2666,19 +2689,24 @@ pub fn list() -> Vec<Value> {
         ),
         tool(
             "game_internationals_read",
-            "Open SquadInternationalsTool (SquadScreen -> Equipa Principal -> Internacionais) \
-             and read called-up international players with nation, squad, caps, goals, \
-             expectations and happiness. Read-only.",
+            "Open SquadInternationalsTool (SquadScreen -> Equipa Principal -> Internacionais), \
+             scroll its virtualised list and read every competition table (one per international \
+             fixture): each called-up player with competition, nation, squad, caps, goals, youth \
+             caps and goals, average rating, expectations, happiness and international \
+             instructions (\"N/D\" when the call-up cannot be restricted). `complete` is false \
+             when the walk could not reach the end of the list. Read-only.",
             json!({}),
         ),
         tool_requiring(
             "game_internationals_manage",
-            "Open a squad player's PlayerReport and read or set international participation \
-             restrictions via PlayerSetInternationalInstructions (e.g. 45 minutes max or withdraw \
-             from friendly squad). Omit instruction or leave apply: false to list available \
-             options without changing anything; pass instruction and apply: true to apply and \
-             confirm any modal dialog. Refuses cleanly when the player has no active international \
-             call-up.",
+            "Read or set a called-up player's international instructions on the Internationals \
+             screen (SquadInternationalsTool): selects the player's row, opens the actions \
+             dropdown and its instructions submenu (e.g. Nenhum, 45 mins por jogo, Retirar dos \
+             plantel). Omit instruction or leave apply: false to list the options and the one in \
+             force without changing anything; pass instruction and apply: true to choose it and \
+             confirm it by read-back (row cell and ticked option). Refuses with \
+             precondition_failed when the player is not called up or the call-up cannot be \
+             restricted (instructions \"N/D\", e.g. competitive fixtures).",
             json!({
                 "player": {"type": "string", "description": "Squad player name as listed by save_squad_list or game_internationals_read."},
                 "instruction": {"type": ["string", "integer"], "description": "Optional international instruction option label/substring or 0-based index from the preview."}
@@ -2728,9 +2756,12 @@ pub fn list() -> Vec<Value> {
         tool(
             "game_job_market_read",
             "Open JobMarketReport (PortalScreen -> Carreira -> Vagas para Treinador) and read \
-             manager job security and available club vacancies. Read-only.",
+             manager job security and vacancies for clubs and national teams. The whole table is \
+             read (it is scrolled), so a vacancy below the rows on show is not missed. \
+             Read-only: a job_type filter is put back as it was after the read.",
             json!({
-                "available_only": {"type": "boolean", "default": false, "description": "When true, return only currently vacant/available manager positions."}
+                "available_only": {"type": "boolean", "default": false, "description": "When true, return only currently vacant/available manager positions."},
+                "job_type": {"type": "string", "enum": ["all", "club", "international", "international_youth"], "description": "Which jobs to read, through the table's own filter (Tipo de Cargo): club jobs, senior national teams, youth national teams, or all three. Omit to read the table as its filter stands."}
             }),
         ),
         tool_requiring(
@@ -3061,7 +3092,7 @@ pub fn list() -> Vec<Value> {
             json!({
                 "save": {"type": "string", "description": "Path to a .fm save file (defaults to the newest local save)."},
                 "competition_id": {"type": "integer", "minimum": 0, "description": "Optional competition ID from league-tables (defaults to the managed club's league)."},
-                "club": {"type": "string", "description": "Optional club name or UID to resolve the league (or restrict to that club when club_only is true)."},
+                "club": {"type": "string", "description": "Optional club name, short name or UID to resolve the league (or restrict to that club when club_only is true). A name that matches no club is invalid_argument."},
                 "club_only": {"type": "boolean", "default": false, "description": "When true, rank only players of the resolved club instead of the entire league."},
                 "kind": {"type": "string", "enum": ["league", "overall", "cup", "continental", "international"], "default": "league", "description": "Season statistics split (default \"league\")."},
                 "stat": {"type": "string", "default": "average_rating", "description": "Season stat to rank by (e.g. expected_goals, xg, xg_per_90, expected_assists, tackles_completed, key_passes, progressive_passes, interceptions, average_rating)."},
@@ -3424,9 +3455,9 @@ pub fn output(name: &str) -> Value {
             "wage": {"type": ["object", "null"], "description": "{euros, shows}."},
             "term_rows": {"type": ["array", "null"], "items": {"type": "object"}, "description": "One per contract term row, after any edits: {term, section (main or add_on), value as shown, euros, choice, removable, notes}; on a plain read also options for a choice row. null when the rows could not be read (term_rows_error says why)."},
             "term_rows_error": {"type": ["string", "null"]},
-            "terms_set": {"type": ["array", "null"], "items": {"type": "object"}, "description": "Each edit's row as read back, or {term, removed}."},
-            "bonus_types": {"type": "array", "items": {"type": "object"}, "description": "On a read of a player's contract at the contract stage: {type, available} per bonus its add menu lists; a type already on the card is not available."},
-            "clause_types": {"type": "array", "items": {"type": "object"}, "description": "As bonus_types, for contract clauses."},
+            "terms_set": {"type": ["array", "null"], "items": {"type": "object", "properties": {"term": {"type": "string"}, "euros": {"type": ["integer", "null"]}, "added": {"type": "boolean"}, "removed": {"type": "boolean"}, "asked": {"type": "integer"}, "clamped": {"type": "boolean"}}}, "description": "Each edit's row as read back (as term_rows; an add also carries added: true), or {term, removed}. When the game kept another amount than the one asked, the row also carries asked (the amount passed) and clamped: true; euros is what it kept."},
+            "bonus_types": {"type": "array", "items": {"type": "object", "properties": {"type": {"type": "string"}, "available": {"type": "boolean"}, "choices": {"type": "array", "items": {"type": "string"}}, "further_choices": {"type": "array", "items": {"type": "object", "properties": {"choice": {"type": "string"}, "choices": {"type": "array", "items": {"type": "string"}}}}}}}, "description": "On a read of a player's contract at the contract stage: {type, available} per bonus its add menu lists; a type already on the card is not available. A type that asks a further choice in a submenu also lists choices, and further_choices [{choice, choices}] for each choice that opens one more level."},
+            "clause_types": {"type": "array", "items": {"type": "object"}, "description": "As bonus_types, for contract clauses, with the same choices and further_choices."},
             "promise_types": {"type": "array", "items": {"type": "object"}, "description": "On a read at the promises stage, in place of bonus_types and clause_types: {type, available} per promise its add menu lists."},
             "pressed": {"type": "string"},
             "dialog": {"type": ["object", "null"]},
@@ -3683,9 +3714,10 @@ pub fn output(name: &str) -> Value {
             "nation": {"type": ["object", "null"], "description": "{continent, nation} when a nation was chosen; null when the screen's was kept."},
             "league": {"type": "string"},
             "club": {"type": "string"},
-            "game_setup": {"type": "string", "description": "The game setup screen's line naming the club."},
+            "game_setup": {"type": ["string", "null"], "description": "The quick start's game setup screen line naming the club; null after Advanced Setup, which has no such screen."},
             "profile": {"type": ["string", "null"]},
             "seed": {"type": "integer"},
+            "gender": {"type": ["string", "null"], "description": "After Advanced Setup: the gender row chosen, as the game labels it."},
             "screen": {"type": "string", "description": "Always GameCreationLoadingScreen."}
         }),
         "game_match_play" => json!({
@@ -3699,8 +3731,12 @@ pub fn output(name: &str) -> Value {
             "goals_for": {"type": ["integer", "null"], "description": "The managed club's goals; null at a neutral venue or with no venue read."},
             "goals_against": {"type": ["integer", "null"]},
             "outcome": {"type": ["string", "null"], "enum": ["win", "draw", "loss", null]},
-            "source": {"type": "string", "description": "fixtures, inbox or none."},
-            "headline": {"type": ["string", "null"]},
+            "penalties": {"type": ["array", "null"], "description": "The shoot-out as [home, away], when the fixtures cell prints one."},
+            "shootout": {"type": ["string", "null"], "enum": ["win", "loss", null], "description": "The managed club's shoot-out, when penalties and the venue are known."},
+            "source": {"type": "string", "description": "post_match_news, fixtures, inbox or none."},
+            "headline": {"type": ["string", "null"], "description": "With source inbox: the title of the message that arrived with the match, preferring one that prints a score."},
+            "message_index": {"type": ["integer", "null"], "description": "With source inbox: the message to read with game_inbox_view."},
+            "scoreline": {"type": ["string", "null"], "description": "With source inbox: the first score the message prints, as written (not oriented)."},
             "match_screen": {"type": "object", "description": "With mode watch: the clock and score on screen. The match runs on live; call again without watch for the instant result."},
             "team_talk": {"type": "object", "description": "With until team_talk: groups [{label, enabled}], statements [{index, text, assistant_recommended}], players [{name, reaction}], talk_supported true."}
         }),
@@ -3723,7 +3759,12 @@ pub fn output(name: &str) -> Value {
         }),
         "game_penalties_manage" => json!({
             "changed": {"type": "boolean"},
-            "takers": {"type": "array", "items": {"type": "object"}}
+            "takers": {"type": "array", "items": {"type": "object", "properties": {"rank": {"type": "string"}, "player": {"type": "string"}}}, "description": "The takers in order once the list settled on the whole list, each {rank, player}. A list that never settles is not_confirmed, with before, takers and expected (or player_listed for an add) in its details."},
+            "before": {"type": "array", "items": {"type": "object"}, "description": "After an action: the takers before it."},
+            "player": {"type": "string"},
+            "action": {"type": "string"},
+            "add_enabled": {"type": "boolean", "description": "An add preview: whether the add button is enabled for the selected player."},
+            "note": {"type": "string"}
         }),
         "game_set_piece_takers_manage" => json!({
             "changed": {"type": "boolean"},
@@ -3808,12 +3849,23 @@ pub fn output(name: &str) -> Value {
         }),
         "game_internationals_read" => json!({
             "count": {"type": "integer"},
-            "players": {"type": "array", "items": {"type": "object"}}
+            "competitions": {"type": "array", "items": {"type": "object"}},
+            "players": {"type": "array", "items": {"type": "object"}},
+            "complete": {"type": "boolean"}
         }),
         "game_internationals_manage" => json!({
             "changed": {"type": "boolean"},
             "confirmed": {"type": "boolean"},
-            "player": {"type": "string"}
+            "player": {"type": "string"},
+            "competition": {"type": ["string", "null"]},
+            "action_entry": {"type": "string"},
+            "instruction": {"type": "string"},
+            "current": {"type": ["string", "null"]},
+            "instructions": {"type": ["string", "null"]},
+            "instructions_before": {"type": ["string", "null"]},
+            "options": {"type": "array", "items": {"type": "object"}},
+            "selected_preview": {"type": ["string", "null"]},
+            "row_present": {"type": "boolean"}
         }),
         "game_discipline_read" => json!({
             "tab": {"type": "string"},
@@ -3831,6 +3883,10 @@ pub fn output(name: &str) -> Value {
         }),
         "game_job_market_read" => json!({
             "summary": {"type": ["string", "null"]},
+            "available_only": {"type": "boolean"},
+            "job_type": {"type": ["string", "null"], "description": "The job_type the read filtered on, or null when the filter was left as it stood."},
+            "rows_read": {"type": "integer", "description": "Distinct table rows read across every scrolled view, before available_only."},
+            "complete": {"type": "boolean", "description": "Whether the read scrolled to the bottom of the table."},
             "count": {"type": "integer"},
             "jobs": {"type": "array", "items": {"type": "object"}}
         }),
@@ -4002,7 +4058,16 @@ pub fn output(name: &str) -> Value {
             "list_closed": {"type": "boolean"}
         }),
         "game_staff_advert_place" => json!({
-            "placed": {"type": "boolean"}
+            "placed": {"type": "boolean"},
+            "count": {"type": "integer", "description": "A listing: how many roles the menu offers."},
+            "departments": {"type": "array", "items": {"type": "object"}, "description": "A listing: {department, roles} per department submenu, or {department: null, role} for a role at the top level."},
+            "roles": {"type": "array", "items": {"type": "object"}, "description": "A listing: {department, role} per role."},
+            "department": {"type": ["string", "null"]},
+            "role": {"type": "string"},
+            "dialog_title": {"type": ["string", "null"]},
+            "dialog_message": {"type": ["string", "null"]},
+            "dialog_confirmed": {"type": "boolean"},
+            "note": {"type": "string"}
         }),
         "game_player_action" => json!({
             "player": {"type": "string"},
@@ -4013,7 +4078,8 @@ pub fn output(name: &str) -> Value {
             "ran": {"type": "boolean"},
             "dialog_title": {"type": ["string", "null"]},
             "dialog_message": {"type": ["string", "null"]},
-            "dialog_confirmed": {"type": "boolean"},
+            "dialog_confirmed": {"type": "boolean", "description": "Whether every dialog the action showed closed, including an informational follow-up."},
+            "followup_dialog": {"type": ["object", "null"], "description": "The dialog that replaced the first once answered ({title, message, closed}); an informational one is acknowledged with its only button, a question is left open."},
             "opened_panels": {"type": "array", "items": {"type": "string"}}
         }),
         "game_youth_candidates_read" => json!({
@@ -4091,7 +4157,10 @@ pub fn output(name: &str) -> Value {
         }),
         "game_player_talk" => json!({
             "started": {"type": "boolean"},
-            "player": {"type": "string"}
+            "player": {"type": "string"},
+            "subtopic": {},
+            "subtopics": {"type": "array", "items": {"type": "string"}},
+            "card": {"type": "string"}
         }),
         "game_training_intensity_read" => json!({
             "count": {"type": "integer"},
@@ -4168,6 +4237,7 @@ pub fn output(name: &str) -> Value {
             "tactics": {"type": "array", "items": {"type": "object"}}
         })),
         "save_next_match" => with(json!({
+            "team_slot": {"type": "integer"},
             "next_match": {},
             "following": {},
             "upcoming_count": {"type": "integer"}

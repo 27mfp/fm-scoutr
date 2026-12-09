@@ -544,6 +544,12 @@ pub(crate) fn wait_for<T>(
     wait_tries(step, what, WAIT_TRIES, check)
 }
 
+/// The bridge refused a path that stopped resolving: the element it named was torn down or
+/// rebound since it was found ("path … no longer resolves at step N; call ui_find again").
+pub(crate) fn is_stale_path(error: &ToolError) -> bool {
+    error.code == Code::BackendError && error.message.contains("no longer resolves")
+}
+
 pub(crate) fn wait_tries<T>(
     step: &str,
     what: &str,
@@ -1104,10 +1110,11 @@ pub(crate) mod fake {
             .filter(|el| request["name"].is_null() || el["name"] == request["name"])
             .filter(|el| request["type"].is_null() || el["type"] == request["type"])
             .filter(|el| {
+                // The plugin visits `under` itself first (depth 0), then its descendants.
                 request["under"].as_str().is_none_or(|under| {
                     el["path"]
                         .as_str()
-                        .is_some_and(|p| p.starts_with(&format!("{under}/")))
+                        .is_some_and(|p| p == under || p.starts_with(&format!("{under}/")))
                 })
             })
             .take(limit)
