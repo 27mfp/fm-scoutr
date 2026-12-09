@@ -17,6 +17,10 @@ fn read_table_rows(o: &SaveFile, table: &str, limit: usize) -> Vec<String> {
     let t = o.table_limited(table, limit).ok().flatten();
     t.map_or_default(|t| t.rows)
 }
+fn read_all_table_rows(o: &SaveFile, table: &str) -> Vec<String> {
+    let t = o.table(table).ok().flatten();
+    t.map_or_default(|t| t.rows)
+}
 fn count_loaned_out(o: &SaveFile, club_uid: u32) -> usize {
     let tgt = Some(u64::from(club_uid));
     let hit = |l: &&String| {
@@ -42,10 +46,11 @@ fn squad_extra(
     u: u32,
     rs: &[squad_view::SquadRow],
     inj: &[String],
+    in_game_date: Option<&str>,
 ) -> (usize, usize) {
     let uids: HashSet<u64> = rs.iter().map(|r| r.uid).collect();
     let names: HashMap<u64, String> = rs.iter().map(|r| (r.uid, r.name.clone())).collect();
-    let n_inj = dashboard_view::parse_club_injuries(inj, &uids, &names).len();
+    let n_inj = dashboard_view::parse_club_injuries(inj, &uids, &names, in_game_date).len();
     (n_inj, count_loaned_out(o, u))
 }
 fn save_date_text(e: &SaveEntry) -> Option<String> {
@@ -164,10 +169,10 @@ fn run_tab_job(tx: Sender<Worker>, j: TabJob) {
         let want_extra = chosen.is_none() && (emit_club || squad);
         let need = want_extra || dash;
         let inj = need
-            .then(|| read_table_rows(&opened, "injuries", 50_000))
+            .then(|| read_all_table_rows(&opened, "injuries"))
             .unwrap_or_default();
         let (injured, loaned) = need
-            .then(|| squad_extra(&opened, uid, &rows, &inj))
+            .then(|| squad_extra(&opened, uid, &rows, &inj, j.date.as_deref()))
             .unwrap_or((0, 0));
         let _ = want_extra.then(|| send(W::SquadExtraCounts(j.save.clone(), injured, loaned)));
         if dash {
