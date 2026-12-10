@@ -189,6 +189,7 @@ pub fn domain_for(name: &str) -> ActionDomain {
         // Career & lifecycle
         "game_launch"
         | "game_state"
+        | "game_preferences_set"
         | "game_load_career"
         | "game_load_save"
         | "game_save"
@@ -333,7 +334,9 @@ pub fn domain_for(name: &str) -> ActionDomain {
         | "save_facilities_read" => ActionDomain::Club,
 
         // Staff
-        "game_staff_responsibilities_read"
+        "game_staff_read"
+        | "game_staff_search"
+        | "game_staff_responsibilities_read"
         | "game_staff_responsibilities_set"
         | "game_staff_responsibility_assign"
         | "game_staff_advert_place"
