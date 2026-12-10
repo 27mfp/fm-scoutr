@@ -2486,6 +2486,31 @@ pub fn list() -> Vec<Value> {
             json!(["player"]),
         ),
         tool(
+            "game_staff_read",
+            "Browse the managed club's All Staff directory. Only rendered names and visible row cells, never hidden attributes. Scroll offsets are in the game's scroll units, not row numbers.",
+            json!({
+                "query":{"type":"string","description":"Optional text filter on the rendered name and visible row cells."},
+                "scroll_offset":{"type":"integer","minimum":0,"description":"Optional scroll position in the UI list (0 = top)."}
+            }),
+        ),
+        tool(
+            "game_staff_search",
+            "Open Recruitment > Staff Search. Optionally enter a name in FM's search filter; the game keeps that UI filter. Return only rendered rows, not save or unscouted records.",
+            json!({
+                "name":{"type":"string","minLength":1,"description":"Optional name filter to apply in the game's search dialog."},
+                "query":{"type":"string","description":"Optional filter on the rendered name and row cells, e.g. a job label."},
+                "scroll_offset":{"type":"integer","minimum":0,"description":"Optional scroll position in the rendered search results (0 = top)."}
+            }),
+        ),
+        tool_requiring(
+            "game_preferences_set",
+            "Change the client display language only. Default previews without opening any panel. Apply uses a fresh Preferences card and verifies the value in a newly reopened card; refuses pre-existing unsaved edits.",
+            json!({
+                "language":{"type":"string","minLength":1,"description":"Exact language option as displayed in the game (e.g. English)."}
+            }),
+            json!(["language"]),
+        ),
+        tool(
             "game_youth_candidates_read",
             "Open the squad screen's Camadas Jovens -> Candidatos da formação page and read the \
              youth intake. Before the intake day: the preview (verdict, and per position a \
@@ -4081,6 +4106,15 @@ pub fn output(name: &str) -> Value {
             "dialog_confirmed": {"type": "boolean", "description": "Whether every dialog the action showed closed, including an informational follow-up."},
             "followup_dialog": {"type": ["object", "null"], "description": "The dialog that replaced the first once answered ({title, message, closed}); an informational one is acknowledged with its only button, a question is left open."},
             "opened_panels": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_staff_read" | "game_staff_search" => json!({
+            "panel":{"type":"string"},"staff":{"type":"array","items":{"type":"object"}},
+            "scope":{"type":"string"},"observed_name_cells":{"type":"integer"},
+            "scroll_offset":{"type":["number","null"]},"scroll_max":{"type":["number","null"]},"note":{"type":"string"}
+        }),
+        "game_preferences_set" => json!({
+            "applied":{"type":"boolean"},"changed":{"type":"boolean"},"verified":{"type":"boolean"},
+            "previous":{"type":"string"},"language":{"type":"string"},"preferences_left_open":{"type":"boolean"}
         }),
         "game_youth_candidates_read" => json!({
             "stage": {"type": "string", "description": "preview before the intake day, candidates from it, unknown otherwise."},
