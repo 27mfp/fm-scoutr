@@ -134,6 +134,45 @@ const ROWS: [SecondaryTab; 42] = [
     ),
 ];
 
+/// Match the navigation FM is actually showing, not the career name, locale, a loaded
+/// PanelID, or a national side visited from a club career.
+pub(super) fn national_primary(screen: &str) -> Result<Option<&'static str>, ToolError> {
+    let (national, button) = match screen {
+        "SquadScreen" => ("InternationalSquadScreen", "NationSquadButton"),
+        "RecruitmentScreen" => ("NationalPoolScreen", "NationalPoolButton"),
+        "ClubScreen" => ("NationScreen", "NationButton"),
+        _ => return Ok(None),
+    };
+    let controls = crate::game::ui::shown(serde_json::json!({"name":button,"limit":12}))?;
+    let mut matched = controls
+        .iter()
+        .filter(|e| e.name.as_deref() == Some(button) && e.under("ManagingNationButtons"));
+    let Some(control) = matched.next() else {
+        return Ok(None);
+    };
+    if !control.enabled || matched.next().is_some() {
+        return Err(crate::game::ui::not_confirmed(
+            national,
+            "National-team navigation is disabled or ambiguous; no tab was opened.",
+        ));
+    }
+    Ok(Some(national))
+}
+
+fn route_unavailable(screen: &str, panel: &str) -> ToolError {
+    crate::game::ui::not_confirmed(
+        panel,
+        format!(
+            "{panel} is not available in the active national-team navigation ({screen}); no club screen was substituted."
+        ),
+    )
+}
+
+/// Open the primary even if it is behind a player overlay.
+pub(super) fn bring_to_front(screen: &str) -> Result<(), ToolError> {
+    bridge::open_tab(Some(screen))?;
+    wait_for_panel(screen, screen)
+}
 /// Open `panel` from `screen`'s secondary tabs by event. `Ok(false)` means the event path did not
 /// open it: the panel has no recorded row, the bridge predates the operation, the tab list has no
 /// unique row for it, or the event was sent and the panel never opened. The caller then falls back
@@ -148,8 +187,21 @@ pub(crate) fn open_by_event(screen: &str, panel: &str) -> Result<bool, ToolError
     // Always bring the screen to the front: the tab list the plugin reads the bound object from
     // belongs to the screen on show, and a player report over it keeps it in open_panels while
     // showing its own tabs.
-    bridge::open_tab(Some(screen))?;
-    wait_for_panel(screen, screen)?;
+    if let Some(national) = national_primary(screen)? {
+        // These are club-specific by definition; a club viewed in another panel is
+        // not the team the manager is controlling.
+        if matches!(panel, "ClubVisionCard" | "ClubSupportersCard") {
+            return Err(route_unavailable(national, panel));
+        }
+        bring_to_front(national)?;
+        // ObjectIdOf in the bridge accepts only a unique enabled entry from the
+        // CURRENT secondary navigation. Never use a club fallback on a national tab.
+        if dispatch_and_wait(tab)? {
+            return Ok(true);
+        }
+        return Err(route_unavailable(national, panel));
+    }
+    bring_to_front(screen)?;
     dispatch_and_wait(tab)
 }
 
@@ -191,6 +243,156 @@ fn poll_panel(panel: &str) -> Result<bool, ToolError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn national_navigation_routes_the_real_primary_and_checks_the_bound_subtab() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use crate::game::ui::fake::{element, find};
+        use serde_json::{Value, json};
+        use std::sync::atomic::{AtomicU8, Ordering};
+        for (screen, button, primary, panel, label, bound) in [
+            (
+                "RecruitmentScreen",
+                "NationalPoolButton",
+                "NationalPoolScreen",
+                "PlayerSearchReport",
+                "Base de dados de jogadores",
+                true,
+            ),
+            (
+                "RecruitmentScreen",
+                "NationalPoolButton",
+                "NationalPoolScreen",
+                "JobCentreCard",
+                "Staff Recruitment",
+                true,
+            ),
+            (
+                "SquadScreen",
+                "NationSquadButton",
+                "InternationalSquadScreen",
+                "SquadAtmosphereCard",
+                "Dinâmica",
+                true,
+            ),
+            (
+                "SquadScreen",
+                "NationSquadButton",
+                "InternationalSquadScreen",
+                "SquadPromisesCard",
+                "Promises",
+                false,
+            ),
+            (
+                "SquadScreen",
+                "NationSquadButton",
+                "InternationalSquadScreen",
+                "MedicalCentreCurrentInjuriesReport",
+                "Departamento Médico",
+                false,
+            ),
+            (
+                "ClubScreen",
+                "NationButton",
+                "NationScreen",
+                "ClubVisionCard",
+                "Visão do Clube",
+                false,
+            ),
+            (
+                "ClubScreen",
+                "NationButton",
+                "NationScreen",
+                "ClubSupportersCard",
+                "Supporters",
+                false,
+            ),
+        ] {
+            let state = AtomicU8::new(0);
+            let nav = [element(
+                "0/bar/1",
+                Some(button),
+                "TemplateContainer",
+                Some(label),
+                &["ManagingNationButtons"],
+            )];
+            let server = ScriptedServer::start(move |line| {
+                let r: Value = serde_json::from_str(line).unwrap();
+                let result = match r["op"].as_str().unwrap() {
+                    "game_state" => json!({"open_panels":match state.load(Ordering::SeqCst){
+                        0=> vec!["PortalScreen"],1=>vec![primary],_=>vec![primary,panel]}}),
+                    "ui_find" => find(&nav, &r),
+                    "open_tab" => {
+                        assert_eq!(r["panel"], primary);
+                        state.store(1, Ordering::SeqCst);
+                        json!({"dispatched":true})
+                    }
+                    "open_bound_secondary_tab" => {
+                        assert_eq!(r["panel"], panel);
+                        assert_eq!(state.load(Ordering::SeqCst), 1);
+                        if bound {
+                            state.store(2, Ordering::SeqCst);
+                        }
+                        json!({"dispatched":bound})
+                    }
+                    op => panic!("unexpected {op}"),
+                };
+                json!({"id":id_of(line),"ok":true,"result":result}).to_string()
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let res = super::open_by_event(screen, panel);
+            if bound {
+                assert!(res.unwrap());
+            } else {
+                assert!(res.unwrap_err().message.contains("national-team"));
+            }
+            if screen == "ClubScreen" {
+                assert!(
+                    !server
+                        .requests()
+                        .iter()
+                        .any(|r| r["op"] == "open_tab" || r["op"] == "open_bound_secondary_tab")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn visiting_nation_profile_is_not_a_managed_nation_and_ambiguous_nav_is_rejected() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use crate::game::ui::fake::{element, find};
+        use serde_json::{Value, json};
+        for count in [0, 2] {
+            let mut nav = vec![element(
+                "0/profile/n",
+                Some("NationButton"),
+                "VisualElement",
+                Some("Portugal"),
+                &["NationScreen"],
+            )];
+            for i in 0..count {
+                nav.push(element(
+                    &format!("0/bar/{i}"),
+                    Some("NationButton"),
+                    "VisualElement",
+                    None,
+                    &["ManagingNationButtons"],
+                ));
+            }
+            let server = ScriptedServer::start(move |line| {
+                let r: Value = serde_json::from_str(line).unwrap();
+                assert_eq!(r["op"], "ui_find");
+                json!({"id":id_of(line),"ok":true,"result":find(&nav,&r)}).to_string()
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let route = super::national_primary("ClubScreen");
+            if count == 0 {
+                assert_eq!(route.unwrap(), None)
+            } else {
+                assert!(route.is_err())
+            }
+        }
+    }
 
     #[test]
     fn each_panel_has_one_well_formed_row() {
