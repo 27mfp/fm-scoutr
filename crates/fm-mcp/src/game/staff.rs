@@ -38,17 +38,25 @@ fn open(screen: &str, panel: &str) -> Result<Element, ToolError> {
     })
 }
 
-fn names(root: &Element) -> Result<Vec<Element>, ToolError> {
-    Ok(shown(json!({"name":"primary-text","under":root.path}))?
-        .into_iter()
-        .filter(name_cell)
-        .collect())
+fn names(root: &Element, search: bool) -> Result<Vec<Element>, ToolError> {
+    let mut found = shown(json!({"name":"primary-text","under":root.path}))?;
+    if !search {
+        // On the club screen the same linked label is simply named "text".
+        // Never treat arbitrary links elsewhere in the department as staff.
+        for table in shown(json!({"name":CONTRACTS,"under":root.path}))? {
+            found.extend(shown(
+                json!({"name":"text","type":"SIText","text":"<link=","under":table.path}),
+            )?);
+        }
+    }
+    found.retain(|el| name_cell(el, search));
+    Ok(found)
 }
 
-fn bound_names(root: &Element) -> Result<Vec<Element>, ToolError> {
+fn bound_names(root: &Element, search: bool) -> Result<Vec<Element>, ToolError> {
     for _ in 0..MENU_TRIES {
         pause();
-        let found = names(root)?;
+        let found = names(root, search)?;
         if !found.is_empty() {
             return Ok(found);
         }
@@ -125,23 +133,41 @@ fn press_tab(root: &Element, key: &str) -> Result<Element, ToolError> {
     })
 }
 
-fn name_cell(el: &Element) -> bool {
+fn name_cell(el: &Element, search: bool) -> bool {
     el.shown
-        && el.name.as_deref() == Some("primary-text")
+        && (el.name.as_deref() == Some("primary-text")
+            || (!search && el.name.as_deref() == Some("text") && el.under(CONTRACTS)))
         && el.text.as_deref().is_some_and(|s| s.contains("<link="))
-        && !["ClubLink", "NationLink", "TeamLink", "PlayerLink"]
-            .iter()
-            .any(|a| el.under(a))
+        && ![
+            "ClubLink",
+            "NationLink",
+            "TeamLink",
+            "PlayerLink",
+            "column-headers",
+            "ScrollView_Headers",
+        ]
+        .iter()
+        .any(|a| el.under(a))
 }
 
 fn table_view(views: &[Element], names: &[Element]) -> Option<Element> {
     // FM's table widget binds rows immediately under its named View; an inner View used
     // to draw a cell must not be interpreted as the table or mix cells from different rows.
     let mut candidates = views.iter().filter(|v| {
+        let parent = v.ancestors.first();
+        // In the contracts layout the data View is inside the Unity scroll
+        // wrappers. Recognise those specific wrappers, not a nested cell View.
+        let contracts_body = v.ancestors.iter().map(String::as_str).find(|id| {
+            !matches!(
+                *id,
+                "unity-content-container"
+                    | "unity-content-viewport"
+                    | "unity-content-and-vertical-scroll-container"
+            )
+        }) == Some(CONTRACTS);
         v.shown
-            && v.ancestors
-                .first()
-                .is_some_and(|n| n.to_ascii_lowercase().contains("table"))
+            && (contracts_body
+                || parent.is_some_and(|id| id.to_ascii_lowercase().contains("table")))
             && names.iter().any(|n| v.contains(n))
     });
     let view = candidates.next()?;
@@ -244,7 +270,7 @@ fn read_page(
         let reply = bridge::ui_set_value(&scroll.path, json!(want))?;
         page.offset = reply["value"].as_f64();
         page.max = reply["max"].as_f64();
-        people = bound_names(root)?;
+        people = bound_names(root, search)?;
     } else if want != 0 && !people.is_empty() {
         return Err(not_confirmed(
             if search { SEARCH } else { ALL },
@@ -281,7 +307,7 @@ fn read_page(
         ) {
             let texts = shown(json!({"type":"SIText","under":row}))?;
             // A virtual row may have rebound after collecting names. Do not mix identities.
-            let mut ids = texts.iter().filter(|t| name_cell(t));
+            let mut ids = texts.iter().filter(|t| name_cell(t, search));
             if !ids
                 .next()
                 .is_some_and(|t| t.path == cell.path && plain(t).as_ref() == Some(&name))
@@ -330,7 +356,7 @@ fn read(args: &Value, search: bool) -> ToolResult {
         tab_panel(&root, OVERVIEW)?
     };
     let initial_root = overview_panel.as_ref().unwrap_or(&root);
-    let initial = bound_names(initial_root)?;
+    let initial = bound_names(initial_root, search)?;
     let mut page = Page::default();
     let mut departments = Vec::new();
     if !search && initial.is_empty() {
@@ -346,7 +372,7 @@ fn read(args: &Value, search: bool) -> ToolResult {
         if has_overview && !keys.is_empty() {
             for id in keys {
                 let panel = press_tab(&root, id)?;
-                let people = bound_names(&panel)?;
+                let people = bound_names(&panel, false)?;
                 let mut part = read_page(&panel, people, args, false)?;
                 for row in &mut part.staff {
                     row["department_tab"] = json!(id);
@@ -377,7 +403,7 @@ fn read(args: &Value, search: bool) -> ToolResult {
                 let contracts = wait_for(ALL, CONTRACTS, || {
                     unique(shown(json!({"name":CONTRACTS,"under":root.path}))?, ALL)
                 })?;
-                page = read_page(&contracts, bound_names(&contracts)?, args, false)?;
+                page = read_page(&contracts, bound_names(&contracts, false)?, args, false)?;
             }
         }
     } else {
@@ -445,7 +471,7 @@ mod tests {
                 true,
             ),
         ];
-        names.retain(name_cell);
+        names.retain(|n| name_cell(n, false));
         assert_eq!(names.len(), 2);
         let table = table_view(std::slice::from_ref(&v), &names).unwrap();
         assert_eq!(
@@ -745,6 +771,160 @@ mod tests {
                 }
             }
         }
+    }
+
+    // #233: the live contracts table uses a plain SIText named "text" in each
+    // person column; the role, squad and rating are siblings in the same data row.
+    #[test]
+    fn contracts_table_reads_linked_names_and_siblings_even_for_a_single_visible_row()
+    -> Result<(), ToolError> {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer};
+        use crate::game::ui::fake;
+
+        const PANEL: &str = "0/7/0/4/1";
+        const TABLE: &str = "0/7/0/4/1/0";
+        const SCROLLER: &str = "0/7/0/4/1/0/2";
+        const VIEW: &str = "0/7/0/4/1/0/2/0/0";
+        const WRAPPERS: &[&str] = &[
+            "unity-content-container",
+            "unity-content-viewport",
+            "unity-content-and-vertical-scroll-container",
+            CONTRACTS,
+        ];
+        let key = "CoachingTeamTabGridCompositionSet";
+
+        for count in [1, 2] {
+            let server = ScriptedServer::start(move |line| {
+                let r: Value = serde_json::from_str(line).unwrap();
+                let result = match r["op"].as_str().unwrap() {
+                    "ui_set_value" => {
+                        assert_eq!(r["path"], SCROLLER);
+                        json!({"value":0,"max":10})
+                    }
+                    "ui_find" => {
+                        let mut tree = vec![
+                            fake::element(
+                                PANEL,
+                                Some(key),
+                                "ScalableBindableGridLayoutElement",
+                                None,
+                                &["TabsContent", ALL],
+                            ),
+                            fake::element(TABLE, Some(CONTRACTS), "Table", None, &[key]),
+                            fake::element(SCROLLER, None, "SIScrollView", None, &[CONTRACTS]),
+                            fake::element(VIEW, Some("View"), "VisualElement", None, WRAPPERS),
+                        ];
+                        let anc = ["View", WRAPPERS[0], WRAPPERS[1], WRAPPERS[2], CONTRACTS];
+                        for (i, (person, squad, role, rating)) in [
+                            ("Kenny Bundy", "Equipa Sénior", "Adjunto", "Mediano"),
+                            ("Paul Caffrey", "Under 21s", "Coach", "Good"),
+                        ]
+                        .into_iter()
+                        .take(count)
+                        .enumerate()
+                        {
+                            let row = format!("{VIEW}/{}", i + 1);
+                            let name = format!(
+                                r##"<color="#FFFFFF"><link="0"><style="Norml">{person}</style></link></color>"##
+                            );
+                            tree.extend([
+                                fake::element(
+                                    &format!("{row}/1/0/2/0/0/0"),
+                                    Some("text"),
+                                    "SIText",
+                                    Some(&name),
+                                    &anc,
+                                ),
+                                fake::element(
+                                    &format!("{row}/2/0/0"),
+                                    None,
+                                    "SIText",
+                                    Some(squad),
+                                    &anc,
+                                ),
+                                fake::element(
+                                    &format!("{row}/3/0/0"),
+                                    None,
+                                    "SIText",
+                                    Some(role),
+                                    &anc,
+                                ),
+                                fake::element(
+                                    &format!("{row}/4/0/0/0/0"),
+                                    Some("adjectives-badge"),
+                                    "SIText",
+                                    Some(rating),
+                                    &anc,
+                                ),
+                            ]);
+                        }
+                        let link = Some("<link=0>Not a staff name</link>");
+                        let mut hidden = fake::element(
+                            &format!("{VIEW}/3/1"),
+                            Some("text"),
+                            "SIText",
+                            link,
+                            &anc,
+                        );
+                        hidden["shown"] = json!(false);
+                        tree.extend([
+                            hidden,
+                            fake::element(
+                                &format!("{PANEL}/9"),
+                                Some("text"),
+                                "SIText",
+                                link,
+                                &[key],
+                            ),
+                            fake::element(
+                                &format!("{VIEW}/0/1"),
+                                Some("text"),
+                                "SIText",
+                                link,
+                                &["column-headers", CONTRACTS],
+                            ),
+                            fake::element(
+                                &format!("{VIEW}/0/2"),
+                                Some("text"),
+                                "SIText",
+                                link,
+                                &["NationLink", CONTRACTS],
+                            ),
+                            fake::element(
+                                &format!("{VIEW}/0/3"),
+                                Some("text"),
+                                "OtherWidget",
+                                link,
+                                &anc,
+                            ),
+                            fake::element(
+                                &format!("{VIEW}/0/4"),
+                                Some("text"),
+                                "SIText",
+                                Some("Unlinked"),
+                                &anc,
+                            ),
+                        ]);
+                        fake::find(&tree, &r)
+                    }
+                    op => panic!("unexpected {op}"),
+                };
+                json!({"id":r["id"],"ok":true,"result":result}).to_string()
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let panel = cell(PANEL, key, "", &["TabsContent", ALL], true);
+            let page = read_page(&panel, names(&panel, false)?, &json!({}), false)?;
+            assert_eq!(page.observed, count);
+            assert_eq!(
+                page.staff,
+                [
+                    json!({"name":"Kenny Bundy", "visible_cells":["Equipa Sénior","Adjunto","Mediano"]}),
+                    json!({"name":"Paul Caffrey", "visible_cells":["Under 21s","Coach","Good"]})
+                ][..count]
+            );
+            assert_eq!((page.offset, page.max), (Some(0.0), Some(10.0)));
+        }
+        Ok(())
     }
 
     #[test]
