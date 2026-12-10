@@ -63,6 +63,17 @@ fn open_candidates() -> Result<String, ToolError> {
         .ok_or_else(|| not_confirmed(STEP, "the youth candidates page is open but not found"))
 }
 
+/// Keep the grade on the scale FM displayed; an ungraded row is not a letter grade.
+fn preview_grade(text: &str) -> Value {
+    if let Ok(grade) = text.parse::<u32>() {
+        return json!(grade);
+    }
+    match text.as_bytes() {
+        [b'A'..=b'F'] | [b'A'..=b'F', b'+' | b'-'] => json!(text),
+        _ => Value::Null,
+    }
+}
+
 /// Parse the page's shown texts, in tree order, into the reply.
 pub(crate) fn parse_candidates(texts: &[Element]) -> Value {
     let mut verdict = None;
@@ -95,7 +106,7 @@ pub(crate) fn parse_candidates(texts: &[Element]) -> Value {
             }
         } else if name == Some("grade-text") {
             if let Some(row) = preview.last_mut() {
-                row["grade"] = json!(text.parse::<u32>().ok());
+                row["grade"] = preview_grade(&text);
             }
         } else if name.is_none() && first == Some("View") && !preview.is_empty() {
             if let Some(row) = preview.last_mut()
@@ -251,6 +262,51 @@ mod tests {
             json!([{ "team": "Houston 2", "level": "Abaixo da Média" }])
         );
         assert_eq!(reply["staff_recommendations"], json!("17 jogadores"));
+    }
+
+    fn preview_row(position: &str, grade: &str) -> Value {
+        let reply = parse_candidates(&[
+            text(Some("text"), position, &["position", "content", "View"]),
+            text(None, "3", &["View", "unity-content-container"]),
+            text(
+                Some("grade-text"),
+                grade,
+                &["View", "unity-content-container"],
+            ),
+        ]);
+        reply["preview"][0].clone()
+    }
+
+    #[test]
+    fn portuguese_preview_grades_remain_numbers() {
+        for grade in 1_u32..=20 {
+            let row = preview_row("Centrais", &grade.to_string());
+            assert_eq!(
+                row,
+                json!({ "position": "Centrais", "prospects": 3, "grade": grade })
+            );
+        }
+    }
+
+    #[test]
+    fn english_preview_keeps_letter_grades_and_their_modifiers() {
+        for grade in ["A", "B", "C", "D", "E", "F", "A+", "B-"] {
+            let row = preview_row("Centre-Backs", grade);
+            assert_eq!(
+                row,
+                json!({ "position": "Centre-Backs", "prospects": 3, "grade": grade })
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_preview_grades_remain_null() {
+        for unknown in ["—", "N/A", "Unknown", "AB", "A++", "3 prospects"] {
+            assert_eq!(
+                preview_row("Centre-Backs", unknown).get("grade"),
+                Some(&Value::Null)
+            );
+        }
     }
 
     #[test]
