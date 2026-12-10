@@ -86,11 +86,68 @@ fn open() -> Result<Element, ToolError> {
     wait_for_panel(CARD, CARD)?;
     named_wait(CARD, None)
 }
-fn language_setting(root: &Element) -> Result<Option<Element>, ToolError> {
+// In build 27154886 all General preferences reuse Dropdown and SelectionField.
+// Match the title in its template, then join title and field by the nearest
+// actual Dropdown path, not by their order, partial path or displayed value.
+fn formats_language_field(root: &Element) -> Result<Option<Element>, ToolError> {
+    let mut fields = Vec::new();
+    for block in
+        crate::game::ui::find(json!({"under":root.path, "name":"FormatsPreferencesBlock"}))?
+    {
+        let titles = shown(json!({"under":block.path, "name":"title", "type":"SIText"}))?;
+        let title = one(
+            titles
+                .into_iter()
+                .filter(|t| {
+                    t.ancestors.iter().map(String::as_str).take(4).eq([
+                        "Dropdown",
+                        "TemplateContainer",
+                        "General",
+                        "FormatsPreferencesBlock",
+                    ]) && visible_text(t).is_some_and(|s| {
+                        labels::is_label(&s, &["Idioma do Jogo", "Language", "Game Language"])
+                    })
+                })
+                .collect(),
+            "Game Language title in Formats / General",
+        )?;
+        let Some(title) = title else { continue };
+        // Structural containers can have zero bounds while their children are
+        // visible. The title and the enabled field, not the wrapper, must show.
+        let rows = crate::game::ui::find(json!({"under":block.path, "name":"Dropdown"}))?;
+        let Some(row) = rows
+            .iter()
+            .filter(|r| r.contains(&title))
+            .max_by_key(|r| r.path.len())
+        else {
+            continue;
+        };
+        fields.extend(
+            shown(json!({"under":row.path, "name":"SelectionField"}))?
+                .into_iter()
+                .filter(|f| {
+                    f.enabled
+                        && !rows
+                            .iter()
+                            .any(|nested| row.contains(nested) && nested.contains(f))
+                }),
+        );
+    }
+    one(fields, "Game Language SelectionField in Formats / General")
+}
+
+fn language_field(root: &Element) -> Result<Option<Element>, ToolError> {
+    if let Some(field) = formats_language_field(root)? {
+        return Ok(Some(field));
+    }
+    // Older layouts give the setting itself a stable name.
     let Some(region) = named("RegionPreferences", Some(&root.path))? else {
         return Ok(None);
     };
-    named("LanguageSetting", Some(&region.path))
+    let Some(setting) = named("LanguageSetting", Some(&region.path))? else {
+        return Ok(None);
+    };
+    Ok(named("SelectionField", Some(&setting.path))?.filter(|field| field.enabled))
 }
 
 fn detailed_tab(root: &Element) -> Result<Option<Element>, ToolError> {
@@ -144,7 +201,7 @@ fn field(root: &Element) -> Result<Element, ToolError> {
         CARD,
         "the language setting or a Detailed preferences section",
         || {
-            if let Some(lang) = language_setting(root)? {
+            if let Some(lang) = language_field(root)? {
                 return Ok(Some(LanguageLocation::Setting(lang)));
             }
             // Detailed opens on Display in FM27. Only the inner strip proves it has
@@ -159,11 +216,11 @@ fn field(root: &Element) -> Result<Element, ToolError> {
             Ok(None)
         },
     )?;
-    let lang = match location {
+    Ok(match location {
         LanguageLocation::Setting(lang) => lang,
         LanguageLocation::Section(section, tab) => {
             press_expected(&tab, SECTION_BUTTON)?;
-            if let Some(lang) = poll_for(WAIT_TRIES, || language_setting(root))? {
+            if let Some(lang) = poll_for(WAIT_TRIES, || language_field(root))? {
                 lang
             } else if section == FORMATS
                 && let Some((_, all)) = region_tab(root, &[ALL])?
@@ -171,21 +228,22 @@ fn field(root: &Element) -> Result<Element, ToolError> {
                 // Some layouts may expose the setting only under All. Give
                 // Formats time to bind first, then press a fresh All button once.
                 press_expected(&all, SECTION_BUTTON)?;
-                wait_for(CARD, "LanguageSetting on the All preferences tab", || {
-                    language_setting(root)
-                })?
+                wait_for(
+                    CARD,
+                    "the Game Language field on the All preferences tab",
+                    || language_field(root),
+                )?
             } else {
                 return Err(not_confirmed(
                     CARD,
-                    format!("LanguageSetting did not appear under {section}"),
+                    format!("the Game Language field did not appear under {section}"),
                 ));
             }
         }
-    };
-    named_wait("SelectionField", Some(&lang.path))
+    })
 }
 fn read_field(f: &Element) -> Result<String, ToolError> {
-    // The selection's rendered text, not the surrounding LanguageSetting caption or
+    // The selection's rendered text, not the surrounding Dropdown caption or
     // a selected option still visible in the (uncommitted) FloatingElement.
     let mut values: Vec<String> = shown(json!({"under":f.path,"type":"SIText","limit":16}))?
         .iter()
@@ -201,7 +259,7 @@ fn read_field(f: &Element) -> Result<String, ToolError> {
     } else {
         Err(not_confirmed(
             CARD,
-            "the LanguageSetting SelectionField has no unique visible value",
+            "the Game Language SelectionField has no unique visible value",
         ))
     }
 }
@@ -363,6 +421,125 @@ mod tests {
         assert_eq!(preview["applied"], false);
     }
 
+    const FORMATS_BLOCK_PATH: &str = "0/2/2/1/0";
+    const FORMATS_ROW: &str = "0/2/2/1/0/0/0/0/1/0";
+    const FORMATS_FIELD: &str = "0/2/2/1/0/0/0/0/1/0/1/0/0/0/0/0/0";
+
+    /// The title and the value are not parent and child. The live title is two
+    /// path segments below Dropdown; six named ancestors on the value don't
+    /// even reach that Dropdown. Their shared path identifies the owning row.
+    fn formats_rows(caption: &str, staged: &str) -> Vec<Value> {
+        use crate::game::ui::fake::element;
+        let mut tree = vec![element(
+            FORMATS_BLOCK_PATH,
+            Some("FormatsPreferencesBlock"),
+            "Box",
+            None,
+            &[CARD],
+        )];
+        for (row, group, title, value, shown) in [
+            (
+                "0/2/2/1/0/0/0/0/0/0",
+                "General",
+                "Date Format",
+                "English",
+                true,
+            ),
+            ("0/2/2/1/0/0/0/0/1/10", "General", caption, "hidden", false),
+            ("0/2/2/1/0/0/0/1/0/0", "Currency", caption, "Euro", true),
+            (FORMATS_ROW, "General", caption, staged, true),
+        ] {
+            let field = format!("{row}/1/0/0/0/0/0/0");
+            for mut el in [
+                element(
+                    row,
+                    Some("Dropdown"),
+                    "TemplateContainer",
+                    None,
+                    &["TemplateContainer", group, "FormatsPreferencesBlock"],
+                ),
+                element(
+                    &format!("{row}/0/0"),
+                    Some("title"),
+                    "SIText",
+                    Some(title),
+                    &[
+                        "Dropdown",
+                        "TemplateContainer",
+                        group,
+                        "FormatsPreferencesBlock",
+                        "unity-content-container",
+                        "unity-content-viewport",
+                    ],
+                ),
+                element(
+                    &field,
+                    Some("SelectionField"),
+                    "SIDropdown",
+                    None,
+                    &[
+                        "dropdown-base-regular-trailing-icon-label",
+                        "DropdownChevron",
+                        "TemplateContainer",
+                        "RightFrame",
+                    ],
+                ),
+                element(
+                    &format!("{field}/0/0/1"),
+                    Some("text"),
+                    "SIText",
+                    Some(value),
+                    &[
+                        "BindingExpect",
+                        "SelectionField",
+                        "dropdown-base-regular-trailing-icon-label",
+                        "DropdownChevron",
+                        "TemplateContainer",
+                        "RightFrame",
+                    ],
+                ),
+            ] {
+                el["shown"] = json!(shown);
+                tree.push(el);
+            }
+        }
+        tree
+    }
+
+    #[test]
+    fn formats_never_borrows_a_neighbouring_or_nested_selection_field() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer};
+        use crate::game::ui::fake;
+        let mut tree = formats_rows("Idioma do Jogo", "Português");
+        tree.retain(|el| el["path"].as_str() != Some(FORMATS_FIELD));
+        let nested = format!("{FORMATS_ROW}/1/2");
+        tree.push(fake::element(
+            &nested,
+            Some("Dropdown"),
+            "Box",
+            None,
+            &["RightFrame", "Dropdown"],
+        ));
+        tree.push(fake::element(
+            &format!("{nested}/1"),
+            Some("SelectionField"),
+            "SIDropdown",
+            None,
+            &["Dropdown"],
+        ));
+        let server = ScriptedServer::start(move |line| {
+            let r: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(r["op"], "ui_find");
+            json!({"id":r["id"], "ok":true, "result":fake::find(&tree,&r)}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        assert!(
+            formats_language_field(&e("", "0/2", true, &[]))
+                .unwrap()
+                .is_none()
+        );
+    }
+
     #[test]
     fn apply_reopens_preferences_to_read_back_and_refuses_a_reverted_value() {
         use crate::game::bridge::tests::{BridgeEnv, ScriptedServer};
@@ -370,6 +547,9 @@ mod tests {
         // Some skins open on the region already; the live #228 tree instead
         // starts on Quick, then Detailed -> Display, including after reopening.
         for (quick, persist, route) in [
+            (true, true, "live-pt"),
+            (true, true, "live-en"),
+            (true, false, "live-pt"),
             (true, true, "formats"),
             (true, false, "formats"),
             (true, true, "all-only"),
@@ -383,7 +563,13 @@ mod tests {
             let mut detailed = false;
             let mut section = "DisplayTabButton";
             let mut region_reads_before_binding = 0u8;
-            let mut saved = "Português";
+            let live = route.starts_with("live-");
+            let (initial, want) = if route == "live-en" {
+                ("English", "Português")
+            } else {
+                ("Português", "English")
+            };
+            let mut saved = initial;
             let mut staged = saved;
             let server = ScriptedServer::start(move |line| {
                 let r: Value = serde_json::from_str(line).unwrap();
@@ -557,20 +743,35 @@ mod tests {
                                     || section == "FormatsTabButton" && route != "formats-then-all")
                                 && region_reads_before_binding == 0
                             {
-                                for (path, name) in [
-                                    ("0/2/0", "RegionPreferences"),
-                                    ("0/2/0/0", "LanguageSetting"),
-                                    ("0/2/0/0/0", "SelectionField"),
-                                ] {
-                                    tree.push(fake::element(path, Some(name), "Box", None, &[]));
+                                if live {
+                                    let caption = match (saved, route) {
+                                        ("English", "live-en") => "Language",
+                                        ("English", _) => "Game Language",
+                                        _ => "Idioma do Jogo",
+                                    };
+                                    tree.extend(formats_rows(caption, staged));
+                                } else {
+                                    for (path, name) in [
+                                        ("0/2/0", "RegionPreferences"),
+                                        ("0/2/0/0", "LanguageSetting"),
+                                        ("0/2/0/0/0", "SelectionField"),
+                                    ] {
+                                        tree.push(fake::element(
+                                            path,
+                                            Some(name),
+                                            "Box",
+                                            None,
+                                            &[],
+                                        ));
+                                    }
+                                    tree.push(fake::element(
+                                        "0/2/0/0/0/0",
+                                        None,
+                                        "SIText",
+                                        Some(staged),
+                                        &["SelectionField"],
+                                    ));
                                 }
-                                tree.push(fake::element(
-                                    "0/2/0/0/0/0",
-                                    None,
-                                    "SIText",
-                                    Some(staged),
-                                    &["SelectionField"],
-                                ));
                             } else if region_reads_before_binding > 0
                                 && r["name"] == "RegionPreferences"
                             {
@@ -585,7 +786,7 @@ mod tests {
                                     "0/5/0",
                                     None,
                                     "SIText",
-                                    Some("English"),
+                                    Some(want),
                                     &["FloatingElement"],
                                 ));
                             }
@@ -619,7 +820,7 @@ mod tests {
                                         "all-only" => ("DisplayTabButton", false),
                                         "formats-then-all" if section == "FormatsTabButton" =>
                                             ("FormatsTabButton", false),
-                                        "formats" | "formats-then-all" =>
+                                        "formats" | "formats-then-all" | "live-pt" | "live-en" =>
                                             ("DisplayTabButton", true),
                                         _ => panic!("a visible language field needs no tab press"),
                                     }
@@ -631,9 +832,13 @@ mod tests {
                                 };
                                 region_reads_before_binding = 2;
                             }
-                            "0/2/0/0/0" => dropdown = true,
+                            "0/2/0/0/0" if !live => dropdown = true,
+                            FORMATS_FIELD if live => {
+                                assert_eq!(r["expect"], "SelectionField");
+                                dropdown = true;
+                            }
                             "0/5/0" => {
-                                staged = "English";
+                                staged = want;
                                 dropdown = false;
                             }
                             "0/2/3" => {
@@ -652,20 +857,21 @@ mod tests {
                 json!({"id":r["id"],"ok":true,"result":result}).to_string()
             });
             let _env = BridgeEnv::set(server.addr());
-            let result = preferences_set(&json!({"language":"English","apply":true}));
+            let result = preferences_set(&json!({"language":want,"apply":true}));
             if persist {
                 let v = result.unwrap();
-                assert_eq!(v["language"], "English");
-                assert_eq!(v["previous"], "Português");
+                assert_eq!(v["language"], want);
+                assert_eq!(v["previous"], initial);
                 assert_eq!(v["verified"], true);
             } else {
                 assert!(result.unwrap_err().message.contains("reopened Preferences"));
             }
             let requests = server.requests();
             for (p, expected) in [
+                (FORMATS_FIELD, usize::from(live)),
                 (
                     "0/2/8/0/1/0",
-                    usize::from(matches!(route, "formats" | "formats-then-all")) * 2,
+                    usize::from(live || matches!(route, "formats" | "formats-then-all")) * 2,
                 ),
                 (
                     "0/2/8/0/2/0",
