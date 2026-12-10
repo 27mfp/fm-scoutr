@@ -230,12 +230,14 @@ fn hints(app: &App) -> &'static [(&'static str, &'static str)] {
         View::Snapshots => &[
             ("↑↓", "move"),
             ("Enter", "open"),
+            ("L", "live"),
             ("?", "help"),
             ("q", "quit"),
         ],
         View::Players => &[
             ("↑↓", "move"),
             ("Enter", "profile"),
+            ("L", "live"),
             ("/", "search"),
             ("f", "filter"),
             ("s", "sort"),
@@ -660,6 +662,7 @@ fn help_lines(view: View) -> Vec<(&'static str, &'static str)> {
             ("q  Esc", "back to the players"),
         ],
     };
+    lines.push(("L", "open the Live game panel"));
     lines.push(("Ctrl-C", "leave at once"));
     lines
 }
