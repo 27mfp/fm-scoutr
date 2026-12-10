@@ -89,7 +89,7 @@ fn ingest_table(
     let mut writer = TableWriter::new(tx, table, save_id).map_err(write_error)?;
     let mut write_time = started.elapsed();
     let found = reader
-        .read_batches(name, |batch| {
+        .read_import_batches(name, |batch| {
             let projected = batch.columns.len();
             if batch.width != 0 && (batch.width != width || projected != batch.json.len() * width) {
                 return Err(Error::WrongCatalog(format!(
