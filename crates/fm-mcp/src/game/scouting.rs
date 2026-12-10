@@ -3454,7 +3454,8 @@ fn player_search_clear_button(root: &str) -> Result<Option<Element>, ToolError> 
 /// `all` means the unrestricted *visible* player database. A final Quick Filters row
 /// labelled “Completa” (PT) or “Extensive Knowledge” (EN) is not an All Players identity
 /// (#238). Verify the game's clear-filter state instead of guessing a localized menu slot.
-fn ensure_unfiltered_player_search(root: &str, clear: bool) -> Result<(), ToolError> {
+/// Returns true only if it actually cleared filters; rows read before that are stale.
+fn ensure_unfiltered_player_search(root: &str, clear: bool) -> Result<bool, ToolError> {
     let control = wait_for(PLAYER_SEARCH_REPORT, "Clear Filters control", || {
         player_search_clear_button(root)
     })?;
@@ -3477,7 +3478,7 @@ fn ensure_unfiltered_player_search(root: &str, clear: bool) -> Result<(), ToolEr
         pause();
         pause();
     }
-    Ok(())
+    Ok(control.enabled)
 }
 
 struct SearchPage {
@@ -3584,7 +3585,7 @@ fn first_search_page(
 /// Reapply the current (already verified clear) search once, using the same real
 /// Edit Search / Apply controls as recruitment::apply_name_search. No condition is
 /// added and no positional knowledge preset is selected.
-fn reapply_player_search(root: &str) -> Result<bool, ToolError> {
+fn reapply_player_search(root: &str, clear: bool) -> Result<bool, ToolError> {
     const CARD: &str = "PlayerSearchConditionFiltersCard";
     if panel_open(CARD)? {
         return Err(not_confirmed(
@@ -3592,6 +3593,8 @@ fn reapply_player_search(root: &str) -> Result<bool, ToolError> {
             "an existing search editor is open; finish it before refreshing the player report",
         ));
     }
+    // Clearing may rebind the report (and the edit button). Resolve it afterwards.
+    ensure_unfiltered_player_search(root, clear)?;
     let Some(edit) = shown(json!({"type":"SIText","name":"label","under":root,"limit":100}))?
         .into_iter()
         .find(|el| {
@@ -3600,7 +3603,6 @@ fn reapply_player_search(root: &str) -> Result<bool, ToolError> {
     else {
         return Ok(false);
     };
-    ensure_unfiltered_player_search(root, false)?;
     press(&edit)?;
     let apply = wait_for(
         CARD,
@@ -3625,10 +3627,9 @@ fn reapply_player_search(root: &str) -> Result<bool, ToolError> {
     Ok(true)
 }
 
-fn unfiltered_first_page() -> Result<SearchPage, ToolError> {
+fn unfiltered_first_page(clear: bool) -> Result<SearchPage, ToolError> {
     let mut at_top = None;
     let mut last_empty: Option<String> = None;
-    let mut refreshed = false;
     let mut tried_refresh = false;
     let mut empty_after = MENU_TRIES;
     for attempt in 0..(MENU_TRIES + READ_BACK_TRIES * 2) {
@@ -3649,27 +3650,25 @@ fn unfiltered_first_page() -> Result<SearchPage, ToolError> {
             }
             result => result?,
         };
-        if has_bound_player(&page.texts) {
-            if refreshed {
-                ensure_unfiltered_player_search(&report.path, false)?;
-            }
-            return Ok(page);
-        }
-        if tried_refresh
+        let confirmed_empty = tried_refresh
             && attempt >= empty_after
             && page.empty
-            && last_empty.as_ref() == Some(&page.scope)
-        {
-            if refreshed {
-                ensure_unfiltered_player_search(&report.path, false)?;
+            && last_empty.as_ref() == Some(&page.scope);
+        if has_bound_player(&page.texts) || confirmed_empty {
+            // Search/Apply can make a filter active again after the initial clear.
+            // Honour the same caller policy and discard anything sampled before a reset.
+            if ensure_unfiltered_player_search(&report.path, clear)? {
+                at_top = None;
+                last_empty = None;
+                empty_after = attempt + MENU_TRIES;
+                continue;
             }
             return Ok(page);
         }
         last_empty = page.empty.then(|| page.scope.clone());
         if attempt >= MENU_TRIES && !tried_refresh {
             tried_refresh = true;
-            refreshed = reapply_player_search(&report.path)?;
-            if refreshed {
+            if reapply_player_search(&report.path, clear)? {
                 // An unchanged Apply can leave the old empty message visible for a few frames.
                 empty_after = attempt + MENU_TRIES;
                 at_top = None;
@@ -3822,7 +3821,7 @@ pub fn player_search(arguments: &Value) -> ToolResult {
     }
 
     let first = if canonical == Some("all") {
-        unfiltered_first_page()?
+        unfiltered_first_page(clear)?
     } else {
         first_search_page(&root, false, &mut None)?
     };
@@ -4809,12 +4808,19 @@ mod tests {
         Never,
     }
 
+    #[derive(Copy, Clone, PartialEq)]
+    enum FilterAppears {
+        BeforeRefresh,
+        AfterApply,
+    }
+
     /// The report root and its clear control bind first. A scoped table appears
     /// later; a header scroll, an unrelated player and an unrelated empty message
     /// must never make this database ready. The script does not read a save.
     fn binding_search_fixture(
         pt: bool,
         mode: SearchBinding,
+        late_filter: Option<FilterAppears>,
     ) -> (
         crate::game::bridge::tests::ScriptedServer,
         std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -4827,6 +4833,7 @@ mod tests {
         let mut polls = 0;
         let mut editing = false;
         let mut applied = false;
+        let mut cleared = false;
         let mut rebound = 0;
         let server = ScriptedServer::start(move |line| {
             let req: Value = serde_json::from_str(line).unwrap();
@@ -4846,7 +4853,13 @@ mod tests {
                 Some(if pt { "Limpar" } else { "Clear" }),
                 &["clear-filter-enabled"],
             );
-            clear["enabled"] = json!(false);
+            let active = !cleared
+                && match late_filter {
+                    Some(FilterAppears::BeforeRefresh) => polls >= 4,
+                    Some(FilterAppears::AfterApply) => applied,
+                    None => false,
+                };
+            clear["enabled"] = json!(active);
             let mut ui = vec![
                 el("0/ps", Some(PLAYER_SEARCH_REPORT), "View", None, &[]),
                 clear,
@@ -4927,6 +4940,7 @@ mod tests {
                 {
                     for i in 0..25 {
                         let name = match i {
+                            0 if active => "Stale filtered row".into(),
                             0 => "Allan Saint-Maximin".into(),
                             1 => "Josh Sargent".into(),
                             n => format!("Visible player {n}"),
@@ -4957,6 +4971,7 @@ mod tests {
                 "ui_press" => {
                     let p = req["path"].as_str().unwrap();
                     match p {
+                        "0/ps/clear" if active => cleared = true,
                         "0/ps/edit" if !editing && !applied => editing = true,
                         "0/card/apply" if editing => {
                             editing = false;
@@ -4979,7 +4994,7 @@ mod tests {
         use crate::game::bridge::tests::BridgeEnv;
         for pt in [true, false] {
             for mode in [SearchBinding::Delayed, SearchBinding::NeedsApply] {
-                let (server, pressed) = binding_search_fixture(pt, mode);
+                let (server, pressed) = binding_search_fixture(pt, mode, None);
                 let _env = BridgeEnv::set(server.addr());
                 let r = player_search(&json!({"quick_filter":"all"})).unwrap();
                 assert_eq!(r["count"], 25);
@@ -4998,10 +5013,49 @@ mod tests {
     }
 
     #[test]
+    fn wave8_all_carries_the_callers_clear_policy_through_refresh_and_readback() {
+        use crate::game::bridge::tests::BridgeEnv;
+
+        for when in [FilterAppears::BeforeRefresh, FilterAppears::AfterApply] {
+            for policy in [None, Some(true), Some(false)] {
+                let (server, pressed) =
+                    binding_search_fixture(true, SearchBinding::NeedsApply, Some(when));
+                let _env = BridgeEnv::set(server.addr());
+                let mut args = json!({"quick_filter":"all"});
+                if let Some(clear) = policy {
+                    args["clear"] = json!(clear);
+                }
+                let result = player_search(&args);
+                let actions = pressed.lock().unwrap();
+                if policy == Some(false) {
+                    assert_eq!(result.unwrap_err().code, Code::PreconditionFailed);
+                    let expected: &[&str] = if when == FilterAppears::BeforeRefresh {
+                        &[]
+                    } else {
+                        &["0/ps/edit", "0/card/apply"]
+                    };
+                    assert_eq!(actions.as_slice(), expected);
+                } else {
+                    let result = result
+                        .expect("omitted clear and explicit true must clear the visible filter");
+                    assert_eq!(result["count"], 25);
+                    assert_eq!(result["players"][0]["name"], "Allan Saint-Maximin");
+                    let expected = if when == FilterAppears::BeforeRefresh {
+                        ["0/ps/clear", "0/ps/edit", "0/card/apply"]
+                    } else {
+                        ["0/ps/edit", "0/card/apply", "0/ps/clear"]
+                    };
+                    assert_eq!(actions.as_slice(), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn unfiltered_search_distinguishes_a_confirmed_empty_table_from_an_unbound_report() {
         use crate::game::bridge::tests::BridgeEnv;
         for mode in [SearchBinding::Empty, SearchBinding::Never] {
-            let (server, pressed) = binding_search_fixture(false, mode);
+            let (server, pressed) = binding_search_fixture(false, mode, None);
             let _env = BridgeEnv::set(server.addr());
             let r = player_search(&json!({"quick_filter":"all"}));
             if mode == SearchBinding::Empty {
