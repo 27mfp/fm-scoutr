@@ -14,6 +14,7 @@
 //! labels the game shows.
 
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
@@ -340,10 +341,14 @@ fn decide(flow: &Flow, presses_left: u64) -> Move {
         "not_ready" => return Move::Wait,
         _ => return Move::Stop(Stop::NotInGame),
     }
+    // A name can be absent or stale while Football Manager is still processing.
+    if flow.processing {
+        return Move::Wait;
+    }
     let Some(state) = flow.state.as_deref() else {
         return Move::Stop(Stop::UnknownState);
     };
-    if flow.processing || state == "Saving" {
+    if state == "Saving" {
         return Move::Wait;
     }
     if state == "CanContinue" {
@@ -1266,10 +1271,38 @@ fn late_inbox(run: &Run, error: &ToolError) -> ToolResult {
     Ok(reply)
 }
 
+/// A busy period gets a single wall-clock budget, including bridge latency. On a
+/// matchnight or season rollover poll at 400, 800, 1600, then 2000 ms; stop
+/// after 120 seconds of continuous processing rather than guessing it has finished.
+fn processing_delay(poll: u32, elapsed: Duration) -> Option<Duration> {
+    let remaining = (SETTLE * 300).checked_sub(elapsed)?;
+    if remaining.is_zero() {
+        return None;
+    }
+    let delay = SETTLE * (1u32 << poll.min(3)).min(5);
+    Some(remaining.min(delay))
+}
+
 fn advance_loop(max: u64, answer: Answer, run: &mut Run) -> ToolResult {
     let mut waits = 0u32;
     for _ in 0..MAX_PASSES {
-        let flow = Flow::read()?;
+        let mut flow = Flow::read()?;
+        // Never scan the inbox/UI or spend an outer pass on an intermediate busy tick.
+        // Feed the first settled observation straight into decide: it may be a blocker.
+        if matches!(flow.phase.as_str(), "in_game" | "not_ready") && flow.processing {
+            let since = Instant::now();
+            let mut poll = 0u32;
+            while matches!(flow.phase.as_str(), "in_game" | "not_ready") && flow.processing {
+                let Some(delay) = processing_delay(poll, since.elapsed()) else {
+                    return Ok(report(run, &flow, "busy", Value::Null,
+                        "The game is still processing after the wait budget. No extra Continue was sent: check game_state before calling game_advance again.".into()));
+                };
+                std::thread::sleep(delay);
+                poll = poll.saturating_add(1);
+                flow = Flow::read()?;
+            }
+            waits = 0;
+        }
         match decide(&flow, max - run.presses) {
             Move::Wait => {
                 waits += 1;
@@ -1279,7 +1312,7 @@ fn advance_loop(max: u64, answer: Answer, run: &mut Run) -> ToolResult {
                         &flow,
                         "busy",
                         Value::Null,
-                        "The game kept processing: call game_state until is_processing is false, then game_advance again.".into(),
+                        "The game did not settle: check game_state before calling game_advance again.".into(),
                     ));
                 }
                 pause();
@@ -2068,6 +2101,15 @@ fn dedup_meeting_options(
         .collect()
 }
 
+/// A badge may have its own StandardButton wrapper. It never acquires an index,
+/// even if its real sibling ("OK") is shorter or lives under a different wrapper.
+fn is_meeting_badge(text: &Element, label: &str) -> bool {
+    text.ancestors.iter().chain(&text.classes).any(|name| {
+        let marker = name.to_ascii_lowercase();
+        marker == "badge" || marker.ends_with("badge") || marker.starts_with("badge-")
+    }) || labelled_as(&strip_markup(label), &["Promessa", "Promise"])
+}
+
 /// The options on the meeting card now, grouped under their titles.
 fn read_meeting() -> Result<Vec<Group>, ToolError> {
     let mut titles = Vec::new();
@@ -2082,14 +2124,16 @@ fn read_meeting() -> Result<Vec<Group>, ToolError> {
             let Some(label) = text.text.clone().filter(|label| !label.trim().is_empty()) else {
                 continue;
             };
-            if !seen.insert(text.path.clone()) {
-                continue;
-            }
             if text.name.as_deref() == Some(GROUP_TITLE) {
-                titles.push((text.path.clone(), label));
+                if seen.insert(text.path.clone()) {
+                    titles.push((text.path.clone(), label));
+                }
             } else if text.name.as_deref() == Some(OPTION_TEXT)
                 && text.under(OPTION_BUTTON)
                 && !text.under(QUICK_CHAT_EXIT)
+                && text.enabled
+                && !is_meeting_badge(&text, &label)
+                && seen.insert(text.path.clone())
             {
                 raw_options.push((option_button_key(&text), text.path.clone(), label));
             }
@@ -2108,6 +2152,8 @@ fn read_meeting() -> Result<Vec<Group>, ToolError> {
                 }
                 if (text.name.as_deref() == Some(OPTION_TEXT) || text.under(OPTION_BUTTON))
                     && !text.under(QUICK_CHAT_EXIT)
+                    && text.enabled
+                    && !is_meeting_badge(&text, &label)
                 {
                     raw_options.push((option_button_key(&text), text.path.clone(), label));
                 }
@@ -2164,10 +2210,6 @@ fn active_meeting_panel() -> Result<Option<String>, ToolError> {
     Ok(open_meeting_panel(&open_panels()?))
 }
 
-fn meeting_open() -> Result<bool, ToolError> {
-    Ok(active_meeting_panel()?.is_some())
-}
-
 /// What the meeting card shows.
 enum Card {
     Closed,
@@ -2178,8 +2220,9 @@ enum Card {
 
 /// Read the card, giving the next set of options a few polls to appear.
 fn read_card(panel: &str) -> Result<Card, ToolError> {
-    for _ in 0..OPTION_TRIES {
-        if !meeting_open()? {
+    let mut exit_only_reads = 0;
+    for attempt in 0..OPTION_TRIES {
+        if !panel_open(panel)? {
             return Ok(Card::Closed);
         }
         let groups = read_meeting()?;
@@ -2187,7 +2230,14 @@ fn read_card(panel: &str) -> Result<Card, ToolError> {
             return Ok(Card::Options(groups));
         }
         if meeting_exit(panel)?.is_some() {
-            return Ok(Card::Exit);
+            // The title-bar exit persists between rounds. Give the next options a
+            // chance to bind before treating the exit as the sole remaining action.
+            exit_only_reads += 1;
+            if (attempt + 1 == OPTION_TRIES && exit_only_reads >= 3) || panel == QUICK_CHAT {
+                return Ok(Card::Exit);
+            }
+        } else {
+            exit_only_reads = 0;
         }
         pause();
     }
@@ -2234,7 +2284,8 @@ fn end_meeting(panel: &str, groups: &[Group]) -> Result<String, ToolError> {
 pub fn meeting(arguments: &Value) -> ToolResult {
     let choices = parse_choices(arguments)?;
     let list_only = arguments["list_only"].as_bool().unwrap_or(false);
-    let Some(meeting_panel) = active_meeting_panel()? else {
+    let opening_panels = open_panels()?;
+    let Some(meeting_panel) = open_meeting_panel(&opening_panels) else {
         return Err(ToolError::new(
             Code::PreconditionFailed,
             Backend::GameBridge,
@@ -2262,17 +2313,40 @@ pub fn meeting(arguments: &Value) -> ToolResult {
         }));
     }
 
+    // Only correlate an unambiguous actionable inbox row, by stable id, never index.
+    // The same exit button dismisses both an answered meeting and an unfinished one.
+    let origin = if opening_panels.iter().any(|panel| panel == INBOX) && meeting_panel != QUICK_CHAT
+    {
+        bridge::inbox_list(false, false).ok().and_then(|list| {
+            if list["partial"] == true {
+                return None;
+            }
+            let messages = parse_messages(&list);
+            let mut pending = messages.iter().filter(|m| m.can_respond && !m.responded);
+            let id = pending.next()?.id.clone()?;
+            pending.next().is_none().then_some(id)
+        })
+    } else {
+        None
+    };
     let mut transcript: Vec<Value> = Vec::new();
     let mut round = 0usize;
-    let ended_with = loop {
+    let mut left_by_choice = false;
+    let (ended_with, mut concluded) = loop {
         let groups = match read_card(&meeting_panel)? {
-            Card::Closed => break None,
-            Card::Exit => break Some(end_meeting(&meeting_panel, &[])?),
+            Card::Closed => break (None, round > 0 && !left_by_choice),
+            Card::Exit => {
+                let end = end_meeting(&meeting_panel, &[])?;
+                let terminal = end != "exit" || (round > 0 && !left_by_choice);
+                break (Some(end), terminal);
+            }
             Card::Options(groups) => groups,
         };
         let explicit_done = choices.as_ref().is_some_and(|given| round >= given.len());
         if explicit_done || round >= MAX_ROUNDS {
-            break Some(end_meeting(&meeting_panel, &groups)?);
+            let end = end_meeting(&meeting_panel, &groups)?;
+            let terminal = end != "exit";
+            break (Some(end), terminal);
         }
         let prompts = read_meeting_prompts(&meeting_panel)?;
         let options = flat(&groups);
@@ -2292,6 +2366,7 @@ pub fn meeting(arguments: &Value) -> ToolResult {
             )
         })?;
         let option = options[picked];
+        left_by_choice = labelled_as(&option.label, &["Leave Meeting", "Sair da reunião"]);
         let group = groups.iter().find(|group| {
             group
                 .options
@@ -2317,7 +2392,7 @@ pub fn meeting(arguments: &Value) -> ToolResult {
         ))?;
         pause();
         wait_for("meeting", "the meeting moving on after the choice", || {
-            if !meeting_open()? {
+            if !panel_open(&meeting_panel)? {
                 return Ok(Some(()));
             }
             let now = read_meeting()?;
@@ -2333,9 +2408,22 @@ pub fn meeting(arguments: &Value) -> ToolResult {
     };
     wait_for_panel_closed("meeting", &meeting_panel)
         .map_err(|error| with_extra(error, vec![("transcript", json!(transcript))]))?;
-    // The exit leaves the meeting half held: live (2026-12-01) its message still waited for an
-    // answer and reopening it resumed the conversation where it was left.
-    let concluded = ended_with.as_deref() != Some("exit");
+    if ended_with.as_deref() == Some("exit")
+        && round > 0
+        && !left_by_choice
+        && let Some(id) = origin
+    {
+        // If a known origin is still pending (or its read-back failed), don't claim success.
+        concluded = message_by_id(&id)
+            .ok()
+            .flatten()
+            .is_some_and(|m| m["responded"] == true);
+    }
+    let ended_with = if concluded && ended_with.as_deref() == Some("exit") {
+        Some("completed".into())
+    } else {
+        ended_with
+    };
     Ok(json!({
         "closed": true,
         "concluded": concluded,
@@ -2347,8 +2435,7 @@ pub fn meeting(arguments: &Value) -> ToolResult {
         "next_step": if concluded {
             "Call game_advance to carry on; the meeting is over."
         } else {
-            "The meeting was left by its exit and its message still waits: open it again with \
-             game_inbox_open_action and call game_meeting to resume where it stopped."
+            "The meeting closed without confirmed completion. Check game_inbox_list; if its message still waits, open it again with game_inbox_open_action."
         },
     }))
 }
