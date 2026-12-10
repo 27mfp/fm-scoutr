@@ -2486,6 +2486,36 @@ pub fn list() -> Vec<Value> {
             json!(["player"]),
         ),
         tool_requiring(
+            "game_opponent_report_read",
+            "Read structured, rendered opponent report sections; open the report and desired analysis tab first.",
+            json!({}),
+            json!([]),
+        ),
+        tool_requiring(
+            "game_finances_projection_read",
+            "Read the displayed annual projection rows (up to five), net debt and transfer debt. Missing values are not zero.",
+            json!({}),
+            json!([]),
+        ),
+        tool_requiring(
+            "game_affiliates_manage",
+            "List active affiliates, propose a uniquely visible candidate or cancel one exact existing partnership with explicit confirmation.",
+            json!({"action": {"type": "string", "enum": ["list", "propose", "cancel"], "default": "list", "description": "Requested operation; list is read-only."}, "club": {"type": "string", "description": "Exact visible club for propose or cancel."}, "confirm_cancel": {"type": "boolean", "description": "Separate irreversible cancellation acknowledgement in addition to apply:true."}}),
+            json!([]),
+        ),
+        tool_requiring(
+            "game_playable_leagues_manage",
+            "Inspect the open Add/Remove Leagues screen, or stage and confirm exactly one named league addition with no unrelated pending changes.",
+            json!({"action": {"type": "string", "enum": ["list", "add"], "default": "list", "description": "List the rendered sections or add one competition."}, "league": {"type": "string", "description": "Exact rendered competition name for add."}}),
+            json!([]),
+        ),
+        tool_requiring(
+            "game_player_follow",
+            "Follow or unfollow one exact player from the open profile. Verify the opposite action on the same player.",
+            json!({"action": {"type": "string", "enum": ["follow", "unfollow"], "description": "Desired follow state."}, "player": {"type": "string", "description": "Exact name on the open profile."}}),
+            json!(["action", "player"]),
+        ),
+        tool_requiring(
             "game_national_pool_read",
             "Read only rendered player links on the managed national pool or squad screen. The club Internationals page is not a national pool.",
             json!({"view":{"type":"string","description":"Currently visible national manager table: pool or squad.","enum":["pool","squad"],"default":"pool"}}),
@@ -4150,6 +4180,15 @@ pub fn output(name: &str) -> Value {
             "opened_panels": {"type": "array", "items": {"type": "string"}}
         }),
 
+        "game_opponent_report_read" => {
+            json!({"sections":{"type":"object"},"not_rendered":{"type":"array","items":{"type":"string"}},"scope":{"type":"string"}})
+        }
+        "game_finances_projection_read" => {
+            json!({"annual":{"type":"array","items":{"type":"object"}},"complete_five_years":{"type":"boolean"},"net_debt":{"type":["string","null"]},"transfer_debt":{"type":["string","null"]},"scope":{"type":"string"}})
+        }
+        "game_affiliates_manage" | "game_player_follow" | "game_playable_leagues_manage" => {
+            json!({"affiliates":{"type":"array","items":{"type":"string"}},"available":{"type":"array","items":{"type":"string"}},"playable":{"type":"array","items":{"type":"string"}},"scheduled":{"type":"array","items":{"type":"string"}},"verified":{"type":"boolean"},"changed":{"type":"boolean"},"following":{"type":"boolean"},"state":{"type":"string"},"club":{"type":"string"},"player":{"type":"string"},"league":{"type":"string"},"scope":{"type":"string"}})
+        }
         "game_national_pool_read" => json!({
             "view":{"type":"string"},"scope":{"type":"string"},"panel":{"type":"string"},
             "count":{"type":"integer"},"players":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"}}}}
