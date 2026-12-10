@@ -1,10 +1,8 @@
 using System;
 using System.Collections.Generic;
-using System.Reflection;
 using System.Threading.Tasks;
 using SI.Bindable;
 using SI.Core;
-using SI.Interop;
 
 namespace FmAgent;
 
@@ -116,39 +114,31 @@ internal static partial class Inbox
         }
         if (mark.Dispatched) return false; // await a fresh callback; watchdog never resends
 
+        var interop = SI.Core.GameSubsystems.Get<FM.GamePlugin.GameInteropSubsystem>()
+            ?? throw new InvalidOperationException("the game interoperability subsystem is unavailable");
+        mark.Dispatched = true;
         if (mark.Action == "important")
         {
-            // Different builds need not expose a writable boolean on InteropReference.
-            // Never coerce true into an integer setter or write into our own subscription
-            // node: either can look successful without changing NewsItemIsImportant.
-            var setter = typeof(InteropReference).GetMethod("SetValue",
-                BindingFlags.Instance | BindingFlags.Public | BindingFlags.ExactBinding, null,
-                new[] { typeof(uint), typeof(bool) }, null);
-            if (setter == null)
-                throw new InvalidOperationException("NewsItemIsImportant is read-only through this bridge build (no boolean setter); nothing changed");
-            mark.Dispatched = true;
-            setter.Invoke(mark.Target, new object[] { mark.Flag.Field.Id, true });
+            // The game writes through the subscribed property leaf, not a setter on the
+            // NewsItemReference. Do not set the local node: its echo is not native evidence.
+            interop.UpdateChannelData(mark.Flag.Key, TypedValue.Create(true));
         }
-        else
-        {
-            var interop = SI.Core.GameSubsystems.Get<FM.GamePlugin.GameInteropSubsystem>()
-                ?? throw new InvalidOperationException("the game interoperability subsystem is unavailable");
-            mark.Dispatched = true;
-            if (mark.Want) interop.SendEvent(75, mark.Target, TypedValue.Create(true));
-            else interop.SendEvent(138, mark.Target, TypedValue.Create(false));
-        }
-        // The pre-dispatch observation is not a read-back. Freshly bind only the target
-        // flag after resolving the ID again; a stale value cannot confirm the write.
-        ResetMarkScan(job, mark);
+        else if (mark.Want) interop.SendEvent(75, mark.Target, TypedValue.Create(true));
+        else interop.SendEvent(138, mark.Target, TypedValue.Create(false));
+
+        // Keep the write channel owned until cleanup: the game may consume the queued
+        // update on a later frame. Re-resolve the ID and use a distinct fresh channel for
+        // verification; neither an acknowledgement nor an echo on the write leaf suffices.
+        ResetMarkScan(job, mark, keepWriteChannel: mark.Action == "important");
         return true;
     }
 
     private static FM.UI.NewsItemReference NewsAt(TypedValue list, int index) =>
         ReferenceAtIndex(list, index)?.TryCast<FM.UI.NewsItemReference>();
 
-    private static void ResetMarkScan(Job job, MarkState mark)
+    private static void ResetMarkScan(Job job, MarkState mark, bool keepWriteChannel = false)
     {
-        if (mark.Flag != null) job.Sweep.Add(mark.Flag);
+        if (mark.Flag != null && !keepWriteChannel) job.Sweep.Add(mark.Flag);
         mark.Flag = null;
         mark.Target = null;
         mark.Generation = -1;
