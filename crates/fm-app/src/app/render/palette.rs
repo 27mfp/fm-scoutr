@@ -107,6 +107,19 @@ fn hit(
     let row = row.cursor_pointer().hover(move |s| s.bg(hov));
     row.on_click(f).child(lhs).children(r).into_any_element()
 }
+// Keep the final row off the rounded bottom edge. The inset belongs to the scrolling
+// results (including question mode), not to the overlay or its fixed input/header.
+fn palette_result_list() -> gpui::Stateful<Div> {
+    v_flex()
+        .id("command-palette-results")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .gap_3()
+        .px_3()
+        .pt_3()
+        .pb_5()
+}
 impl FmScoutr {
     fn pal_go(&mut self, v: View, cx: &mut Context<Self>) {
         (self.palette_open, self.show_settings) = (false, false);
@@ -297,8 +310,7 @@ impl FmScoutr {
         secs: Vec<(&str, Vec<AnyElement>)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut res = v_flex().id("command-palette-results").flex_1();
-        res = res.min_h(px(0.)).overflow_y_scroll().gap_3().p_3();
+        let mut res = palette_result_list();
         let mf = cx.theme().muted_foreground;
         if secs.iter().all(|(_, xs)| xs.is_empty()) {
             let m = muted_sm(self.tr("No matching commands"), cx);
@@ -315,8 +327,7 @@ impl FmScoutr {
 
     /// The single row a `?` query shows: the question, asked in the Chat.
     fn palette_question(&mut self, question: &str, cx: &mut Context<Self>) -> AnyElement {
-        let mut res = v_flex().id("command-palette-results").flex_1();
-        res = res.min_h(px(0.)).overflow_y_scroll().gap_3().p_3();
+        let res = palette_result_list();
         let mf = cx.theme().muted_foreground;
         let hd = bold_xs(self.tr("Chat").to_uppercase())
             .px_2()
