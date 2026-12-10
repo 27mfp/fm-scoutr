@@ -2,6 +2,7 @@
 
 use super::super::*;
 use super::ui::{Btn::*, *};
+use fm_mcp::engine::{ActionSpec, ParamKind};
 use std::rc::Weak;
 
 struct PaletteQuery {
@@ -55,6 +56,35 @@ impl PaletteCache {
     }
 }
 const POPULAR: &str = "game_state,game_advance,game_inbox_list,game_tactic_effectiveness_read,game_team_sheet,game_opposition_report_read,game_medical_read,save_finances_read";
+/// No cap: a domain or broad description search must not hide a matching action.
+fn matching_tools<'a>(catalog: &'a [ActionSpec], q: &str) -> Vec<&'a ActionSpec> {
+    let q = q.trim().to_lowercase();
+    let words: Vec<_> = q.split_whitespace().collect();
+    let rank = |s: &ActionSpec| {
+        if q.is_empty() || s.name.eq_ignore_ascii_case(&q) {
+            return Some(0);
+        }
+        let fields = [s.name, s.title, s.domain.label(), &s.description];
+        let mut worst = 0;
+        for word in &words {
+            let at = fields.iter().position(|field| mq(field, word))?;
+            worst = worst.max(at);
+        }
+        Some(worst + if s.name.starts_with(&q) { 1 } else { 2 })
+    };
+    let mut hits: Vec<_> = catalog.iter().filter_map(|s| Some((rank(s)?, s))).collect();
+    hits.sort_by_key(|(score, _)| *score);
+    hits.into_iter().map(|(_, s)| s).collect()
+}
+
+/// A standalone embedded view can render the form without a gpui-component Root;
+/// its input implementation requires a Root before it can register keyboard focus.
+fn focus_input(input: &InputState, w: &mut Window, cx: &mut Context<InputState>) {
+    if w.root::<gpui_component::Root>().flatten().is_some() {
+        input.focus(w, cx);
+    }
+}
+
 fn hit(
     id: impl Into<gpui::ElementId>,
     ls: (SharedString, Option<String>),
@@ -86,16 +116,114 @@ impl FmScoutr {
         (self.palette_open, self.show_settings) = (false, self.show_settings || settings);
         cx.notify();
     }
+    /// Reuse Manage's schema-driven form and guarded result viewer, never execute on selection.
+    /// A preview from an earlier visit must not authorize a fresh invocation of the same tool.
+    fn open_palette_tool(&mut self, name: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        self.pal_go(View::Manage, cx);
+        self.manage.tab = manage_view::ManageTab::AllActions;
+        self.manage.preview_id = None;
+        self.manage.last_run = None; // Earlier results stay in Recent Actions.
+        self.manage.search_query.clear();
+        set_inp(&self.manage_search_input, String::new(), w, cx);
+        self.select_manage_action(name, None, false, w, cx);
+        // Give the keyboard to a visible text control, not the now-hidden search box.
+        w.blur();
+        if let Some(input) = self.manage.form.as_ref().and_then(|f| {
+            f.spec
+                .params
+                .iter()
+                .filter(|p| {
+                    matches!(
+                        p.kind,
+                        ParamKind::String | ParamKind::Number | ParamKind::Integer { .. }
+                    )
+                })
+                .min_by_key(|p| !p.required)
+                .and_then(|p| self.manage_param_inputs.get(&p.name))
+        }) {
+            input.update(cx, |s, cx| focus_input(s, w, cx));
+        }
+    }
+
+    fn palette_actions(&self, query: &str, browse: bool, cx: &Context<Self>) -> Vec<AnyElement> {
+        let catalog = &self.manage.catalog;
+        let specs = if !browse && query.is_empty() {
+            POPULAR
+                .split(',')
+                .filter_map(|n| catalog.iter().find(|s| s.name == n))
+                .collect()
+        } else {
+            matching_tools(catalog, query)
+        };
+        let mut rows = Vec::new();
+        if !browse && query.is_empty() {
+            let title = format!("{} ({})", self.tr("All Actions"), catalog.len());
+            let browse = on_w!(cx, |t, w, cx| {
+                t.palette_input.update(cx, |input, cx| {
+                    input.set_value("> ", w, cx);
+                    focus_input(input, w, cx);
+                });
+                cx.notify();
+            });
+            rows.push(hit(
+                "palette-browse-tools",
+                (title.into(), None),
+                Some((">".into(), true)),
+                browse,
+                cx,
+            ));
+        }
+        for (i, spec) in specs.into_iter().enumerate() {
+            let name = spec.name;
+            let open = on_w!(cx, move |t, w, cx| t.open_palette_tool(name, w, cx));
+            let row = hit(
+                ("palette-action", i),
+                (spec.title.into(), Some(name.into())),
+                Some((spec.domain.label().into(), true)),
+                open,
+                cx,
+            );
+            rows.push(
+                div()
+                    .debug_selector(move || format!("palette-tool-{name}"))
+                    .child(row)
+                    .into_any_element(),
+            );
+        }
+        rows
+    }
+
     pub(crate) fn render_command_palette(
         &mut self,
-        _w: &mut Window,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // The palette is mounted by Ctrl+K as well as by mouse. Focus the input just once
+        // per opening; leave Tab navigation alone on subsequent frames.
+        let lang = self.display_preferences.language;
+        let input = self.palette_input.clone();
+        w.use_keyed_state(("palette-input-mounted", lang as usize), cx, |w, cx| {
+            let hint = match lang {
+                Language::English => "Search tabs, people and tools · > all tools · ? chat",
+                Language::Portuguese => {
+                    "Pesquisar separadores, pessoas e ferramentas · > ferramentas · ? conversa"
+                }
+            };
+            input.update(cx, |s, cx| {
+                s.set_placeholder(hint, w, cx);
+                focus_input(s, w, cx);
+            });
+        });
         let raw = self.palette_input.read(cx).value().trim().to_owned();
         // `?` turns the palette into a question for the Chat.
         if let Some(question) = raw.strip_prefix('?').map(str::trim) {
             let res = self.palette_question(question, cx);
             return self.palette_frame(res, cx);
+        }
+        if let Some(q) = raw.strip_prefix('>') {
+            let rows = self.palette_actions(q.trim(), true, cx);
+            let section = (self.tr("All Actions"), rows);
+            return self.palette_results(vec![section], cx);
         }
         let q = raw.to_lowercase();
         let mut tabs = Vec::new();
@@ -114,31 +242,7 @@ impl FmScoutr {
             let r = Some((self.tr("Preferences").into(), false));
             tabs.push(hit("palette-settings", (sl.into(), None), r, f, cx));
         }
-        let cat = &self.manage.catalog;
-        let ms = |s: &fm_mcp::engine::ActionSpec| (s.name, s.title, s.domain.label());
-        let specs: Vec<_> = if q.is_empty() {
-            let find = |n| cat.iter().find(|s| s.name == n).map(ms);
-            let pop: Vec<_> = POPULAR.split(',').filter_map(find).collect();
-            match pop.is_empty() {
-                true => cat.iter().take(8).map(ms).collect(),
-                false => pop,
-            }
-        } else {
-            let ok = |s: &&fm_mcp::engine::ActionSpec| {
-                let xs = [s.name, s.title, &s.description, s.domain.label()];
-                xs.iter().any(|x| mq(x, &q))
-            };
-            cat.iter().filter(ok).take(15).map(ms).collect()
-        };
-        let mut acts = Vec::new();
-        for (i, (nm, ttl, dom)) in specs.into_iter().enumerate() {
-            let f = on_w!(cx, move |t, w, cx| {
-                t.pal_go(View::Manage, cx);
-                t.select_manage_action(nm, None, true, w, cx);
-            });
-            let (ls, r) = ((ttl.into(), Some(nm.into())), Some((dom.into(), true)));
-            acts.push(hit(("palette-action", i), ls, r, f, cx));
-        }
+        let acts = self.palette_actions(&q, false, cx);
         let (p, c) = (self.players.clone(), self.clubs_catalog.rows.clone());
         let s = self.staff_catalog.rows.clone();
         let (ps, cs, ss) = {
@@ -185,6 +289,14 @@ impl FmScoutr {
             }
             secs.push((self.tr(hk), items));
         }
+        self.palette_results(secs, cx)
+    }
+
+    fn palette_results(
+        &mut self,
+        secs: Vec<(&str, Vec<AnyElement>)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let mut res = v_flex().id("command-palette-results").flex_1();
         res = res.min_h(px(0.)).overflow_y_scroll().gap_3().p_3();
         let mf = cx.theme().muted_foreground;
@@ -233,18 +345,31 @@ impl FmScoutr {
             .into_any_element()
     }
 
-    /// Enter in the palette: a `?` question goes to the Chat.
+    /// Enter opens an unambiguous tool, or the top ranked item in explicit tool mode.
+    /// Never submit form arguments or enable Apply as a side effect of pressing Enter here.
     pub(crate) fn palette_enter(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let raw = self.palette_input.read(cx).value().trim().to_owned();
-        let Some(question) = raw.strip_prefix('?').map(str::trim) else {
-            return;
-        };
-        if question.is_empty() {
+        if !self.palette_open {
             return;
         }
-        let question = question.to_owned();
-        self.pal_close(false, cx);
-        self.ask_chat(&question, w, cx);
+        let raw = self.palette_input.read(cx).value().trim().to_owned();
+        if let Some(question) = raw.strip_prefix('?').map(str::trim) {
+            if !question.is_empty() {
+                self.pal_close(false, cx);
+                self.ask_chat(question, w, cx);
+            }
+            return;
+        }
+        let scoped = raw.strip_prefix('>').map(str::trim);
+        let q = scoped.unwrap_or(&raw);
+        if q.is_empty() {
+            return;
+        }
+        let hits = matching_tools(&self.manage.catalog, q);
+        if let Some(first) = hits.first()
+            && (scoped.is_some() || hits.len() == 1 || first.name.eq_ignore_ascii_case(q))
+        {
+            self.open_palette_tool(first.name, w, cx);
+        }
     }
 
     fn palette_frame(&mut self, res: AnyElement, cx: &mut Context<Self>) -> AnyElement {
@@ -283,4 +408,94 @@ fn mq(h: &str, nl: &str) -> bool {
         return hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb));
     }
     h.to_lowercase().contains(nl)
+}
+
+#[cfg(test)]
+mod tool_tests {
+    use super::*;
+    use crate::app::ui_tests::scratch_catalog;
+    use fm_mcp::engine;
+    use gpui::TestAppContext;
+
+    #[test]
+    fn browse_and_search_include_the_complete_engine_catalogue() {
+        let catalog = engine::catalog();
+        let all = matching_tools(&catalog, "");
+        assert_eq!(all.len(), catalog.len());
+        assert_eq!(
+            all.iter().map(|s| s.name).collect::<Vec<_>>(),
+            catalog.iter().map(|s| s.name).collect::<Vec<_>>()
+        );
+        let broad = matching_tools(&catalog, "game_");
+        assert!(broad.len() > 15);
+        for spec in &catalog {
+            assert_eq!(matching_tools(&catalog, spec.name)[0].name, spec.name);
+            if spec.name.starts_with("game_") {
+                assert!(broad.iter().any(|a| a.name == spec.name));
+            }
+        }
+        let staff = catalog
+            .iter()
+            .find(|s| s.name == "game_staff_read")
+            .unwrap();
+        let detail = staff.description.split_whitespace().last().unwrap();
+        let words = format!("{} {}", staff.domain.label(), detail);
+        assert!(
+            matching_tools(&catalog, &words)
+                .iter()
+                .any(|s| s.name == staff.name)
+        );
+        assert!(matching_tools(&catalog, "no-such-tool-xyz").is_empty());
+    }
+
+    #[gpui::test]
+    fn entering_a_write_tool_from_ctrl_k_only_opens_its_typed_form(cx: &mut TestAppContext) {
+        let path = scratch_catalog("palette-typed-tool");
+        // Use the real root so GPUI keyboard focus and the Enter action are exercised.
+        cx.update(gpui_component::init);
+        let mut view = None;
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            let fm = cx
+                .new(|cx| FmScoutr::with_save_roots(path.clone(), Instant::now(), w, cx, Vec::new));
+            crate::app::bind_switcher_keys(cx, fm.downgrade());
+            view = Some(fm.clone());
+            gpui_component::Root::new(fm, w, cx)
+        });
+        let view = view.unwrap();
+        cx.simulate_keystrokes("ctrl-k");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!cx.update(|_, app| view.read(app).palette_open));
+        cx.simulate_keystrokes("ctrl-k");
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            view.update(app, |this, cx| {
+                this.palette_input.update(cx, |s, cx| {
+                    s.set_value("> game_preferences_set", window, cx)
+                });
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("palette-tool-game_preferences_set")
+                .is_some()
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, app| {
+            let state = view.read(app);
+            assert!(!state.palette_open);
+            assert_eq!(state.view, View::Manage);
+            assert_eq!(state.manage.tab, manage_view::ManageTab::AllActions);
+            let form = state.manage.form.as_ref().unwrap();
+            assert_eq!(form.spec.name, "game_preferences_set");
+            assert!(form.spec.params.iter().any(|p| p.name == "language"));
+            assert!(state.manage.history.is_empty());
+            assert!(state.manage.running_action.is_none());
+            assert!(state.manage.current_preview().is_none());
+        });
+        assert!(cx.debug_bounds("manage-preview-action").is_some());
+        let _ = std::fs::remove_file(path);
+    }
 }
