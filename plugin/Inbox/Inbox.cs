@@ -19,24 +19,21 @@ namespace FmAgent;
 /// active <c>human</c> reference, and each row is a <c>FM.UI.NewsItemReference</c> whose
 /// fields are further property channels keyed by row index.
 ///
-/// The hard rule is that the game must never stall because of this class:
-///  * <see cref="Tick"/> returns immediately when no job is pending (a null check only);
-///  * every tick performs at most <see cref="MaxActionsPerTick"/> channel operations
-///    (counted, never timed with sleeps) and never loops over rows or properties;
-///  * at most <see cref="MaxOpenChannels"/> channels exist at any moment;
-///  * every channel is closed before a reply is produced, on success, deadline,
-///    cancellation or exception;
-///  * a watchdog aborts at <see cref="JobTimeoutMs"/> or <see cref="MaxFrames"/> frames and
-///    the page is returned with <c>"partial": true</c>;
-///  * the game's own <c>Bindings.Update()</c> is never called: callbacks arrive from the
-///    game's update loop and only a read of our own private subscription nodes happens.
+/// Scheduling and ownership (see docs/invariants.md):
+///  * an idle tick performs only a null check;
+///  * work is sliced using action counts and a cooperative time budget (not a bound on a
+///    single native call). One job owns at most MaxOpenChannels registered channels;
+///  * the normal reply follows budgeted managed cleanup. A stale job fails immediately and
+///    hands its pending channels to its successor; native Unbind/Remove are best effort;
+///  * the watchdog uses elapsed time, not frame count, and never interrupts build/cleanup;
+///  * the game's own Bindings.Update() is never called here.
 /// </summary>
 internal static partial class Inbox
 {
     // Per-frame and lifetime budgets. These are deliberately small and counted, not timed:
     // a "counted" budget cannot be fooled by a fast or slow frame, and it never sleeps.
     private const int MaxActionsPerTick = 8;    // channel open/close/read units per Update
-    // Hard wall-clock bound. One channel open can cost a few milliseconds, so counting actions
+    // Cooperative wall-clock budget. One channel open can cost a few milliseconds, so counting actions
     // alone let a tick reach 23 ms on a transition; the frame budget is what matters.
     private const long MaxMillisecondsPerTick = 4;
     private const int MaxOpenChannels = 12;     // hard cap on channels we may hold at once
@@ -117,7 +114,6 @@ internal static partial class Inbox
     private const int ListTimeoutMs = 4000;
     private const int StallTimeoutMs = 6000;    // unmaterialised rows end the page as partial
     private const int JobTimeoutMs = 10000;     // watchdog
-    private const int MaxFrames = 600;
     private const long StaleJobMilliseconds = 15000;          // watchdog
 
     private const int MaxWalkNodes = 2048;      // one-time bounded fallback when finding human
@@ -645,7 +641,7 @@ internal static partial class Inbox
         // clock waits — the operator approved the clock-first change, issue #20). The frame
         // count stays for the slow-tick log only. Build and cleanup are bounded phases that
         // must finish to produce the reply, so the watchdog does not interrupt them.
-        if (job.Step != Step.Build && Environment.TickCount64 > job.Deadline)
+        if (InboxWatchdog.Expired(job.Step == Step.Build, Environment.TickCount64, job.Deadline))
         {
             Abort(job, null); // watchdog: partial page with whatever was collected
             return;
