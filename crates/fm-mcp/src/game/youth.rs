@@ -181,6 +181,8 @@ pub fn youth_candidates_read(_arguments: &Value) -> ToolResult {
 
 #[cfg(test)]
 mod tests {
+    mod bug_history;
+
     use super::*;
 
     fn text(name: Option<&str>, content: &str, ancestors: &[&str]) -> Element {

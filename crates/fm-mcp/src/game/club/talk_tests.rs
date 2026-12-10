@@ -493,3 +493,5 @@ fn a_tooltip_before_the_menu_host_does_not_hide_a_listed_folder() {
         json!(["Promessa de reforço na defesa", "Tempo de jogo"])
     );
 }
+
+mod bug_history;
