@@ -1,7 +1,7 @@
 //! Change the client language through the Preferences UI. Never touch the settings file.
 use crate::game::ui::{
-    Element, not_confirmed, panel_open, plain, shown, wait_for, wait_for_panel,
-    wait_for_panel_closed,
+    Element, WAIT_TRIES, not_confirmed, panel_open, plain, poll_for, shown, wait_for,
+    wait_for_panel, wait_for_panel_closed,
 };
 use crate::game::{bridge, labels};
 use crate::reply::{ToolError, ToolResult};
@@ -106,14 +106,51 @@ fn detailed_tab(root: &Element) -> Result<Option<Element>, ToolError> {
     )
 }
 
+const SECTION_BUTTON: &str = "DetailedPreferencesTabButton";
+const FORMATS: &str = "FormatsTabButton";
+const ALL: &str = "AllPreferencesTabButton";
+
+/// Pick a visible button in the nested tab strip by its nearest named ancestors.
+/// A label, content pane or another tab group can carry the same section name.
+fn region_tab(
+    root: &Element,
+    sections: &[&'static str],
+) -> Result<Option<(&'static str, Element)>, ToolError> {
+    let buttons = shown(json!({"under":root.path, "name":SECTION_BUTTON}))?;
+    for &section in sections {
+        let matches = buttons.iter().filter(|e| {
+            e.enabled
+                && e.ancestors.iter().map(String::as_str).take(3).eq([
+                    section,
+                    "TabButtons",
+                    "FMTabGroup",
+                ])
+        });
+        if let Some(tab) = one(matches.cloned().collect(), section)? {
+            return Ok(Some((section, tab)));
+        }
+    }
+    Ok(None)
+}
+
+enum LanguageLocation {
+    Setting(Element),
+    Section(&'static str, Element),
+}
+
 fn field(root: &Element) -> Result<Element, ToolError> {
     let mut switched = false;
-    let lang = wait_for(
+    let location = wait_for(
         CARD,
-        "LanguageSetting on the Detailed preferences tab",
+        "the language setting or a Detailed preferences section",
         || {
             if let Some(lang) = language_setting(root)? {
-                return Ok(Some(lang));
+                return Ok(Some(LanguageLocation::Setting(lang)));
+            }
+            // Detailed opens on Display in FM27. Only the inner strip proves it has
+            // bound, even though the outer Detailed button is still on the screen.
+            if let Some((section, tab)) = region_tab(root, &[FORMATS, ALL])? {
+                return Ok(Some(LanguageLocation::Section(section, tab)));
             }
             if !switched && let Some(tab) = detailed_tab(root)? {
                 press_expected(&tab, TAB_BUTTON)?;
@@ -122,6 +159,29 @@ fn field(root: &Element) -> Result<Element, ToolError> {
             Ok(None)
         },
     )?;
+    let lang = match location {
+        LanguageLocation::Setting(lang) => lang,
+        LanguageLocation::Section(section, tab) => {
+            press_expected(&tab, SECTION_BUTTON)?;
+            if let Some(lang) = poll_for(WAIT_TRIES, || language_setting(root))? {
+                lang
+            } else if section == FORMATS
+                && let Some((_, all)) = region_tab(root, &[ALL])?
+            {
+                // Some layouts may expose the setting only under All. Give
+                // Formats time to bind first, then press a fresh All button once.
+                press_expected(&all, SECTION_BUTTON)?;
+                wait_for(CARD, "LanguageSetting on the All preferences tab", || {
+                    language_setting(root)
+                })?
+            } else {
+                return Err(not_confirmed(
+                    CARD,
+                    format!("LanguageSetting did not appear under {section}"),
+                ));
+            }
+        }
+    };
     named_wait("SelectionField", Some(&lang.path))
 }
 fn read_field(f: &Element) -> Result<String, ToolError> {
@@ -307,11 +367,21 @@ mod tests {
     fn apply_reopens_preferences_to_read_back_and_refuses_a_reverted_value() {
         use crate::game::bridge::tests::{BridgeEnv, ScriptedServer};
         use crate::game::ui::fake;
-        for (quick, persist) in [(true, true), (true, false), (false, true)] {
+        // Some skins open on the region already; the live #228 tree instead
+        // starts on Quick, then Detailed -> Display, including after reopening.
+        for (quick, persist, route) in [
+            (true, true, "formats"),
+            (true, false, "formats"),
+            (true, true, "all-only"),
+            (true, true, "formats-then-all"),
+            (false, true, "formats"),
+            (false, true, "direct"),
+        ] {
             let mut menu = false;
             let mut card = false;
             let mut dropdown = false;
             let mut detailed = false;
+            let mut section = "DisplayTabButton";
             let mut region_reads_before_binding = 0u8;
             let mut saved = "Português";
             let mut staged = saved;
@@ -410,7 +480,83 @@ mod tests {
                                     None,
                                     &[overview, CARD],
                                 ));
-                            } else if region_reads_before_binding == 0 {
+                            } else if route != "direct" {
+                                for (i, composition, caption) in [
+                                    (
+                                        0,
+                                        "DisplayTabButton",
+                                        if saved == "English" {
+                                            "Display"
+                                        } else {
+                                            "Ecrã"
+                                        },
+                                    ),
+                                    (
+                                        1,
+                                        "FormatsTabButton",
+                                        if saved == "English" {
+                                            "Formats"
+                                        } else {
+                                            "Formatos"
+                                        },
+                                    ),
+                                    (
+                                        2,
+                                        "AllPreferencesTabButton",
+                                        if saved == "English" { "All" } else { "Tudo" },
+                                    ),
+                                ] {
+                                    let path = format!("0/2/8/0/{i}");
+                                    let visible =
+                                        composition != "FormatsTabButton" || route != "all-only";
+                                    let mut button = fake::element(
+                                        &format!("{path}/0"),
+                                        Some("DetailedPreferencesTabButton"),
+                                        "SIButton",
+                                        None,
+                                        &[composition, "TabButtons", "FMTabGroup", CARD],
+                                    );
+                                    button["shown"] = json!(visible);
+                                    tree.push(button);
+                                    let mut label = fake::element(
+                                        &format!("{path}/0/0"),
+                                        None,
+                                        "SIText",
+                                        Some(caption),
+                                        &[
+                                            "DetailedPreferencesTabButton",
+                                            composition,
+                                            "TabButtons",
+                                            "FMTabGroup",
+                                        ],
+                                    );
+                                    label["shown"] = json!(visible);
+                                    tree.push(label);
+                                }
+                                // A reused template outside the inner tab bar is not a valid match.
+                                tree.push(fake::element(
+                                    "0/2/6/0",
+                                    Some("DetailedPreferencesTabButton"),
+                                    "Box",
+                                    None,
+                                    &["FormatsTabButton", "TabsContent", CARD],
+                                ));
+                                if section == "DisplayTabButton" {
+                                    tree.push(fake::element(
+                                        "0/2/9/0",
+                                        Some("AudioVisualPreferencesBlock"),
+                                        "Box",
+                                        None,
+                                        &[CARD],
+                                    ));
+                                }
+                            }
+                            if detailed
+                                && (route == "direct"
+                                    || section == "AllPreferencesTabButton"
+                                    || section == "FormatsTabButton" && route != "formats-then-all")
+                                && region_reads_before_binding == 0
+                            {
                                 for (path, name) in [
                                     ("0/2/0", "RegionPreferences"),
                                     ("0/2/0/0", "LanguageSetting"),
@@ -425,7 +571,9 @@ mod tests {
                                     Some(staged),
                                     &["SelectionField"],
                                 ));
-                            } else if r["name"] == "RegionPreferences" {
+                            } else if region_reads_before_binding > 0
+                                && r["name"] == "RegionPreferences"
+                            {
                                 region_reads_before_binding -= 1;
                             }
                             if dropdown {
@@ -451,6 +599,7 @@ mod tests {
                                 menu = false;
                                 card = true;
                                 detailed = !quick;
+                                section = "DisplayTabButton";
                                 region_reads_before_binding = 0;
                                 staged = saved;
                             }
@@ -458,6 +607,28 @@ mod tests {
                                 assert!(!detailed, "do not re-press a tab while it binds");
                                 assert_eq!(r["expect"], TAB_BUTTON);
                                 detailed = true;
+                                region_reads_before_binding = 2;
+                            }
+                            "0/2/8/0/1/0" | "0/2/8/0/2/0" => {
+                                assert!(detailed);
+                                assert_eq!(r["expect"], "DetailedPreferencesTabButton");
+                                let formats = r["path"] == "0/2/8/0/1/0";
+                                assert_eq!(
+                                    (section, formats),
+                                    match route {
+                                        "all-only" => ("DisplayTabButton", false),
+                                        "formats-then-all" if section == "FormatsTabButton" =>
+                                            ("FormatsTabButton", false),
+                                        "formats" | "formats-then-all" =>
+                                            ("DisplayTabButton", true),
+                                        _ => panic!("a visible language field needs no tab press"),
+                                    }
+                                );
+                                section = if formats {
+                                    "FormatsTabButton"
+                                } else {
+                                    "AllPreferencesTabButton"
+                                };
                                 region_reads_before_binding = 2;
                             }
                             "0/2/0/0/0" => dropdown = true,
@@ -491,6 +662,24 @@ mod tests {
                 assert!(result.unwrap_err().message.contains("reopened Preferences"));
             }
             let requests = server.requests();
+            for (p, expected) in [
+                (
+                    "0/2/8/0/1/0",
+                    usize::from(matches!(route, "formats" | "formats-then-all")) * 2,
+                ),
+                (
+                    "0/2/8/0/2/0",
+                    usize::from(matches!(route, "all-only" | "formats-then-all")) * 2,
+                ),
+            ] {
+                assert_eq!(
+                    requests
+                        .iter()
+                        .filter(|r| r["op"] == "ui_press" && r["path"] == p)
+                        .count(),
+                    expected
+                );
+            }
             // Fresh Preferences cards may open on Quick again after confirmation.
             assert_eq!(
                 requests
