@@ -23,83 +23,102 @@ fn count(c: &AtomicUsize) -> usize {
 
 #[test]
 fn inbox_flags_do_not_open_message_repeat_dispatch_or_accept_stale_readback() {
-    for (title, action, field, want, lands, btn) in [
-        (
-            "Agenda de amanhã",
-            "read",
-            "read",
-            true,
-            true,
-            "MarkAsReadButton",
-        ),
-        (
-            "Tomorrow's agenda",
-            "unread",
-            "read",
-            false,
-            true,
-            "MarkAsUnreadButton",
-        ),
-        (
-            "Convocatória",
-            "important",
-            "important",
-            true,
-            true,
-            "MarkImportantButton",
-        ),
-        (
-            "Draw invitation",
-            "important",
-            "important",
-            true,
-            false,
-            "MarkImportantButton",
-        ),
+    for (action, want, lands) in [
+        ("read", true, true),
+        ("unread", false, true),
+        ("important", true, true),
+        ("read", true, false),
     ] {
         let n = Arc::new(AtomicUsize::new(0));
         let seen = n.clone();
+        let mut flag = !want;
         let srv = scripted(move |q| match q["op"].as_str().unwrap() {
             "game_state" => json!({"is_live_match":false}),
-            "inbox_list" => {
-                json!({"count":1,"partial":false,"messages":[{"id":"news:123","title":title,(field):if count(&seen)>0 && lands{want}else{!want}}]})
-            }
-            "ui_find" => fake::find(
-                &[
-                    node("0", "PortalMessagesTool", "VisualElement", None),
-                    node("0/1", "MessageRow", "VisualElement", None),
-                    node("0/1/1", "title", "SIText", Some(title)),
-                    node("0/1/2", btn, "SIButton", None),
-                ],
-                q,
-            ),
-            "ui_bindings" => json!({"items":[]}),
-            "ui_press" => {
-                assert_eq!(q["path"], "0/1/2");
-                seen.fetch_add(1, Ordering::SeqCst);
-                json!({})
+            // A real inbox contains many unhydrated rows and nonunique titles. The caller
+            // must not need a hydrated list in order to target the native reference.
+            "inbox_list" => json!({"partial":true,"count":73,"returned":2,
+                "messages":[{"id":"news:72","title":"Agenda"},{"id":"news:73","title":"Agenda"}]}),
+            "inbox_mark" => {
+                assert_eq!(q["message_id"], "news:73");
+                assert_eq!(q["action"], action);
+                assert_eq!(q["confirm"], true);
+                assert!(q.get("index").is_none());
+                let before = flag;
+                if before != want {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    if lands {
+                        flag = want;
+                    }
+                }
+                json!({"message_id":"news:73","action":action,"before":before,
+                    "after":flag,"dispatched":before != want})
             }
             unexpected => panic!("message must not be opened or dispatched by {unexpected}"),
         });
         let _env = BridgeEnv::set(srv.addr());
-        let result = engine::execute(
-            "game_inbox_mark",
-            &json!({"action":action,"message_id":"news:123","apply":true}),
-        );
+        let mark = |apply| {
+            engine::execute(
+                "game_inbox_mark",
+                &json!({"action":action,"message_id":"news:73","apply":apply}),
+            )
+        };
+        assert_eq!(mark(false).unwrap()["dry_run"], true);
+        let result = mark(true);
         if lands {
             assert_eq!(result.unwrap()["verified"], true);
-            assert_eq!(
-                engine::execute(
-                    "game_inbox_mark",
-                    &json!({"action":action,"message_id":"news:123","apply":true})
-                )
-                .unwrap()["changed"],
-                false
-            )
+            assert_eq!(mark(true).unwrap()["changed"], false);
         } else {
-            assert!(result.is_err())
+            assert!(result.is_err());
         }
+        let requests: Vec<_> = srv
+            .requests()
+            .into_iter()
+            .map(|q| q["op"].clone())
+            .collect();
+        let expected = if lands { 2 } else { 1 };
+        assert_eq!(
+            requests.iter().filter(|op| *op == "inbox_mark").count(),
+            expected
+        );
+        assert!(
+            requests
+                .iter()
+                .all(|op| op == "game_state" || op == "inbox_mark")
+        );
         assert_eq!(count(&n), 1);
+    }
+}
+#[test]
+fn mark_refuses_missing_or_ambiguous_persistent_ids_without_ui_fallback() {
+    for error in [
+        "message_id not found",
+        "more than one inbox message has the requested persistent ID",
+        "NewsItemIsImportant is read-only through this bridge build",
+    ] {
+        let srv = ScriptedServer::start(move |line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            let id = id_of(line);
+            match q["op"].as_str() {
+                Some("game_state") => json!({"id":id,"ok":true,"result":{"is_live_match":false}}),
+                Some("inbox_mark") => json!({"id":id,"ok":false,"error":error}),
+                op => panic!("unexpected inbox op {op:?}"),
+            }
+            .to_string()
+        });
+        let _env = BridgeEnv::set(srv.addr());
+        let failed = engine::execute(
+            "game_inbox_mark",
+            &json!({"action":"important","message_id":"news:73","apply":true}),
+        )
+        .unwrap_err();
+        assert!(failed.to_string().contains(error));
+        assert_eq!(
+            srv.requests()
+                .iter()
+                .filter(|q| q["op"] == "inbox_mark")
+                .count(),
+            1
+        );
     }
 }
 #[test]

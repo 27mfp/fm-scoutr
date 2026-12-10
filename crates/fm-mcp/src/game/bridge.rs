@@ -302,6 +302,16 @@ pub fn inbox_list(detail: bool, sender: bool) -> Result<Value, ToolError> {
     read_inbox("inbox_list", fields)
 }
 
+/// Single dispatch only: never retry a write when the bridge loses its reply.
+pub(super) fn inbox_mark(id: &str, action: &str) -> Result<Value, ToolError> {
+    let fields = Map::from_iter([
+        ("message_id".into(), json!(id)),
+        ("action".into(), json!(action)),
+        ("confirm".into(), json!(true)),
+    ]);
+    request("inbox_mark", fields)
+}
+
 /// The response options one inbox message offers.
 ///
 /// `chain` must be true: walking the native chain is still experimental, and the plugin rejects

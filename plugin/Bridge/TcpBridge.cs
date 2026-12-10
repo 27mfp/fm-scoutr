@@ -342,6 +342,8 @@ internal sealed class Request
     public bool Detail;
     public bool Chain;
     public bool Confirm;
+    public string MessageId;
+    public string MarkAction;
     public bool AcceptConfirmation;
     public int Index;
     public int OptionIndex;
@@ -430,6 +432,8 @@ internal sealed class Request
                     }
                 }
             }
+            request.MessageId = Text(root, "message_id");
+            request.MarkAction = Text(root, "action");
             request.Formation = Text(root, "formation");
             request.Mentality = Text(root, "mentality");
             request.PressingIntensity = Text(root, "pressing_intensity");
@@ -467,6 +471,10 @@ internal static class Ops
                     throw new InvalidOperationException("inbox_options needs chain=true: walking the news response chain is still experimental");
                 }
                 return Inbox.BeginOptions(request.Index);
+            case "inbox_mark":
+                if (!request.Confirm)
+                    throw new InvalidOperationException("inbox_mark needs confirm=true");
+                return Inbox.BeginMark(request.MessageId, request.MarkAction);
             case "inbox_respond":
                 if (!request.Confirm)
                 {
