@@ -1182,3 +1182,30 @@ Scoutr is MIT (`LICENSE` at the repository root). `wlr-virtual-pointer-unstable-
 `vptr-protocol.*` files generated from it come from the wlr-protocols project, MIT, copyright ©
 2019 Josef Gajdusek; their copyright and permission notice is retained in the XML and generated
 files.
+
+### National manager and career actions (Part of #164)
+
+These routes use FM's **visible** UI. They do not inspect player attributes or write the save.
+Use `tools/list` for the schemas. All mutations have a no-dispatch preview by default; add
+`"apply":true` only after checking the target, outside a live match. Names are exact, not fuzzy.
+No confirmation is retried. If an apply reports `not_confirmed`, check the game before trying again.
+
+| Tool | Starting state and result |
+|---|---|
+| `game_national_pool_read` | Open the national manager's pool or squad and choose `view: pool\|squad`. Lists **rendered** player names, not all players in the database or a whole scrolled list. The club's Internationals report is not a national pool. |
+| `game_national_squad_manage` | From the open national pool/squad, request `call_up` or `remove` and an exact `player`. Looks for a player-specific action; requires positive membership or a changed action on read-back. |
+| `game_inbox_mark` | Pass one stable `message_id` from `game_inbox_list` and `read`, `unread` or `important`. Uses a visible inline control, **never** opens a message as a substitute. Already-correct flags are a verified no-op; incomplete lists and duplicate titles are refused. |
+| `game_tactic_slot_manage` | Select a slot with `game_tactic_choose` first. Accepts `rename` (+ `new_name`), `duplicate`, or `delete`; refuses deleting the last slot. Checks the picker again after the action. |
+| `game_team_selection_preset` | Open the team's presets. `save`/ `load` use `name`; `rename` also takes `new_name`. No silent overwrite. The named selection or change in the named preset list, not a closing dialog, is the evidence. |
+| `game_staff_adverts_manage` | No arguments lists active adverts from the club's job centre. To remove, pass `action: remove` and the exact `advert`. Removal needs a counted complete list before and after, with every other advert preserved. |
+| `game_cup_draw` | From the draw invitation/competition, `open`; then `start`, `next_team`, or `draw_all` on the draw screen. No auto-advance or automatic replay. Requires a changed draw state/result. |
+
+**Validation boundary:** the earlier 14/14 live check is not evidence for these seven tools.
+Screen identities in this section are *candidate bindings*, tested with offline fixtures, not
+a captured FM27 national-manager career or cup draw. An unrecognised skin, missing inline action,
+recycled row, open unrelated dialog, or virtualised list without a complete count may result in a
+refusal. In particular the current bridge cannot address an arbitrary news reference for a typed
+flag update: it must find that message's own visible control. For live acceptance, capture the
+national pool, a selected call-up, the inbox row flags, the active tactic's menu, the presets
+dialog, one current staff advert and a pending draw in isolated PT and EN experiment saves.
+Do not promote these rows to live-proven coverage based on unit tests.
