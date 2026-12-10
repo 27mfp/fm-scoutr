@@ -52,10 +52,10 @@ def_structs! {
     #[derive(Clone, Debug, PartialEq, Eq)] pub struct InboxMessageRow { pub index: i64, pub title: String, pub sender: Option<String>, pub date: Option<String>, pub unread: bool, pub has_options: bool, pub is_blocker: bool }
     #[derive(Clone, Debug, PartialEq, Eq)] pub struct InboxOptionRow { pub index: i64, pub label: String, pub action_id: Option<i64>, pub requires_confirmation: bool }
     #[derive(Clone, Debug, PartialEq, Eq)] pub struct ResultTable { pub title: String, pub columns: Vec<String>, pub rows: Vec<Vec<String>>, pub total_rows: usize }
-    #[derive(Clone, Debug, Default)] pub struct FormattedResult { pub scalars: Vec<(String, String)>, pub tables: Vec<ResultTable>, pub lists: Vec<(String, Vec<String>)>, pub nested: Vec<(String, Vec<(String, String)>)>, pub raw_json: String }
+    #[derive(Clone, Debug, Default)] pub struct FormattedResult { pub scalars: Vec<(String, String)>, pub tables: Vec<ResultTable>, pub lists: Vec<(String, Vec<String>)>, pub nested: Vec<(String, Vec<(String, String)>)> }
     #[derive(Clone, Debug)] pub struct ActionForm { pub spec: ActionSpec, pub text_values: HashMap<String, String>, pub bool_values: HashMap<String, Option<bool>>, pub validation_error: Option<String> }
     #[derive(Clone, Debug, PartialEq, Eq)] pub struct JournalItem { pub path: PathBuf, pub file_name: String, pub timestamp: String, pub source_name: String, pub output_path: PathBuf, pub output_name: String, pub output_exists: bool, pub edit_count: usize, pub sample_fields: Vec<String> }
-    pub struct ManageView { pub tab: ManageTab, pub catalog: Vec<ActionSpec>, pub live: Option<LiveSnapshot>, pub probing_live: bool, pub form: Option<ActionForm>, pub running_action: Option<String>, pub next_run_id: u64, pub last_run: Option<ActionRun>, pub preview_id: Option<u64>, pub incoming_offer: Option<IncomingOfferBlocker>, pub history: Vec<ActionRun>, pub inbox_messages: Vec<InboxMessageRow>, pub selected_inbox: Option<i64>, pub inbox_options: Vec<InboxOptionRow>, pub boards: crate::manage_boards::DomainBoards, pub doctor_checks: Vec<Check>, pub doctor_running: bool, pub setup_running: bool, pub setup_outcome: Option<(bool, Result<Vec<fm_mcp::setup::Step>, String>)>, pub launch_option_copied: bool, pub copied_notice: bool, pub search_query: String }
+    pub struct ManageView { pub tab: ManageTab, pub catalog: Vec<ActionSpec>, pub live: Option<LiveSnapshot>, pub probing_live: bool, pub form: Option<ActionForm>, pub running_action: Option<String>, pub next_run_id: u64, pub runner_floor: u64, pub last_run: Option<ActionRun>, pub preview_id: Option<u64>, pub incoming_offer: Option<IncomingOfferBlocker>, pub history: Vec<ActionRun>, pub recent_tools: Vec<&'static str>, pub inbox_messages: Vec<InboxMessageRow>, pub selected_inbox: Option<i64>, pub inbox_options: Vec<InboxOptionRow>, pub boards: crate::manage_boards::DomainBoards, pub doctor_checks: Vec<Check>, pub doctor_running: bool, pub setup_running: bool, pub setup_outcome: Option<(bool, Result<Vec<fm_mcp::setup::Step>, String>)>, pub launch_option_copied: bool, pub copied_notice: bool, pub search_query: String }
 }
 
 impl QuickShortcut {
@@ -121,6 +121,7 @@ pub struct LiveControl {
 pub struct LivePanel {
     pub id: &'static str,
     pub title: [&'static str; 2],
+    pub description: Option<[&'static str; 2]>,
     pub commands: Vec<LiveControl>,
     // Tool names and headings for independent results (e.g. don't replace the club directory
     // with an unrelated recruitment search).
@@ -138,6 +139,7 @@ pub fn live_panels(tab: ManageTab) -> Vec<LivePanel> {
     let meetings = || LivePanel {
         id: "board-live-meetings",
         title: ["Meetings & advance", "Reuniões e avanço"],
+        description: None,
         commands: vec![
             cmd(
                 "live-meeting-options",
@@ -171,6 +173,7 @@ pub fn live_panels(tab: ManageTab) -> Vec<LivePanel> {
             LivePanel {
                 id: "board-live-language",
                 title: ["Game language", "Idioma do jogo"],
+                description: None,
                 commands: vec![
                     cmd(
                         "live-language-pt",
@@ -189,6 +192,45 @@ pub fn live_panels(tab: ManageTab) -> Vec<LivePanel> {
                 ],
                 reports: &[("game_preferences_set", ["Language", "Idioma"])],
             },
+            LivePanel {
+                id: "board-career-national",
+                title: ["Career & national actions", "Carreira e seleção"],
+                description: Some([
+                    "Read the national pool and staff adverts, or prepare a tactic slot or cup draw action.",
+                    "Consulta a bolsa da seleção e os anúncios de técnicos ou prepara uma ação tática ou de sorteio.",
+                ]),
+                commands: vec![
+                    cmd(
+                        "career-national-pool",
+                        ["National pool", "Bolsa da seleção"],
+                        "game_national_pool_read",
+                        json!({}),
+                        true,
+                    ),
+                    cmd(
+                        "career-staff-adverts",
+                        ["Staff adverts", "Anúncios de técnicos"],
+                        "game_staff_adverts_manage",
+                        json!({"action":"list"}),
+                        true,
+                    ),
+                    cmd(
+                        "career-tactic-slots",
+                        ["Tactic slots", "Opções táticas"],
+                        "game_tactic_slot_manage",
+                        json!({}),
+                        false,
+                    ),
+                    cmd(
+                        "career-cup-draw",
+                        ["Cup draw", "Sorteio da taça"],
+                        "game_cup_draw",
+                        json!({}),
+                        false,
+                    ),
+                ],
+                reports: &[],
+            },
             meetings(),
         ],
         ManageTab::Inbox => vec![meetings()],
@@ -198,6 +240,7 @@ pub fn live_panels(tab: ManageTab) -> Vec<LivePanel> {
                 "Staff live · visible rows",
                 "Equipa técnica · linhas visíveis",
             ],
+            description: None,
             commands: vec![
                 cmd(
                     "live-staff-directory",
@@ -225,6 +268,7 @@ pub fn live_panels(tab: ManageTab) -> Vec<LivePanel> {
         ManageTab::Recruitment => vec![LivePanel {
             id: "board-live-player-search",
             title: ["Live player search", "Pesquisa de jogadores em direto"],
+            description: None,
             commands: vec![
                 cmd(
                     "live-players-current",
@@ -250,6 +294,7 @@ pub fn live_panels(tab: ManageTab) -> Vec<LivePanel> {
             LivePanel {
                 id: "board-live-internationals",
                 title: ["International call-ups", "Convocatórias internacionais"],
+                description: None,
                 commands: vec![
                     cmd(
                         "live-international-read",
@@ -277,6 +322,7 @@ pub fn live_panels(tab: ManageTab) -> Vec<LivePanel> {
             LivePanel {
                 id: "board-live-youth",
                 title: ["Youth intake", "Camadas jovens"],
+                description: None,
                 commands: vec![cmd(
                     "live-youth-read",
                     ["Read youth intake", "Ler captação"],
@@ -330,6 +376,16 @@ impl ActionRun {
             ms,
             outcome,
             planned_count,
+        }
+    }
+    /// Serialize only on a clipboard request, not on every render of a large report.
+    pub fn clipboard_json(&self) -> serde_json::Result<String> {
+        match &self.outcome {
+            Ok(value) => serde_json::to_string_pretty(value),
+            Err(error) => serde_json::to_string_pretty(&json!({"error": {
+                "code": error.code, "message": error.message,
+                "next_step": error.next_step, "retryable": error.retryable,
+            }})),
         }
     }
     pub fn is_dry_run(&self) -> bool {
@@ -417,11 +473,7 @@ const MAX_RESULT_TABLE_ROWS: usize = 60;
 const MAX_RESULT_TABLE_COLS: usize = 8;
 
 pub fn format_result(value: &Value) -> FormattedResult {
-    let raw_json = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
-    let mut out = FormattedResult {
-        raw_json,
-        ..Default::default()
-    };
+    let mut out = FormattedResult::default();
     let Some(obj) = value.as_object() else {
         out.scalars.push(("Value".into(), scalar_text(value)));
         return out;
@@ -675,10 +727,12 @@ impl ManageView {
             form,
             running_action: None,
             next_run_id: 1,
+            runner_floor: 0,
             last_run: None,
             preview_id: None,
             incoming_offer: None,
             history: vec![],
+            recent_tools: Vec::new(),
             inbox_messages: vec![],
             selected_inbox: None,
             inbox_options: vec![],
@@ -729,12 +783,25 @@ impl ManageView {
     pub fn open_action_in_domain(&mut self, name: &str, prefill: Option<&Value>) -> bool {
         self.open_action(name, prefill, true)
     }
+    pub fn begin_runner_visit(&mut self) {
+        self.preview_id = None;
+        self.last_run = None;
+        self.runner_floor = self.next_run_id;
+    }
+
     pub fn take_run_id(&mut self) -> u64 {
         let id = self.next_run_id;
         self.next_run_id += 1;
         id
     }
     pub fn record_run(&mut self, run: ActionRun) {
+        // Keep only tool identifiers, never arguments or previous Apply authority. This small
+        // session MRU is independent of the history limit (many repeats must not evict four tools).
+        if let Some(spec) = self.catalog.iter().find(|f| f.name == run.action_name) {
+            self.recent_tools.retain(|name| *name != spec.name);
+            self.recent_tools.insert(0, spec.name);
+            self.recent_tools.truncate(5);
+        }
         (self.running_action, self.copied_notice) = (None, false);
         if let Ok(val) = &run.outcome {
             self.boards.ingest(&run.action_name, val);
@@ -782,10 +849,27 @@ impl ManageView {
                 _ => {}
             }
         }
-        self.preview_id = run.is_dry_run().then_some(run.id);
-        self.last_run = Some(run.clone());
+        // A preview launched before the runner was reopened still belongs in history,
+        // but even identical arguments must not make it the new visit's Apply authority.
+        if run.id >= self.runner_floor {
+            self.preview_id = run.is_dry_run().then_some(run.id);
+            self.last_run = Some(run.clone());
+        }
         self.history.insert(0, run);
         self.history.truncate(MAX_HISTORY);
+    }
+    pub fn displayed_run(&self) -> Option<&ActionRun> {
+        let run = self.last_run.as_ref()?;
+        // Never present a late result of another tool as the selected runner's output.
+        if self.tab == ManageTab::AllActions
+            && !self
+                .form
+                .as_ref()
+                .is_some_and(|f| f.spec.name == run.action_name)
+        {
+            return None;
+        }
+        Some(run)
     }
     pub fn current_preview(&self) -> Option<&ActionRun> {
         let (form, last) = (self.form.as_ref()?, self.last_run.as_ref()?);

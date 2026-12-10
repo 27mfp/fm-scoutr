@@ -256,6 +256,11 @@ impl FmScoutr {
         let mut card = Self::board_frame(panel_id, cx)
             .w_full()
             .child(title)
+            .children(
+                panel
+                    .description
+                    .map(|text| ui::muted_xs(text[pt], cx).w_full().min_w_0()),
+            )
             .child(controls);
         for &(name, heading) in panel.reports {
             let Some(result) = self.manage.boards.live_results.get(name) else {
