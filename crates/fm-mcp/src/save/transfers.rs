@@ -231,42 +231,43 @@ pub fn search_json(path: &Path, search: &Search) -> Result<Value, ToolError> {
 mod tests {
     use super::*;
 
-    fn row(
-        full_name: &'static str,
-        positions: &'static [&'static str],
+    struct Player<'a> {
+        name: &'a str,
+        positions: &'a [&'a str],
         age: u32,
         ability: u32,
-        transfer_value: Option<u32>,
-    ) -> (
-        Option<&'static str>,
-        Option<&'static str>,
-        &'static [&'static str],
-        Option<u32>,
-        Option<u32>,
-        Option<u32>,
-    ) {
-        (
-            None,
-            Some(full_name),
-            positions,
-            Some(age),
-            Some(ability),
-            transfer_value,
-        )
+        value: Option<u32>,
     }
 
-    fn call(
-        filters: &Filters,
-        full_name: Option<&str>,
-        positions: &[&str],
-        age: Option<u32>,
-        ability: Option<u32>,
+    fn row<'a>(
+        name: &'a str,
+        positions: &'a [&'a str],
+        age: u32,
+        ability: u32,
         value: Option<u32>,
-        unknown: &mut usize,
-    ) -> bool {
-        matches(
-            None, full_name, positions, age, ability, value, filters, unknown,
-        )
+    ) -> Player<'a> {
+        Player {
+            name,
+            positions,
+            age,
+            ability,
+            value,
+        }
+    }
+
+    impl Player<'_> {
+        fn matches(&self, filters: &Filters, unknown: &mut usize) -> bool {
+            matches(
+                None,
+                Some(self.name),
+                self.positions,
+                Some(self.age),
+                Some(self.ability),
+                self.value,
+                filters,
+                unknown,
+            )
+        }
     }
 
     #[test]
@@ -286,87 +287,50 @@ mod tests {
             name: Some("silva"),
         };
         let mut unknown = 0;
-        let (name, full, positions, age, ability, value) =
-            row("Jo Silva", &["STC", "AMC"], 24, 145, Some(8_000_000));
-        assert!(call(
-            &filters,
-            full,
-            &positions,
-            age,
-            ability,
-            value,
-            &mut unknown
-        ));
+        let player = row("Jo Silva", &["STC", "AMC"], 24, 145, Some(8_000_000));
+        assert!(player.matches(&filters, &mut unknown));
         assert_eq!(unknown, 0);
     }
 
     #[test]
     fn each_filter_rejects_on_its_own_terms() {
         let mut unknown = 0;
-        let (name, full, positions, age, ability, value) =
-            row("Jo Silva", &["STC"], 24, 145, Some(8_000_000));
-        assert!(!call(
+        let player = row("Jo Silva", &["STC"], 24, 145, Some(8_000_000));
+        assert!(!player.matches(
             &Filters {
                 position_code: Some("GK"),
                 ..Default::default()
             },
-            full,
-            &positions,
-            age,
-            ability,
-            value,
             &mut unknown
         ));
-        assert!(!call(
+        assert!(!player.matches(
             &Filters {
                 max_age: Some(20),
                 ..Default::default()
             },
-            full,
-            &positions,
-            age,
-            ability,
-            value,
             &mut unknown
         ));
-        assert!(!call(
+        assert!(!player.matches(
             &Filters {
                 min_ability: Some(150),
                 ..Default::default()
             },
-            full,
-            &positions,
-            age,
-            ability,
-            value,
             &mut unknown
         ));
-        let (name, full, positions, age, ability, value) =
-            row("Jo Silva", &["STC"], 24, 145, Some(20_000_000));
-        assert!(!call(
+        let player = row("Jo Silva", &["STC"], 24, 145, Some(20_000_000));
+        assert!(!player.matches(
             &Filters {
                 max_fee: Some(10_000_000),
                 ..Default::default()
             },
-            full,
-            &positions,
-            age,
-            ability,
-            value,
             &mut unknown
         ));
-        let (name, full, positions, age, ability, value) =
-            row("Rui Costa", &["STC"], 24, 145, Some(8_000_000));
-        assert!(!call(
+        let player = row("Rui Costa", &["STC"], 24, 145, Some(8_000_000));
+        assert!(!player.matches(
             &Filters {
                 name: Some("silva"),
                 ..Default::default()
             },
-            full,
-            &positions,
-            age,
-            ability,
-            value,
             &mut unknown
         ));
     }
@@ -374,30 +338,16 @@ mod tests {
     #[test]
     fn a_fee_filter_skips_and_counts_players_without_a_value() {
         let mut unknown = 0;
-        let (name, full, positions, age, ability, value) =
-            row("Sem Valor", &["STC"], 24, 145, None);
-        assert!(!call(
+        let player = row("Sem Valor", &["STC"], 24, 145, None);
+        assert!(!player.matches(
             &Filters {
                 max_fee: Some(10_000_000),
                 ..Default::default()
             },
-            full,
-            &positions,
-            age,
-            ability,
-            value,
             &mut unknown
         ));
         assert_eq!(unknown, 1);
         // Without a fee filter the same row matches: unknown value is only a fee problem.
-        assert!(call(
-            &Filters::default(),
-            full,
-            &positions,
-            age,
-            ability,
-            value,
-            &mut unknown
-        ));
+        assert!(player.matches(&Filters::default(), &mut unknown));
     }
 }

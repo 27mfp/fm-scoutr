@@ -189,6 +189,17 @@ impl FmScoutr {
         )
     }
 
+    fn compact_board_row(cx: &App) -> Div {
+        h_flex()
+            .min_w_0()
+            .gap_2()
+            .items_center()
+            .px_2()
+            .py_0p5()
+            .rounded_sm()
+            .bg(cx.theme().background)
+    }
+
     fn board_card(selector: &'static str, title: impl Into<String>, cx: &Context<Self>) -> Div {
         Self::board_card_with_header(selector, title, None, cx)
     }
@@ -494,12 +505,7 @@ impl FmScoutr {
                                     .child(job.club.clone()),
                             ))
                             .when(!meta.is_empty(), |col| {
-                                col.child(ui::ellipsis(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(meta),
-                                ))
+                                col.child(ui::ellipsis(ui::muted_xs(meta, cx)))
                             }),
                     )
                     .child(
@@ -604,12 +610,11 @@ impl FmScoutr {
             );
         }
         if !detail.actions.is_empty() {
-            let mut row = h_flex().gap_1p5().flex_wrap().items_center().child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(self.tr("Message actions:")),
-            );
+            let mut row = h_flex()
+                .gap_1p5()
+                .flex_wrap()
+                .items_center()
+                .child(ui::muted_xs(self.tr("Message actions:"), cx));
             for (idx, action_label) in detail.actions.iter().enumerate() {
                 let label = action_label.clone();
                 row = row.child(
@@ -772,12 +777,11 @@ impl FmScoutr {
 
             if !tactics.tactic_slots.is_empty() {
                 let slot_word = self.tr("Slot");
-                let mut slot_row = h_flex().gap_1p5().flex_wrap().items_center().child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(self.tr("Tactic slots:")),
-                );
+                let mut slot_row = h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(ui::muted_xs(self.tr("Tactic slots:"), cx));
                 for ts in &tactics.tactic_slots {
                     let slot_num = ts.slot;
                     let label = match &ts.name {
@@ -875,14 +879,7 @@ impl FmScoutr {
                     );
                     let stars = slot.stars.clone().unwrap_or_default();
                     list = list.child(
-                        h_flex()
-                            .min_w_0()
-                            .gap_2()
-                            .items_center()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_sm()
-                            .bg(cx.theme().background)
+                        Self::compact_board_row(cx)
                             .child(
                                 div()
                                     .w(px(56.))
@@ -1066,12 +1063,7 @@ impl FmScoutr {
                             )
                         })
                         .when_some(opp.advice.clone(), |col, advice| {
-                            col.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(advice),
-                            )
+                            col.child(ui::muted_xs(advice, cx))
                         }),
                 );
             }
@@ -1296,12 +1288,7 @@ impl FmScoutr {
                     ),
             );
             if let Some(note) = &routine.note {
-                sec = sec.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(note.clone()),
-                );
+                sec = sec.child(ui::muted_xs(note.clone(), cx));
             }
             if !routine.slots.is_empty() {
                 let mut rows = v_flex().gap_1();
@@ -1321,14 +1308,7 @@ impl FmScoutr {
                     .collect::<Vec<_>>()
                     .join(" · ");
                     rows = rows.child(
-                        h_flex()
-                            .min_w_0()
-                            .gap_2()
-                            .items_center()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_sm()
-                            .bg(cx.theme().background)
+                        Self::compact_board_row(cx)
                             .child(
                                 div()
                                     .w(px(36.))
@@ -1467,14 +1447,7 @@ impl FmScoutr {
                     .collect::<Vec<_>>()
                     .join(" · ");
                     rows = rows.child(
-                        h_flex()
-                            .min_w_0()
-                            .gap_2()
-                            .items_center()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_sm()
-                            .bg(cx.theme().background)
+                        Self::compact_board_row(cx)
                             .child(
                                 div()
                                     .w(px(28.))
@@ -1578,12 +1551,11 @@ impl FmScoutr {
             .into_iter()
             .enumerate()
             {
-                let mut col = v_flex().flex_1().min_w(px(200.)).gap_1().child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(side_label),
-                );
+                let mut col = v_flex()
+                    .flex_1()
+                    .min_w(px(200.))
+                    .gap_1()
+                    .child(ui::muted_xs(side_label, cx));
                 for (t_idx, taker) in list.iter().take(BOARD_LIST_CAP).enumerate() {
                     let p_up = taker.player.clone();
                     let p_rm = taker.player.clone();
@@ -1786,12 +1758,7 @@ impl FmScoutr {
                                 .child(radar.title.clone()),
                         )
                         .when_some(radar.scope.clone(), |r, scope| {
-                            r.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(scope),
-                            )
+                            r.child(ui::muted_xs(scope, cx))
                         }),
                 )
                 .when_some(radar.verdict.clone(), |col, verdict| {
@@ -1908,12 +1875,7 @@ impl FmScoutr {
                                 ),
                         )
                         .when_some(hl.comment.clone(), |col, comment| {
-                            col.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(comment),
-                            )
+                            col.child(ui::muted_xs(comment, cx))
                         }),
                 );
             }
@@ -1933,12 +1895,7 @@ impl FmScoutr {
         if !hub.texts.is_empty() {
             let mut lines = v_flex().gap_0p5();
             for line in hub.texts.iter().take(BOARD_LIST_CAP) {
-                lines = lines.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(line.clone()),
-                );
+                lines = lines.child(ui::muted_xs(line.clone(), cx));
             }
             card = card.child(
                 div()
@@ -2013,12 +1970,7 @@ impl FmScoutr {
         .collect::<Vec<_>>()
         .join(" · ");
         if !match_meta.is_empty() {
-            card = card.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(match_meta),
-            );
+            card = card.child(ui::muted_xs(match_meta, cx));
         }
 
         if rep.manager_name.is_some() || !rep.manager_details.is_empty() {
@@ -2073,14 +2025,7 @@ impl FmScoutr {
                 .collect::<Vec<_>>()
                 .join(" · ");
                 rows = rows.child(
-                    h_flex()
-                        .min_w_0()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
+                    Self::compact_board_row(cx)
                         .child(ui::ellipsis(
                             div()
                                 .w(px(130.))
@@ -2161,12 +2106,7 @@ impl FmScoutr {
         if !rep.texts.is_empty() {
             let mut lines = v_flex().gap_0p5();
             for line in rep.texts.iter().take(BOARD_LIST_CAP) {
-                lines = lines.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(line.clone()),
-                );
+                lines = lines.child(ui::muted_xs(line.clone(), cx));
             }
             card = card.child(
                 div()
@@ -2242,14 +2182,7 @@ impl FmScoutr {
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .child(headline),
                         )
-                        .when(!xg.is_empty(), |r| {
-                            r.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(xg),
-                            )
-                        })
+                        .when(!xg.is_empty(), |r| r.child(ui::muted_xs(xg, cx)))
                         .when_some(live.mentality.clone(), |r, m| {
                             r.child(
                                 div()
@@ -2272,12 +2205,11 @@ impl FmScoutr {
                 );
             }
             if !live.shouts.is_empty() {
-                let mut row = h_flex().gap_1().flex_wrap().items_center().child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(self.tr("Touchline shouts:")),
-                );
+                let mut row = h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .items_center()
+                    .child(ui::muted_xs(self.tr("Touchline shouts:"), cx));
                 for (idx, shout) in live.shouts.iter().enumerate() {
                     let s = shout.clone();
                     row = row.child(
@@ -2328,12 +2260,7 @@ impl FmScoutr {
                 card = card.child(
                     v_flex()
                         .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(self.tr("Team talk options:")),
-                        )
+                        .child(ui::muted_xs(self.tr("Team talk options:"), cx))
                         .child(
                             div()
                                 .id("board-match-talk-scroll")
@@ -2451,14 +2378,7 @@ impl FmScoutr {
                 let slot_label = row.slot.clone().unwrap_or_else(|| format!("#{idx}"));
                 let roles = row.roles.join(" / ");
                 list = list.child(
-                    h_flex()
-                        .min_w_0()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
+                    Self::compact_board_row(cx)
                         .child(
                             div()
                                 .w(px(58.))
@@ -2652,12 +2572,11 @@ impl FmScoutr {
         }
 
         if !sq.planner_positions.is_empty() {
-            let mut seasons = h_flex().gap_1().items_center().flex_wrap().child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(self.tr("Planner season:")),
-            );
+            let mut seasons = h_flex()
+                .gap_1()
+                .items_center()
+                .flex_wrap()
+                .child(ui::muted_xs(self.tr("Planner season:"), cx));
             for (idx, season) in ["current", "next", "following"].into_iter().enumerate() {
                 let active = sq.planner_season.as_deref() == Some(season);
                 let btn = if active {
@@ -2705,14 +2624,7 @@ impl FmScoutr {
                 let p = player.clone();
                 let reason_text = i18n::tr(lang, reason);
                 list = list.child(
-                    h_flex()
-                        .min_w_0()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
+                    Self::compact_board_row(cx)
                         .child(ui::ellipsis(
                             div()
                                 .flex_1()
@@ -3173,12 +3085,10 @@ impl FmScoutr {
         }
 
         if act.empty && act.offers.is_empty() {
-            card = card.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(self.tr("No active transfer offers right now.")),
-            );
+            card = card.child(ui::muted_xs(
+                self.tr("No active transfer offers right now."),
+                cx,
+            ));
         }
 
         if !act.entries.is_empty() {
@@ -3274,14 +3184,7 @@ impl FmScoutr {
                 .collect::<Vec<_>>()
                 .join(" · ");
                 rows = rows.child(
-                    h_flex()
-                        .min_w_0()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
+                    Self::compact_board_row(cx)
                         .child(ui::ellipsis(
                             div()
                                 .w(px(130.))
@@ -3402,12 +3305,7 @@ impl FmScoutr {
                     .flatten()
                     .collect::<Vec<_>>()
                     .join(" · ");
-                detail = detail.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(text),
-                );
+                detail = detail.child(ui::muted_xs(text, cx));
             }
             card = card.child(detail);
         }
@@ -3418,14 +3316,7 @@ impl FmScoutr {
             for (idx, row) in clauses.clauses.iter().take(BOARD_LIST_CAP).enumerate() {
                 let p_name = row.player.clone();
                 rows = rows.child(
-                    h_flex()
-                        .min_w_0()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
+                    Self::compact_board_row(cx)
                         .child(ui::ellipsis(
                             div()
                                 .w(px(140.))
@@ -3510,14 +3401,7 @@ impl FmScoutr {
                     .collect::<Vec<_>>()
                     .join(" · ");
                 rows = rows.child(
-                    h_flex()
-                        .min_w_0()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
+                    Self::compact_board_row(cx)
                         .child(ui::ellipsis(
                             div()
                                 .w(px(124.))
@@ -3657,14 +3541,7 @@ impl FmScoutr {
                                         .font_weight(gpui::FontWeight::MEDIUM)
                                         .child(f.name.clone()),
                                 ))
-                                .when(!info.is_empty(), |r| {
-                                    r.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(info),
-                                    )
-                                }),
+                                .when(!info.is_empty(), |r| r.child(ui::muted_xs(info, cx))),
                         )
                         .child(
                             h_flex()
@@ -3744,14 +3621,7 @@ impl FmScoutr {
             for (idx, scout) in sc.scouts.iter().take(BOARD_LIST_CAP).enumerate() {
                 let s_name = scout.name.clone();
                 rows = rows.child(
-                    h_flex()
-                        .min_w_0()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
+                    Self::compact_board_row(cx)
                         .child(ui::ellipsis(
                             div()
                                 .flex_1()
@@ -3761,12 +3631,7 @@ impl FmScoutr {
                                 .child(scout.name.clone()),
                         ))
                         .when_some(scout.role.clone(), |r, role| {
-                            r.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(role),
-                            )
+                            r.child(ui::muted_xs(role, cx))
                         })
                         .child(
                             Button::new(("sc-asgn-scout", idx))
@@ -3902,14 +3767,7 @@ impl FmScoutr {
                     None => p.player.clone(),
                 };
                 rows = rows.child(
-                    h_flex()
-                        .min_w_0()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
+                    Self::compact_board_row(cx)
                         .child(ui::ellipsis(
                             div().flex_1().min_w_0().text_xs().child(label),
                         ))
@@ -3967,12 +3825,7 @@ impl FmScoutr {
                 );
             }
             for line in &sc.priorities_empty_lines {
-                rows = rows.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(line.clone()),
-                );
+                rows = rows.child(ui::muted_xs(line.clone(), cx));
             }
             card = card.child(
                 v_flex()
@@ -4085,12 +3938,11 @@ impl FmScoutr {
                 );
             }
             if !club.board_requests.is_empty() {
-                let mut reqs = h_flex().gap_1().flex_wrap().items_center().child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(self.tr("Available board requests:")),
-                );
+                let mut reqs = h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .items_center()
+                    .child(ui::muted_xs(self.tr("Available board requests:"), cx));
                 for (idx, (cat, req)) in club.board_requests.iter().take(BOARD_LIST_CAP).enumerate()
                 {
                     let c = cat.clone();
@@ -4217,14 +4069,7 @@ impl FmScoutr {
             let area_label = labels::label(&item.area);
             let area_text = i18n::tr(lang, &area_label);
             rows = rows.child(
-                h_flex()
-                    .min_w_0()
-                    .gap_2()
-                    .items_center()
-                    .px_2()
-                    .py_0p5()
-                    .rounded_sm()
-                    .bg(cx.theme().background)
+                Self::compact_board_row(cx)
                     .child(ui::ellipsis(div().flex_1().min_w_0().text_xs().child(
                         format!("[{area_text}] {} · {holder}", item.responsibility),
                     )))
@@ -4315,14 +4160,7 @@ impl FmScoutr {
                 let cond = band.condition.clone();
                 let inten = band.intensity.clone();
                 rows = rows.child(
-                    h_flex()
-                        .min_w_0()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
+                    Self::compact_board_row(cx)
                         .child(
                             div()
                                 .w(px(28.))
@@ -4415,14 +4253,7 @@ impl FmScoutr {
                 {
                     let pname = row.player.clone();
                     rows = rows.child(
-                        h_flex()
-                            .min_w_0()
-                            .gap_2()
-                            .items_center()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_sm()
-                            .bg(cx.theme().background)
+                        Self::compact_board_row(cx)
                             .child(ui::ellipsis(
                                 div()
                                     .w(px(130.))
@@ -4472,12 +4303,7 @@ impl FmScoutr {
             if !st.mentoring_lines.is_empty() {
                 let mut m_lines = v_flex().gap_0p5();
                 for line in st.mentoring_lines.iter().take(BOARD_LIST_CAP) {
-                    m_lines = m_lines.child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(line.clone()),
-                    );
+                    m_lines = m_lines.child(ui::muted_xs(line.clone(), cx));
                 }
                 card = card.child(
                     v_flex()
