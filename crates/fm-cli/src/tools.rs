@@ -6,6 +6,9 @@
 //! `save_*` tools read a save file. `game_*` tools need the game running with the bridge plugin,
 //! and `desktop_*` tools click on the desktop, so those two need what the MCP server needs.
 
+mod aliases;
+mod questions;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -21,6 +24,7 @@ pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
         "tool" => call(args),
         "live" => live(args),
         "doctor" => doctor(args),
+        command if aliases::recognizes(command) => aliases::run(command, args),
         _ => return None,
     })
 }
@@ -298,6 +302,19 @@ fn call(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let interactive_args = prompt_for_arguments(args, crate::prompt::interactive());
+    execute_request(request, interactive_args, false)
+}
+
+fn prompt_for_arguments(args: &[String], interactive: bool) -> bool {
+    interactive
+        && !args
+            .iter()
+            .skip(1)
+            .any(|s| matches!(s.as_str(), "--args" | "--arg"))
+}
+
+fn execute_request(mut request: CallRequest, interactive_args: bool, as_text: bool) -> ExitCode {
     let Some(tool) = engine::action(&request.name) else {
         fail!("no tool is named {:?}; `fm tools` lists them", request.name);
         return ExitCode::FAILURE;
@@ -306,7 +323,9 @@ fn call(args: &[String]) -> ExitCode {
         println!("{}", printed(&tool.input_schema, true));
         return ExitCode::SUCCESS;
     }
-    let mut request = request;
+    if interactive_args && let Err(stop) = questions::fill(&mut request, &tool.params) {
+        return stop.exit();
+    }
     request.type_by(&tool.params);
     if let Some(mode) = request.fog {
         fog::set(mode);
@@ -320,7 +339,14 @@ fn call(args: &[String]) -> ExitCode {
     let preview = !request.apply && engine::requires_apply(tool.name, &arguments);
     match engine::execute(tool.name, &arguments) {
         Ok(result) => {
-            println!("{}", printed(&result, request.pretty));
+            println!(
+                "{}",
+                if as_text {
+                    human_text(&result)
+                } else {
+                    printed(&result, request.pretty)
+                }
+            );
             if preview {
                 warn!("a preview; nothing was written. Pass --apply to run it.");
             }
@@ -343,6 +369,47 @@ fn call(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// A readable outline for people. JSON output stays untouched for scripts.
+pub(crate) fn human_text(value: &Value) -> String {
+    fn lines(out: &mut Vec<String>, prefix: &str, label: &str, value: &Value) {
+        let nested = format!("{prefix}  ");
+        match value {
+            Value::Object(entries) if !entries.is_empty() => {
+                let indent = if label.is_empty() {
+                    prefix
+                } else {
+                    out.push(format!("{prefix}{label}"));
+                    &nested
+                };
+                for (key, v) in entries {
+                    lines(out, indent, &format!("{}:", clean(key)), v);
+                }
+            }
+            Value::Array(entries) if !entries.is_empty() => {
+                out.push(format!("{prefix}{label} ({})", entries.len()));
+                for (i, v) in entries.iter().enumerate() {
+                    lines(out, &nested, &format!("[{}]", i + 1), v);
+                }
+            }
+            other => {
+                let text = other
+                    .as_str()
+                    .map(clean)
+                    .unwrap_or_else(|| other.to_string());
+                out.push(format!("{prefix}{label} {text}").trim_end().to_owned());
+            }
+        }
+    }
+    fn clean(s: &str) -> String {
+        s.chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect()
+    }
+    let mut out = Vec::new();
+    lines(&mut out, "", "", value);
+    out.join("\n")
 }
 
 /// Before `--apply` runs a write tool on a terminal: run it as a preview, show what it reports,
@@ -495,6 +562,26 @@ fn mcp_exe() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn no_argument_prompt_in_scripts_or_after_explicit_empty_arguments() {
+        let a = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!prompt_for_arguments(&a(&["game_preferences_set"]), false));
+        assert!(prompt_for_arguments(
+            &a(&["game_preferences_set", "--pretty"]),
+            true
+        ));
+        for options in [vec!["x", "--args", "{}"], vec!["x", "--arg", "a=b"]] {
+            assert!(!prompt_for_arguments(&a(&options), true));
+        }
+    }
+
+    #[test]
+    fn human_output_keeps_nested_rows_and_sanitizes_terminal_controls() {
+        let text = human_text(&json!({"messages":[{"title":"Test\u{1b}[2J"}]}));
+        assert!(text.contains("messages: (1)") && text.contains("title: Test [2J"));
+        assert!(!text.contains('\u{1b}'));
+    }
+
     use super::*;
 
     fn args(values: &[&str]) -> Vec<String> {

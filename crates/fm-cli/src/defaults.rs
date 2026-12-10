@@ -53,6 +53,7 @@ pub(super) fn plan(command: &str, rest: &[String], exists: impl Fn(&str) -> bool
             snapshot_positions: &[],
         }),
         // The snapshot may be left out too: the browser then opens on a picker of them.
+        "tui" if rest == ["--live"] => None,
         "tui" => Some(Plan {
             insert_catalog: rest.is_empty() || first_is_snapshot,
             snapshot_positions: &[1],
@@ -179,6 +180,7 @@ mod tests {
                 .unwrap()
                 .insert_catalog
         );
+        assert!(planned("tui", &["--live"]).is_none());
         assert!(planned("tui", &[]).unwrap().insert_catalog);
         assert!(planned("tui", &["latest"]).unwrap().insert_catalog);
         assert!(!planned("tui", &["c.sqlite3"]).unwrap().insert_catalog);

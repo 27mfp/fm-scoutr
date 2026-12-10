@@ -10,6 +10,7 @@
 //! loop that reads keys, carries out the [`app::Effect`]s they ask for and redraws.
 
 mod app;
+mod live;
 mod ui;
 
 use std::collections::HashSet;
@@ -30,6 +31,13 @@ use crate::player_compare::{lines, profile};
 
 /// `fm tui [<catalog.sqlite>] [<save-id>]`, the catalog and any `latest` already filled in.
 pub(super) fn run(args: &[String]) -> ExitCode {
+    if args == ["--live"] {
+        if !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {
+            fail!("fm tui --live needs a terminal; use fm live or fm inbox --json for a pipe");
+            return ExitCode::FAILURE;
+        }
+        return with_terminal(|terminal, _| live::Panel::default().show(terminal).map(|_| ()));
+    }
     let (database, id) = match args {
         [database] => (database, None),
         [database, id] => match id.parse::<i64>() {
@@ -87,6 +95,10 @@ fn starred_in(career: &str) -> HashSet<i64> {
 /// Take over the terminal, run the loop and give the terminal back. `try_init` also installs
 /// a panic hook that restores it first, so a panic's message is readable too.
 fn browse(catalog: &Catalog, mut app: App) -> ExitCode {
+    with_terminal(|terminal, theme| event_loop(terminal, catalog, &mut app, theme))
+}
+
+fn with_terminal(f: impl FnOnce(&mut DefaultTerminal, Theme) -> std::io::Result<()>) -> ExitCode {
     let mut terminal = match ratatui::try_init() {
         Ok(terminal) => terminal,
         Err(error) => {
@@ -99,7 +111,7 @@ fn browse(catalog: &Catalog, mut app: App) -> ExitCode {
     let theme = Theme {
         colour: super::style::out(),
     };
-    let result = event_loop(&mut terminal, catalog, &mut app, theme);
+    let result = f(&mut terminal, theme);
     ratatui::restore();
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -116,6 +128,7 @@ fn event_loop(
     app: &mut App,
     theme: Theme,
 ) -> std::io::Result<()> {
+    let mut live = live::Panel::default();
     loop {
         terminal.draw(|frame| ui::draw(frame, app, theme))?;
         if app.quitting() {
@@ -125,6 +138,12 @@ fn event_loop(
         let Event::Key(key) = event::read()? else {
             continue;
         };
+        if app.overlay == app::Overlay::None && live::is_shortcut(key) {
+            if live.show(terminal)? {
+                return Ok(());
+            }
+            continue;
+        }
         let mut effect = app.key(key);
         // Text typed faster than the catalog can search is searched once, for the last key. Any
         // other key waits for that search, so it moves or opens a row of the new list.
