@@ -180,15 +180,21 @@ impl FmScoutr {
         if board.is_none() && panels.is_empty() {
             return None;
         }
-        let content = v_flex().min_w_0().gap_2().children(board).children(
-            panels
-                .into_iter()
-                .map(|panel| self.render_live_panel(panel, cx)),
-        );
+        let content = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_2()
+            .children(board)
+            .children(
+                panels
+                    .into_iter()
+                    .map(|panel| self.render_live_panel(panel, cx)),
+            );
 
         Some(
             div()
                 .id("manage-domain-board-scroll")
+                .w_full()
                 .min_w_0()
                 .flex_shrink_0()
                 .max_h(px(460.))
@@ -205,7 +211,13 @@ impl FmScoutr {
     ) -> AnyElement {
         let pt = usize::from(self.display_preferences.language == Language::Portuguese);
         let busy = self.manage.running_action.is_some();
-        let mut controls = h_flex().flex_wrap().gap_1();
+        let panel_id = panel.id;
+        let mut controls = h_flex()
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
+            .gap_1()
+            .debug_selector(move || format!("{panel_id}-actions"));
         for cmd in panel.commands {
             let id = cmd.id;
             let button = Button::new(id)
@@ -225,9 +237,26 @@ impl FmScoutr {
                         this.submit_manage_form(false, cx);
                     }
                 }));
-            controls = controls.child(div().debug_selector(move || id.to_owned()).child(button));
+            // Wrap whole buttons, not the letters of their labels.
+            controls = controls.child(
+                div()
+                    .flex_shrink_0()
+                    .debug_selector(move || id.to_owned())
+                    .child(button),
+            );
         }
-        let mut card = Self::board_card(panel.id, panel.title[pt], cx).child(controls);
+        // A live title owns its full row, independent of the number or width of its actions.
+        let title = div()
+            .w_full()
+            .min_w_0()
+            .text_xs()
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .debug_selector(move || format!("{panel_id}-title"))
+            .child(panel.title[pt]);
+        let mut card = Self::board_frame(panel_id, cx)
+            .w_full()
+            .child(title)
+            .child(controls);
         for &(name, heading) in panel.reports {
             let Some(result) = self.manage.boards.live_results.get(name) else {
                 continue;
@@ -332,12 +361,7 @@ impl FmScoutr {
         Self::board_card_with_header(selector, title, None, cx)
     }
 
-    fn board_card_with_header(
-        selector: &'static str,
-        title: impl Into<String>,
-        header_actions: Option<AnyElement>,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn board_frame(selector: &'static str, cx: &Context<Self>) -> Div {
         v_flex()
             .debug_selector(move || String::from(selector))
             .min_w_0()
@@ -347,21 +371,29 @@ impl FmScoutr {
             .bg(cx.theme().group_box)
             .border_1()
             .border_color(cx.theme().border)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(title.into()),
-                    )
-                    .children(header_actions),
-            )
+    }
+
+    fn board_card_with_header(
+        selector: &'static str,
+        title: impl Into<String>,
+        header_actions: Option<AnyElement>,
+        cx: &Context<Self>,
+    ) -> Div {
+        Self::board_frame(selector, cx).child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(title.into()),
+                )
+                .children(header_actions),
+        )
     }
 
     fn inline_run_btn(
