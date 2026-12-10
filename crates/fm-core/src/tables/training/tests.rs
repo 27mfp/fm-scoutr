@@ -684,3 +684,5 @@ fn both_registered_editions_carry_a_training_layout() {
     assert_eq!(week_trailer_bytes(&fm27::TRAINING), 14);
     assert!(training_layout(25).is_none());
 }
+
+mod bug_history;

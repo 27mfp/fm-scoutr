@@ -493,6 +493,8 @@ pub fn preferences_set(args: &Value) -> ToolResult {
 }
 #[cfg(test)]
 mod tests {
+    mod bug_history;
+
     use super::*;
     fn e(text: &str, path: &str, shown: bool, anc: &[&str]) -> Element {
         Element::parse(&json!({"text":text,"path":path,"shown":shown,"ancestors":anc}))

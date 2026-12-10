@@ -3191,3 +3191,5 @@ fn advance_stops_busy_when_the_game_is_late_with_its_inbox() {
     assert_eq!(ops.iter().filter(|op| **op == "inbox_list").count(), 4);
     assert!(!ops.contains(&"inbox_respond"));
 }
+
+mod bug_history;
