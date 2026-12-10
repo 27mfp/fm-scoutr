@@ -3116,7 +3116,8 @@ const QUICK_FILTERS: [&str; 15] = [
 ];
 /// Entries every league's menu opens with (`transfer_listed`, `loan_listed`).
 const QUICK_FILTER_HEAD: usize = 2;
-/// Entries every league's menu ends with (`unhappy` through `all`).
+/// Slots counted from the end (`unhappy` onwards), including the final slot that must
+/// **not** be pressed for `all`: it can be a knowledge threshold instead (#238).
 const QUICK_FILTER_TAIL: usize = 7;
 /// The menu without the EU entries (England after Brexit, live 2026-12-09, #178).
 const QUICK_FILTERS_WITHOUT_EU: usize = 13;
@@ -3151,9 +3152,12 @@ fn quick_filter_canonical(name: &str) -> Option<&'static str> {
 /// ("Ambidextro", "Contracto Expirado"), so they are told apart by position (ADR 0012, item 2;
 /// ADR 0013). The league decides which nation-specific entries exist: a Portuguese-league save
 /// shows all 15, an English one 13 (no EU / non-EU). The first two entries and the last seven are
-/// the same in every menu, so they are counted from their own end; the middle ones resolve only
-/// on a menu whose length is a recorded layout, never by a guessed shift.
+/// counted from their own end; the middle ones resolve only on a recorded layout. The last
+/// slot is not a stable All Players control: return no index for `all` in any language.
 fn quick_filter_index(canonical: &str, count: usize) -> Option<usize> {
+    if canonical == "all" {
+        return None;
+    }
     let full = QUICK_FILTERS.iter().position(|name| *name == canonical)?;
     let tail_start = QUICK_FILTERS.len() - QUICK_FILTER_TAIL;
     if count < QUICK_FILTER_HEAD + QUICK_FILTER_TAIL {
@@ -3438,6 +3442,44 @@ impl PlayerSearchFilter<'_> {
     }
 }
 
+/// The game keeps this control visible but disabled when no search filter is active (#177).
+fn player_search_clear_button(root: &str) -> Result<Option<Element>, ToolError> {
+    Ok(
+        shown(json!({ "name": "label", "under": root, "limit": 40 }))?
+            .into_iter()
+            .find(|el| el.under("clear-filter-enabled")),
+    )
+}
+
+/// `all` means the unrestricted *visible* player database. A final Quick Filters row
+/// labelled “Completa” (PT) or “Extensive Knowledge” (EN) is not an All Players identity
+/// (#238). Verify the game's clear-filter state instead of guessing a localized menu slot.
+fn ensure_unfiltered_player_search(root: &str, clear: bool) -> Result<(), ToolError> {
+    let control = wait_for(PLAYER_SEARCH_REPORT, "Clear Filters control", || {
+        player_search_clear_button(root)
+    })?;
+    if control.enabled {
+        if !clear {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                "quick_filter 'all' needs an unfiltered report, but filters are active and clear is false",
+                "Pass clear: true (the default) to search all visible players, or omit quick_filter to keep the current filters.",
+            ));
+        }
+        press(&control)?;
+        wait_for(
+            PLAYER_SEARCH_REPORT,
+            "Clear Filters becoming disabled",
+            || Ok(player_search_clear_button(root)?.filter(|button| !button.enabled)),
+        )?;
+        // The table rebinds after the filters change, just as on the ordinary clear path.
+        pause();
+        pause();
+    }
+    Ok(())
+}
+
 /// The `game_player_search` tool: open `PlayerSearchReport` (`RecruitmentScreen -> Base de dados
 /// de Jogadores`) via `SelectSubtabEvent`, optionally clear active filters and apply a built-in
 /// quick filter (`free_agents`/`expired_contract`, `loan_listed`, `transfer_listed`,
@@ -3502,10 +3544,10 @@ pub fn player_search(arguments: &Value) -> ToolResult {
     pause();
 
     // With nothing filtered the game keeps the Clear Filters button but disables it (#177).
-    if clear
-        && let Some(clear_btn) = shown(json!({ "name": "label", "under": root, "limit": 40 }))?
-            .into_iter()
-            .find(|el| el.under("clear-filter-enabled"))
+    if canonical == Some("all") {
+        ensure_unfiltered_player_search(&root, clear)?;
+    } else if clear
+        && let Some(clear_btn) = player_search_clear_button(&root)?
         && clear_btn.enabled
     {
         press(&clear_btn)?;
@@ -3513,9 +3555,8 @@ pub fn player_search(arguments: &Value) -> ToolResult {
         pause();
     }
 
-    let mut applied_filter: Option<&'static str> = None;
     let mut applied_label: Option<String> = None;
-    if let Some(canonical) = canonical {
+    if let Some(canonical) = canonical.filter(|name| *name != "all") {
         let dropdown = shown(json!({ "type": "SIText", "under": root, "limit": 120 }))?
             .into_iter()
             .find(|el| el.under("quick-filters-dropdown"))
@@ -3572,7 +3613,6 @@ pub fn player_search(arguments: &Value) -> ToolResult {
         };
         applied_label = plain(choice);
         press(choice)?;
-        applied_filter = Some(canonical);
         pause();
         pause();
         pause();
@@ -3656,14 +3696,18 @@ pub fn player_search(arguments: &Value) -> ToolResult {
         collect_page(&texts, &mut players, &mut seen);
     }
 
-    Ok(json!({
+    let mut reply = json!({
         "fog_of_war_safe": true,
-        "quick_filter": applied_filter,
+        "quick_filter": canonical,
         "quick_filter_label": applied_label,
         "scanned": seen.len(),
         "count": players.len(),
         "players": players,
-    }))
+    });
+    if canonical == Some("all") {
+        reply["quick_filter_resolution"] = json!("unfiltered_report");
+    }
+    Ok(reply)
 }
 
 #[cfg(test)]
@@ -4289,7 +4333,11 @@ mod tests {
     fn quick_filters_resolve_by_structure_on_full_and_english_menus() {
         // A Portuguese-league menu: every entry in its recorded slot.
         for (slot, name) in QUICK_FILTERS.iter().enumerate() {
-            assert_eq!(quick_filter_index(name, 15), Some(slot), "{name} on 15");
+            assert_eq!(
+                quick_filter_index(name, 15),
+                (*name != "all").then_some(slot),
+                "{name} on 15"
+            );
         }
         // England after Brexit: 13 entries, no EU / non-EU (#178).
         let england = [
@@ -4307,14 +4355,14 @@ mod tests {
             ("defenders", Some(9)),
             ("midfielders", Some(10)),
             ("forwards", Some(11)),
-            ("all", Some(12)),
+            ("all", None),
         ];
         for (name, want) in england {
             assert_eq!(quick_filter_index(name, 13), want, "{name} on 13");
         }
         // An unrecorded length: only the shared head and tail resolve.
         assert_eq!(quick_filter_index("loan_listed", 14), Some(1));
-        assert_eq!(quick_filter_index("all", 14), Some(13));
+        assert_eq!(quick_filter_index("all", 14), None);
         assert_eq!(quick_filter_index("two_footed", 14), Some(8));
         assert_eq!(quick_filter_index("homegrown", 14), None);
         assert_eq!(quick_filter_index("non_eu", 14), None);
@@ -4335,7 +4383,7 @@ mod tests {
         crate::game::bridge::tests::ScriptedServer,
         std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     ) {
-        player_search_server_with(clear_enabled, &ENGLAND, 0)
+        player_search_server_with(clear_enabled, &ENGLAND, 0, true)
     }
 
     const ENGLAND: [&str; 13] = [
@@ -4360,6 +4408,7 @@ mod tests {
         clear_enabled: bool,
         labels: &'static [&'static str],
         unbound_polls: usize,
+        clear_lands: bool,
     ) -> (
         crate::game::bridge::tests::ScriptedServer,
         std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -4373,6 +4422,7 @@ mod tests {
         let menu_open = Arc::new(Mutex::new(false));
         let unbound = Arc::new(Mutex::new(unbound_polls));
         let log = pressed.clone();
+        let mut active = clear_enabled;
         let server = ScriptedServer::start(move |line| {
             let req: Value = serde_json::from_str(line).unwrap();
             let id = id_of(line);
@@ -4384,7 +4434,7 @@ mod tests {
                 Some("Limpar"),
                 &["clear-filter-enabled"],
             );
-            clear["enabled"] = json!(clear_enabled);
+            clear["enabled"] = json!(active);
             let mut elements = vec![
                 fake::element("0/ps", Some(PLAYER_SEARCH_REPORT), "View", None, &[]),
                 clear,
@@ -4396,6 +4446,18 @@ mod tests {
                     &["quick-filters-dropdown"],
                 ),
             ];
+            // The fully-known subset is empty; the unrestricted UI has visible players.
+            if !active {
+                for n in 0..25 {
+                    elements.push(fake::element(
+                        &format!("0/ps/rows/{n}/name"),
+                        Some("primary-text"),
+                        "SIText",
+                        Some(&format!("Visible player {n}")),
+                        &["player-name-button-template", "playertable"],
+                    ));
+                }
+            }
             let mut unbound = unbound.lock().unwrap();
             let binding = *open && *unbound > 0;
             if binding && req["name"] == json!(MENU) {
@@ -4426,7 +4488,7 @@ mod tests {
                 "ui_press" => {
                     let path = req["path"].as_str().unwrap().to_string();
                     log.lock().unwrap().push(path.clone());
-                    if path == "0/ps/clear/label" && !clear_enabled {
+                    if path == "0/ps/clear/label" && !active {
                         return json!({
                             "id": id,
                             "ok": false,
@@ -4434,12 +4496,15 @@ mod tests {
                         })
                         .to_string();
                     }
-                    if path == "0/ps/qf/text" {
+                    if path == "0/ps/clear/label" {
+                        active = !clear_lands;
+                    } else if path == "0/ps/qf/text" {
                         *open = !*open;
                         if *open {
                             *unbound = unbound_polls;
                         }
                     } else if path.starts_with("0/menu/") {
+                        active = true;
                         *open = false;
                     }
                     json!({ "via": "SIButton.Submit" })
@@ -4473,8 +4538,6 @@ mod tests {
 
         let (server, pressed) = player_search_server(true);
         let _env = BridgeEnv::set(server.addr());
-        let all = player_search(&json!({ "quick_filter": "all", "limit": 5 })).unwrap();
-        assert_eq!(all["quick_filter_label"], json!("Todos os Jogadores"));
         let two = player_search(&json!({ "quick_filter": "two_footed", "limit": 5 })).unwrap();
         assert_eq!(two["quick_filter_label"], json!("Ambidextro"));
         pressed.lock().unwrap().clear();
@@ -4497,12 +4560,67 @@ mod tests {
         use crate::game::bridge::tests::BridgeEnv;
 
         // The menu is shown with no children for two polls before its rows bind.
-        let (server, pressed) = player_search_server_with(false, &ENGLAND, 2);
+        let (server, pressed) = player_search_server_with(false, &ENGLAND, 2, true);
         let _env = BridgeEnv::set(server.addr());
-        let reply = player_search(&json!({ "quick_filter": "all", "limit": 5 }))
+        let reply = player_search(&json!({ "quick_filter": "forwards", "limit": 5 }))
             .expect("an unbound menu is waited for, not misread as an empty one");
-        assert_eq!(reply["quick_filter_label"], json!("Todos os Jogadores"));
-        assert_eq!(*pressed.lock().unwrap(), vec!["0/ps/qf/text", "0/menu/12"]);
+        assert_eq!(reply["quick_filter_label"], json!("Avançados"));
+        assert_eq!(*pressed.lock().unwrap(), vec!["0/ps/qf/text", "0/menu/11"]);
+    }
+
+    #[test]
+    fn all_returns_the_unfiltered_visible_table_in_pt_and_en_not_the_last_knowledge_preset() {
+        use crate::game::bridge::tests::BridgeEnv;
+
+        // Only the trailing labels are asserted by the live evidence in #238. The other
+        // slots deliberately have no meaning here: no menu row should ever be pressed.
+        const PT: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "Completa"];
+        const EN: [&str; 9] = [
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "Extensive Knowledge",
+        ];
+        for menu in [&PT, &EN] {
+            let (server, pressed) = player_search_server_with(true, menu, 0, true);
+            let _env = BridgeEnv::set(server.addr());
+            let err = player_search(&json!({ "quick_filter": "all", "clear": false }))
+                .expect_err("do not silently remove active filters");
+            assert_eq!(err.code, Code::PreconditionFailed);
+            assert!(pressed.lock().unwrap().is_empty());
+
+            let all = player_search(&json!({ "quick_filter": "all" })).unwrap();
+            assert_eq!(all["quick_filter"], "all");
+            assert!(all["quick_filter_label"].is_null()); // No menu label was pressed.
+            assert_eq!(all["quick_filter_resolution"], "unfiltered_report");
+            assert_eq!(all["scanned"], 25);
+            assert_eq!(all["count"], 25);
+            assert_eq!(all["players"][24]["name"], "Visible player 24");
+            assert_eq!(*pressed.lock().unwrap(), vec!["0/ps/clear/label"]);
+
+            pressed.lock().unwrap().clear();
+            let already_clear =
+                player_search(&json!({"quick_filter": "full", "clear": false})).unwrap();
+            assert_eq!(already_clear["players"], all["players"]);
+            assert!(pressed.lock().unwrap().is_empty()); // Also works on a pristine report.
+        }
+    }
+
+    #[test]
+    fn all_does_not_report_success_when_the_filters_do_not_clear() {
+        use crate::game::bridge::tests::BridgeEnv;
+
+        let (server, pressed) = player_search_server_with(true, &ENGLAND, 0, false);
+        let _env = BridgeEnv::set(server.addr());
+        let err = player_search(&json!({"quick_filter": "all"})).unwrap_err();
+        assert_eq!(err.code, Code::NotConfirmed);
+        assert!(err.message.contains("Clear Filters becoming disabled"));
+        assert_eq!(*pressed.lock().unwrap(), vec!["0/ps/clear/label"]);
     }
 
     #[test]
@@ -4510,7 +4628,7 @@ mod tests {
         use crate::game::bridge::tests::BridgeEnv;
 
         const POPUP: [&str; 3] = ["Guardar", "Carregar", "Apagar"];
-        let (server, pressed) = player_search_server_with(false, &POPUP, 0);
+        let (server, pressed) = player_search_server_with(false, &POPUP, 0, true);
         let _env = BridgeEnv::set(server.addr());
         let err = player_search(&json!({ "quick_filter": "transfer_listed", "limit": 5 }))
             .expect_err("a 3-entry popup is not a Quick Filters menu");
