@@ -444,7 +444,7 @@ translations! {
     "Review this preview before applying." => "Revê esta pré-visualização antes de aplicar.",
     "Run a new preview to apply the current form." =>
         "Executa uma nova pré-visualização para aplicar o formulário atual.",
-    "Recent Actions" => "Ações Recentes",
+    "Recent" => "Recentes", "Recent Actions" => "Ações Recentes",
     "Read" => "Leitura", "Write" => "Escrita", "Write !" => "Escrita !",
     // Manage boards
     "2D Tactical Pitch" => "Campo Tático 2D",

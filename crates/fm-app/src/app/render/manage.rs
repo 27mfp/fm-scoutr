@@ -610,7 +610,7 @@ impl FmScoutr {
         el.into_any_element()
     }
     fn render_manage_result(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(run) = self.manage.last_run.clone() else {
+        let Some(run) = self.manage.displayed_run().cloned() else {
             let m = self.tr("Action results appear here as structured cards and tables.");
             let el = div().p_3().rounded_md().bg(cx.theme().group_box);
             let el = el.debug_selector(|| "manage-result-empty".into());
@@ -621,24 +621,20 @@ impl FmScoutr {
         let scol = yn(run.outcome.is_err(), t.danger, ok_c);
         let sum = ui::text_xs(run.summary_line()).text_color(scol);
         let hdr = hrow(true).children([ui::title_sm(run.action_title.clone()), sum]);
+        let run_id = run.id;
+        let c_lbl = self.tr(yn(self.manage.copied_notice, "Copied JSON", "Copy JSON"));
+        let c_cb = on!(cx, move |t, cx| t.copy_manage_result(run_id, cx));
+        let copy = tg("manage-result-copy", b("manage-copy-json", c_lbl, G, c_cb));
+        let top = hrow(true).justify_between().child(hdr).child(copy);
         let Ok(value) = &run.outcome else {
             let err = run.outcome.as_ref().unwrap_err();
             let s = format!("[{}] {}", err.code, err.message);
             let msg = div().text_sm().text_color(t.danger).child(s);
             let next = ui::muted_xs(format!("Next step: {}", err.next_step), cx);
             let el = lg_card("manage-result", cx).border_color(t.danger);
-            return el.children([hdr, msg, next]).into_any_element();
+            return el.children([top, msg, next]).into_any_element();
         };
         let fmt = manage_view::format_result(value);
-        let raw = fmt.raw_json.clone();
-        let c_lbl = self.tr(yn(self.manage.copied_notice, "Copied JSON", "Copy JSON"));
-        let c_cb = on!(cx, move |t, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(raw.clone()));
-            t.manage.copied_notice = true;
-            cx.notify();
-        });
-        let copy = b("manage-copy-json", c_lbl, G, c_cb);
-        let top = h2().justify_between().child(hdr).child(copy);
         let mut card = lg_card("manage-result", cx).gap_3().child(top);
         if run.is_dry_run() {
             let current = self.manage.current_preview().is_some();
@@ -693,6 +689,16 @@ impl FmScoutr {
         }
         card.into_any_element()
     }
+    fn copy_manage_result(&mut self, run_id: u64, cx: &mut Context<Self>) {
+        let Some(run) = self.manage.displayed_run().filter(|r| r.id == run_id) else {
+            return;
+        };
+        if let Ok(json) = run.clipboard_json() {
+            cx.write_to_clipboard(ClipboardItem::new_string(json));
+            self.manage.copied_notice = true;
+            cx.notify();
+        }
+    }
     fn render_manage_history(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let runs: Vec<ActionRun> = self.manage.history.iter().take(12).cloned().collect();
         let t = cx.theme();
@@ -702,6 +708,7 @@ impl FmScoutr {
             let col = yn(run.outcome.is_err(), dg, mf);
             let sum = ui::ellipsis(flex_el(ui::text_xs(run.summary_line())));
             let cb = on_w!(cx, move |t, w, cx| {
+                t.manage.preview_id = None; // Inspecting a historical preview is not permission to apply.
                 t.manage.last_run = Some(rc.clone());
                 t.select_manage_action(&name, Some(&args), false, w, cx);
             });
