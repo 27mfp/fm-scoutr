@@ -803,6 +803,46 @@ pub const TOOLS: &[Tool] = &[
         run: game_club::budget_adjust,
     },
     Tool {
+        name: "game_opponent_report_read",
+        title: "Read the visible opponent report",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: crate::game::report_sections::opponent,
+    },
+    Tool {
+        name: "game_finances_projection_read",
+        title: "Read annual financial projections and debt",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: crate::game::report_sections::finances,
+    },
+    Tool {
+        name: "game_affiliates_manage",
+        title: "List or manage club affiliations",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: crate::game::club_actions::affiliates,
+    },
+    Tool {
+        name: "game_playable_leagues_manage",
+        title: "List playable leagues or add one",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: crate::game::club_actions::leagues,
+    },
+    Tool {
+        name: "game_player_follow",
+        title: "Follow or unfollow the displayed player",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: crate::game::club_actions::follow,
+    },
+    Tool {
         name: "game_national_pool_read",
         title: "Read the national pool or squad",
         backend: Backend::GameBridge,
@@ -1692,8 +1732,8 @@ fn execute_for(protocol: WireProtocol, name: &str, arguments: &Value) -> Option<
             WireProtocol::Modern => fog::enforce_request(name, arguments),
         })
         .and_then(|()| {
-            if crate::game::visible_actions::list_adverts(name, arguments) {
-                crate::game::adverts::list()
+            if let Some(list) = crate::game::visible_actions::listing(name, arguments) {
+                list()
             } else {
                 match crate::write_guard::enforce_and_prepare(tool, arguments)? {
                     crate::write_guard::GuardDecision::DryRun(preview) => Ok(preview),

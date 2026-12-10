@@ -203,6 +203,7 @@ pub fn domain_for(name: &str) -> ActionDomain {
         | "game_advance"
         | "game_holiday_go"
         | "game_job_market_read"
+        | "game_playable_leagues_manage"
         | "game_cup_draw"
         | "game_job_apply"
         | "game_job_interview"
@@ -247,6 +248,7 @@ pub fn domain_for(name: &str) -> ActionDomain {
         | "game_set_piece_priorities"
         | "game_penalties_manage"
         | "game_data_hub_read"
+        | "game_opponent_report_read"
         | "game_opposition_report_read"
         | "save_tactics_read" => ActionDomain::Tactics,
 
@@ -289,6 +291,7 @@ pub fn domain_for(name: &str) -> ActionDomain {
         | "game_discipline_manage"
         | "game_youth_candidates_read"
         | "game_player_talk"
+        | "game_player_follow"
         | "game_player_action"
         | "game_player_release"
         | "save_squad_list"
@@ -332,6 +335,8 @@ pub fn domain_for(name: &str) -> ActionDomain {
         | "game_club_vision_negotiate"
         | "game_season_expectations_set"
         | "game_squad_bonuses_set"
+        | "game_finances_projection_read"
+        | "game_affiliates_manage"
         | "game_finances_read"
         | "game_club_facilities_read"
         | "game_standings_read"
@@ -484,7 +489,7 @@ pub fn action(name: &str) -> Option<ActionSpec> {
 /// Whether these arguments select a write, including tools with both read and write modes.
 pub fn requires_apply(name: &str, arguments: &Value) -> bool {
     tools::find(name).is_some_and(|tool| !tool.read_only)
-        && !crate::game::visible_actions::list_adverts(name, arguments)
+        && crate::game::visible_actions::listing(name, arguments).is_none()
         && !write_guard::is_read_only_call(name, arguments)
 }
 
