@@ -8,6 +8,8 @@ use crate::reply::{ToolError, ToolResult};
 use serde_json::{Value, json};
 
 const CARD: &str = "PreferencesFMMenuCard";
+const DETAILED_TAB: &str = "AllPreferencesOverviewPreferencesFMMenuCardGridCompositionSet";
+const TAB_BUTTON: &str = "navigation-tab-default-default";
 const MENU: &str = "FMMenuDropdown";
 const ROW: &str = "FMMenuDropdownRowBody";
 
@@ -84,9 +86,42 @@ fn open() -> Result<Element, ToolError> {
     wait_for_panel(CARD, CARD)?;
     named_wait(CARD, None)
 }
+fn language_setting(root: &Element) -> Result<Option<Element>, ToolError> {
+    let Some(region) = named("RegionPreferences", Some(&root.path))? else {
+        return Ok(None);
+    };
+    named("LanguageSetting", Some(&region.path))
+}
+
+fn detailed_tab(root: &Element) -> Result<Option<Element>, ToolError> {
+    // Quick and Detailed reuse the same tab-button name. Only press the button
+    // under the Detailed composition in this card's tab bar, never a translated
+    // label, a content-pane template, or a button on another Preferences panel.
+    one(
+        shown(json!({"under":root.path,"name":TAB_BUTTON}))?
+            .into_iter()
+            .filter(|e| e.enabled && e.under(DETAILED_TAB) && e.under("TabButtons"))
+            .collect(),
+        "Detailed preferences tab",
+    )
+}
+
 fn field(root: &Element) -> Result<Element, ToolError> {
-    let region = named_wait("RegionPreferences", Some(&root.path))?;
-    let lang = named_wait("LanguageSetting", Some(&region.path))?;
+    let mut switched = false;
+    let lang = wait_for(
+        CARD,
+        "LanguageSetting on the Detailed preferences tab",
+        || {
+            if let Some(lang) = language_setting(root)? {
+                return Ok(Some(lang));
+            }
+            if !switched && let Some(tab) = detailed_tab(root)? {
+                press_expected(&tab, TAB_BUTTON)?;
+                switched = true;
+            }
+            Ok(None)
+        },
+    )?;
     named_wait("SelectionField", Some(&lang.path))
 }
 fn read_field(f: &Element) -> Result<String, ToolError> {
@@ -272,10 +307,12 @@ mod tests {
     fn apply_reopens_preferences_to_read_back_and_refuses_a_reverted_value() {
         use crate::game::bridge::tests::{BridgeEnv, ScriptedServer};
         use crate::game::ui::fake;
-        for persist in [true, false] {
+        for (quick, persist) in [(true, true), (true, false), (false, true)] {
             let mut menu = false;
             let mut card = false;
             let mut dropdown = false;
+            let mut detailed = false;
+            let mut region_reads_before_binding = 0u8;
             let mut saved = "Português";
             let mut staged = saved;
             let server = ScriptedServer::start(move |line| {
@@ -307,21 +344,90 @@ mod tests {
                         if card {
                             for (path, name) in [
                                 ("0/2", CARD),
-                                ("0/2/0", "RegionPreferences"),
-                                ("0/2/0/0", "LanguageSetting"),
-                                ("0/2/0/0/0", "SelectionField"),
                                 ("0/2/3", "ConfirmButton"),
                                 ("0/2/4", "CancelButton"),
+                                ("0/2/5", "TabButtons"),
                             ] {
                                 tree.push(fake::element(path, Some(name), "Box", None, &[]));
                             }
+                            let overview = "OverviewPreferencesFMMenuCardGridCompositionSet";
+                            for (i, composition, caption) in [
+                                (
+                                    0,
+                                    overview,
+                                    if saved == "English" {
+                                        "Quick"
+                                    } else {
+                                        "Rápido"
+                                    },
+                                ),
+                                (
+                                    1,
+                                    DETAILED_TAB,
+                                    if saved == "English" {
+                                        "Detailed"
+                                    } else {
+                                        "Detalhado"
+                                    },
+                                ),
+                            ] {
+                                let path = format!("0/2/5/{i}");
+                                tree.push(fake::element(
+                                    &path,
+                                    Some(composition),
+                                    "Box",
+                                    None,
+                                    &["TabButtons", CARD],
+                                ));
+                                tree.push(fake::element(
+                                    &format!("{path}/0"),
+                                    Some(TAB_BUTTON),
+                                    "SIButton",
+                                    None,
+                                    &[composition, "TabButtons", CARD],
+                                ));
+                                tree.push(fake::element(
+                                    &format!("{path}/0/0"),
+                                    None,
+                                    "SIText",
+                                    Some(caption),
+                                    &[TAB_BUTTON, composition, "TabButtons", CARD],
+                                ));
+                            }
+                            // The control name is shared outside the card tab bar as well.
                             tree.push(fake::element(
-                                "0/2/0/0/0/0",
+                                "0/2/6",
+                                Some(TAB_BUTTON),
+                                "SIButton",
                                 None,
-                                "SIText",
-                                Some(staged),
-                                &["SelectionField"],
+                                &[DETAILED_TAB, "SettingsContent"],
                             ));
+                            if !detailed {
+                                tree.push(fake::element(
+                                    "0/2/7",
+                                    Some("QuickPreferencesBlockFM"),
+                                    "Box",
+                                    None,
+                                    &[overview, CARD],
+                                ));
+                            } else if region_reads_before_binding == 0 {
+                                for (path, name) in [
+                                    ("0/2/0", "RegionPreferences"),
+                                    ("0/2/0/0", "LanguageSetting"),
+                                    ("0/2/0/0/0", "SelectionField"),
+                                ] {
+                                    tree.push(fake::element(path, Some(name), "Box", None, &[]));
+                                }
+                                tree.push(fake::element(
+                                    "0/2/0/0/0/0",
+                                    None,
+                                    "SIText",
+                                    Some(staged),
+                                    &["SelectionField"],
+                                ));
+                            } else if r["name"] == "RegionPreferences" {
+                                region_reads_before_binding -= 1;
+                            }
                             if dropdown {
                                 let mut f =
                                     fake::element("0/5", Some("FloatingElement"), "Box", None, &[]);
@@ -344,7 +450,15 @@ mod tests {
                             "0/1/0" => {
                                 menu = false;
                                 card = true;
+                                detailed = !quick;
+                                region_reads_before_binding = 0;
                                 staged = saved;
+                            }
+                            "0/2/5/1/0" => {
+                                assert!(!detailed, "do not re-press a tab while it binds");
+                                assert_eq!(r["expect"], TAB_BUTTON);
+                                detailed = true;
+                                region_reads_before_binding = 2;
                             }
                             "0/2/0/0/0" => dropdown = true,
                             "0/5/0" => {
@@ -377,6 +491,14 @@ mod tests {
                 assert!(result.unwrap_err().message.contains("reopened Preferences"));
             }
             let requests = server.requests();
+            // Fresh Preferences cards may open on Quick again after confirmation.
+            assert_eq!(
+                requests
+                    .iter()
+                    .filter(|r| r["op"] == "ui_press" && r["path"] == "0/2/5/1/0")
+                    .count(),
+                if quick { 2 } else { 0 }
+            );
             assert_eq!(
                 requests
                     .iter()
