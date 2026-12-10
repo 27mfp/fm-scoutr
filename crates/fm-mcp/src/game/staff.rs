@@ -1,7 +1,7 @@
 //! Read only the staff rows FM renders. No save data, backing records or people lookup.
 use crate::game::ui::{
-    Element, MENU_TRIES, not_confirmed, panel_open, pause, plain, press, scroll_of, shown,
-    wait_for, wait_for_panel,
+    Element, MENU_TRIES, not_confirmed, panel_open, parent, pause, plain, shown, wait_for,
+    wait_for_panel,
 };
 use crate::game::{bridge, labels, recruitment, secondary_tabs};
 use crate::reply::{ToolError, ToolResult};
@@ -33,32 +33,83 @@ fn open(screen: &str, panel: &str) -> Result<Element, ToolError> {
             format!("the game's {panel} tab did not open"),
         ));
     }
-    let root = wait_for(panel, "a visible staff panel", || {
+    wait_for(panel, "a visible staff panel", || {
         unique(shown(json!({"name":panel}))?, panel)
-    })?;
-    if panel == ALL && shown(json!({"name":CONTRACTS,"under":root.path}))?.is_empty() {
-        let tab = wait_for(ALL, "the all-staff directory tab", || {
-            unique(
-                shown(json!({"name":"navigation-tab-title-text","under":root.path}))?
-                    .into_iter()
-                    .filter(|e| {
-                        plain(e).is_some_and(|s| {
-                            labels::is_label(&s, &["todos os funcionários", "All Staff"])
-                        })
-                    })
-                    .collect(),
-                ALL,
-            )
-        })?;
-        press(&tab)?;
+    })
+}
+
+fn names(root: &Element) -> Result<Vec<Element>, ToolError> {
+    Ok(shown(json!({"name":"primary-text","under":root.path}))?
+        .into_iter()
+        .filter(name_cell)
+        .collect())
+}
+
+fn bound_names(root: &Element) -> Result<Vec<Element>, ToolError> {
+    for _ in 0..MENU_TRIES {
+        pause();
+        let found = names(root)?;
+        if !found.is_empty() {
+            return Ok(found);
+        }
     }
-    if panel == ALL {
-        wait_for(ALL, "the rendered staff contracts table", || {
-            unique(shown(json!({"name":CONTRACTS,"under":root.path}))?, ALL)
-        })
-    } else {
-        Ok(root)
+    Ok(Vec::new())
+}
+
+// The issue's Overview and department titles live under TabButtons; hidden international
+// tabs share the template. Use structural identities, not the current language's caption.
+fn tab_key(tab: &Element) -> Option<&str> {
+    if !tab.shown || !tab.enabled || !tab.under("TabButtons") {
+        return None;
     }
+    tab.ancestors.iter().map(String::as_str).find(|id| {
+        *id == "OverviewTabGridCompositionSet"
+            || (!id.starts_with("International") && id.ends_with("TeamTabGridCompositionSet"))
+    })
+}
+
+fn tabs(root: &Element) -> Result<Vec<Element>, ToolError> {
+    let mut titles: Vec<_> = shown(json!({"name":"navigation-tab-title-text","under":root.path}))?
+        .into_iter()
+        .filter(|t| tab_key(t).is_some())
+        .collect();
+    // Some skins expose only the text type and the structural tab identity, not the
+    // title's name. Accept a unique visible caption per key, never a random child.
+    for bar in shown(json!({"name":"TabButtons","under":root.path}))? {
+        let captions = shown(json!({"type":"SIText","under":bar.path}))?;
+        let mut grouped = std::collections::BTreeMap::<String, Vec<Element>>::new();
+        for caption in captions {
+            if let Some(key) = tab_key(&caption)
+                && plain(&caption).is_some()
+                && !titles.iter().any(|t| tab_key(t) == Some(key))
+            {
+                grouped.entry(key.to_owned()).or_default().push(caption);
+            }
+        }
+        for (_, group) in grouped {
+            if let Some(title) = unique(group, ALL)? {
+                titles.push(title);
+            }
+        }
+    }
+    Ok(titles)
+}
+
+fn press_tab(root: &Element, key: &str) -> Result<(), ToolError> {
+    let tab = unique(
+        tabs(root)?
+            .into_iter()
+            .filter(|t| tab_key(t) == Some(key))
+            .collect(),
+        ALL,
+    )?
+    .ok_or_else(|| not_confirmed(ALL, "the requested visible staff tab disappeared"))?;
+    bridge::ui_press(
+        &tab.path,
+        tab.text.as_deref().or(tab.name.as_deref()),
+        false,
+    )?;
+    Ok(())
 }
 
 fn name_cell(el: &Element) -> bool {
@@ -90,37 +141,156 @@ fn row_root(view: &Element, cell: &Element) -> Option<String> {
     Some(format!("{}/{row}", view.path))
 }
 
-fn displayed_rows(
+// A bound SelectionCell is a direct child of its data row (also used by job_rows).
+// For layouts without that marker or a named table View, accept the row branch only
+// when another visible person's link has the identical template tail in a sibling slot.
+fn row_path(
+    cell: &Element,
     names: &[Element],
-    texts: &[Element],
+    selections: &[Element],
     view: Option<&Element>,
-    q: &str,
-) -> Vec<Value> {
-    names
+    scroller: Option<&Element>,
+) -> Option<String> {
+    let own_row = |r: &str| {
+        let prefix = format!("{r}/");
+        names.iter().filter(|n| n.path.starts_with(&prefix)).count() == 1
+    };
+    if let Some(row) = selections
         .iter()
-        .filter(|e| name_cell(e))
-        .filter_map(|cell| {
-            let name = plain(cell)?;
-            // Read cells only where the row boundary is established from the table widget.
-            let row = view.and_then(|v| row_root(v, cell));
-            let cells: Vec<_> = row
-                .as_ref()
-                .map(|r| {
-                    let prefix = format!("{r}/");
-                    texts
-                        .iter()
-                        .filter(|e| e.shown && e.path != cell.path && e.path.starts_with(&prefix))
-                        .filter_map(plain)
-                        .collect()
+        .map(|s| parent(&s.path))
+        .filter(|r| cell.path.starts_with(&format!("{r}/")) && own_row(r))
+        .max_by_key(|r| r.len())
+    {
+        return Some(row.to_owned());
+    }
+    if let Some(row) = view.and_then(|v| row_root(v, cell)).filter(|r| own_row(r)) {
+        return Some(row);
+    }
+    // Two unrelated sections can render similar-looking links: infer siblings only
+    // below the confirmed table scroller, never across the whole screen.
+    let scroll = scroller.filter(|s| s.contains(cell))?;
+    let mut row = parent(&cell.path);
+    while let Some((container, _)) = row.rsplit_once('/') {
+        if row == scroll.path {
+            break;
+        }
+        let tail = &cell.path[row.len()..];
+        if own_row(row)
+            && names.iter().filter(|n| n.path != cell.path).any(|n| {
+                n.path.strip_suffix(tail).is_some_and(|sibling| {
+                    sibling != row && parent(sibling) == container && own_row(sibling)
                 })
-                .unwrap_or_default();
-            let q = labels::norm(q);
-            (q.is_empty()
-                || labels::norm(&name).contains(&q)
-                || cells.iter().any(|c| labels::norm(c).contains(&q)))
-            .then(|| json!({"name":name,"visible_cells":cells}))
-        })
-        .collect()
+            })
+        {
+            return Some(row.to_owned());
+        }
+        row = container;
+    }
+    None
+}
+
+fn table_scroll(root: &Element, people: &[Element]) -> Result<Option<Element>, ToolError> {
+    let mut matches = Vec::new();
+    if people.is_empty() {
+        return Ok(None);
+    }
+    for kind in ["ScrollView", "SIScrollView"] {
+        matches.extend(
+            shown(json!({"type":kind,"under":root.path}))?
+                .into_iter()
+                .filter(|s| {
+                    people.iter().all(|n| s.contains(n))
+                        && !s.under("TabButtons")
+                        && !s.under("ScrollView_Headers")
+                }),
+        );
+    }
+    Ok(matches.into_iter().max_by_key(|s| s.path.len()))
+}
+
+#[derive(Default)]
+struct Page {
+    staff: Vec<Value>,
+    observed: usize,
+    offset: Option<f64>,
+    max: Option<f64>,
+}
+
+fn read_page(
+    root: &Element,
+    mut people: Vec<Element>,
+    args: &Value,
+    search: bool,
+) -> Result<Page, ToolError> {
+    let mut page = Page::default();
+    let want = args["scroll_offset"].as_u64().unwrap_or(0);
+    let scroller = table_scroll(root, &people)?;
+    if let Some(scroll) = &scroller {
+        // The bridge returns its actual scroll metrics only from the public scroll setter.
+        // A call with no cursor reads page zero; never guess an offset from the requested value.
+        let reply = bridge::ui_set_value(&scroll.path, json!(want))?;
+        page.offset = reply["value"].as_f64();
+        page.max = reply["max"].as_f64();
+        people = bound_names(root)?;
+    } else if want != 0 && !people.is_empty() {
+        return Err(not_confirmed(
+            if search { SEARCH } else { ALL },
+            "no visible staff list can be scrolled",
+        ));
+    }
+    page.observed = people.len();
+    let views = shown(json!({"name":"View","under":root.path}))?;
+    let table = table_view(&views, &people);
+    let selections = shown(json!({"type":"SelectionCell","under":root.path}))?;
+    let q = labels::norm(args["query"].as_str().unwrap_or(""));
+    let filter = if search {
+        args["name"].as_str().map(labels::norm)
+    } else {
+        None
+    };
+    for cell in &people {
+        let Some(name) = plain(cell) else {
+            continue;
+        };
+        if filter
+            .as_ref()
+            .is_some_and(|f| !labels::norm(&name).contains(f))
+        {
+            continue;
+        }
+        let mut cells = Vec::new();
+        if let Some(row) = row_path(
+            cell,
+            &people,
+            &selections,
+            table.as_ref(),
+            scroller.as_ref(),
+        ) {
+            let texts = shown(json!({"type":"SIText","under":row}))?;
+            // A virtual row may have rebound after collecting names. Do not mix identities.
+            let mut ids = texts.iter().filter(|t| name_cell(t));
+            if !ids
+                .next()
+                .is_some_and(|t| t.path == cell.path && plain(t).as_ref() == Some(&name))
+                || ids.next().is_some()
+            {
+                continue;
+            }
+            cells.extend(
+                texts
+                    .iter()
+                    .filter(|t| t.path != cell.path)
+                    .filter_map(plain),
+            );
+        }
+        if q.is_empty()
+            || labels::norm(&name).contains(&q)
+            || cells.iter().any(|c| labels::norm(c).contains(&q))
+        {
+            page.staff.push(json!({"name":name,"visible_cells":cells}));
+        }
+    }
+    Ok(page)
 }
 
 fn read(args: &Value, search: bool) -> ToolResult {
@@ -134,88 +304,83 @@ fn read(args: &Value, search: bool) -> ToolResult {
         panel,
     )?;
     if search
-        && let Some(name) = args["name"]
+        && let Some(n) = args["name"]
             .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty())
     {
-        recruitment::apply_name_search(name)?;
+        recruitment::apply_name_search(n)?;
     }
-    // A rebind can momentarily expose no cells. Do not equate that to an empty career.
-    let names = || -> Result<Vec<Element>, ToolError> {
-        Ok(
-            shown(json!({"name":"primary-text","under":root.path,"limit":200}))?
-                .into_iter()
-                .filter(name_cell)
-                .collect(),
-        )
-    };
-    let mut current = Vec::new();
-    for _ in 0..MENU_TRIES {
-        pause();
-        current = names()?;
-        if !current.is_empty() {
-            break;
-        }
-    }
-    let mut offset = None;
-    let mut max = None;
-    if let Some(want) = args["scroll_offset"].as_u64() {
-        let scroll = match current.first() {
-            Some(c) => scroll_of(c)?,
-            None => None,
-        };
-        if let Some(scroll) = scroll {
-            let reply = bridge::ui_set_value(&scroll, json!(want))?;
-            max = reply["max"].as_f64();
-            offset = max.map(|m| (want as f64).min(m));
-            pause();
-            current = names()?;
-        } else if want != 0 {
-            return Err(not_confirmed(
-                panel,
-                "no visible staff list can be scrolled",
-            ));
-        }
-    }
-    let views = shown(json!({"name":"View","under":root.path,"limit":200}))?;
-    let view = table_view(&views, &current);
-    let mut texts = Vec::new();
-    if let Some(ref view) = view {
-        // Per-row reads avoid the bridge's 200-element cap starving the final visible rows.
-        let mut rows = std::collections::BTreeSet::new();
-        for cell in &current {
-            if let Some(row) = row_root(view, cell)
-                && rows.insert(row.clone())
-            {
-                texts.extend(shown(json!({"type":"SIText","under":row,"limit":200}))?);
+    let initial = bound_names(&root)?;
+    let mut page = Page::default();
+    let mut departments = Vec::new();
+    if !search && initial.is_empty() {
+        let visible = tabs(&root)?;
+        let overview = "OverviewTabGridCompositionSet";
+        let has_overview = visible.iter().any(|t| tab_key(t) == Some(overview));
+        let mut seen = std::collections::BTreeSet::new();
+        let keys: Vec<_> = visible
+            .iter()
+            .filter_map(tab_key)
+            .filter(|k| *k != overview && seen.insert(*k))
+            .collect();
+        if has_overview && !keys.is_empty() {
+            for id in keys {
+                press_tab(&root, id)?;
+                let people = bound_names(&root)?;
+                let mut part = read_page(&root, people, args, false)?;
+                for row in &mut part.staff {
+                    row["department_tab"] = json!(id);
+                }
+                departments.push(json!({"tab":id,"observed_name_cells":part.observed,"scroll_offset":part.offset,"scroll_max":part.max}));
+                page.staff.extend(part.staff);
+                page.observed += part.observed;
+                page.offset = page.offset.into_iter().chain(part.offset).reduce(f64::max);
+                page.max = page.max.into_iter().chain(part.max).reduce(f64::max);
+                // Return to the demonstrably empty overview before the next read. Otherwise
+                // a late rebind could silently attribute the previous roster to a new tab.
+                press_tab(&root, overview)?;
+                wait_for(ALL, "the overview to release its staff rows", || {
+                    Ok(names(&root)?.is_empty().then_some(()))
+                })?;
+            }
+        } else {
+            // Older layouts provide a dedicated All Staff tab/StaffContractsTable instead.
+            if let Some(tab) = unique(
+                shown(json!({"name":"navigation-tab-title-text","under":root.path}))?
+                    .into_iter()
+                    .filter(|e| {
+                        plain(e).is_some_and(|s| {
+                            labels::is_label(&s, &["todos os funcionários", "All Staff"])
+                        })
+                    })
+                    .collect(),
+                ALL,
+            )? {
+                bridge::ui_press(&tab.path, tab.text.as_deref(), false)?;
+                let contracts = wait_for(ALL, CONTRACTS, || {
+                    unique(shown(json!({"name":CONTRACTS,"under":root.path}))?, ALL)
+                })?;
+                page = read_page(&contracts, bound_names(&contracts)?, args, false)?;
             }
         }
+    } else {
+        page = read_page(&root, initial, args, search)?;
     }
     if !panel_open(panel)? {
         return Err(not_confirmed(panel, "staff panel closed during the read"));
     }
-    let q = args["query"].as_str().unwrap_or("");
-    let mut rows = displayed_rows(&current, &texts, view.as_ref(), q);
-    // A previous search can remain bound briefly. Never return it as a new name match.
-    if search
-        && let Some(n) = args["name"]
-            .as_str()
-            .map(labels::norm)
-            .filter(|n| !n.is_empty())
-    {
-        rows.retain(|row| {
-            row["name"]
-                .as_str()
-                .is_some_and(|s| labels::norm(s).contains(&n))
-        });
+    let mut result = json!({"panel":panel,"staff":page.staff,"scope":"rendered_rows","observed_name_cells":page.observed,
+        "scroll_offset":page.offset,"scroll_max":page.max,"note":if page.observed==0 {
+            "No staff name cells are currently visible. This does not establish that the club or database is empty."
+        }else{"Only rendered names and cell text are returned. The default scroll page is zero."}});
+    if !departments.is_empty() {
+        result["department_pages"] = json!(departments);
+        result["note"] = json!(
+            "Visible club departments only. Scroll offsets are clamped per department; the summary gives the largest reported values."
+        );
     }
-    Ok(
-        json!({"panel":panel,"staff":rows,"scope":"rendered_rows","observed_name_cells":current.len(),
-       "scroll_offset":offset,"scroll_max":max,
-       "note": if current.is_empty() {"No staff name cells are currently visible. This does not establish that the club or database is empty."}
-       else {"Only names and cell text currently rendered by FM are returned; this is not the whole staff database."}}),
-    )
+    Ok(result)
 }
 
 pub fn staff_read(args: &Value) -> ToolResult {
@@ -232,56 +397,258 @@ mod tests {
         Element::parse(&json!({"path":path,"name":name,"text":text,"shown":shown,"ancestors":anc}))
     }
     #[test]
-    fn only_visible_people_and_their_own_rendered_cells_in_both_locales() {
-        for job in ["Preparador Físico", "Fitness Coach"] {
-            let v = cell("0/2", "View", "", &[CONTRACTS], true);
-            let one = cell(
+    fn inferred_row_slot_does_not_collapse_homonyms_or_mix_neighbouring_row_numbers() {
+        let v = cell("0/2", "View", "", &[CONTRACTS], true);
+        let mut names = vec![
+            cell(
                 "0/2/0/1",
                 "primary-text",
-                "<link=\"0\">Rui Costa</link>",
+                "<link=0>Rui Costa</link>",
                 &[],
                 true,
-            );
-            let two = cell(
+            ),
+            cell(
                 "0/2/10/1",
                 "primary-text",
-                "<link=\"0\">Rui Costa</link>",
+                "<link=0>Rui Costa</link>",
                 &[],
                 true,
-            );
-            let hidden = cell(
+            ),
+            cell(
                 "0/2/1/1",
                 "primary-text",
-                "<link=\"0\">Invisible</link>",
+                "<link=0>Invisible</link>",
                 &[],
                 false,
-            );
-            let nation = cell(
+            ),
+            cell(
                 "0/2/0/3",
                 "primary-text",
-                "<link=\"0\">Portugal</link>",
+                "<link=0>Portugal</link>",
                 &["NationLink"],
                 true,
-            );
-            let texts = vec![
-                cell("0/2/0/2", "text", job, &[], true),
-                cell("0/2/10/2", "text", "Scout", &[], true),
-                cell("0/2/0/4", "text", "hidden salary", &[], false),
-            ];
-            let names = vec![one, two, hidden, nation];
-            assert_eq!(
-                table_view(std::slice::from_ref(&v), &names).unwrap().path,
-                "0/2"
-            );
-            assert_eq!(
-                displayed_rows(&names, &texts, Some(&v), ""),
-                vec![
-                    json!({"name":"Rui Costa","visible_cells":[job]}),
-                    json!({"name":"Rui Costa","visible_cells":["Scout"]})
-                ]
-            );
-            assert_eq!(displayed_rows(&names, &texts, Some(&v), job).len(), 1);
-            assert!(displayed_rows(&names, &texts, None, "Scout").is_empty());
+            ),
+        ];
+        names.retain(name_cell);
+        assert_eq!(names.len(), 2);
+        let table = table_view(std::slice::from_ref(&v), &names).unwrap();
+        assert_eq!(
+            row_path(&names[0], &names, &[], Some(&table), None).as_deref(),
+            Some("0/2/0")
+        );
+        assert_eq!(
+            row_path(&names[1], &names, &[], None, Some(&v)).as_deref(),
+            Some("0/2/10")
+        );
+    }
+
+    // Issue #224: exact panel/tab identities and visible search name from the live report.
+    // The remaining rows/roles, wrapper paths and timings are generated bridge fixtures,
+    // not a capture of the user's career.
+    #[test]
+    fn overview_visits_only_visible_departments_and_reads_search_row_siblings_and_cursor() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer};
+        use crate::game::ui::fake;
+        use std::sync::Mutex;
+        for en in [false, true] {
+            for search in [false, true] {
+                let panel = if search { SEARCH } else { ALL };
+                let screen = if search {
+                    "RecruitmentScreen"
+                } else {
+                    "ClubScreen"
+                };
+                let tab = Mutex::new(0usize);
+                let server = ScriptedServer::start(move |line| {
+                    let r: Value = serde_json::from_str(line).unwrap();
+                    let mut tab = tab.lock().unwrap();
+                    let result = match r["op"].as_str().unwrap() {
+                        "open_tab" => json!({}),
+                        "game_state" => json!({"open_panels":[screen,panel]}),
+                        "ui_press" => {
+                            // The hidden international tab must never be pressed.
+                            *tab = match r["path"].as_str().unwrap() {
+                                "0/7/0/0/0/1" => 0,
+                                "0/7/0/0/1/1" => 1,
+                                "0/7/0/0/2/1" => 2,
+                                other => panic!("unexpected tab: {other}"),
+                            };
+                            json!({})
+                        }
+                        "ui_set_value" => {
+                            assert_eq!(r["path"], "0/7/0/2");
+                            let max = if search { 47 } else { 20 * *tab };
+                            json!({"field":"ScrollView","value":r["value"].as_u64().unwrap().min(max as u64),"max":max})
+                        }
+                        "ui_find" => {
+                            let mut tree =
+                                vec![fake::element("0/7/0", Some(panel), "Panel", None, &[])];
+                            if !search {
+                                tree.push(fake::element(
+                                    "0/7/0/0",
+                                    Some("TabButtons"),
+                                    "TabButtonScrollView",
+                                    None,
+                                    &[panel],
+                                ));
+                                for (i, (key, label)) in [
+                                    (
+                                        "OverviewTabGridCompositionSet",
+                                        if en { "Overview" } else { "Visão Geral" },
+                                    ),
+                                    (
+                                        "CoachingTeamTabGridCompositionSet",
+                                        if en {
+                                            "Coaching Team"
+                                        } else {
+                                            "Equipa de Preparadores"
+                                        },
+                                    ),
+                                    (
+                                        "RecruitmentTeamTabGridCompositionSet",
+                                        if en {
+                                            "Recruitment Team"
+                                        } else {
+                                            "Equipa de Recrutamento"
+                                        },
+                                    ),
+                                    (
+                                        "InternationalCoachingTeamTabGridCompositionSet",
+                                        "International",
+                                    ),
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                {
+                                    let mut t = fake::element(
+                                        &format!("0/7/0/0/{i}/1"),
+                                        (!en).then_some("navigation-tab-title-text"),
+                                        "SIText",
+                                        Some(label),
+                                        &[key, "TabButtons", panel],
+                                    );
+                                    t["shown"] = json!(i != 3);
+                                    tree.push(t);
+                                }
+                            }
+                            if search || *tab > 0 {
+                                let kind = if en { "ScrollView" } else { "SIScrollView" };
+                                tree.push(fake::element(
+                                    "0/7/0/2",
+                                    Some("virtualised-body"),
+                                    kind,
+                                    None,
+                                    &[panel],
+                                ));
+                                // Another visible scroll control for the header isn't the row scroller.
+                                tree.push(fake::element(
+                                    "0/7/0/3",
+                                    Some("header"),
+                                    kind,
+                                    None,
+                                    &["ScrollView_Headers", panel],
+                                ));
+                                for i in 0..if search { 17 } else { 1 } {
+                                    let path = format!("0/7/0/2/h1/1/{i}");
+                                    let n = if i == 0 && (search || *tab == 1) {
+                                        "Hicham Aaboubou".into()
+                                    } else {
+                                        format!("Member-{tab}-{i}")
+                                    };
+                                    let link = format!("<link=0>{n}</link>");
+                                    let job =
+                                        format!("{} {i}", if en { "Coach" } else { "Preparador" });
+                                    if !search {
+                                        tree.push(fake::element(
+                                            &format!("{path}/0"),
+                                            None,
+                                            "SelectionCell",
+                                            None,
+                                            &["StaffList"],
+                                        ));
+                                    }
+                                    tree.extend([
+                                        fake::element(
+                                            &format!("{path}/1/4"),
+                                            Some("primary-text"),
+                                            "SIText",
+                                            Some(&link),
+                                            &["NonPlayerLink"],
+                                        ),
+                                        fake::element(
+                                            &format!("{path}/2/0"),
+                                            Some("role"),
+                                            "SIText",
+                                            Some(&job),
+                                            &["StaffList"],
+                                        ),
+                                        fake::element(
+                                            &format!("{path}/3"),
+                                            Some("primary-text"),
+                                            "SIText",
+                                            Some("<link=0>Portugal</link>"),
+                                            &["NationLink"],
+                                        ),
+                                    ]);
+                                    let mut hidden = fake::element(
+                                        &format!("{path}/4"),
+                                        Some("hidden"),
+                                        "SIText",
+                                        Some("not rendered"),
+                                        &[],
+                                    );
+                                    hidden["shown"] = json!(false);
+                                    tree.push(hidden);
+                                }
+                            }
+                            fake::find(&tree, &r)
+                        }
+                        op => panic!("unexpected {op}"),
+                    };
+                    json!({"id":r["id"],"ok":true,"result":result}).to_string()
+                });
+                let _env = BridgeEnv::set(server.addr());
+                let v = read(
+                    &if search {
+                        json!({})
+                    } else {
+                        json!({"scroll_offset":90})
+                    },
+                    search,
+                )
+                .unwrap();
+                let rows = v["staff"].as_array().unwrap();
+                assert_eq!(v["observed_name_cells"], if search { 17 } else { 2 });
+                assert_eq!(rows.len(), if search { 17 } else { 2 });
+                assert_eq!(rows[0]["name"], "Hicham Aaboubou");
+                for (i, row) in rows.iter().enumerate() {
+                    let role = format!(
+                        "{} {}",
+                        if en { "Coach" } else { "Preparador" },
+                        if search { i } else { 0 }
+                    );
+                    assert_eq!(row["visible_cells"], json!([role, "Portugal"]));
+                }
+                assert_eq!(
+                    v["scroll_max"].as_f64(),
+                    Some(if search { 47.0 } else { 40.0 })
+                );
+                assert_eq!(
+                    v["scroll_offset"].as_f64(),
+                    Some(if search { 0.0 } else { 40.0 })
+                );
+                if !search {
+                    assert_eq!(
+                        rows[0]["department_tab"],
+                        "CoachingTeamTabGridCompositionSet"
+                    );
+                    assert_eq!(
+                        rows[1]["department_tab"],
+                        "RecruitmentTeamTabGridCompositionSet"
+                    );
+                    assert_eq!(v["department_pages"][0]["scroll_offset"], 20.0);
+                }
+            }
         }
     }
 
