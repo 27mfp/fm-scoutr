@@ -1,5 +1,6 @@
 //! Translate command-line vocabulary to the same guarded call as `fm tool`.
 use super::*;
+mod management;
 const COMMANDS: &[&str] = &[
     "advance",
     "inbox",
@@ -7,12 +8,20 @@ const COMMANDS: &[&str] = &[
     "staff-live",
     "lang",
     "search-live",
+    "tactic-slot",
+    "adverts",
+    "national",
 ];
 pub(super) fn recognizes(s: &str) -> bool {
     COMMANDS.contains(&s)
 }
 
 fn parse(command: &str, options: &[String]) -> Result<(CallRequest, Option<bool>), String> {
+    if matches!(command, "tactic-slot" | "adverts" | "national")
+        || (command == "inbox" && options.iter().any(|s| s == "mark"))
+    {
+        return management::parse(command, options);
+    }
     let name = match command {
         "advance" => "game_advance",
         "inbox" => "game_inbox_list",

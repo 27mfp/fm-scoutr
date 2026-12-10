@@ -3,6 +3,8 @@
 
 use std::process::ExitCode;
 
+mod completion;
+
 /// The usage text's command blocks: each holds the `fm ...` lines that name one or more commands,
 /// their wrapped flags, and the description under them.
 fn blocks(usage: &str) -> Vec<Vec<&str>> {
@@ -236,7 +238,8 @@ pub(super) fn run(usage: &str, command: &str, rest: &[String]) -> Option<ExitCod
             println!("fm {}", env!("CARGO_PKG_VERSION"));
             return Some(ExitCode::SUCCESS);
         }
-        "completions" => return Some(completions(usage, rest)),
+        "__complete" => return Some(completion::emit(usage, rest)),
+        "completions" if !asked(rest) => return Some(completion::script(usage, rest)),
         "help" | "--help" | "-h" => match rest {
             [] => {
                 println!("{}", painted(usage, super::style::out()));
@@ -262,32 +265,6 @@ pub(super) fn run(usage: &str, command: &str, rest: &[String]) -> Option<ExitCod
             ExitCode::from(2)
         }
     })
-}
-
-/// `fm completions bash|zsh|fish`: a script that completes command names, then paths.
-fn completions(usage: &str, rest: &[String]) -> ExitCode {
-    let words = commands(usage).join(" ");
-    let script = match rest {
-        [shell] if shell == "bash" => format!(
-            "_fm() {{\n    if [ \"$COMP_CWORD\" -eq 1 ]; then\n        \
-             COMPREPLY=($(compgen -W \"{words}\" -- \"${{COMP_WORDS[1]}}\"))\n    \
-             else\n        COMPREPLY=($(compgen -f -- \"${{COMP_WORDS[COMP_CWORD]}}\"))\n    \
-             fi\n}}\ncomplete -o filenames -F _fm fm"
-        ),
-        [shell] if shell == "zsh" => format!(
-            "#compdef fm\n_fm() {{\n    if (( CURRENT == 2 )); then\n        \
-             compadd -- {words}\n    else\n        _files\n    fi\n}}\n\
-             if [ \"$funcstack[1]\" = \"_fm\" ]; then\n    _fm \"$@\"\nelse\n    \
-             compdef _fm fm\nfi"
-        ),
-        [shell] if shell == "fish" => format!(
-            "complete -c fm -f -n '__fish_is_first_arg' -a '{words}'\n\
-             complete -c fm -F -n 'not __fish_is_first_arg'"
-        ),
-        _ => return super::usage_error(),
-    };
-    println!("{script}");
-    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
