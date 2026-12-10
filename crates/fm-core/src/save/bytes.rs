@@ -49,11 +49,30 @@ pub(crate) fn find_bytes(buf: &[u8], needle: &[u8], from: i64, end: i64) -> Opti
 /// The last offset in `[from, end)` where `needle` starts whole, as `bytes.rfind` reports it.
 pub(crate) fn rfind_bytes(buf: &[u8], needle: &[u8], from: i64, end: i64) -> Option<i64> {
     let from = from.max(0) as usize;
-    let end = end.max(0) as usize;
-    let mut found = None;
-    for_each_match(buf, needle, from, end, &mut |at| {
-        found = Some(at as i64);
-        true
-    });
-    found
+    let end = (end.max(0) as usize).min(buf.len());
+    let range = buf.get(from..end)?;
+    let len = needle.len().checked_sub(1)?; // no empty markers
+    let mut stop = range.len().checked_sub(len)?;
+    // Visit candidate starts in disjoint windows, nearest the caller first. Reuse
+    // the forward word scanner inside each; doubling the windows keeps a full miss
+    // linear without paying the call/setup cost for every few hundred bytes.
+    let mut width = 128usize;
+    while stop != 0 {
+        let start = stop.saturating_sub(width);
+        let mut last = None;
+        for_each_match(range, needle, start, stop + len, &mut |at| {
+            last = Some((from + at) as i64);
+            true
+        });
+        if last.is_some() {
+            return last;
+        }
+        stop = start;
+        width = width.saturating_mul(2);
+    }
+    None
 }
+
+#[cfg(test)]
+#[path = "reverse_marker_tests.rs"]
+mod reverse_marker_tests;
