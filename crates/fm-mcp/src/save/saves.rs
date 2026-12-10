@@ -11,6 +11,7 @@ use std::time::SystemTime;
 
 use fm_core::container::Container;
 use fm_core::info::SaveInfo;
+pub(crate) use fm_core::saves::roots;
 
 use crate::reply::{Backend, Code, ToolError};
 
@@ -37,25 +38,6 @@ pub struct FoundSave {
     pub known_build: Option<bool>,
     pub game_date: Option<String>,
     pub error: Option<String>,
-}
-
-/// Environment variable that replaces the search with a list of directories.
-pub const ROOT_OVERRIDE: &str = "FM_SCOUTR_SAVES";
-
-/// Directories to search, most specific first. Missing ones are kept: the caller reports them.
-pub fn roots() -> Vec<PathBuf> {
-    fm_core::saves::roots()
-}
-
-fn child_dirs(parent: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(parent) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-        .collect()
 }
 
 /// Every `*.fm` below the given roots, newest first, decoded far enough to name its build.
@@ -187,6 +169,7 @@ mod tests {
 
     #[test]
     fn the_override_replaces_the_search() {
+        const ROOT_OVERRIDE: &str = "FM_SCOUTR_SAVES";
         // SAFETY: this test owns the variable for its duration; the suite runs tests in parallel,
         // so it only asserts on the override's own behaviour, never on the defaults.
         unsafe { std::env::set_var(ROOT_OVERRIDE, "/nonexistent/one:/nonexistent/two") };
