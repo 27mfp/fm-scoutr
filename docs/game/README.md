@@ -1231,3 +1231,25 @@ a control may have been pressed but not confirmed. The club/league actions requi
 screen-specific bindings; support for those layouts is tested with synthetic PT/EN fixtures,
 not a claim of live verification. Use an experiment save and verify both languages before
 promoting these rows in the coverage matrix.
+
+### Recruitment evidence: work permits, trials, contracts and named shortlists
+
+- Open the **specific player's** report and the relevant details before calling
+  `game_work_permit_read { "player": "…" }` or `game_trial_read` with the same argument.
+  The tools return displayed values verbatim and identify unavailable fields. No raw person
+  record, saved game or undisplayed forecast is used. Missing evidence is not “no trial”, a
+  guaranteed permit, or a zero application cost. Use the existing inbox flow for a GBE item;
+  these reads do not file applications, appeal or make/end trial offers.
+- In Player Search, expose the club, division and **contract** expiry columns. For example:
+  `game_expiring_contracts_read {"league":"Premier League","managed_club":"Arsenal","as_of":"2027-01-31","months":3,"date_order":"dmy"}`.
+  This checks the visible rows up to and including 30 April. It excludes the given club and
+  reports how many rows could not be classified. It will not reinterpret a loan expiry,
+  guess a date format, change the current search or claim to have searched the whole league.
+- Open Shortlists and its named-list selector. `game_shortlists_list {}` returns the active
+  name and only currently bound choices. `game_shortlist_select {"name":"Portugal U21"}`
+  previews a switch; add `"apply":true` to apply it once. Read-back checks the active name.
+  This is a list **switch**, not a player move, batch add, or create/rename/delete operation.
+
+Issue [#164](https://github.com/27mfp/fm-scoutr/issues/164) records binding/property names,
+not a PT/EN live capture for each layout. These tools are covered by synthetic tests; on an
+unsupported layout they refuse to guess. No production playthrough result is implied.

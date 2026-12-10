@@ -301,6 +301,11 @@ pub fn domain_for(name: &str) -> ActionDomain {
 
         // Recruitment, scouting, transfers & contracts
         "game_recruitment_read"
+        | "game_work_permit_read"
+        | "game_trial_read"
+        | "game_expiring_contracts_read"
+        | "game_shortlists_list"
+        | "game_shortlist_select"
         | "game_player_search"
         | "game_transferroom_read"
         | "game_scout_reports_read"
