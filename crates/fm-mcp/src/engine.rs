@@ -203,6 +203,7 @@ pub fn domain_for(name: &str) -> ActionDomain {
         | "game_advance"
         | "game_holiday_go"
         | "game_job_market_read"
+        | "game_cup_draw"
         | "game_job_apply"
         | "game_job_interview"
         | "game_career_manage"
@@ -212,6 +213,7 @@ pub fn domain_for(name: &str) -> ActionDomain {
 
         // Inbox, advice, meetings & press
         "game_inbox_list"
+        | "game_inbox_mark"
         | "game_inbox_read"
         | "game_inbox_view"
         | "game_inbox_options"
@@ -223,6 +225,8 @@ pub fn domain_for(name: &str) -> ActionDomain {
 
         // Tactics, roles, instructions, set pieces, Data Hub & opposition report
         "game_tactic_create"
+        | "game_tactic_slot_manage"
+        | "game_team_selection_preset"
         | "game_tactic_choose"
         | "game_tactics_set"
         | "game_roles_read"
@@ -271,6 +275,8 @@ pub fn domain_for(name: &str) -> ActionDomain {
         | "game_feedback_read"
         | "game_squad_planner_read"
         | "game_squad_planner_edit"
+        | "game_national_pool_read"
+        | "game_national_squad_manage"
         | "game_squad_move_player"
         | "game_captains_manage"
         | "game_medical_read"
@@ -339,6 +345,7 @@ pub fn domain_for(name: &str) -> ActionDomain {
         | "game_staff_responsibilities_read"
         | "game_staff_responsibilities_set"
         | "game_staff_responsibility_assign"
+        | "game_staff_adverts_manage"
         | "game_staff_advert_place"
         | "game_staff_hire"
         | "game_staff_dismiss"
@@ -477,6 +484,7 @@ pub fn action(name: &str) -> Option<ActionSpec> {
 /// Whether these arguments select a write, including tools with both read and write modes.
 pub fn requires_apply(name: &str, arguments: &Value) -> bool {
     tools::find(name).is_some_and(|tool| !tool.read_only)
+        && !crate::game::visible_actions::list_adverts(name, arguments)
         && !write_guard::is_read_only_call(name, arguments)
 }
 

@@ -803,6 +803,62 @@ pub const TOOLS: &[Tool] = &[
         run: game_club::budget_adjust,
     },
     Tool {
+        name: "game_national_pool_read",
+        title: "Read the national pool or squad",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: crate::game::national::pool,
+    },
+    Tool {
+        name: "game_national_squad_manage",
+        title: "Manage national call-ups",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: crate::game::national::manage,
+    },
+    Tool {
+        name: "game_inbox_mark",
+        title: "Mark one inbox message",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: crate::game::inbox_flags::run,
+    },
+    Tool {
+        name: "game_tactic_slot_manage",
+        title: "Manage a tactic slot",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: crate::game::tactic_library::slot,
+    },
+    Tool {
+        name: "game_team_selection_preset",
+        title: "Manage team-selection presets",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: crate::game::tactic_library::preset,
+    },
+    Tool {
+        name: "game_staff_adverts_manage",
+        title: "Manage active staff adverts",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: crate::game::adverts::run,
+    },
+    Tool {
+        name: "game_cup_draw",
+        title: "Manage a cup draw",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: crate::game::cup_draw::run,
+    },
+    Tool {
         name: "game_staff_read",
         title: "Read managed club staff",
         backend: Backend::GameBridge,
@@ -1630,21 +1686,26 @@ fn execute_for(protocol: WireProtocol, name: &str, arguments: &Value) -> Option<
         .iter()
         .find(|entry| entry["name"] == name)?;
     let result = validate::check(name, &description["inputSchema"], arguments)
+        .and_then(|()| crate::game::visible_actions::validate_mode(name, arguments))
         .and_then(|()| match protocol {
             WireProtocol::Legacy => fog::enforce(name, arguments),
             WireProtocol::Modern => fog::enforce_request(name, arguments),
         })
-        .and_then(
-            |()| match crate::write_guard::enforce_and_prepare(tool, arguments)? {
-                crate::write_guard::GuardDecision::DryRun(preview) => Ok(preview),
-                crate::write_guard::GuardDecision::Run(_)
-                    if protocol == WireProtocol::Modern && name == "server_status" =>
-                {
-                    status::status(FogOfWar::Unset)
+        .and_then(|()| {
+            if crate::game::visible_actions::list_adverts(name, arguments) {
+                crate::game::adverts::list()
+            } else {
+                match crate::write_guard::enforce_and_prepare(tool, arguments)? {
+                    crate::write_guard::GuardDecision::DryRun(preview) => Ok(preview),
+                    crate::write_guard::GuardDecision::Run(_)
+                        if protocol == WireProtocol::Modern && name == "server_status" =>
+                    {
+                        status::status(FogOfWar::Unset)
+                    }
+                    crate::write_guard::GuardDecision::Run(prepared) => (tool.run)(&prepared),
                 }
-                crate::write_guard::GuardDecision::Run(prepared) => (tool.run)(&prepared),
-            },
-        );
+            }
+        });
     Some(result)
 }
 

@@ -2485,6 +2485,48 @@ pub fn list() -> Vec<Value> {
             }),
             json!(["player"]),
         ),
+        tool_requiring(
+            "game_national_pool_read",
+            "Read only rendered player links on the managed national pool or squad screen. The club Internationals page is not a national pool.",
+            json!({"view":{"type":"string","description":"Currently visible national manager table: pool or squad.","enum":["pool","squad"],"default":"pool"}}),
+            json!([]),
+        ),
+        tool_requiring(
+            "game_national_squad_manage",
+            "Call up or remove an exact visible player on the national manager screen; require positive read-back.",
+            json!({"action":{"type":"string","description":"One operation only; writes are previewed unless apply is true.","enum":["call_up","remove"]},"player":{"type":"string","description":"Exact name in the visible pool or squad."}}),
+            json!(["action", "player"]),
+        ),
+        tool_requiring(
+            "game_inbox_mark",
+            "Set read, unread or important using an inline action on one bound inbox row without opening that message.",
+            json!({"message_id":{"type":"string","description":"Stable id from game_inbox_list (not its position)."},"action":{"type":"string","description":"One operation only; writes are previewed unless apply is true.","enum":["read","unread","important"]}}),
+            json!(["action", "message_id"]),
+        ),
+        tool_requiring(
+            "game_tactic_slot_manage",
+            "Rename, duplicate or delete the active tactic slot. Select it first. Never delete the last tactic.",
+            json!({"slot":{"type":"integer","description":"Currently active tactic slot, 1 through 3.","minimum":1,"maximum":3},"action":{"type":"string","description":"One operation only; writes are previewed unless apply is true.","enum":["rename","duplicate","delete"]},"new_name":{"type":"string","description":"Required only for rename."}}),
+            json!(["action", "slot"]),
+        ),
+        tool_requiring(
+            "game_team_selection_preset",
+            "Save, load or rename a named team selection on its visible presets panel. Never overwrite an existing name.",
+            json!({"name":{"type":"string","description":"Exact existing preset, or a new name for save."},"action":{"type":"string","description":"One operation only; writes are previewed unless apply is true.","enum":["save","load","rename"]},"new_name":{"type":"string","description":"Required only for rename."}}),
+            json!(["action", "name"]),
+        ),
+        tool_requiring(
+            "game_staff_adverts_manage",
+            "List the managed club's visible active adverts, or remove one exact advert after checking the complete list.",
+            json!({"action":{"type":"string","description":"One operation only; writes are previewed unless apply is true.","enum":["list","remove"],"default":"list"},"advert":{"type":"string","description":"Exact title required only for remove."}}),
+            json!([]),
+        ),
+        tool_requiring(
+            "game_cup_draw",
+            "Open the available cup draw, start it, draw the next team, or draw all. Each dispatch is sent only once and confirmed separately.",
+            json!({"action":{"type":"string","description":"One operation only; writes are previewed unless apply is true.","enum":["open","start","next_team","draw_all"]}}),
+            json!(["action"]),
+        ),
         tool(
             "game_staff_read",
             "Browse the managed club's All Staff directory. Only rendered names and visible row cells, never hidden attributes. Scroll offsets are in the game's scroll units, not row numbers.",
@@ -4106,6 +4148,24 @@ pub fn output(name: &str) -> Value {
             "dialog_confirmed": {"type": "boolean", "description": "Whether every dialog the action showed closed, including an informational follow-up."},
             "followup_dialog": {"type": ["object", "null"], "description": "The dialog that replaced the first once answered ({title, message, closed}); an informational one is acknowledged with its only button, a question is left open."},
             "opened_panels": {"type": "array", "items": {"type": "string"}}
+        }),
+
+        "game_national_pool_read" => json!({
+            "view":{"type":"string"},"scope":{"type":"string"},"panel":{"type":"string"},
+            "count":{"type":"integer"},"players":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"}}}}
+        }),
+        "game_national_squad_manage"
+        | "game_inbox_mark"
+        | "game_team_selection_preset"
+        | "game_tactic_slot_manage"
+        | "game_staff_adverts_manage"
+        | "game_cup_draw" => json!({
+            "verified":{"type":"boolean"},"action":{"type":"string"},"changed":{"type":"boolean"},
+            "before":{"type":"object"},"after":{"type":"object"},"player":{"type":"string"},
+            "message_id":{"type":"string"},"name":{"type":"string"},"removed":{"type":"string"},
+            "adverts":{"type":"array","items":{"type":"string"}},"total":{"type":["integer","null"]},
+            "teams":{"type":"array","items":{"type":"string"}},"remaining":{"type":["integer","null"]},
+            "scope":{"type":"string"},"slot":{"type":"integer"},"panel":{"type":"string"}
         }),
         "game_staff_read" | "game_staff_search" => json!({
             "panel":{"type":"string"},"staff":{"type":"array","items":{"type":"object"}},

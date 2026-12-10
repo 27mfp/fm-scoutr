@@ -200,6 +200,13 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_club_facilities_read",
             "game_board_request_make",
             "game_budget_adjust",
+            "game_national_pool_read",
+            "game_national_squad_manage",
+            "game_inbox_mark",
+            "game_tactic_slot_manage",
+            "game_team_selection_preset",
+            "game_staff_adverts_manage",
+            "game_cup_draw",
             "game_staff_read",
             "game_staff_search",
             "game_preferences_set",
@@ -364,6 +371,10 @@ fn every_tool_carries_a_title_and_read_only_hints() {
         // Tools whose effect a later call cannot undo: an answer, a bid, a contract, a
         // registration sent, the calendar moved on, a save file overwritten.
         let destructive = [
+            "game_national_squad_manage",
+            "game_tactic_slot_manage",
+            "game_staff_adverts_manage",
+            "game_cup_draw",
             "game_inbox_respond",
             "game_transfer_offer",
             "game_transfer_offer_withdraw",
@@ -1208,4 +1219,62 @@ mod host_policy {
             tools::describe_for(WireProtocol::Modern).len()
         );
     }
+}
+
+#[test]
+fn national_and_career_writes_preview_without_a_game_and_validate_mode() {
+    let _env = BridgeEnv::set(&closed_addr());
+    for (name, args) in [
+        (
+            "game_national_squad_manage",
+            json!({"action":"call_up","player":"João Neves"}),
+        ),
+        (
+            "game_inbox_mark",
+            json!({"action":"unread","message_id":"news:27"}),
+        ),
+        (
+            "game_tactic_slot_manage",
+            json!({"action":"rename","slot":1,"new_name":"Attack"}),
+        ),
+        (
+            "game_team_selection_preset",
+            json!({"action":"save","name":"Titulares"}),
+        ),
+        (
+            "game_staff_adverts_manage",
+            json!({"action":"remove","advert":"Coach"}),
+        ),
+        ("game_cup_draw", json!({"action":"draw_all"})),
+    ] {
+        let response = call(name, args);
+        assert_eq!(response["result"]["isError"], false, "{response}");
+        let preview = structured(&response);
+        assert_eq!(preview["dry_run"], true, "{name}");
+        assert_eq!(preview["applied"], false);
+    }
+    for (name, args) in [
+        (
+            "game_tactic_slot_manage",
+            json!({"action":"rename","slot":2}),
+        ),
+        (
+            "game_staff_adverts_manage",
+            json!({"action":"list","advert":"Coach"}),
+        ),
+        (
+            "game_team_selection_preset",
+            json!({"action":"load","name":"XI","new_name":"Y"}),
+        ),
+    ] {
+        assert_eq!(call(name, args)["result"]["isError"], true);
+    }
+    assert!(!crate::engine::requires_apply(
+        "game_staff_adverts_manage",
+        &json!({})
+    ));
+    assert!(crate::engine::requires_apply(
+        "game_staff_adverts_manage",
+        &json!({"action":"remove","advert":"Coach"})
+    ));
 }
