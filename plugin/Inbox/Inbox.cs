@@ -146,6 +146,7 @@ internal static partial class Inbox
         List,
         Fields,
         Options,
+        Mark,
         Respond,
         Board,
         Values,
@@ -165,6 +166,7 @@ internal static partial class Inbox
         Cleanup,
         // inbox_options: resolve the row, read its state, walk the reply chain one link
         // per budgeted action, then read the offered records.
+        Mark,
         OptionsRow,
         OptionsMeta,
         OptionsChain,
@@ -224,6 +226,7 @@ internal static partial class Inbox
     private sealed class Job
     {
         public Mode Mode;
+        public MarkState Mark;
         public bool IncludeSender;
         public bool IncludeDetail;
         public TaskCompletionSource<object> Completion;
@@ -643,7 +646,10 @@ internal static partial class Inbox
         // must finish to produce the reply, so the watchdog does not interrupt them.
         if (InboxWatchdog.Expired(job.Step == Step.Build, Environment.TickCount64, job.Deadline))
         {
-            Abort(job, null); // watchdog: partial page with whatever was collected
+            // A paged read may finish partial; a mark never treats a timeout as success.
+            Abort(job, job.Mark == null ? null : new TimeoutException(job.Mark.Dispatched
+                ? "inbox flag was sent once but was not verified; inspect before retrying"
+                : "could not resolve a unique inbox message and flag before timeout; no write sent"));
             return;
         }
 
@@ -680,6 +686,7 @@ internal static partial class Inbox
                 case Step.Rows: progressed = RowsStep(job); break;
                 case Step.Senders: progressed = SendersStep(job); break;
                 case Step.Build: progressed = BuildStep(job); break;
+                case Step.Mark: progressed = MarkStep(job); break;
                 case Step.OptionsRow: progressed = OptionsRowStep(job); break;
                 case Step.OptionsMeta: progressed = OptionsMetaStep(job); break;
                 case Step.OptionsChain: progressed = OptionsChainStep(job); break;
@@ -815,6 +822,7 @@ internal static partial class Inbox
         {
             Mode.List => Step.Unread,
             Mode.Fields => Step.Rows,
+            Mode.Mark => Step.Mark,
             _ => Step.OptionsRow,
         };
         return true;
