@@ -134,8 +134,7 @@ impl FmScoutr {
     fn open_palette_tool(&mut self, name: &'static str, w: &mut Window, cx: &mut Context<Self>) {
         self.pal_go(View::Manage, cx);
         self.manage.tab = manage_view::ManageTab::AllActions;
-        self.manage.preview_id = None;
-        self.manage.last_run = None; // Earlier results stay in Recent Actions.
+        self.manage.begin_runner_visit();
         self.manage.search_query.clear();
         set_inp(&self.manage_search_input, String::new(), w, cx);
         self.select_manage_action(name, None, false, w, cx);
@@ -186,24 +185,43 @@ impl FmScoutr {
                 cx,
             ));
         }
-        for (i, spec) in specs.into_iter().enumerate() {
-            let name = spec.name;
-            let open = on_w!(cx, move |t, w, cx| t.open_palette_tool(name, w, cx));
-            let row = hit(
-                ("palette-action", i),
-                (spec.title.into(), Some(name.into())),
-                Some((spec.domain.label().into(), true)),
-                open,
-                cx,
-            );
-            rows.push(
-                div()
-                    .debug_selector(move || format!("palette-tool-{name}"))
-                    .child(row)
-                    .into_any_element(),
-            );
-        }
+        rows.extend(
+            specs
+                .into_iter()
+                .map(|spec| self.palette_tool_row(spec, false, cx)),
+        );
         rows
+    }
+
+    fn palette_tool_row(&self, spec: &ActionSpec, recent: bool, cx: &Context<Self>) -> AnyElement {
+        let name = spec.name;
+        let prefix = if recent {
+            "palette-recent"
+        } else {
+            "palette-tool"
+        };
+        let id = format!("{prefix}-{name}");
+        let open = on_w!(cx, move |t, w, cx| t.open_palette_tool(name, w, cx));
+        let row = hit(
+            gpui::SharedString::from(id.clone()),
+            (spec.title.into(), Some(name.into())),
+            Some((spec.domain.label().into(), true)),
+            open,
+            cx,
+        );
+        div()
+            .debug_selector(move || id.clone())
+            .child(row)
+            .into_any_element()
+    }
+
+    fn palette_recent_tools(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        self.manage
+            .recent_tools
+            .iter()
+            .filter_map(|&name| self.manage.catalog.iter().find(|spec| spec.name == name))
+            .map(|spec| self.palette_tool_row(spec, true, cx))
+            .collect()
     }
 
     pub(crate) fn render_command_palette(
@@ -236,7 +254,12 @@ impl FmScoutr {
         if let Some(q) = raw.strip_prefix('>') {
             let rows = self.palette_actions(q.trim(), true, cx);
             let section = (self.tr("All Actions"), rows);
-            return self.palette_results(vec![section], cx);
+            let mut sections = Vec::new();
+            if q.trim().is_empty() {
+                sections.push((self.tr("Recent"), self.palette_recent_tools(cx)));
+            }
+            sections.push(section);
+            return self.palette_results(sections, cx);
         }
         let q = raw.to_lowercase();
         let mut tabs = Vec::new();
@@ -280,7 +303,11 @@ impl FmScoutr {
             let (ls, r) = ((nm.into(), Some(sub)), Some((ca, true)));
             p_items.push(hit(("palette-player", i), ls, r, f, cx));
         }
-        let mut secs = vec![(self.tr("Jump to tab"), tabs)];
+        let mut secs = Vec::new();
+        if q.is_empty() {
+            secs.push((self.tr("Recent"), self.palette_recent_tools(cx)));
+        }
+        secs.push((self.tr("Jump to tab"), tabs));
         secs.extend([(self.tr("Actions"), acts), (self.tr("Players"), p_items)]);
         let c1 = (CatalogView::Clubs, cs, "palette-club", "Clubs");
         let c2 = (CatalogView::Staff, ss, "palette-staff", "Staff");

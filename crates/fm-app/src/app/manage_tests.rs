@@ -1687,3 +1687,185 @@ fn quick_language_button_only_previews_and_changing_the_language_invalidates_app
     });
     let _ = std::fs::remove_file(path);
 }
+
+#[gpui::test]
+fn palette_recents_only_record_runs_and_reopen_without_apply(cx: &mut TestAppContext) {
+    let path = scratch_catalog("palette-recent");
+    let (view, cx) = open(cx, path.clone());
+    cx.update(|window, app| {
+        view.update(app, |t, cx| {
+            let tools = [
+                "game_state",
+                "game_staff_read",
+                "game_player_search",
+                "game_inbox_list",
+                "game_national_pool_read",
+                "game_staff_search",
+                "game_preferences_set",
+                "game_staff_read",
+            ];
+            for (i, name) in tools.iter().enumerate() {
+                t.manage.record_run(manage_view::ActionRun::from_result(
+                    i as u64,
+                    name.to_string(),
+                    name.to_string(),
+                    json!({"apply":false}),
+                    false,
+                    0.,
+                    Ok(json!({"dry_run":true})),
+                ));
+            }
+            // Seeing a form is not an execution.
+            t.select_manage_action("game_cup_draw", None, false, window, cx);
+            assert_eq!(
+                t.manage.recent_tools,
+                [
+                    "game_staff_read",
+                    "game_preferences_set",
+                    "game_staff_search",
+                    "game_national_pool_read",
+                    "game_inbox_list"
+                ]
+            );
+            t.manage.preview_id = Some(7);
+        })
+    });
+    cx.simulate_keystrokes("ctrl-k");
+    cx.update(|window, app| {
+        view.update(app, |t, cx| {
+            t.palette_input
+                .update(cx, |i, cx| i.set_value("> ", window, cx))
+        })
+    });
+    cx.run_until_parked();
+    let recent = cx
+        .debug_bounds("palette-recent-game_preferences_set")
+        .unwrap();
+    let all = cx
+        .debug_bounds("palette-tool-game_preferences_set")
+        .unwrap();
+    assert!(recent.origin.y < all.origin.y);
+    cx.simulate_click(recent.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        let t = view.read(app);
+        assert!(!t.palette_open);
+        assert_eq!(
+            t.manage.form.as_ref().unwrap().spec.name,
+            "game_preferences_set"
+        );
+        assert!(t.manage.preview_id.is_none() && t.manage.displayed_run().is_none());
+        assert_eq!(t.manage.history.len(), 8);
+        assert!(t.manage.running_action.is_none());
+    });
+    let _ = std::fs::remove_file(path);
+}
+
+#[gpui::test]
+fn runner_copies_the_complete_pretty_output_not_another_tools_result(cx: &mut TestAppContext) {
+    let path = scratch_catalog("runner-copy");
+    let (view, cx) = open(cx, path.clone());
+    cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(1680.)));
+    cx.simulate_keystrokes("alt-8");
+    cx.run_until_parked();
+    let output =
+        json!({"name":"Seleção","rows":(0..80).map(|i|json!({"i":i})).collect::<Vec<_>>()});
+    cx.update(|w, app| {
+        view.update(app, |t, cx| {
+            t.manage.tab = ManageTab::AllActions;
+            t.select_manage_action("game_state", None, false, w, cx);
+            t.manage.record_run(manage_view::ActionRun::from_result(
+                3,
+                "game_state".into(),
+                "Game state".into(),
+                json!({}),
+                false,
+                0.,
+                Ok(output.clone()),
+            ));
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let b = cx.debug_bounds("manage-result-copy").unwrap();
+    cx.simulate_click(b.center(), gpui::Modifiers::none());
+    assert_eq!(
+        cx.update(|_, app| app.read_from_clipboard().and_then(|i| i.text())),
+        Some(serde_json::to_string_pretty(&output).unwrap())
+    );
+    cx.update(|w, app| {
+        view.update(app, |t, cx| {
+            t.select_manage_action("game_staff_read", None, false, w, cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        let t = view.read(app);
+        assert_eq!(t.manage.tab, ManageTab::AllActions);
+        assert_eq!(t.manage.form.as_ref().unwrap().spec.name, "game_staff_read");
+        assert!(t.manage.displayed_run().is_none());
+    });
+    assert!(cx.debug_bounds("manage-result-empty").is_some());
+    let _ = std::fs::remove_file(path);
+}
+
+#[gpui::test]
+fn career_national_card_offers_four_workflows_but_does_not_run_a_write(cx: &mut TestAppContext) {
+    let path = scratch_catalog("career-national-actions");
+    let (view, cx) = open(cx, path.clone());
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(1600.)));
+    cx.simulate_keystrokes("alt-8");
+    cx.run_until_parked();
+    let title = cx.debug_bounds("board-career-national-title").unwrap();
+    let actions = cx.debug_bounds("board-career-national-actions").unwrap();
+    assert!(actions.origin.y >= title.bottom());
+    for id in [
+        "career-national-pool",
+        "career-staff-adverts",
+        "career-tactic-slots",
+        "career-cup-draw",
+    ] {
+        assert!(cx.debug_bounds(id).is_some());
+    }
+    let b = cx.debug_bounds("career-cup-draw").unwrap();
+    cx.simulate_click(b.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        let t = view.read(app);
+        assert_eq!(t.manage.form.as_ref().unwrap().spec.name, "game_cup_draw");
+        assert!(t.manage.running_action.is_none() && t.manage.history.is_empty());
+    });
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn an_inflight_preview_from_a_previous_runner_visit_stays_in_history_only() {
+    let mut m = manage_view::ManageView::new();
+    let name = "game_preferences_set";
+    let args = json!({"language":"english","apply":false});
+    let id = m.take_run_id();
+    m.begin_runner_visit();
+    m.select_action(name, Some(&args));
+    m.record_run(manage_view::ActionRun::from_result(
+        id,
+        name.into(),
+        name.into(),
+        args.clone(),
+        false,
+        0.,
+        Ok(json!({"dry_run":true})),
+    ));
+    assert!(m.current_preview().is_none() && m.last_run.is_none());
+    assert_eq!(m.history[0].id, id);
+    let id = m.take_run_id();
+    m.record_run(manage_view::ActionRun::from_result(
+        id,
+        name.into(),
+        name.into(),
+        args,
+        false,
+        0.,
+        Ok(json!({"dry_run":true})),
+    ));
+    assert_eq!(m.current_preview().unwrap().id, id);
+}
