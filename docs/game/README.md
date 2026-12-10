@@ -935,6 +935,23 @@ The screens, in order:
 A dropdown tab's menu stays open when pressed again: `SIDropdown.ShowDropdown` does not toggle. The
 title bar's `BackButton` closes it, and leaves the report too.
 
+### Live staff directory, search and display language
+
+`game_staff_read` opens Club → All Staff; `game_staff_search` opens Recruitment → Staff Search.
+These return the names and cells FM actually renders, not its backing records or full-truth save
+tables. They work with fog on. `query` filters this viewport (e.g. a job label); for a wider name
+search use `game_staff_search {"name":"Costa"}` to apply the game's own name filter. The game
+keeps the filter. To browse, pass `scroll_offset: 0` for the top, then larger offsets in FM's
+scroll units up to `scroll_max`. No visible name cells does **not** mean the database is empty.
+
+`game_preferences_set {"language":"English","apply":false}` previews without touching the
+game. Apply uses a fresh Preferences → Region → Language setting, selects the exact displayed
+option, confirms once and reopens Preferences to verify it. An already-open Preferences card is
+refused so somebody else's pending changes aren't saved. If the returned `preferences_left_open`
+is true, dismiss the inspection card before starting a new change. The supported setting is
+display language, not database language, currency or autosave. A missing read-back is not success.
+The menu fallback is verified by PT/EN fixtures only; this flow has not been tested in a live game.
+
 ### Training calendar and delegated training
 
 The training calendar sits in the Training screen's "Overview" subtab. Its grid is five or six
