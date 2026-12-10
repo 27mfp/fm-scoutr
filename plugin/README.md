@@ -91,18 +91,17 @@ The reader is a budgeted state machine, not a loop:
 
 - `Inbox.Tick()` does **nothing but a null check** when no request is pending (~90 ns
   measured; no native calls).
-- While a job runs, a tick performs at most 8 counted operations (a channel open, close or
-  list read); it never loops over rows or messages. A 200-row page advances over many
-  frames, and the reply itself is assembled a few messages per tick.
-- At most 12 channels exist at once; every chunk of 8 fields is unbound and removed as
-  soon as it is read.
-- Every channel a job opened is closed (Unbind + Remove of its private root) before the
-  reply is produced, on success, deadline, cancellation or exception. Channel teardown is
-  itself budgeted, and nothing of ours runs after the client's answer.
-- A watchdog aborts at 10 s or 600 frames. `inbox_list` returns the completed page with
-  `"partial": true`; `inbox_options` and `inbox_respond` fail closed with an error
-  instead, so a stuck chain is never reported as an empty success. A stale job older
-  than 15 s is expired and its channels are handed to the next job's budgeted cleanup.
+- Work and cleanup use a budget of 8 counted units and check a 4 ms slice between
+  steps. These are cooperative limits: a native call already in progress cannot be
+  preempted. A large page is collected and assembled over multiple ticks.
+- An opener refuses a thirteenth job-owned channel. The ordinary completion path
+  drains its owned and sweep lists before replying and attempts native Unbind + Remove;
+  native cleanup failure is logged, not proof that the game released the node.
+- The collection watchdog expires after 10 s of wall time, **not** after 600 frames.
+  Build and cleanup can finish later. An incomplete list can be marked partial; some
+  other modes return an error. A response already dispatched is reported as unverified
+  rather than retried. A stale job (at least 15 s) is failed immediately; its successor
+  drains inherited channels before opening new ones. See [the scope of these guarantees](../docs/invariants.md).
 - The game's own `Bindings.Update()` is never called; values arrive through the game's
   update loop.
 
