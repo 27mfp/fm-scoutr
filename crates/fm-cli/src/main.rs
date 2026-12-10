@@ -49,10 +49,24 @@ Game and tools:
                                   parses as JSON is JSON, otherwise text; a write tool
                                   only previews unless --apply is passed, and on a terminal
                                   --apply shows that preview and asks first, unless --yes
-                                  (-y) is given; --fog sets the
+                                  (-y) is given. Without --args/--arg a terminal prompts
+                                  for required fields (never in a pipe); --fog sets the
                                   fog of war, which save tools that reveal ability need;
                                   game_* tools need the game and its bridge plugin, and
                                   desktop_* tools click on this desktop
+  fm advance [--days N] [--apply] [--yes] [--json | --text]
+                                  preview by default; --days limits Continue presses
+                                  (1–50), not guaranteed calendar days
+  fm inbox [--limit N] [--json | --text]
+                                  read the live inbox; --limit accepts 1–200 messages
+  fm standings [--competition NAME] [--json | --text]
+                                  read the league tables visible in the game
+  fm staff-live [--search QUERY] [--json | --text]
+                                  read club staff, or search for a staff member by name
+  fm lang <english|portuguese> [--apply] [--yes] [--json | --text]
+                                  preview a language change, or apply and verify it
+  fm search-live [--filter FILTER] [--json | --text]
+                                  read the visible player report; all clears active filters
   fm live                         what the game bridge reports the game is doing, as
                                   JSON; exits 1 when the bridge does not answer
   fm doctor [--game-dir DIR] [--json]
@@ -122,6 +136,7 @@ Catalog:
                                   empty from a filter saved in the window; --sort puts
                                   the largest numbers and the earliest name or contract
                                   first; --text and --json force the table or JSON
+  fm tui --live                   bridge, inbox, standings and read-only tool shortcuts; no catalog needed
   fm tui [<catalog.sqlite>] [<save-id>]
                                   browse one snapshot's players full screen, in a terminal:
                                   search, filter and sort them as the Players tab does,
