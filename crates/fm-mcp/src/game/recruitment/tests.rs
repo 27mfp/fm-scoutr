@@ -1648,6 +1648,7 @@ fn player_database_opens_by_select_subtab_event() {
             .to_string();
         }
         let result = match request["op"].as_str().unwrap() {
+            "ui_find" if request["name"] == "NationalPoolButton" => json!({"matches":[]}),
             "game_state" => {
                 let mut panels = vec![RECRUITMENT];
                 if db_open {
@@ -1704,6 +1705,7 @@ fn player_database_falls_back_to_label_id_on_older_bridges() {
             }
             "open_tab" => json!({"dispatched": true}),
             "ui_find" => match request["name"].as_str() {
+                Some("NationalPoolButton") => json!({"matches":[]}),
                 Some(SCOUT_BLOCK) => json!({"matches": [
                     {"path": "0/5/block", "name": SCOUT_BLOCK, "shown": true, "enabled": true}
                 ]}),

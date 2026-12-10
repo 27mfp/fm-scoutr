@@ -4892,7 +4892,16 @@ fn standings_header_for_slot(
         let (slot, _) = matching.next()?;
         matching.next().is_none().then_some(*slot)
     };
-    let team = slot_for(&["team", "equipa", "club", "clube"])?;
+    let team = slot_for(&[
+        "team",
+        "equipa",
+        "club",
+        "clube",
+        "nation",
+        "nação",
+        "seleção",
+        "selecção",
+    ])?;
     let position = slot_for(&["pos", "position", "posição"])?;
     if position == team || row_position == row_team {
         return None;
@@ -5046,9 +5055,17 @@ pub(crate) fn parse_standings_tables(
                 {
                     break;
                 }
-                if cand.name.as_deref() == Some("primary-text") && cand.under("ClubLink") {
-                    team_idx = Some(k);
-                    break;
+                if cand.name.as_deref() == Some("primary-text") {
+                    if cand.under("ClubLink") {
+                        team_idx = Some(k);
+                        break;
+                    }
+                    // International group tables render the entrant as a nation, not a club.
+                    // Ordinary tables also include nation links (e.g. nationality columns):
+                    // only accept one in a labelled group and prefer the club link if present.
+                    if cand.under("NationLink") && current_group.is_some() && team_idx.is_none() {
+                        team_idx = Some(k);
+                    }
                 }
                 if matches!(
                     cand.name.as_deref(),
@@ -5242,6 +5259,12 @@ pub fn standings_read(arguments: &Value) -> ToolResult {
             );
         }
     }
+    if tables
+        .iter()
+        .any(|t| t["group"].as_str().is_some_and(|s| !s.trim().is_empty()))
+    {
+        stage_type = "group";
+    }
     let mut response = json!({
         "competition": comp_name, "tables_count": tables.len(), "tables": tables, "stage_type": stage_type,
     });
@@ -5255,12 +5278,17 @@ pub fn standings_read(arguments: &Value) -> ToolResult {
 }
 
 fn visible_standings_tables(site_path: &str) -> Result<Vec<Value>, ToolError> {
-    let table_root = find(json!({ "name": "LeagueTable", "under": site_path, "limit": 3 }))?
-        .into_iter()
-        .find(|el| el.shown);
-
-    let mut merged: Vec<(Option<String>, Vec<String>, Vec<Value>)> = Vec::new();
-    if let Some(tbl) = table_root {
+    let tables = shown(json!({ "name": "LeagueTable", "under": site_path, "limit": 100 }))?;
+    let mut all = Vec::new();
+    for tbl in tables.iter().filter(|t| {
+        t.name.as_deref() == Some("LeagueTable")
+            && !tables
+                .iter()
+                .any(|other| other.name.as_deref() == Some("LeagueTable") && t.contains(other))
+    }) {
+        // A group can have its own unnamed table root. Do not mix it with another
+        // group just because the two virtualised tables have identical headings.
+        let mut merged: Vec<(Option<String>, Vec<String>, Vec<Value>)> = Vec::new();
         let mut collect_viewport = || -> Result<(), ToolError> {
             let texts = shown(json!({ "type": "SIText", "under": tbl.path, "limit": 500 }))?;
             for (group, cols, rows) in parse_standings_tables(&texts) {
@@ -5301,9 +5329,10 @@ fn visible_standings_tables(site_path: &str) -> Result<Vec<Value>, ToolError> {
         } else {
             collect_viewport()?;
         }
+        all.extend(merged);
     }
 
-    let tables: Vec<Value> = merged
+    let tables: Vec<Value> = all
         .into_iter()
         .map(|(group, cols, rows)| {
             let mut obj = serde_json::Map::new();
@@ -5393,6 +5422,9 @@ fn league_phase_tab(texts: &[Element]) -> Option<&Element> {
                         "Fase da Liga",
                         "League Phase",
                         "League Stage",
+                        "Group Stage",
+                        "Group Phase",
+                        "Fase de Grupos",
                     ],
                 )
             })
@@ -10958,6 +10990,39 @@ pub(crate) mod tests {
             assert_eq!(rows[0]["points"], serde_json::json!("33"));
             assert_eq!(rows[1]["goal_difference"], serde_json::json!("20"));
             assert_eq!(rows[1]["points"], serde_json::json!("29"));
+        }
+    }
+
+    #[test]
+    fn nation_links_are_entrants_in_named_groups_not_unrelated_nationalities() {
+        for (name, header) in [("Group A", "Nation"), ("Grupo A", "Seleção")] {
+            let make = |path: &str, n: Option<&str>, v: &str, a: &[&str]| super::Element {
+                path: path.to_string(),
+                ..el(n, v, a)
+            };
+            let row = vec![
+                make("1/0", Some("GroupNameLabel"), name, &[]),
+                make("1/1/0", Some("text"), "Pos", &["column-headers"]),
+                make("1/1/1", Some("text"), header, &["column-headers"]),
+                make("1/1/2", Some("text"), "Pts", &["column-headers"]),
+                make("1/2/0", Some("Position"), "1", &[]),
+                make("1/2/1/0", Some("primary-text"), "Portugal", &["NationLink"]),
+                make("1/2/2", None, "6", &[]),
+            ];
+            let result = super::parse_standings_tables(&row);
+            assert_eq!(result[0].0.as_deref(), Some(name));
+            assert_eq!(result[0].2[0]["team"], "Portugal");
+            assert_eq!(result[0].2[0]["points"], "6");
+            assert!(super::parse_standings_tables(&row[1..]).is_empty());
+            let mut mixed = row.clone();
+            mixed.insert(
+                6,
+                make("1/2/1/1", Some("primary-text"), "Benfica", &["ClubLink"]),
+            );
+            assert_eq!(
+                super::parse_standings_tables(&mixed)[0].2[0]["team"],
+                "Benfica"
+            );
         }
     }
 
