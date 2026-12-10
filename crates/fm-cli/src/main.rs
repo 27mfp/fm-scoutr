@@ -33,7 +33,7 @@ Help:
   fm help [<command>]             this text, or one command's part of it; `fm <command>
                                   --help` is the same
   fm --version                    the version of this build
-  fm completions bash|zsh|fish    a script that completes command names, then paths;
+  fm completions bash|zsh|fish    shell completion for fm commands, flags and paths;
                                   source it, e.g. source <(fm completions bash)
 
 Game and tools:
@@ -59,6 +59,18 @@ Game and tools:
                                   (1–50), not guaranteed calendar days
   fm inbox [--limit N] [--json | --text]
                                   read the live inbox; --limit accepts 1–200 messages
+  fm inbox mark <message-id> <read|unread|important> [--apply] [--yes] [--json | --text]
+                                  preview marking one stable message ID from fm inbox;
+                                  a message index is not a substitute for its ID
+  fm tactic-slot <1|2|3> <rename|duplicate|delete> [--name NEW] [--apply] [--yes] [--json | --text]
+                                  operate on the active tactic slot; only rename takes
+                                  --name, and a change is previewed unless --apply is given
+  fm adverts [list|remove <title>] [--apply] [--yes] [--json | --text]
+                                  list visible club staff adverts, or preview removing
+                                  an exact title (quote titles with spaces); apply only to remove
+  fm national [pool|squad] [--json | --text]
+                                  read the national manager's visible player table
+                                  (pool by default), not the club internationals screen
   fm standings [--competition NAME] [--json | --text]
                                   read the league tables visible in the game
   fm staff-live [--search QUERY] [--json | --text]
@@ -103,7 +115,7 @@ Reading a save:
                                   --season narrows player-season-history to one season,
                                   and --active narrows injuries to active typed rows
                                   (date >= in-game date)
-  fm players <save.fm> --json [--limit N]
+  fm players <save.fm> --json [--limit N] [--names NAMES.csv]
                                   every player, one JSON object per line
   fm perf <save.fm>               how long each stage of a read takes
 
@@ -254,7 +266,13 @@ fn main() -> ExitCode {
         signal(SIGPIPE, SIG_DFL);
     }
 
-    let args: Vec<String> = expand_option_values(std::env::args().skip(1).collect());
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    // Completion receives shell tokens verbatim (including unfinished --flag=value tokens).
+    let args = if raw.first().is_some_and(|s| s == "__complete") {
+        raw
+    } else {
+        expand_option_values(raw)
+    };
     let Some(command) = args.first() else {
         println!("{}", help::overview(USAGE, style::out()));
         return ExitCode::SUCCESS;
