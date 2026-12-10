@@ -290,6 +290,36 @@ fn an_edit_replaces_its_frame_and_shifts_the_frames_after_it() {
 }
 
 #[test]
+fn verification_requires_ranges_inside_the_decompressed_source() {
+    let scratch = Scratch::new("range-domain");
+    let save = fixture(scratch.path(), "domain.fm");
+    let n = section(4000, &[1u8; 300]).len() as u64;
+    let check = |ranges| {
+        verify(
+            &save,
+            &save,
+            &[EditRange {
+                name: "game_info".into(),
+                ranges,
+            }],
+        )
+    };
+    // Empty intervals, including at EOF, and overlapping valid intervals form a valid union.
+    check(vec![0..0, n - 2..n, n - 1..n, n..n]).expect("in-bounds intervals");
+    // All bytes are unchanged: an invalid manifest is still an error on its own.
+    for range in [n..n + 1, n + 1..n + 1, n..n - 1] {
+        let diagnostic = format!("{}..{}", range.start, range.end);
+        let err = check(vec![range]).expect_err("a range must reference the source section");
+        assert!(matches!(err, Error::Refused(_)), "{err}");
+        let msg = err.to_string();
+        assert!(
+            msg.contains(&diagnostic) && msg.contains("game_info"),
+            "{msg}"
+        );
+    }
+}
+
+#[test]
 fn a_verification_names_the_first_byte_that_moved_outside_its_ranges() {
     let scratch = Scratch::new("outside");
     let save = fixture(scratch.path(), "source.fm");

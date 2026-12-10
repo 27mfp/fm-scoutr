@@ -101,12 +101,12 @@ foreach (var test in cases)
 }
 
 // PointerPath: the geometry of a synthetic click or drag.
-var pointerChecks = 0;
+var helperChecks = 0;
 void Check(string name, bool ok)
 {
-    pointerChecks++;
+    helperChecks++;
     if (!ok) failures++;
-    Console.WriteLine((ok ? "ok    " : "FAIL  ") + "pointer path: " + name);
+    Console.WriteLine((ok ? "ok    " : "FAIL  ") + name);
 }
 var centre = PointerPath.Centre(10f, 20f, 100f, 40f);
 Check("centre of a world bound", centre == (60f, 40f));
@@ -123,8 +123,17 @@ foreach (var bad in new[] { 0, -1, PointerPath.MaxSteps + 1 })
 }
 Check("a step count out of range is refused", refused == 3);
 
+// 800 fps: 600 frames do not consume even one second of the 10-second watchdog.
+const long deadline = 10000;
+Check("inbox work survives its 600th fast frame",
+    Enumerable.Range(1, 600).All(frame => !InboxWatchdog.Expired(false, frame * 1000L / 800, deadline)));
+Check("inbox collection runs at deadline and expires after it",
+    !InboxWatchdog.Expired(false, deadline, deadline) && InboxWatchdog.Expired(false, deadline + 1, deadline));
+Check("inbox result assembly completes after the deadline",
+    !InboxWatchdog.Expired(true, deadline + 1, deadline));
+
 Console.WriteLine();
-Console.WriteLine(failures == 0 ? "all " + (cases.Count + 1 + pointerChecks) + " checks passed" : failures + " check(s) failed");
+Console.WriteLine(failures == 0 ? "all " + (cases.Count + 1 + helperChecks) + " checks passed" : failures + " check(s) failed");
 return failures == 0 ? 0 : 1;
 
 static string BlobOf(string text)

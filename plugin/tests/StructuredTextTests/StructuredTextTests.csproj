@@ -12,5 +12,6 @@
   <ItemGroup>
     <Compile Include="../../Bridge/StructuredText.cs" />
     <Compile Include="../../Primitives/PointerPath.cs" />
+    <Compile Include="../../Inbox/InboxWatchdog.cs" />
   </ItemGroup>
 </Project>

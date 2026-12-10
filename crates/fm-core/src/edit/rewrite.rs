@@ -393,6 +393,8 @@ impl Rewrite<'_> {
 /// keep its bytes and its schema number, and an edited one may differ from the source's only
 /// inside the ranges `expected` allows. An entry not named in `expected` that differs is a
 /// failure, so an empty `expected` is how a caller says "nothing may have moved".
+/// Each half-open interval must lie inside its source section (empty intervals, including at
+/// EOF, are valid); these are allowed differences, not a requirement that every byte changed.
 pub fn verify(source: &Path, out: &Path, expected: &[EditRange]) -> Result<()> {
     let before = Container::open(source)?;
     let after = Container::open(out)?;
@@ -411,6 +413,15 @@ pub fn verify(source: &Path, out: &Path, expected: &[EditRange]) -> Result<()> {
         let output_bytes = after.decompress_entry(theirs, &label)?;
         match ranges.get(mine.name.as_str()) {
             Some(allowed) => {
+                let size = source_bytes.len() as u64;
+                for range in *allowed {
+                    if range.start > range.end || range.end > size {
+                        return Err(Error::Refused(format!(
+                            "verification range {}..{} for {:?} is not within its {size} decompressed source bytes",
+                            range.start, range.end, mine.name
+                        )));
+                    }
+                }
                 if source_bytes.len() != output_bytes.len() {
                     return Err(Error::Mismatch(format!(
                         "section {:?} is {} bytes in the source and {} in the output, and a \
