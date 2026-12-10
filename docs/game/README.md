@@ -1209,3 +1209,25 @@ flag update: it must find that message's own visible control. For live acceptanc
 national pool, a selected call-up, the inbox row flags, the active tactic's menu, the presets
 dialog, one current staff advert and a pending draw in isolated PT and EN experiment saves.
 Do not promote these rows to live-proven coverage based on unit tests.
+
+### Visible opponent, projection and career controls
+
+These five tools read the **currently visible** FM screen. They do not navigate to a
+different club or use save data to fill gaps in a scout report. The existing
+`game_opposition_report_read` opens the next opponent's report; open the report you
+actually want before calling `game_opponent_report_read`.
+
+| Tool | Visible input / result |
+| --- | --- |
+| `game_opponent_report_read {}` | Identifies the open report's expected XI, tactical style, formations, goals for/against, assists for/against and set pieces by section. Only rendered cells are returned; `not_rendered` identifies the rest. Switch tabs and read again if necessary. |
+| `game_finances_projection_read {}` | Open the club's finance projections/debt view. Annual rows retain displayed seasons, currencies and formatting. `complete_five_years` is false for partial data; absent debt is null, never assumed zero. |
+| `game_affiliates_manage` | `list` (default) reads affiliates. `propose` requires an exact visible candidate `club` and verifies it in pending proposals. `cancel` requires the active club name, `apply:true`, **and** `confirm_cancel:true`; the FM confirmation must identify that same club. |
+| `game_playable_leagues_manage` | On Add/Remove Leagues, `list` reads available/playable/scheduled sections. `add` takes an exact visible `league`. It will not commit an unverified batch or unrelated pending change; successful scheduling does not mean the league is playable immediately. |
+| `game_player_follow` | On the named player's profile pass `player` and `action:"follow"` or `"unfollow"`. Repeating the desired state is a no-op. A changed result requires the opposite control on that same profile. |
+
+All three mutating tools preview by default and require `apply:true` to change the game.
+If a panel is unbound, ambiguous, or missing a positive read-back, inspect FM before retrying:
+a control may have been pressed but not confirmed. The club/league actions require some
+screen-specific bindings; support for those layouts is tested with synthetic PT/EN fixtures,
+not a claim of live verification. Use an experiment save and verify both languages before
+promoting these rows in the coverage matrix.

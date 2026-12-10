@@ -228,13 +228,48 @@ pub(super) fn fill(root: &ui::Element, new_name: &str, events: &[&str], ids: &[&
 }
 
 /// This mode must call the read-only listing function, not a generic mutating handler.
-pub(crate) fn list_adverts(name: &str, v: &Value) -> bool {
-    name == "game_staff_adverts_manage"
-        && v["action"].as_str().unwrap_or("list") == "list"
-        && v.get("advert").is_none()
+pub(crate) fn listing(name: &str, v: &Value) -> Option<fn() -> crate::reply::ToolResult> {
+    if v["action"].as_str().unwrap_or("list") != "list" {
+        return None;
+    }
+    match name {
+        "game_staff_adverts_manage" if v.get("advert").is_none() => Some(super::adverts::list),
+        "game_affiliates_manage"
+            if v.get("club").is_none() && v.get("confirm_cancel").is_none() =>
+        {
+            Some(super::club_actions::affiliates_list)
+        }
+        "game_playable_leagues_manage" if v.get("league").is_none() => {
+            Some(super::club_actions::leagues_list)
+        }
+        _ => None,
+    }
 }
 pub(crate) fn validate_mode(name: &str, v: &Value) -> R<()> {
     match name {
+        "game_affiliates_manage" | "game_playable_leagues_manage" => {
+            let key = if name == "game_affiliates_manage" {
+                "club"
+            } else {
+                "league"
+            };
+            let action = v["action"].as_str().unwrap_or("list");
+            if action == "list" && v.get(key).is_some() {
+                return Err(unavailable("listing does not accept a target"));
+            }
+            if action != "list" {
+                required(v, key)?;
+            }
+            if action != "cancel" && v.get("confirm_cancel").is_some() {
+                return Err(unavailable("confirm_cancel is only valid for cancellation"));
+            }
+            if action == "cancel" && v["apply"] == true && v["confirm_cancel"] != true {
+                return Err(unavailable("confirm_cancel:true required for cancellation"));
+            }
+        }
+        "game_player_follow" => {
+            required(v, "player")?;
+        }
         "game_staff_adverts_manage" => {
             if v["action"] == "remove" {
                 required(v, "advert")?;
