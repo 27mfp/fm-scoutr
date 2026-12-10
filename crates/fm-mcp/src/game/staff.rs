@@ -56,46 +56,52 @@ fn bound_names(root: &Element) -> Result<Vec<Element>, ToolError> {
     Ok(Vec::new())
 }
 
-// The issue's Overview and department titles live under TabButtons; hidden international
-// tabs share the template. Use structural identities, not the current language's caption.
+const OVERVIEW: &str = "OverviewTabGridCompositionSet";
+const TAB_BUTTON: &str = "navigation-tab-default-default";
+const TAB_TITLE: &str = "navigation-tab-title-text";
+
+// The same composition id occurs both on the TabButtons wrapper and in TabsContent.
+// A press belongs on its navigation control, not on either composition.
 fn tab_key(tab: &Element) -> Option<&str> {
-    if !tab.shown || !tab.enabled || !tab.under("TabButtons") {
+    if !tab.shown || !tab.enabled {
         return None;
     }
-    tab.ancestors.iter().map(String::as_str).find(|id| {
-        *id == "OverviewTabGridCompositionSet"
+    let bar = tab.ancestors.iter().position(|a| a == "TabButtons")?;
+    tab.ancestors[..bar].iter().map(String::as_str).find(|id| {
+        *id == OVERVIEW
             || (!id.starts_with("International") && id.ends_with("TeamTabGridCompositionSet"))
     })
 }
 
 fn tabs(root: &Element) -> Result<Vec<Element>, ToolError> {
-    let mut titles: Vec<_> = shown(json!({"name":"navigation-tab-title-text","under":root.path}))?
+    let mut buttons: Vec<_> = shown(json!({"name":TAB_BUTTON,"under":root.path}))?
         .into_iter()
         .filter(|t| tab_key(t).is_some())
         .collect();
-    // Some skins expose only the text type and the structural tab identity, not the
-    // title's name. Accept a unique visible caption per key, never a random child.
-    for bar in shown(json!({"name":"TabButtons","under":root.path}))? {
-        let captions = shown(json!({"type":"SIText","under":bar.path}))?;
-        let mut grouped = std::collections::BTreeMap::<String, Vec<Element>>::new();
-        for caption in captions {
-            if let Some(key) = tab_key(&caption)
-                && plain(&caption).is_some()
-                && !titles.iter().any(|t| tab_key(t) == Some(key))
-            {
-                grouped.entry(key.to_owned()).or_default().push(caption);
-            }
-        }
-        for (_, group) in grouped {
-            if let Some(title) = unique(group, ALL)? {
-                titles.push(title);
-            }
-        }
-    }
-    Ok(titles)
+    // Prefer the control itself. The named title child is a fallback for skins
+    // without the named button; an arbitrary caption can be a non-clickable badge.
+    let titles = shown(json!({"name":TAB_TITLE,"under":root.path}))?;
+    let title_only: Vec<_> = titles
+        .into_iter()
+        .filter(|title| {
+            tab_key(title).is_some_and(|key| !buttons.iter().any(|b| tab_key(b) == Some(key)))
+        })
+        .collect();
+    buttons.extend(title_only);
+    Ok(buttons)
 }
 
-fn press_tab(root: &Element, key: &str) -> Result<(), ToolError> {
+fn tab_panel(root: &Element, key: &str) -> Result<Option<Element>, ToolError> {
+    unique(
+        shown(json!({"name":key,"under":root.path}))?
+            .into_iter()
+            .filter(|p| p.under("TabsContent") && !p.under("TabButtons"))
+            .collect(),
+        ALL,
+    )
+}
+
+fn press_tab(root: &Element, key: &str) -> Result<Element, ToolError> {
     let tab = unique(
         tabs(root)?
             .into_iter()
@@ -103,13 +109,20 @@ fn press_tab(root: &Element, key: &str) -> Result<(), ToolError> {
             .collect(),
         ALL,
     )?
-    .ok_or_else(|| not_confirmed(ALL, "the requested visible staff tab disappeared"))?;
+    .ok_or_else(|| {
+        not_confirmed(
+            ALL,
+            format!("the visible navigation control for {key} disappeared"),
+        )
+    })?;
     bridge::ui_press(
         &tab.path,
         tab.text.as_deref().or(tab.name.as_deref()),
         false,
     )?;
-    Ok(())
+    wait_for(ALL, &format!("visible {key} under TabsContent"), || {
+        tab_panel(root, key)
+    })
 }
 
 fn name_cell(el: &Element) -> bool {
@@ -311,24 +324,30 @@ fn read(args: &Value, search: bool) -> ToolResult {
     {
         recruitment::apply_name_search(n)?;
     }
-    let initial = bound_names(&root)?;
+    let overview_panel = if search {
+        None
+    } else {
+        tab_panel(&root, OVERVIEW)?
+    };
+    let initial_root = overview_panel.as_ref().unwrap_or(&root);
+    let initial = bound_names(initial_root)?;
     let mut page = Page::default();
     let mut departments = Vec::new();
     if !search && initial.is_empty() {
         let visible = tabs(&root)?;
-        let overview = "OverviewTabGridCompositionSet";
-        let has_overview = visible.iter().any(|t| tab_key(t) == Some(overview));
+        let has_overview =
+            overview_panel.is_some() || visible.iter().any(|t| tab_key(t) == Some(OVERVIEW));
         let mut seen = std::collections::BTreeSet::new();
         let keys: Vec<_> = visible
             .iter()
             .filter_map(tab_key)
-            .filter(|k| *k != overview && seen.insert(*k))
+            .filter(|k| *k != OVERVIEW && seen.insert(*k))
             .collect();
         if has_overview && !keys.is_empty() {
             for id in keys {
-                press_tab(&root, id)?;
-                let people = bound_names(&root)?;
-                let mut part = read_page(&root, people, args, false)?;
+                let panel = press_tab(&root, id)?;
+                let people = bound_names(&panel)?;
+                let mut part = read_page(&panel, people, args, false)?;
                 for row in &mut part.staff {
                     row["department_tab"] = json!(id);
                 }
@@ -337,13 +356,10 @@ fn read(args: &Value, search: bool) -> ToolResult {
                 page.observed += part.observed;
                 page.offset = page.offset.into_iter().chain(part.offset).reduce(f64::max);
                 page.max = page.max.into_iter().chain(part.max).reduce(f64::max);
-                // Return to the demonstrably empty overview before the next read. Otherwise
-                // a late rebind could silently attribute the previous roster to a new tab.
-                press_tab(&root, overview)?;
-                wait_for(ALL, "the overview to release its staff rows", || {
-                    Ok(names(&root)?.is_empty().then_some(()))
-                })?;
             }
+            // Restore Overview once, after all reads. Per-department panel
+            // confirmation and scoped rows already guard against a late switch.
+            press_tab(&root, OVERVIEW)?;
         } else {
             // Older layouts provide a dedicated All Staff tab/StaffContractsTable instead.
             if let Some(tab) = unique(
@@ -365,7 +381,7 @@ fn read(args: &Value, search: bool) -> ToolResult {
             }
         }
     } else {
-        page = read_page(&root, initial, args, search)?;
+        page = read_page(initial_root, initial, args, search)?;
     }
     if !panel_open(panel)? {
         return Err(not_confirmed(panel, "staff panel closed during the read"));
@@ -446,7 +462,7 @@ mod tests {
     // The remaining rows/roles, wrapper paths and timings are generated bridge fixtures,
     // not a capture of the user's career.
     #[test]
-    fn overview_visits_only_visible_departments_and_reads_search_row_siblings_and_cursor() {
+    fn confirmed_department_panels_and_search_return_only_their_visible_rows_and_cursor() {
         use crate::game::bridge::tests::{BridgeEnv, ScriptedServer};
         use crate::game::ui::fake;
         use std::sync::Mutex;
@@ -458,26 +474,57 @@ mod tests {
                 } else {
                     "ClubScreen"
                 };
-                let tab = Mutex::new(0usize);
+                // A press is acknowledged one bridge tick before the pane becomes visible.
+                let state = Mutex::new((0usize, None::<(usize, bool)>));
                 let server = ScriptedServer::start(move |line| {
                     let r: Value = serde_json::from_str(line).unwrap();
-                    let mut tab = tab.lock().unwrap();
+                    let mut state = state.lock().unwrap();
+                    let pending = state.1;
+                    if let Some((next, polled)) = pending {
+                        let key = [
+                            OVERVIEW,
+                            "CoachingTeamTabGridCompositionSet",
+                            "RecruitmentTeamTabGridCompositionSet",
+                        ][next];
+                        if r["op"] == "ui_find" && r["name"] == key {
+                            if polled {
+                                *state = (next, None);
+                            } else {
+                                state.1 = Some((next, true));
+                            }
+                        }
+                    }
+                    let tab = state.0;
+                    let content = if search {
+                        "0/7/0".to_owned()
+                    } else {
+                        format!("0/7/0/1/{tab}")
+                    };
+                    let scroller = format!("{content}/2");
                     let result = match r["op"].as_str().unwrap() {
                         "open_tab" => json!({}),
                         "game_state" => json!({"open_panels":[screen,panel]}),
                         "ui_press" => {
-                            // The hidden international tab must never be pressed.
-                            *tab = match r["path"].as_str().unwrap() {
-                                "0/7/0/0/0/1" => 0,
-                                "0/7/0/0/1/1" => 1,
-                                "0/7/0/0/2/1" => 2,
-                                other => panic!("unexpected tab: {other}"),
+                            assert!(
+                                state.1.is_none(),
+                                "must wait for the requested pane before the next press"
+                            );
+                            // The wrapper does nothing live. Prefer the actual navigation
+                            // button when it and its title are both exposed.
+                            let next = match r["path"].as_str().unwrap() {
+                                "0/7/0/0/0/0" => 0,
+                                "0/7/0/0/1/0" => 1,
+                                "0/7/0/0/2/0/1" => 2, // title-only skin
+                                other => {
+                                    panic!("pressed a wrapper, hidden tab or wrong child: {other}")
+                                }
                             };
+                            state.1 = Some((next, false));
                             json!({})
                         }
                         "ui_set_value" => {
-                            assert_eq!(r["path"], "0/7/0/2");
-                            let max = if search { 47 } else { 20 * *tab };
+                            assert_eq!(r["path"], scroller);
+                            let max = if search { 47 } else { 20 * tab };
                             json!({"field":"ScrollView","value":r["value"].as_u64().unwrap().min(max as u64),"max":max})
                         }
                         "ui_find" => {
@@ -490,6 +537,22 @@ mod tests {
                                     "TabButtonScrollView",
                                     None,
                                     &[panel],
+                                ));
+                                tree.push(fake::element(
+                                    "0/7/0/1",
+                                    Some("TabsContent"),
+                                    "FMTabGroup",
+                                    None,
+                                    &[panel],
+                                ));
+                                // Outside the active panel: must not short-circuit the empty
+                                // overview or be attributed to another department.
+                                tree.push(fake::element(
+                                    "0/7/0/9",
+                                    Some("primary-text"),
+                                    "SIText",
+                                    Some("<link=0>Unrelated sidebar person</link>"),
+                                    &["NonPlayerLink"],
                                 ));
                                 for (i, (key, label)) in [
                                     (
@@ -520,21 +583,53 @@ mod tests {
                                 .into_iter()
                                 .enumerate()
                                 {
-                                    let mut t = fake::element(
-                                        &format!("0/7/0/0/{i}/1"),
-                                        (!en).then_some("navigation-tab-title-text"),
+                                    let mut wrapper = fake::element(
+                                        &format!("0/7/0/0/{i}"),
+                                        Some(key),
+                                        "TemplateContainer",
+                                        None,
+                                        &["TabButtons", panel],
+                                    );
+                                    wrapper["button"] = json!(false);
+                                    wrapper["shown"] = json!(i != 3);
+                                    tree.push(wrapper);
+                                    if i != 2 {
+                                        let mut button = fake::element(
+                                            &format!("0/7/0/0/{i}/0"),
+                                            Some(TAB_BUTTON),
+                                            "SIButton",
+                                            None,
+                                            &[key, "TabButtons", panel],
+                                        );
+                                        button["shown"] = json!(i != 3);
+                                        button["enabled"] = json!(!en || i != tab);
+                                        tree.push(button);
+                                    }
+                                    let mut title = fake::element(
+                                        &format!("0/7/0/0/{i}/0/1"),
+                                        Some(TAB_TITLE),
                                         "SIText",
                                         Some(label),
                                         &[key, "TabButtons", panel],
                                     );
-                                    t["shown"] = json!(i != 3);
-                                    tree.push(t);
+                                    title["shown"] = json!(i != 3);
+                                    title["enabled"] = json!(!en || i != tab);
+                                    tree.push(title);
+                                    let mut body = fake::element(
+                                        &format!("0/7/0/1/{i}"),
+                                        Some(key),
+                                        "ScalableBindableGridLayoutElement",
+                                        None,
+                                        &["TabsContent", panel],
+                                    );
+                                    body["shown"] = json!(i == tab);
+                                    tree.push(body);
                                 }
                             }
-                            if search || *tab > 0 {
+                            if search || tab > 0 {
                                 let kind = if en { "ScrollView" } else { "SIScrollView" };
                                 tree.push(fake::element(
-                                    "0/7/0/2",
+                                    &scroller,
                                     Some("virtualised-body"),
                                     kind,
                                     None,
@@ -542,15 +637,15 @@ mod tests {
                                 ));
                                 // Another visible scroll control for the header isn't the row scroller.
                                 tree.push(fake::element(
-                                    "0/7/0/3",
+                                    &format!("{content}/3"),
                                     Some("header"),
                                     kind,
                                     None,
                                     &["ScrollView_Headers", panel],
                                 ));
                                 for i in 0..if search { 17 } else { 1 } {
-                                    let path = format!("0/7/0/2/h1/1/{i}");
-                                    let n = if i == 0 && (search || *tab == 1) {
+                                    let path = format!("{scroller}/h1/1/{i}");
+                                    let n = if i == 0 && (search || tab == 1) {
                                         "Hicham Aaboubou".into()
                                     } else {
                                         format!("Member-{tab}-{i}")
@@ -650,6 +745,71 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn acknowledged_press_without_a_shown_matching_content_pane_is_not_a_staff_read() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer};
+        use crate::game::ui::fake;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let key = "CoachingTeamTabGridCompositionSet";
+        let presses = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&presses);
+        let server = ScriptedServer::start(move |line| {
+            let r: Value = serde_json::from_str(line).unwrap();
+            let result = match r["op"].as_str().unwrap() {
+                "ui_press" => {
+                    assert_eq!(r["path"], "0/2/0/0");
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    json!({})
+                }
+                "ui_find" => {
+                    let mut hidden = fake::element(
+                        "0/3/1",
+                        Some(key),
+                        "ScalableBindableGridLayoutElement",
+                        None,
+                        &["TabsContent", ALL],
+                    );
+                    hidden["shown"] = json!(false);
+                    let tree = [
+                        fake::element(
+                            "0/2/0",
+                            Some(key),
+                            "TemplateContainer",
+                            None,
+                            &["TabButtons", ALL],
+                        ),
+                        fake::element(
+                            "0/2/0/0",
+                            Some(TAB_BUTTON),
+                            "SIButton",
+                            None,
+                            &[key, "TabButtons", ALL],
+                        ),
+                        fake::element(
+                            "0/3/0",
+                            Some(OVERVIEW),
+                            "ScalableBindableGridLayoutElement",
+                            None,
+                            &["TabsContent", ALL],
+                        ),
+                        hidden,
+                    ];
+                    fake::find(&tree, &r)
+                }
+                op => panic!("unexpected {op}"),
+            };
+            json!({"id":r["id"],"ok":true,"result":result}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let err = press_tab(&cell("0", ALL, "", &[], true), key).unwrap_err();
+        assert!(err.message.contains("TabsContent") && err.message.contains(key));
+        assert_eq!(presses.load(Ordering::SeqCst), 1);
     }
 
     #[test]
