@@ -66,8 +66,142 @@ board_structs! {
     pub struct IndividualTrainingRow { pub player: String, pub ip_role: String, pub oop_role: String, pub focus: String, pub intensity: String }
 }
 
+/// A projection of the visible MCP result. Never look up staff/players in the save catalog:
+/// for these panels an unrendered value is unknown, even when a save has been imported.
+#[derive(Clone, Debug, Default)]
+pub struct LiveReadout {
+    pub lines: Vec<(String, String)>,
+    pub notes: Vec<String>,
+    pub partial: bool,
+    pub preview: bool,
+}
+
+impl LiveReadout {
+    fn from_tool(tool: &str, v: &Value) -> Option<(&'static str, Self)> {
+        let detail = |row: &Value, fields: &[&str]| {
+            fields
+                .iter()
+                .filter_map(|k| si(row.get(k)))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        };
+        let mut r = Self::default();
+        let name = match tool {
+            "game_staff_read" | "game_staff_search" => {
+                for row in arr(v, "staff")? {
+                    if let Some(name) = s(row, "name") {
+                        r.lines.push((name, sv(row, "visible_cells").join(" · ")));
+                    }
+                }
+                r.notes.extend(s(v, "note"));
+                if tool == "game_staff_read" {
+                    "game_staff_read"
+                } else {
+                    "game_staff_search"
+                }
+            }
+            "game_player_search" => {
+                for row in arr(v, "players")? {
+                    if let Some(name) = s(row, "name") {
+                        r.lines
+                            .push((name, detail(row, &["position", "club", "age", "wage"])));
+                    }
+                }
+                r.notes.extend(s(v, "quick_filter_label"));
+                "game_player_search"
+            }
+            "game_internationals_read" => {
+                for row in arr(v, "players")? {
+                    if let Some(name) = s(row, "player") {
+                        r.lines.push((
+                            name,
+                            detail(row, &["nation", "competition", "squad", "instructions"]),
+                        ));
+                    }
+                }
+                r.partial = v["complete"] == false;
+                "game_internationals_read"
+            }
+            "game_internationals_manage" => {
+                if let Some(player) = s(v, "player") {
+                    r.lines.push((
+                        player,
+                        detail(
+                            v,
+                            &["instruction", "instructions", "selected_preview", "current"],
+                        ),
+                    ));
+                }
+                for opt in arr_or(v, "options") {
+                    if let Some(label) = s(opt, "label") {
+                        r.lines
+                            .push((label, if opt["current"] == true { "✓" } else { "" }.into()));
+                    }
+                }
+                "game_internationals_manage"
+            }
+            "game_youth_candidates_read" => {
+                r.notes.extend(s(v, "preview_title"));
+                r.notes
+                    .extend(s(v, "verdict_text").or_else(|| s(v, "verdict")));
+                r.lines.extend(
+                    sv(v, "candidates")
+                        .into_iter()
+                        .map(|name| (name, String::new())),
+                );
+                for row in arr_or(v, "preview") {
+                    if let Some(pos) = s(row, "position") {
+                        r.lines.push((pos, detail(row, &["grade", "prospects"])));
+                    }
+                }
+                "game_youth_candidates_read"
+            }
+            "game_preferences_set" => {
+                r.preview = v["dry_run"] == true;
+                if r.preview {
+                    r.notes.extend(s(&v["planned"], "language"));
+                } else if v["verified"] == true
+                    && let Some(language) = s(v, "language")
+                {
+                    r.lines.push((language, "✓".into()));
+                }
+                "game_preferences_set"
+            }
+            "game_meeting" => {
+                r.preview = v["dry_run"] == true;
+                r.notes.extend(sv(v, "prompts"));
+                for group in arr_or(v, "groups") {
+                    for opt in arr_or(group, "options") {
+                        if let Some(label) = s(opt, "label") {
+                            r.lines.push((label, detail(group, &["title"])));
+                        }
+                    }
+                }
+                for round in arr_or(v, "transcript") {
+                    if let Some(chosen) = s(&round["chosen"], "label") {
+                        r.lines.push((chosen, sv(round, "prompts").join(" · ")));
+                    }
+                }
+                r.notes.extend(s(v, "ended_with"));
+                r.notes.extend(s(v, "next_step"));
+                "game_meeting"
+            }
+            "game_advance" => {
+                r.preview = v["dry_run"] == true;
+                r.notes.extend(s(v, "stopped"));
+                r.notes.extend(s(&v["blocker"], "title"));
+                r.notes.extend(s(v, "next_step"));
+                "game_advance"
+            }
+            _ => return None,
+        };
+        Some((name, r))
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct DomainBoards {
+    pub live_results: std::collections::BTreeMap<&'static str, LiveReadout>,
     pub inbox_detail: Option<InboxDetailBoard>,
     pub team_sheet: Option<TeamSheetBoard>,
     pub match_live: MatchLiveBoard,
@@ -104,6 +238,10 @@ macro_rules! set_rows {
 
 impl DomainBoards {
     pub fn ingest(&mut self, action_name: &str, v: &Value) {
+        if let Some((name, report)) = LiveReadout::from_tool(action_name, v) {
+            self.live_results.insert(name, report);
+            return;
+        }
         match action_name {
             "game_inbox_view" => self.inbox_detail = parse_inbox_detail(v),
             "game_team_sheet" => self.team_sheet = parse_team_sheet(v),

@@ -108,6 +108,189 @@ shortcut_table! {
     Diagnostics => [r("Server Status", "server_status"), r("Game UI Tree", "game_ui_tree"), o("Find UI Controls", "game_ui_find"), o("Event Log", "game_event_log"), o("Inspect Reference Fields", "game_debug_reference_fields"), o("Inspect Inbox Fields", "game_debug_inbox_fields")],
 }
 
+/// Native board buttons either populate the existing schema form or submit it with apply=false.
+/// There is intentionally no board-level execution path that accepts apply=true.
+pub struct LiveControl {
+    pub id: &'static str,
+    pub label: [&'static str; 2],
+    pub tool: &'static str,
+    pub args: Value,
+    pub submit: bool,
+}
+
+pub struct LivePanel {
+    pub id: &'static str,
+    pub title: [&'static str; 2],
+    pub commands: Vec<LiveControl>,
+    // Tool names and headings for independent results (e.g. don't replace the club directory
+    // with an unrelated recruitment search).
+    pub reports: &'static [(&'static str, [&'static str; 2])],
+}
+
+pub fn live_panels(tab: ManageTab) -> Vec<LivePanel> {
+    let cmd = |id, label, tool, args, submit| LiveControl {
+        id,
+        label,
+        tool,
+        args,
+        submit,
+    };
+    let meetings = || LivePanel {
+        id: "board-live-meetings",
+        title: ["Meetings & advance", "Reuniões e avanço"],
+        commands: vec![
+            cmd(
+                "live-meeting-options",
+                ["Read options", "Ler opções"],
+                "game_meeting",
+                json!({"list_only":true}),
+                true,
+            ),
+            cmd(
+                "live-meeting-prepare",
+                ["Prepare responses…", "Preparar respostas…"],
+                "game_meeting",
+                json!({}),
+                false,
+            ),
+            cmd(
+                "live-advance-preview",
+                ["Preview one Continue", "Pré-visualizar um avanço"],
+                "game_advance",
+                json!({"days_or_times":1,"answer":"none"}),
+                true,
+            ),
+        ],
+        reports: &[
+            ("game_meeting", ["Meeting", "Reunião"]),
+            ("game_advance", ["Advance", "Avanço"]),
+        ],
+    };
+    match tab {
+        ManageTab::Career => vec![
+            LivePanel {
+                id: "board-live-language",
+                title: ["Game language", "Idioma do jogo"],
+                commands: vec![
+                    cmd(
+                        "live-language-pt",
+                        ["Preview PT", "Pré-visualizar PT"],
+                        "game_preferences_set",
+                        json!({"language":"portuguese"}),
+                        true,
+                    ),
+                    cmd(
+                        "live-language-en",
+                        ["Preview EN", "Pré-visualizar EN"],
+                        "game_preferences_set",
+                        json!({"language":"english"}),
+                        true,
+                    ),
+                ],
+                reports: &[("game_preferences_set", ["Language", "Idioma"])],
+            },
+            meetings(),
+        ],
+        ManageTab::Inbox => vec![meetings()],
+        ManageTab::Staff => vec![LivePanel {
+            id: "board-live-staff",
+            title: [
+                "Staff live · visible rows",
+                "Equipa técnica · linhas visíveis",
+            ],
+            commands: vec![
+                cmd(
+                    "live-staff-directory",
+                    ["Read directory", "Ler diretório"],
+                    "game_staff_read",
+                    json!({}),
+                    true,
+                ),
+                cmd(
+                    "live-staff-search",
+                    ["Search staff…", "Pesquisar técnicos…"],
+                    "game_staff_search",
+                    json!({}),
+                    false,
+                ),
+            ],
+            reports: &[
+                ("game_staff_read", ["Club directory", "Diretório do clube"]),
+                (
+                    "game_staff_search",
+                    ["Staff search", "Pesquisa de técnicos"],
+                ),
+            ],
+        }],
+        ManageTab::Recruitment => vec![LivePanel {
+            id: "board-live-player-search",
+            title: ["Live player search", "Pesquisa de jogadores em direto"],
+            commands: vec![
+                cmd(
+                    "live-players-current",
+                    ["Read current search", "Ler pesquisa atual"],
+                    "game_player_search",
+                    json!({}),
+                    true,
+                ),
+                cmd(
+                    "live-player-filter",
+                    ["Choose filters…", "Escolher filtros…"],
+                    "game_player_search",
+                    json!({}),
+                    false,
+                ),
+            ],
+            reports: &[(
+                "game_player_search",
+                ["Visible players", "Jogadores visíveis"],
+            )],
+        }],
+        ManageTab::Squad => vec![
+            LivePanel {
+                id: "board-live-internationals",
+                title: ["International call-ups", "Convocatórias internacionais"],
+                commands: vec![
+                    cmd(
+                        "live-international-read",
+                        ["Read call-ups", "Ler convocatórias"],
+                        "game_internationals_read",
+                        json!({}),
+                        true,
+                    ),
+                    cmd(
+                        "live-international-instructions",
+                        ["Player instructions…", "Instruções de jogador…"],
+                        "game_internationals_manage",
+                        json!({}),
+                        false,
+                    ),
+                ],
+                reports: &[
+                    ("game_internationals_read", ["Called up", "Convocados"]),
+                    (
+                        "game_internationals_manage",
+                        ["Player instructions", "Instruções de jogador"],
+                    ),
+                ],
+            },
+            LivePanel {
+                id: "board-live-youth",
+                title: ["Youth intake", "Camadas jovens"],
+                commands: vec![cmd(
+                    "live-youth-read",
+                    ["Read youth intake", "Ler captação"],
+                    "game_youth_candidates_read",
+                    json!({}),
+                    true,
+                )],
+                reports: &[("game_youth_candidates_read", ["Intake", "Captação"])],
+            },
+        ],
+        _ => Vec::new(),
+    }
+}
+
 impl From<ToolError> for ActionFailure {
     fn from(e: ToolError) -> Self {
         let code = serde_json::to_value(e.code)
@@ -575,6 +758,12 @@ impl ManageView {
                 }
                 "game_load_career" | "game_load_save" | "game_continue" if run.applied => {
                     self.incoming_offer = None;
+                    if matches!(
+                        run.action_name.as_str(),
+                        "game_load_career" | "game_load_save"
+                    ) {
+                        self.boards.live_results.clear();
+                    }
                 }
                 "game_trade_offer"
                     if run.applied
