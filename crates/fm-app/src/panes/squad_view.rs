@@ -124,10 +124,6 @@ pub fn scope_line_in(
         (Language::Portuguese, false) => format!("Aplica-se a {w}, todas as equipas incluídas"),
     }
 }
-#[allow(dead_code)]
-pub fn players_text(players: usize, first_team_only: bool) -> String {
-    players_text_in(players, first_team_only, Language::English)
-}
 pub fn players_text_in(players: usize, first_team_only: bool, lang: Language) -> String {
     match (lang, first_team_only, players) {
         (Language::English, true, 1) => "1 first-team player".into(),

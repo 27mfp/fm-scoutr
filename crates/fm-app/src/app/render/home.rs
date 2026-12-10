@@ -607,6 +607,24 @@ impl FmScoutr {
             .into_any_element()
     }
 
+    fn home_section_label(glyph: Glyph, label: impl Into<SharedString>, cx: &App) -> Div {
+        h_flex()
+            .gap_1p5()
+            .items_center()
+            .child(
+                Icon::new(glyph)
+                    .with_size(gpui_component::Size::Small)
+                    .text_color(cx.theme().primary),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(label.into()),
+            )
+    }
+
     /// Next upcoming match card with quick links to Fixtures, Match Day and Opposition Report.
     fn render_home_next_match(
         &mut self,
@@ -627,23 +645,11 @@ impl FmScoutr {
                 h_flex()
                     .justify_between()
                     .items_center()
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .child(
-                                Icon::new(Glyph::Trophy)
-                                    .with_size(gpui_component::Size::Small)
-                                    .text_color(cx.theme().primary),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(self.tr("NEXT MATCH")),
-                            ),
-                    )
+                    .child(Self::home_section_label(
+                        Glyph::Trophy,
+                        self.tr("NEXT MATCH"),
+                        cx,
+                    ))
                     .child(
                         Button::new("home-next-to-fixtures")
                             .small()
@@ -760,23 +766,11 @@ impl FmScoutr {
                 h_flex()
                     .justify_between()
                     .items_center()
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .child(
-                                Icon::new(Glyph::Activity)
-                                    .with_size(gpui_component::Size::Small)
-                                    .text_color(cx.theme().primary),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(self.tr("RECENT RESULTS")),
-                            ),
-                    )
+                    .child(Self::home_section_label(
+                        Glyph::Activity,
+                        self.tr("RECENT RESULTS"),
+                        cx,
+                    ))
                     .child(
                         Button::new("home-results-all-fixtures")
                             .small()
@@ -901,23 +895,11 @@ impl FmScoutr {
                 h_flex()
                     .justify_between()
                     .items_center()
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .child(
-                                Icon::new(Glyph::HeartPulse)
-                                    .with_size(gpui_component::Size::Small)
-                                    .text_color(cx.theme().primary),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(self.tr("SQUAD HEALTH")),
-                            ),
-                    )
+                    .child(Self::home_section_label(
+                        Glyph::HeartPulse,
+                        self.tr("SQUAD HEALTH"),
+                        cx,
+                    ))
                     .child(
                         Button::new("home-health-to-squad")
                             .small()
@@ -1097,26 +1079,14 @@ impl FmScoutr {
                 h_flex()
                     .justify_between()
                     .items_center()
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .child(
-                                Icon::new(Glyph::Money)
-                                    .with_size(gpui_component::Size::Small)
-                                    .text_color(cx.theme().primary),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(match month_label {
-                                        Some(m) => format!("{} · {m}", self.tr("FINANCES")),
-                                        None => self.tr("FINANCES").to_owned(),
-                                    }),
-                            ),
-                    )
+                    .child(Self::home_section_label(
+                        Glyph::Money,
+                        match month_label {
+                            Some(m) => format!("{} · {m}", self.tr("FINANCES")),
+                            None => self.tr("FINANCES").to_owned(),
+                        },
+                        cx,
+                    ))
                     .child(
                         Button::new("home-finances-manage")
                             .small()
