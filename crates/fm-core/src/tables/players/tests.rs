@@ -367,3 +367,93 @@ fn a_negative_potential_ability_is_a_range_code() {
     let json = player.json_line(&fm27::PLAYER_RECORDS);
     assert!(json.contains("\"potential\":null,\"potential_range_code\":-8"));
 }
+
+#[test]
+fn projected_player_import_chunks_preserve_every_row_and_column() {
+    let (_, sample) = decode_synthetic(true);
+    let mut players = vec![sample; 513];
+    for (i, player) in players.iter_mut().enumerate() {
+        player.uid = i as u32;
+        player.name = (i % 3 != 0).then(|| format!("Jogador {i}"));
+    }
+    for (size, want) in [(usize::MAX, vec![513]), (256, vec![256, 256, 1])] {
+        let mut batches = Vec::new();
+        let mut idx = 0;
+        write_projected_batches(&players, &fm27::PLAYER_RECORDS, size, |batch| {
+            batches.push(batch.json.len());
+            assert_eq!(batch.width, PLAYER_COLUMNS);
+            assert_eq!(batch.columns.len(), batch.width * batch.json.len());
+            for (json, cols) in batch
+                .json
+                .iter()
+                .zip(batch.columns.chunks_exact(batch.width))
+            {
+                let player = &players[idx];
+                assert_eq!(json, &player.json_line(&fm27::PLAYER_RECORDS));
+                assert_eq!(cols, player.columns());
+                idx += 1;
+            }
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert_eq!(batches, want);
+        assert_eq!(idx, players.len());
+    }
+    for rows in [&players[..], &[]] {
+        let mut calls = 0;
+        let result = write_projected_batches(rows, &fm27::PLAYER_RECORDS, 256, |_| {
+            calls += 1;
+            Err("stop")
+        });
+        assert_eq!(result, Err("stop"));
+        assert_eq!(calls, 1);
+    }
+}
+
+#[test]
+#[ignore = "release microbenchmark; no real save needed"]
+fn benchmark_projected_player_import_buffers() {
+    use std::{hint::black_box, time::Instant};
+    let (_, sample) = decode_synthetic(true);
+    let mut players = vec![sample; 8192];
+    for (n, player) in players.iter_mut().enumerate() {
+        player.uid = n as u32;
+        player.name = Some(format!("Jogador {n}"));
+    }
+    let mut samples = [Vec::new(), Vec::new()];
+    let mut peaks = [0usize; 2];
+    let mut totals = [0usize; 2];
+    for round in 0..8 {
+        for which in [round % 2, 1 - round % 2] {
+            let size = [usize::MAX, 256][which];
+            let mut total = 0;
+            let start = Instant::now();
+            write_projected_batches(&players, &fm27::PLAYER_RECORDS, size, |batch| {
+                let mut held =
+                    std::mem::size_of_val(batch.json) + std::mem::size_of_val(batch.columns);
+                for json in batch.json {
+                    total += black_box(json).len();
+                    held += json.capacity();
+                }
+                peaks[which] = peaks[which].max(held);
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+            totals[which] = total;
+            if round > 0 {
+                samples[which].push(start.elapsed());
+            }
+        }
+    }
+    assert_eq!(totals[0], totals[1]);
+    for (i, times) in samples.iter_mut().enumerate() {
+        times.sort_unstable();
+        eprintln!(
+            "batch={} total={} archive_and_projection_peak={} median={:?}",
+            [usize::MAX, 256][i],
+            totals[i],
+            peaks[i],
+            times[times.len() / 2]
+        );
+    }
+}

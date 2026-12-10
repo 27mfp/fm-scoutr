@@ -29,7 +29,7 @@ use crate::scan::{
     locate_player_records, player_layouts,
 };
 use crate::suspensions::{self, Suspension};
-use crate::tables::session::{ColumnValue, ReadSession};
+use crate::tables::session::{ColumnValue, ReadSession, RowBatch};
 
 fn u16_at(buf: &[u8], at: usize) -> Option<u16> {
     let bytes = buf.get(at..at + 2)?;
@@ -752,6 +752,36 @@ impl PlayerTable {
             self.decode_ms,
             self.section_ms,
         )
+    }
+}
+
+/// Keep only one chunk's archive JSON and projected columns live while the consumer writes it.
+/// Existing unbounded readers still receive a single batch, including for an empty table.
+pub(super) fn write_projected_batches<E>(
+    players: &[Player],
+    layout: &PlayerRecordLayout,
+    batch_size: usize,
+    mut write: impl FnMut(RowBatch<'_>) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
+    let capacity = players.len().min(batch_size);
+    let mut json = Vec::with_capacity(capacity);
+    let mut columns = Vec::with_capacity(capacity * PLAYER_COLUMNS);
+    let mut chunks = players.chunks(batch_size);
+    loop {
+        for player in chunks.next().unwrap_or_default() {
+            json.push(player.json_line(layout));
+            columns.extend(player.columns());
+        }
+        write(RowBatch {
+            json: &json,
+            width: PLAYER_COLUMNS,
+            columns: &columns,
+        })?;
+        if chunks.len() == 0 {
+            return Ok(());
+        }
+        json.clear();
+        columns.clear();
     }
 }
 

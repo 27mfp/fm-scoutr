@@ -1215,3 +1215,65 @@ fn the_managed_club_is_the_first_one_recorded() {
     let empty = imported(&mut catalog, "players", &[player(1, "A", 50)]);
     assert_eq!(catalog.managed_club(empty).unwrap(), None);
 }
+
+#[test]
+fn chunked_player_import_has_identical_archive_and_name_index() {
+    use ColumnValue::{Integer, Null, Text};
+    let mut catalog = catalog();
+    let tx = catalog.connection.transaction().unwrap();
+    let table = schema::table("players").unwrap();
+    let rows: Vec<_> = (0..513)
+        .map(|id| format!(r#"{{"uid":{id},"name":"Rui","note":"{}"}}"#, "x".repeat(90)))
+        .collect();
+    let columns: Vec<_> = (0..513)
+        .flat_map(|id| {
+            [
+                Integer(id),
+                Null,
+                Text("Rui"),
+                Null,
+                Null,
+                Null,
+                Null,
+                Null,
+                Null,
+            ]
+        })
+        .collect();
+    let mut save_ids = Vec::new();
+    for size in [rows.len(), 256] {
+        let save = snapshot(&tx);
+        let mut writer = crate::table_writer::TableWriter::new(&tx, table, save).unwrap();
+        for (json, cols) in rows.chunks(size).zip(columns.chunks(size * table.width())) {
+            writer
+                .write(RowBatch {
+                    json,
+                    width: table.width(),
+                    columns: cols,
+                })
+                .unwrap();
+        }
+        assert_eq!(writer.finish(&tx, table).unwrap(), rows.len());
+        save_ids.push(save);
+    }
+    for (source, fields) in [
+        (
+            "players",
+            "ordinal, uid, unique_id, name, club_uid, nation_id, age, current_ability, potential_ability, transfer_value, payload, payload_bytes, row_hash",
+        ),
+        ("imported_tables", "name, row_count, dictionary"),
+        ("search_names", "name, kind, uid"),
+    ] {
+        let query = format!(
+            "SELECT count(*) FROM (SELECT {fields} FROM {source} WHERE save_id=?1 EXCEPT SELECT {fields} FROM {source} WHERE save_id=?2)"
+        );
+        for ids in [[save_ids[0], save_ids[1]], [save_ids[1], save_ids[0]]] {
+            assert_eq!(
+                tx.query_row::<i64, _, _>(&query, ids, |r| r.get(0))
+                    .unwrap(),
+                0,
+                "{source}"
+            );
+        }
+    }
+}

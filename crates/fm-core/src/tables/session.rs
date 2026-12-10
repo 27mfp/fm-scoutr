@@ -143,6 +143,16 @@ impl<'a> ReadSession<'a> {
         self.read_batches_season(name, None, None, write)
     }
 
+    /// Deliver catalog import batches without materializing the entire players JSON table.
+    /// The snapshot writer consumes each batch immediately; row order and columns are unchanged.
+    pub fn read_import_batches<E: From<Error>>(
+        &self,
+        name: &str,
+        write: impl FnMut(RowBatch<'_>) -> std::result::Result<(), E>,
+    ) -> std::result::Result<bool, E> {
+        self.read_batches_inner(name, None, None, 256, write)
+    }
+
     /// The same, keeping only the rows of `season` for the table that carries a season, and
     /// building at most `limit` rows of it.
     ///
@@ -155,6 +165,17 @@ impl<'a> ReadSession<'a> {
         name: &str,
         season: Option<u16>,
         limit: Option<usize>,
+        write: impl FnMut(RowBatch<'_>) -> std::result::Result<(), E>,
+    ) -> std::result::Result<bool, E> {
+        self.read_batches_inner(name, season, limit, usize::MAX, write)
+    }
+
+    fn read_batches_inner<E: From<Error>>(
+        &self,
+        name: &str,
+        season: Option<u16>,
+        limit: Option<usize>,
+        player_batch_size: usize,
         mut write: impl FnMut(RowBatch<'_>) -> std::result::Result<(), E>,
     ) -> std::result::Result<bool, E> {
         let projection = TableId::from_name(name)
@@ -172,17 +193,12 @@ impl<'a> ReadSession<'a> {
             }
             Projection::Players => {
                 let table = &self.players()?.table;
-                let mut json = Vec::with_capacity(table.players.len());
-                let mut columns = Vec::with_capacity(table.players.len() * players::PLAYER_COLUMNS);
-                for player in &table.players {
-                    json.push(player.json_line(table.layout));
-                    columns.extend(player.columns());
-                }
-                write(RowBatch {
-                    json: &json,
-                    width: players::PLAYER_COLUMNS,
-                    columns: &columns,
-                })?;
+                players::write_projected_batches(
+                    &table.players,
+                    table.layout,
+                    player_batch_size,
+                    &mut write,
+                )?;
             }
             Projection::Rows => {
                 let Some(table) = self.read(name)? else {
