@@ -5550,12 +5550,16 @@ pub fn promises_read(_arguments: &Value) -> ToolResult {
         .into_iter()
         .filter_map(|el| plain(&el))
         .collect();
-    let empty = texts.iter().any(|t| {
-        contains_label(
-            t,
-            &["não tem promessas", "no active promises", "no promises"],
-        )
-    });
+    // This English build uses a standalone notice, not "no active promises".
+    // A real promise alongside that text must not be hidden by this new match.
+    let english_notice = matches!(texts.as_slice(), [only] if is_label(only, &["You have no outstanding promises at this time."]));
+    let empty = english_notice
+        || texts.iter().any(|t| {
+            contains_label(
+                t,
+                &["não tem promessas", "no active promises", "no promises"],
+            )
+        });
     Ok(json!({
         "empty": empty,
         "lines_count": texts.len(),
@@ -9992,6 +9996,51 @@ pub(crate) mod tests {
 
     fn element(path: &str, name: &str, classes: &[&str]) -> Element {
         Element::parse(&json!({"path": path, "name": name, "shown": true, "classes": classes}))
+    }
+
+    #[test]
+    fn wave8_promises_empty_notices_in_english_and_portuguese_are_not_active_promises() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use crate::game::ui::fake;
+
+        const EN: &str = "You have no outstanding promises at this time.";
+        const PT: &str = "De momento, não tem promessas pendentes.";
+        const ACTIVE: &str = "Give the player more first-team football.";
+        for (lines, empty) in [
+            (&[EN][..], true),
+            (&[PT][..], true),
+            (&[ACTIVE][..], false),
+            (&[EN, ACTIVE][..], false),
+            (&[][..], false), // No bound row is not an explicit empty notice.
+        ] {
+            let server = ScriptedServer::start(move |line| {
+                let req: Value = serde_json::from_str(line).unwrap();
+                let result = match req["op"].as_str().unwrap() {
+                    "game_state" => json!({"open_panels":[PROMISES_CARD]}),
+                    "ui_find" => {
+                        let mut ui =
+                            vec![fake::element("0/p", Some(PROMISES_CARD), "View", None, &[])];
+                        for (i, t) in lines.iter().enumerate() {
+                            ui.push(fake::element(
+                                &format!("0/p/{i}"),
+                                Some("text"),
+                                "SIText",
+                                Some(t),
+                                &[PROMISES_CARD],
+                            ));
+                        }
+                        fake::find(&ui, &req)
+                    }
+                    op => panic!("a visible promises card should only be read, not {op}"),
+                };
+                json!({"id":id_of(line),"ok":true,"result":result}).to_string()
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let reply = promises_read(&json!({})).unwrap();
+            assert_eq!(reply["empty"], empty, "{lines:?}");
+            assert_eq!(reply["lines"], json!(lines));
+            assert_eq!(reply["lines_count"], lines.len());
+        }
     }
 
     #[test]
