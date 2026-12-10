@@ -194,17 +194,6 @@ impl PlayerTable {
         self.apply_columns(enabled);
         self
     }
-    #[allow(dead_code)]
-    pub fn sync_preferences(
-        &mut self,
-        prefs: Preferences,
-        nations: Rc<HashMap<i64, String>>,
-        save_year: Option<i32>,
-    ) {
-        let enabled = prefs.player_columns.clone();
-        (self.nations, self.preferences, self.save_year) = (nations, prefs, save_year);
-        self.apply_columns(&enabled);
-    }
     pub fn set_language(&mut self, lang: Language) {
         if self.preferences.language == lang {
             return;
