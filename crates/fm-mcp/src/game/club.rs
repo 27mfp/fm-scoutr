@@ -4876,102 +4876,96 @@ fn is_signed_int(text: &str) -> bool {
     !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
 }
 
-/// Map a standings row's stat cells (ordered left-to-right after the team column) to semantic
-/// fields using the aligned column headers when available and the standard FM league-table
-/// layouts otherwise (8 numeric stat columns: Pld, W, D, L, For, Ag, GD, Pts; 3 numeric stat
-/// columns: Pld, GD, Pts).
-fn build_standings_row(pos: String, team: String, cells: &[(Option<&str>, String)]) -> Value {
-    let numeric: Vec<(Option<&str>, &str)> = cells
-        .iter()
-        .filter(|(_, val)| is_signed_int(val))
-        .map(|(hdr, val)| (*hdr, val.as_str()))
-        .collect();
-
-    let mut played: Option<&str> = None;
-    let mut won: Option<&str> = None;
-    let mut drawn: Option<&str> = None;
-    let mut lost: Option<&str> = None;
-    let mut goals_for: Option<&str> = None;
-    let mut goals_against: Option<&str> = None;
-    let mut goal_difference: Option<&str> = None;
-    let mut points: Option<&str> = None;
-
-    if numeric.len() == 8 {
-        played = Some(numeric[0].1);
-        won = Some(numeric[1].1);
-        drawn = Some(numeric[2].1);
-        lost = Some(numeric[3].1);
-        goals_for = Some(numeric[4].1);
-        goals_against = Some(numeric[5].1);
-        goal_difference = Some(numeric[6].1);
-        points = Some(numeric[7].1);
-    } else if numeric.len() == 3 {
-        played = Some(numeric[0].1);
-        goal_difference = Some(numeric[1].1);
-        points = Some(numeric[2].1);
+/// The column slots in headers and rows belong to different UI containers. Anchor both
+/// at Team and use Pos to establish their directions: neither traversal order nor
+/// an offset of zero is guaranteed by the English or Portuguese layout.
+fn standings_header_for_slot(
+    headers: &[(usize, String)],
+    row_position: usize,
+    row_team: usize,
+    cell: usize,
+) -> Option<&str> {
+    let slot_for = |names: &[&str]| {
+        let mut matching = headers.iter().filter(|(_, s)| {
+            names.contains(&s.trim().trim_end_matches('.').to_lowercase().as_str())
+        });
+        let (slot, _) = matching.next()?;
+        matching.next().is_none().then_some(*slot)
+    };
+    let team = slot_for(&["team", "equipa", "club", "clube"])?;
+    let position = slot_for(&["pos", "position", "posição"])?;
+    if position == team || row_position == row_team {
+        return None;
+    }
+    let distance = cell.abs_diff(row_team);
+    let forwards = (cell > row_team) == (row_team > row_position);
+    let target = if forwards == (team > position) {
+        team.checked_add(distance)?
     } else {
-        // Match by column header label when a custom or non-standard column count is shown.
-        let hdrs_lower: Vec<String> = numeric
-            .iter()
-            .filter_map(|(h, _)| h.map(|s| s.trim().to_lowercase()))
-            .collect();
-        let has_w = hdrs_lower.iter().any(|h| h == "w");
-        let has_e = hdrs_lower.iter().any(|h| h == "e");
-        for (hdr, val) in &numeric {
-            let Some(h) = hdr.map(|s| s.trim().to_lowercase()) else {
-                continue;
-            };
-            match h.as_str() {
-                "pld" | "pl" | "j" | "pj" | "sp" if played.is_none() => played = Some(val),
-                "w" | "v" if won.is_none() => won = Some(val),
-                "d" if has_w && drawn.is_none() => drawn = Some(val),
-                "e" | "u" if drawn.is_none() => drawn = Some(val),
-                "l" if lost.is_none() => lost = Some(val),
-                "d" if has_e && lost.is_none() => lost = Some(val),
-                "for" | "f" | "gf" | "gm" | "bp" if goals_for.is_none() => goals_for = Some(val),
-                "ag" | "a" | "ga" | "gs" | "bc" if goals_against.is_none() => {
-                    goals_against = Some(val);
-                }
-                "gd" | "dg" | "dif" | "diff" | "+/-" if goal_difference.is_none() => {
-                    goal_difference = Some(val);
-                }
-                "pts" | "pt" | "pkt" if points.is_none() => points = Some(val),
-                _ => {}
-            }
-        }
-        if played.is_none() {
-            played = numeric.first().map(|(_, v)| *v);
-        }
-        if points.is_none() && numeric.len() >= 2 {
-            points = numeric.last().map(|(_, v)| *v);
-        }
-        if goal_difference.is_none() && numeric.len() >= 3 {
-            goal_difference = numeric.get(numeric.len() - 2).map(|(_, v)| *v);
-        }
-    }
+        team.checked_sub(distance)?
+    };
+    let mut matching = headers.iter().filter(|(slot, _)| *slot == target);
+    let (_, label) = matching.next()?;
+    matching.next().is_none().then_some(label.as_str())
+}
 
-    let mut row = serde_json::Map::new();
-    row.insert("position".into(), json!(pos));
-    row.insert("team".into(), json!(team));
-    row.insert("played".into(), json!(played));
-    if let Some(v) = won {
-        row.insert("won".into(), json!(v));
+fn build_standings_row(
+    pos: String,
+    team: String,
+    cells: &[(Option<&str>, String)],
+    headers: &[(usize, String)],
+) -> Value {
+    let mut row =
+        json!({"position":pos, "team":team, "played":null, "goal_difference":null, "points":null});
+    let numeric: Vec<_> = cells.iter().filter(|(_, v)| is_signed_int(v)).collect();
+    if headers.is_empty() {
+        // Preserve the two known headerless layouts. Never guess a field by position
+        // when FM supplied headers (including unrecognised or non-numeric columns).
+        let keys: &[&str] = match numeric.len() {
+            8 => &[
+                "played",
+                "won",
+                "drawn",
+                "lost",
+                "goals_for",
+                "goals_against",
+                "goal_difference",
+                "points",
+            ],
+            3 => &["played", "goal_difference", "points"],
+            _ => &[],
+        };
+        for (key, (_, value)) in keys.iter().zip(numeric) {
+            row[*key] = json!(value);
+        }
+        return row;
     }
-    if let Some(v) = drawn {
-        row.insert("drawn".into(), json!(v));
+    let normalize = |s: &str| s.trim().trim_end_matches('.').to_lowercase();
+    let has_header = |want: &[&str]| {
+        headers
+            .iter()
+            .any(|(_, label)| want.contains(&normalize(label).as_str()))
+    };
+    let english = has_header(&["pld", "w", "l", "played"]);
+    let portuguese = has_header(&["j", "pj", "v", "e", "jogos"]);
+    for (header, value) in numeric {
+        let Some(header) = header else { continue };
+        let key = match normalize(header).as_str() {
+            "pld" | "pl" | "j" | "pj" | "sp" | "jogos" | "played" => "played",
+            "w" | "v" | "won" => "won",
+            "d" if english && !portuguese => "drawn",
+            "e" | "u" | "drawn" => "drawn",
+            "d" if portuguese && !english => "lost",
+            "l" | "lost" => "lost",
+            "for" | "f" | "gf" | "gm" | "bp" => "goals_for",
+            "ag" | "a" | "ga" | "gs" | "bc" | "against" => "goals_against",
+            "gd" | "dg" | "dif" | "diff" | "+/-" => "goal_difference",
+            "pts" | "pt" | "pkt" | "points" | "pontos" => "points",
+            _ => continue,
+        };
+        row[key] = json!(value);
     }
-    if let Some(v) = lost {
-        row.insert("lost".into(), json!(v));
-    }
-    if let Some(v) = goals_for {
-        row.insert("goals_for".into(), json!(v));
-    }
-    if let Some(v) = goals_against {
-        row.insert("goals_against".into(), json!(v));
-    }
-    row.insert("goal_difference".into(), json!(goal_difference));
-    row.insert("points".into(), json!(points));
-    Value::Object(row)
+    row
 }
 
 /// Parse one viewport snapshot of `SIText` elements under `LeagueTable` into `(group, columns,
@@ -4989,7 +4983,11 @@ pub(crate) fn parse_standings_tables(
 
     let finalize_headers = |els: &[&Element]| -> Vec<(usize, String)> {
         if els.len() >= 2 {
-            let depth = shared_segments(&els[0].path, &els[1].path);
+            let depth = els[1..]
+                .iter()
+                .map(|el| shared_segments(&els[0].path, &el.path))
+                .min()
+                .unwrap_or(0);
             let mut mapped: Vec<(usize, String)> = Vec::new();
             for (fallback_idx, el) in els.iter().enumerate() {
                 let Some(label) = plain(el) else {
@@ -5067,18 +5065,6 @@ pub(crate) fn parse_standings_tables(
                 let row_depth = shared_segments(&el.path, &team_el.path);
                 let pos_slot = path_segment_usize(&el.path, row_depth);
                 let team_slot = path_segment_usize(&team_el.path, row_depth);
-                let first_hdr_slot = current_headers.first().map(|(c, _)| *c).unwrap_or(0);
-                let fallback_stat_start = current_headers
-                    .iter()
-                    .position(|(_, h)| {
-                        matches!(
-                            h.trim().to_lowercase().as_str(),
-                            "team" | "equipa" | "club" | "clube"
-                        )
-                    })
-                    .map(|idx| idx + 1)
-                    .unwrap_or(2);
-
                 let mut raw_cells: Vec<(Option<usize>, String)> = Vec::new();
                 let mut j = k + 1;
                 while j < texts.len() {
@@ -5094,8 +5080,8 @@ pub(crate) fn parse_standings_tables(
                         break;
                     }
                     let slot = path_segment_usize(&cell.path, row_depth);
-                    if let (Some(ts), Some(cs)) = (team_slot, slot)
-                        && cs <= ts
+                    if let (Some(ps), Some(ts), Some(cs)) = (pos_slot, team_slot, slot)
+                        && ((ps < ts && cs <= ts) || (ps > ts && cs >= ts))
                     {
                         j += 1;
                         continue;
@@ -5111,25 +5097,18 @@ pub(crate) fn parse_standings_tables(
 
                 let aligned: Vec<(Option<&str>, String)> = raw_cells
                     .into_iter()
-                    .enumerate()
-                    .map(|(offset, (slot, val))| {
-                        let hdr = match (pos_slot, slot) {
-                            (Some(ps), Some(cs)) if cs >= ps => {
-                                let target = (cs - ps) + first_hdr_slot;
-                                current_headers
-                                    .iter()
-                                    .find(|(c, _)| *c == target)
-                                    .map(|(_, s)| s.as_str())
+                    .map(|(slot, val)| {
+                        let hdr = match (pos_slot, team_slot, slot) {
+                            (Some(ps), Some(ts), Some(cs)) => {
+                                standings_header_for_slot(&current_headers, ps, ts, cs)
                             }
-                            _ => current_headers
-                                .get(fallback_stat_start + offset)
-                                .map(|(_, s)| s.as_str()),
+                            _ => None,
                         };
                         (hdr, val)
                     })
                     .collect();
 
-                let mut row_val = build_standings_row(pos, team, &aligned);
+                let mut row_val = build_standings_row(pos, team, &aligned, &current_headers);
                 if let Some(qual) = qualification
                     && let Some(obj) = row_val.as_object_mut()
                 {
@@ -5229,7 +5208,54 @@ pub fn standings_read(arguments: &Value) -> ToolResult {
             .find(|el| el.shown && el.name.as_deref() == Some(COMPETITION_SITE)))
     })?;
 
-    let table_root = find(json!({ "name": "LeagueTable", "under": site.path, "limit": 3 }))?
+    let mut tables = visible_standings_tables(&site.path)?;
+    let mut stage_type = "league";
+    let mut stage_label = None;
+    let mut note = None;
+    if tables.is_empty() {
+        let texts = shown(json!({"type": "SIText", "under": site.path, "limit": 500}))?;
+        let evidence = knockout_stage_label(&texts);
+        if evidence.is_some() {
+            stage_type = "knockout";
+            stage_label = evidence;
+            note = Some("The current knockout stage does not have league standings.");
+        } else if let Some(tab) = league_phase_tab(&texts) {
+            press(tab)?;
+            tables = read_until(
+                READ_BACK_TRIES,
+                || visible_standings_tables(&site.path),
+                |t| !t.is_empty(),
+            )?
+            .1;
+            if tables.is_empty() {
+                stage_type = "unknown";
+                note = Some(
+                    "The League Phase tab was selected, but no standings rows could be verified.",
+                );
+            } else {
+                stage_label = plain(tab);
+            }
+        } else {
+            stage_type = "unknown";
+            note = Some(
+                "No league standings are visible; there is no verified knockout stage or unique League Phase tab on this screen.",
+            );
+        }
+    }
+    let mut response = json!({
+        "competition": comp_name, "tables_count": tables.len(), "tables": tables, "stage_type": stage_type,
+    });
+    if let Some(label) = stage_label {
+        response["stage_label"] = json!(label);
+    }
+    if let Some(note) = note {
+        response["note"] = json!(note);
+    }
+    Ok(response)
+}
+
+fn visible_standings_tables(site_path: &str) -> Result<Vec<Value>, ToolError> {
+    let table_root = find(json!({ "name": "LeagueTable", "under": site_path, "limit": 3 }))?
         .into_iter()
         .find(|el| el.shown);
 
@@ -5290,11 +5316,89 @@ pub fn standings_read(arguments: &Value) -> ToolResult {
         })
         .collect();
 
-    Ok(json!({
-        "competition": comp_name,
-        "tables_count": tables.len(),
-        "tables": tables,
-    }))
+    Ok(tables)
+}
+
+/// Read stage data from the active heading/bracket, not a future fixture or an
+/// unselected menu item called "Final". No standings by itself is not evidence of a knockout.
+fn knockout_stage_label(texts: &[Element]) -> Option<String> {
+    for el in texts.iter().filter(|el| el.shown && !el.under(MENU)) {
+        if el.under("KnockoutBracket") || el.under("KnockoutTree") {
+            return Some("Knockout bracket".into());
+        }
+        let current_stage = matches!(
+            el.name.as_deref(),
+            Some("CurrentStage" | "CurrentStageName" | "CurrentRoundName" | "SelectedStageName")
+        ) || (matches!(
+            el.name.as_deref(),
+            Some("StageName" | "RoundName" | "StageLabel" | "primary-text" | "text")
+        ) && [
+            "CurrentStage",
+            "CurrentRound",
+            "SelectedStage",
+            "SelectedStageName",
+        ]
+        .iter()
+        .any(|id| el.under(id)));
+        if !current_stage {
+            continue;
+        }
+        let Some(label) = plain(el) else { continue };
+        if is_label(
+            &label,
+            &[
+                "Knockout Phase",
+                "Knockout Stage",
+                "Knockout Playoff",
+                "Knockout Play-off",
+                "Knockout Phase Play-offs",
+                "Round of 16",
+                "Quarter Final",
+                "Quarter Finals",
+                "Quarter-final",
+                "Quarter-finals",
+                "Semi Final",
+                "Semi Finals",
+                "Semi-final",
+                "Semi-finals",
+                "Final",
+                "Fase a Eliminar",
+                "Fase Eliminatória",
+                "Eliminatórias",
+                "Play-off da fase a eliminar",
+                "Oitavos de final",
+                "Quartos de final",
+                "Meias-finais",
+            ],
+        ) {
+            return Some(label);
+        }
+    }
+    None
+}
+
+fn league_phase_tab(texts: &[Element]) -> Option<&Element> {
+    let mut found = texts.iter().filter(|el| {
+        el.shown
+            && el.enabled
+            && !el.under(MENU)
+            && (el.under(SECONDARY_TABS)
+                || el.under("StageTabs")
+                || el.under("CompetitionStageTabs"))
+            && plain(el).is_some_and(|s| {
+                is_label(
+                    &s,
+                    &[
+                        "Fase de Liga",
+                        "Fase da Liga",
+                        "League Phase",
+                        "League Stage",
+                    ],
+                )
+            })
+    });
+    let tab = found.next()?;
+    found.next().is_none().then_some(tab)
 }
 
 const SUPPORTERS_CARD: &str = "ClubSupportersCard";
@@ -10803,6 +10907,202 @@ pub(crate) mod tests {
             assert_eq!(rows[0]["points"], serde_json::json!("33"));
             assert_eq!(rows[1]["goal_difference"], serde_json::json!("20"));
             assert_eq!(rows[1]["points"], serde_json::json!("29"));
+        }
+    }
+
+    #[test]
+    fn reversed_english_standings_match_named_columns_in_issue_205() {
+        let headers = ["Pos", "Team", "Pld", "W", "D", "L", "For", "GD", "Pts"];
+        for reverse_slots in [false, true] {
+            // Header nodes arrive Pts..Pos. Their slot direction may also be
+            // reversed; neither changes the meaning of the independently enumerated row.
+            let mut viewport: Vec<_> = headers
+                .iter()
+                .enumerate()
+                .rev()
+                .map(|(i, label)| {
+                    let slot = if reverse_slots { 8 - i } else { i };
+                    super::Element {
+                        path: format!("0/header/{slot}/0"),
+                        ..el(None, label, &["column-headers"])
+                    }
+                })
+                .collect();
+            for (r, (name, pos, stats)) in [
+                (
+                    "Nottingham Forest",
+                    "1",
+                    ["7", "5", "1", "1", "11", "7", "16"],
+                ),
+                ("Arsenal", "19", ["7", "0", "3", "4", "11", "-5", "3"]),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                viewport.push(super::Element {
+                    path: format!("0/rows/{r}/1/0"),
+                    ..el(Some("Position"), pos, &[])
+                });
+                viewport.push(super::Element {
+                    path: format!("0/rows/{r}/2/0"),
+                    ..el(Some("primary-text"), name, &["ClubLink"])
+                });
+                for i in [4, 3, 2, 1, 0, 5, 6] {
+                    viewport.push(super::Element {
+                        path: format!("0/rows/{r}/{}/0", 3 + i),
+                        ..el(None, stats[i], &[])
+                    });
+                }
+            }
+            let tables = super::parse_standings_tables(&viewport);
+            assert_eq!(
+                tables[0].2,
+                vec![
+                    serde_json::json!({"position":"1","team":"Nottingham Forest","played":"7","won":"5","drawn":"1","lost":"1","goals_for":"11","goal_difference":"7","points":"16"}),
+                    serde_json::json!({"position":"19","team":"Arsenal","played":"7","won":"0","drawn":"3","lost":"4","goals_for":"11","goal_difference":"-5","points":"3"}),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn compact_standings_do_not_relabel_numeric_custom_columns_as_points() {
+        let row = super::build_standings_row(
+            "1".into(),
+            "Arsenal".into(),
+            &[
+                (Some(" Pld. "), "7".into()),
+                (Some("Fair play"), "14".into()),
+                (Some("GD"), "+3".into()),
+            ],
+            &[
+                (0, " Pld. ".into()),
+                (1, "Fair play".into()),
+                (2, "GD".into()),
+            ],
+        );
+        assert_eq!(row["played"], "7");
+        assert_eq!(row["goal_difference"], "+3");
+        assert!(row["points"].is_null());
+    }
+
+    #[test]
+    fn standings_empty_stage_requires_current_knockout_evidence() {
+        for label in [
+            "Knockout Phase Play-offs",
+            "Play-off da fase a eliminar",
+            "Oitavos de final",
+        ] {
+            let current = el(Some("CurrentStageName"), label, &[]);
+            assert_eq!(
+                super::knockout_stage_label(&[current]).as_deref(),
+                Some(label)
+            );
+        }
+        let texts = [
+            el(Some("RoundName"), "Final", &["FutureFixture"]),
+            el(
+                Some("StageName"),
+                "Quarter-finals",
+                &["CompetitionStageTabs"],
+            ),
+            el(Some("CurrentStageName"), "Final", &["FloatingElement"]),
+            el(Some("CurrentStageName"), "League Phase", &[]),
+        ];
+        assert!(super::knockout_stage_label(&texts).is_none());
+        assert!(super::knockout_stage_label(&[]).is_none());
+        assert!(super::knockout_stage_label(&[el(None, "2–0", &["KnockoutBracket"])]).is_some());
+    }
+
+    #[test]
+    fn standings_tool_reports_knockout_instead_of_an_unexplained_empty_table() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use crate::game::ui::fake::{element, find};
+        use serde_json::{Value, json};
+
+        let mut menu = element(
+            "0/menu",
+            Some("FloatingElement"),
+            "VisualElement",
+            None,
+            &[],
+        );
+        menu["children"] = json!(1);
+        let nodes = [
+            element(
+                "0/portal/tab",
+                None,
+                "SIText",
+                Some("Competições"),
+                &["SecondaryTabsList"],
+            ),
+            menu,
+            element(
+                "0/menu/ucl",
+                None,
+                "SIText",
+                Some("UEFA Champions League"),
+                &["FloatingElement"],
+            ),
+            element(
+                "0/site",
+                Some("CompetitionSite"),
+                "VisualElement",
+                None,
+                &[],
+            ),
+            element(
+                "0/site/stage",
+                Some("CurrentStageName"),
+                "SIText",
+                Some("Oitavos de final"),
+                &[],
+            ),
+        ];
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let result = match req["op"].as_str().unwrap() {
+                "open_tab" => json!({}),
+                "game_state" => json!({"open_panels":["PortalScreen","CompetitionSite"]}),
+                "ui_find" => find(&nodes, &req),
+                "ui_press" => {
+                    assert!(matches!(
+                        req["path"].as_str(),
+                        Some("0/portal/tab" | "0/menu/ucl")
+                    ));
+                    json!({"pressed":true})
+                }
+                op => panic!("unexpected bridge op {op}"),
+            };
+            json!({"id":id_of(line),"ok":true,"result":result}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let reply = super::standings_read(&json!({"competition":"UEFA Champions League"})).unwrap();
+        assert_eq!(reply["tables_count"], 0);
+        assert_eq!(reply["tables"], json!([]));
+        assert_eq!(reply["stage_type"], "knockout");
+        assert_eq!(reply["stage_label"], "Oitavos de final");
+        assert!(reply["note"].as_str().unwrap().contains("knockout"));
+    }
+
+    #[test]
+    fn standings_league_phase_tab_must_be_unique_visible_and_enabled() {
+        for label in ["Fase de Liga", "League Phase"] {
+            let tab = el(Some("text"), label, &["StageTabs"]);
+            let elsewhere = el(None, label, &["News"]);
+            assert!(super::league_phase_tab(&[elsewhere]).is_none());
+            assert!(super::league_phase_tab(std::slice::from_ref(&tab)).is_some());
+            let second = el(Some("text"), label, &["StageTabs"]);
+            assert!(super::league_phase_tab(&[tab, second]).is_none());
+            let disabled = super::Element {
+                enabled: false,
+                ..el(None, label, &["StageTabs"])
+            };
+            let hidden = super::Element {
+                shown: false,
+                ..el(None, label, &["StageTabs"])
+            };
+            assert!(super::league_phase_tab(&[disabled, hidden]).is_none());
         }
     }
 
