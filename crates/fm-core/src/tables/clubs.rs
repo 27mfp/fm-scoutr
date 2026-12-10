@@ -816,9 +816,9 @@ fn walk_club_table(data: &[u8], header: i64, layout: &ClubTableLayout) -> Option
 ///
 /// Every candidate header is a u32 count in the plausible range (or one whose footer is the
 /// first scanned record), a zero word after it, a row whose body byte is the ordinary or
-/// extended variant, and a nonzero database id. Exactly one walked table must contain every
-/// scanned record's body; anything else means the layout does not fit the build. A save too
-/// small to be a full database keeps whatever the anchor scan found.
+/// extended variant, and a nonzero database id. If more than one complete walk encloses the
+/// scanned records, their exact row boundaries and identities must distinguish one walk.
+/// A save too small to be a full database keeps the anchor scan when no header was found.
 fn bind_club_table(
     game_db: &[u8],
     records: Vec<ClubRecord>,
@@ -881,30 +881,21 @@ fn bind_club_table(
 
     if headers.is_empty() {
         if game_db.len() >= FULL_SAVE_MINIMUM_GAME_DB_BYTES {
-            return Err(layout_mismatch("no complete club table was found"));
+            return Err(layout_mismatch(format!(
+                "no complete club table was found (headers=0, walked=0, enclosing=0, scanned={})",
+                records.len()
+            )));
         }
         return Ok(records);
     }
-    let mut tables = Vec::new();
-    for header in headers {
-        let Some(rows) = walk_club_table(game_db, header, table_layout) else {
-            continue;
-        };
-        let table_end = rows.last().map_or(0, |row| row.footer_start) + TABLE_FOOTER_BYTES;
-        let frames_every_record = records.iter().all(|record| {
-            let at = record.record_start + record_layout.zero_byte_offset;
-            rows[0].body_start <= at && at < table_end
-        });
-        if frames_every_record {
-            tables.push(rows);
-        }
-    }
-    if tables.len() != 1 {
-        return Err(layout_mismatch(
-            "club table framing is invalid or ambiguous",
-        ));
-    }
-    let rows = tables.pop().expect("exactly one table");
+    let rows = choose_club_table(
+        headers.len(),
+        headers
+            .into_iter()
+            .filter_map(|header| walk_club_table(game_db, header, table_layout)),
+        &records,
+        record_layout.zero_byte_offset,
+    )?;
 
     let mut bounded = Vec::with_capacity(rows.len());
     for (ordinal, row) in rows.iter().enumerate() {
@@ -967,6 +958,58 @@ fn bind_club_table(
         bounded.push(record);
     }
     Ok(bounded)
+}
+
+/// A range alone cannot tell overlapping walks apart. An independently scanned ordinary
+/// row starts at the *previous* footer; that footer stores its index and uid minus one.
+fn choose_club_table(
+    headers: usize,
+    walks: impl Iterator<Item = Vec<TableRecord>>,
+    records: &[ClubRecord],
+    zero_byte_offset: i64,
+) -> Result<Vec<TableRecord>> {
+    let mut walked = 0;
+    let mut tables = Vec::new();
+    for rows in walks {
+        walked += 1;
+        let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+            continue;
+        };
+        let end = last.footer_start + TABLE_FOOTER_BYTES;
+        if records.iter().all(|record| {
+            let at = record.record_start + zero_byte_offset;
+            first.body_start <= at && at < end
+        }) {
+            tables.push(rows);
+        }
+    }
+
+    // Preserve the established single-walk path; exact matching is a tie-breaker, not
+    // a new requirement for all saves. Never rank by size, start offset or a partial match.
+    let enclosing = tables.len();
+    if enclosing > 1 {
+        tables.retain(|rows| {
+            !records.is_empty()
+                && records.iter().all(|record| {
+                    let i = record.club_index as usize;
+                    i > 0
+                        && rows.get(i).is_some_and(|row| {
+                            row.body_start == record.record_start + zero_byte_offset
+                                && rows[i - 1].footer_start == record.record_start
+                                && rows[i - 1].unique_id.checked_add(1) == Some(record.uid)
+                        })
+                })
+        });
+    }
+    if tables.len() == 1 {
+        return Ok(tables.pop().expect("exactly one table"));
+    }
+    Err(layout_mismatch(format!(
+        "club table framing is invalid or ambiguous (headers={headers}, walked={walked}, \
+         enclosing={enclosing}, matching={}, scanned={})",
+        tables.len(),
+        records.len()
+    )))
 }
 
 /// Reject a club uid or club index that two records claim.
@@ -1521,6 +1564,143 @@ mod tests {
         assert_eq!(steps(&data, 0, &TWO_STEPS, 100), None);
         let data = [0u8; 8];
         assert_eq!(steps(&data, 0, &TWO_STEPS, 100), None);
+    }
+
+    fn framing_rows(first_footer: i64, first_uid: u32) -> Vec<TableRecord> {
+        [(5, first_footer, first_uid), (first_footer + 12, 180, 400)]
+            .map(|(body_start, footer_start, unique_id)| TableRecord {
+                body_start,
+                footer_start,
+                unique_id,
+                team_counts_start: body_start + 1,
+            })
+            .into()
+    }
+
+    fn scanned_second_club() -> ClubRecord {
+        ClubRecord {
+            record_start: 80,
+            club_index: 1,
+            uid: 201,
+            nation_id: None,
+            fa_nation_id: 0,
+            city_id: None,
+            name: String::new(),
+            short_name: String::new(),
+            closing_header_at: None,
+            team_counts_start: None,
+        }
+    }
+
+    #[test]
+    fn overlapping_club_walks_require_exact_boundaries_and_identity() {
+        let options = [
+            framing_rows(71, 200), // range contains the anchor, but the boundary is wrong
+            framing_rows(80, 200),
+            framing_rows(80, 300), // right boundary, wrong identity
+        ];
+        let rows = choose_club_table(3, options.into_iter(), &[scanned_second_club()], 12)
+            .expect("one walk agrees with the indexed anchor");
+        assert_eq!((rows[0].footer_start, rows[0].unique_id), (80, 200));
+    }
+
+    #[test]
+    fn unresolved_club_walks_report_evidence_instead_of_guessing() {
+        // Both contain the same observed rows but a different, unobserved final footer.
+        let mut other = framing_rows(80, 200);
+        other[1].footer_start += 10;
+        let tied = [other, framing_rows(80, 200)];
+        let err = choose_club_table(3, tied.into_iter(), &[scanned_second_club()], 12)
+            .err()
+            .expect("two corroborated walks are still ambiguous");
+        assert!(
+            err.to_string()
+                .contains("headers=3, walked=2, enclosing=2, matching=2, scanned=1")
+        );
+
+        let err = choose_club_table(
+            2,
+            [framing_rows(80, 200), framing_rows(71, 200)].into_iter(),
+            &[],
+            12,
+        )
+        .err()
+        .expect("without anchors no tie can be broken");
+        assert!(
+            err.to_string()
+                .contains("enclosing=2, matching=0, scanned=0")
+        );
+    }
+
+    #[test]
+    fn club_framing_distinguishes_failed_walks_from_out_of_range_anchors() {
+        let scanned = [scanned_second_club()];
+        let err = choose_club_table(1, std::iter::empty(), &scanned, 12)
+            .err()
+            .expect("a candidate header is not a completed walk");
+        assert!(err.to_string().contains("headers=1, walked=0, enclosing=0"));
+
+        let mut outside = framing_rows(45, 50);
+        outside[1].footer_start = 75; // the observed body is at 92
+        let err = choose_club_table(1, [outside].into_iter(), &scanned, 12)
+            .err()
+            .expect("an unrelated walk cannot replace the club table");
+        assert!(err.to_string().contains("headers=1, walked=1, enclosing=0"));
+    }
+
+    #[test]
+    fn counted_table_binds_scanned_club_and_rejects_truncated_count() {
+        let layouts = club_layouts(27).unwrap();
+        let table = layouts.table;
+        let mut bytes = vec![0xfe; 16]; // bytes from the preceding section
+        let header = bytes.len();
+        bytes.extend(2u32.to_le_bytes());
+        bytes.push(0);
+        for (ordinal, name) in ["First", "Second"].into_iter().enumerate() {
+            let body = bytes.len();
+            bytes.resize(body + 1 + table.prefix_bytes as usize, 0);
+            bytes[body + 5..body + 9].copy_from_slice(layouts.records.anchor);
+            for _ in 0..2 {
+                bytes.extend((name.len() as u32).to_le_bytes());
+                bytes.extend(name.as_bytes());
+            }
+            for (steps, tag) in [
+                (table.after_names, Some(table.empty_finance_tag as u8)),
+                (table.after_finance, None),
+            ] {
+                for step in steps {
+                    let width = if step.count_bytes == 0 {
+                        step.lead_bytes + step.tail_bytes
+                    } else {
+                        step.count_bytes // zero counted entries
+                    };
+                    bytes.resize(bytes.len() + width as usize, 0);
+                }
+                bytes.extend(tag);
+            }
+            bytes.extend((ordinal as u32).to_le_bytes());
+            for _ in 0..2 {
+                bytes.extend((200 + ordinal as u32).to_le_bytes());
+            }
+        }
+        let (scanned, _) = scan_club_records(&bytes, layouts.records);
+        assert_eq!(scanned.len(), 1);
+        assert_eq!((scanned[0].club_index, scanned[0].uid), (1, 201));
+        let bound = bind_club_table(&bytes, scanned, &layouts).expect("complete counted table");
+        assert_eq!(
+            bound.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["First", "Second"]
+        );
+
+        bytes[header..header + 4].copy_from_slice(&3u32.to_le_bytes());
+        let (scanned, _) = scan_club_records(&bytes, layouts.records);
+        let err = bind_club_table(&bytes, scanned, &layouts)
+            .err()
+            .expect("a missing third row is not a table");
+        assert!(
+            err.to_string()
+                .contains("walked=0, enclosing=0, matching=0, scanned=1")
+        );
     }
 
     #[test]
