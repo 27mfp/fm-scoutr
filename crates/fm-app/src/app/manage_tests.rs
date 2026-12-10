@@ -1568,3 +1568,122 @@ fn sidebar_caps_at_three_saves_players_column_picker_and_tabbed_club_profile(
     let _ = std::fs::remove_file(&display_path);
     let _ = std::fs::remove_file(&catalog);
 }
+
+#[gpui::test]
+fn live_boards_render_separate_visible_reports_in_every_domain(cx: &mut TestAppContext) {
+    let path = scratch_catalog("live-boards");
+    let (view, cx) = open(cx, path.clone());
+    cx.simulate_keystrokes("alt-8");
+    cx.update(|_, app| view.update(app, |this, cx| {
+        let b = &mut this.manage.boards;
+        for (tool, value) in [
+            ("game_staff_read",json!({"staff":[{"name":"Kenny","visible_cells":["Adjunto"],"ca":198}]})),
+            ("game_staff_search",json!({"staff":[],"note":"Only visible rows."})),
+            ("game_player_search",json!({"players":[{"name":"Ada","position":"GK","pa":200}]})),
+            ("game_youth_candidates_read",json!({"preview":[{"position":"GK","grade":"B+"},{"position":"DC","grade":16}]})),
+            ("game_internationals_read",json!({"players":[{"player":"Rui","nation":"Portugal","competition":"Friendly"}],"complete":false})),
+            ("game_internationals_manage",json!({"player":"Rui","current":"45 mins","options":[{"label":"45 mins","current":true}]})),
+            ("game_meeting",json!({"prompts":["Tempo de jogo?"],"groups":[{"title":"Resposta","options":[{"label":"Conversar"}]}]})),
+            ("game_advance",json!({"stopped":"blocked","blocker":{"title":"Decisão necessária"}})),
+            ("game_preferences_set",json!({"applied":true,"language":"English","verified":true})),
+        ] {
+            b.ingest(tool,&value);
+        }
+        let r = &b.live_results;
+        assert_eq!(r["game_staff_read"].lines[0],("Kenny".into(),"Adjunto".into()));
+        assert!(r["game_staff_search"].lines.is_empty());
+        assert_eq!(r["game_player_search"].lines[0],("Ada".into(),"GK".into()));
+        assert_eq!(r["game_youth_candidates_read"].lines[0].1,"B+");
+        assert_eq!(r["game_youth_candidates_read"].lines[1].1,"16");
+        assert!(r["game_internationals_read"].partial);
+        assert!(r["game_advance"].notes.contains(&"Decisão necessária".to_string()));
+        cx.notify();
+    }));
+    for (tab, sel, result_selector) in [
+        (
+            ManageTab::Career,
+            "board-live-language",
+            "live-result-game_preferences_set",
+        ),
+        (
+            ManageTab::Inbox,
+            "board-live-meetings",
+            "live-result-game_meeting",
+        ),
+        (
+            ManageTab::Staff,
+            "board-live-staff",
+            "live-result-game_staff_search",
+        ),
+        (
+            ManageTab::Recruitment,
+            "board-live-player-search",
+            "live-result-game_player_search",
+        ),
+        (
+            ManageTab::Squad,
+            "board-live-internationals",
+            "live-result-game_internationals_read",
+        ),
+        (
+            ManageTab::Squad,
+            "board-live-youth",
+            "live-result-game_youth_candidates_read",
+        ),
+    ] {
+        cx.update(|window, app| {
+            view.update(app, |this, cx| this.select_manage_tab(tab, window, cx))
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(sel).is_some(), "missing {sel}");
+        assert!(
+            cx.debug_bounds(result_selector).is_some(),
+            "missing {result_selector}"
+        );
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+#[gpui::test]
+fn quick_language_button_only_previews_and_changing_the_language_invalidates_apply(
+    cx: &mut TestAppContext,
+) {
+    let path = scratch_catalog("live-buttons");
+    let (view, cx) = open(cx, path.clone());
+    cx.simulate_keystrokes("alt-8");
+    cx.update(|window, app| {
+        view.update(app, |this, cx| {
+            this.select_manage_tab(ManageTab::Career, window, cx)
+        })
+    });
+    cx.run_until_parked();
+    let button = cx.debug_bounds("live-language-pt").expect("PT shortcut");
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    drain_workers(&view, cx, |this| {
+        this.manage
+            .last_run
+            .as_ref()
+            .is_some_and(|run| run.action_name == "game_preferences_set")
+    });
+    cx.update(|_, app| {
+        view.update(app, |this, _| {
+            let ctx = &mut this.manage;
+            let run = ctx
+                .current_preview()
+                .expect("preview ready for explicit confirmation");
+            assert!(!run.applied);
+            assert_eq!(run.arguments["apply"], false);
+            assert_eq!(run.arguments["language"], "portuguese");
+            assert!(ctx.boards.live_results["game_preferences_set"].preview);
+            ctx.form
+                .as_mut()
+                .unwrap()
+                .set_text("language", "english".into());
+            assert!(
+                ctx.current_preview().is_none(),
+                "changed arguments require a new preview"
+            );
+        })
+    });
+    let _ = std::fs::remove_file(path);
+}

@@ -175,7 +175,16 @@ impl FmScoutr {
             ManageTab::Staff => self.render_staff_board(cx),
             ManageTab::Training => self.render_training_board(cx),
             ManageTab::SaveTools | ManageTab::Diagnostics | ManageTab::AllActions => None,
-        }?;
+        };
+        let panels = manage_view::live_panels(self.manage.tab);
+        if board.is_none() && panels.is_empty() {
+            return None;
+        }
+        let content = v_flex().min_w_0().gap_2().children(board).children(
+            panels
+                .into_iter()
+                .map(|panel| self.render_live_panel(panel, cx)),
+        );
 
         Some(
             div()
@@ -184,9 +193,128 @@ impl FmScoutr {
                 .flex_shrink_0()
                 .max_h(px(460.))
                 .overflow_y_scroll()
-                .child(board)
+                .child(content)
                 .into_any_element(),
         )
+    }
+
+    fn render_live_panel(
+        &self,
+        panel: manage_view::LivePanel,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let pt = usize::from(self.display_preferences.language == Language::Portuguese);
+        let busy = self.manage.running_action.is_some();
+        let mut controls = h_flex().flex_wrap().gap_1();
+        for cmd in panel.commands {
+            let id = cmd.id;
+            let button = Button::new(id)
+                .small()
+                .outline()
+                .label(cmd.label[pt])
+                .disabled(busy)
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    if this.manage.running_action.is_some() {
+                        return;
+                    }
+                    // A cross-domain shortcut (meeting/advance) stays in its visible panel.
+                    let tab = this.manage.tab;
+                    this.select_manage_action(cmd.tool, Some(&cmd.args), false, window, cx);
+                    this.manage.tab = tab;
+                    if cmd.submit {
+                        this.submit_manage_form(false, cx);
+                    }
+                }));
+            controls = controls.child(div().debug_selector(move || id.to_owned()).child(button));
+        }
+        let mut card = Self::board_card(panel.id, panel.title[pt], cx).child(controls);
+        for &(name, heading) in panel.reports {
+            let Some(result) = self.manage.boards.live_results.get(name) else {
+                continue;
+            };
+            let mut section = v_flex()
+                .min_w_0()
+                .gap_1()
+                .debug_selector(move || format!("live-result-{name}"))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(heading[pt]),
+                );
+            if result.preview {
+                section = section.child(ui::muted_xs(
+                    [
+                        "Preview · review the form to apply",
+                        "Pré-visualização · revê o formulário para aplicar",
+                    ][pt],
+                    cx,
+                ));
+            }
+            for note in &result.notes {
+                section = section.child(ui::muted_xs(note.clone(), cx));
+            }
+            for (ix, (label, description)) in result.lines.iter().take(BOARD_LIST_CAP).enumerate() {
+                let mut row = Self::compact_board_row(cx).child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_xs().child(label.clone()))
+                        .when(!description.is_empty(), |el| {
+                            el.child(ui::muted_xs(description.clone(), cx))
+                        }),
+                );
+                if name == "game_internationals_read" {
+                    let who = label.clone();
+                    row = row.child(
+                        Button::new(("call-up-options", ix))
+                            .small()
+                            .ghost()
+                            .label(["Options", "Opções"][pt])
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                if this.manage.running_action.is_some() {
+                                    return;
+                                }
+                                this.select_manage_action(
+                                    "game_internationals_manage",
+                                    Some(&json!({"player":who})),
+                                    false,
+                                    window,
+                                    cx,
+                                );
+                                this.submit_manage_form(false, cx);
+                            })),
+                    );
+                }
+                section = section.child(row);
+            }
+            if result.partial {
+                section = section.child(ui::muted_xs(
+                    [
+                        "Partial: not all rows were visible.",
+                        "Parcial: nem todas as linhas estavam visíveis.",
+                    ][pt],
+                    cx,
+                ));
+            }
+            if result.lines.len() > BOARD_LIST_CAP {
+                section = section.child(ui::muted_xs(
+                    format!("{BOARD_LIST_CAP} / {}", result.lines.len()),
+                    cx,
+                ));
+            } else if result.lines.is_empty() && result.notes.is_empty() && !result.preview {
+                section = section.child(ui::muted_xs(
+                    [
+                        "No entries in this report.",
+                        "Não há entradas neste relatório.",
+                    ][pt],
+                    cx,
+                ));
+            }
+            card = card.child(section);
+        }
+        card.into_any_element()
     }
 
     fn compact_board_row(cx: &App) -> Div {
