@@ -200,6 +200,11 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_club_facilities_read",
             "game_board_request_make",
             "game_budget_adjust",
+            "game_opponent_report_read",
+            "game_finances_projection_read",
+            "game_affiliates_manage",
+            "game_playable_leagues_manage",
+            "game_player_follow",
             "game_national_pool_read",
             "game_national_squad_manage",
             "game_inbox_mark",
@@ -371,6 +376,7 @@ fn every_tool_carries_a_title_and_read_only_hints() {
         // Tools whose effect a later call cannot undo: an answer, a bid, a contract, a
         // registration sent, the calendar moved on, a save file overwritten.
         let destructive = [
+            "game_affiliates_manage",
             "game_national_squad_manage",
             "game_tactic_slot_manage",
             "game_staff_adverts_manage",
