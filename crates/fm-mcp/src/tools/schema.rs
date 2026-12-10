@@ -2486,6 +2486,36 @@ pub fn list() -> Vec<Value> {
             json!(["player"]),
         ),
         tool_requiring(
+            "game_work_permit_read",
+            "Return rendered permit/GBE status, chance, costs and application data for the named player. Missing evidence is not a refusal or approval.",
+            json!({"player": {"type": "string", "description": "Exact full name on the open PlayerReport.", "minLength": 1, "maxLength": 200}}),
+            json!(["player"]),
+        ),
+        tool_requiring(
+            "game_trial_read",
+            "Read the named player’s rendered trial state, dates, club, offer and terms. Does not offer, terminate or withdraw a trial.",
+            json!({"player": {"type": "string", "description": "Exact full name on the open PlayerReport.", "minLength": 1, "maxLength": 200}}),
+            json!(["player"]),
+        ),
+        tool_requiring(
+            "game_expiring_contracts_read",
+            "Screen only rendered Player Search rows for another club in a named league within an inclusive calendar-month window. Does not change recruitment filters or query hidden contracts.",
+            json!({"league": {"type": "string", "description": "Exact displayed competition name.", "minLength": 1}, "managed_club": {"type": "string", "description": "Exact displayed name of your managed club; its players are excluded.", "minLength": 1}, "as_of": {"type": "string", "description": "Displayed in-game date in YYYY-MM-DD, not the computer clock.", "minLength": 10, "maxLength": 10}, "months": {"type": "integer", "minimum": 1, "maximum": 24, "default": 6, "description": "Inclusive calendar-month horizon, clipped to month end."}, "date_order": {"type": "string", "description": "Order used in FM for numeric dates with slashes; omit to accept ISO dates only.", "enum": ["dmy", "mdy"]}}),
+            json!(["league", "managed_club", "as_of"]),
+        ),
+        tool_requiring(
+            "game_shortlists_list",
+            "Read current shortlist name and the visible named selectors bound to FM’s set-active-shortlist event. A closed picker does not enumerate saved lists.",
+            json!({}),
+            json!([]),
+        ),
+        tool_requiring(
+            "game_shortlist_select",
+            "Switch to a uniquely named, already-rendered shortlist selector and verify the active title. Open the picker on the Shortlists screen first.",
+            json!({"name": {"type": "string", "description": "Exact visible name from game_shortlists_list.", "minLength": 1, "maxLength": 200}}),
+            json!(["name"]),
+        ),
+        tool_requiring(
             "game_opponent_report_read",
             "Read structured, rendered opponent report sections; open the report and desired analysis tab first.",
             json!({}),
@@ -4180,6 +4210,15 @@ pub fn output(name: &str) -> Value {
             "opened_panels": {"type": "array", "items": {"type": "string"}}
         }),
 
+        "game_work_permit_read" | "game_trial_read" => {
+            json!({"player":{"type":"string"},"fields":{"type":"object"},"not_rendered":{"type":"array","items":{"type":"string"}},"scope":{"type":"string"}})
+        }
+        "game_expiring_contracts_read" => {
+            json!({"league":{"type":"string"},"excluded_club":{"type":"string"},"observed":{"type":"integer"},"unclassified":{"type":"integer"},"players":{"type":"array","items":{"type":"object"}},"from":{"type":"string"},"through":{"type":"string"},"scope":{"type":"string"}})
+        }
+        "game_shortlists_list" | "game_shortlist_select" => {
+            json!({"active":{"type":"string"},"previous":{"type":"string"},"selectable":{"type":"array","items":{"type":"string"}},"changed":{"type":"boolean"},"verified":{"type":"boolean"},"scope":{"type":"string"}})
+        }
         "game_opponent_report_read" => {
             json!({"sections":{"type":"object"},"not_rendered":{"type":"array","items":{"type":"string"}},"scope":{"type":"string"}})
         }
