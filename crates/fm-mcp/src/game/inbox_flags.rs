@@ -1,98 +1,88 @@
-//! Never open a message to change its flags: opening can itself mark it read.
-use super::{bridge, visible_actions::*};
-use crate::reply::ToolResult;
+//! User-visible inbox pages can be partial. The native operation resolves the persistent
+//! ID against the manager's unhydrated list; it never opens a message or clicks a title.
+use super::{bridge, visible_actions::required};
+use crate::reply::{Backend, Code, ToolError, ToolResult};
 use serde_json::{Value, json};
 
-fn identity<'a>(list: &'a Value, id: &str, key: &str) -> R<(&'a str, bool)> {
-    let rows = list["messages"]
-        .as_array()
-        .ok_or_else(|| unavailable("no inbox list"))?;
-    if list["partial"] == true || list["count"].as_u64() != Some(rows.len() as u64) {
-        return Err(unavailable(
-            "inbox list incomplete; cannot prove the target's identity",
-        ));
-    }
-    let msg = unique(
-        rows.iter()
-            .filter(|m| m["id"].as_str() == Some(id))
-            .collect(),
-        "message ID",
-    )?;
-    let title = required(msg, "title")?;
-    if rows
-        .iter()
-        .filter(|m| m["title"].as_str() == Some(title))
-        .count()
-        != 1
+const CHECK_INBOX: &str =
+    "Read the flag with game_inbox_list (detail: true) before repeating the action.";
+
+fn checked_receipt(id: &str, action: &str, receipt: Value) -> ToolResult {
+    let want = action != "unread";
+    let before = receipt["before"].as_bool();
+    let after = receipt["after"].as_bool();
+    let dispatched = receipt["dispatched"].as_bool();
+    if receipt["message_id"].as_str() != Some(id)
+        || receipt["action"].as_str() != Some(action)
+        || before.is_none()
+        || after != Some(want)
+        || dispatched != Some(before != after)
     {
-        return Err(unavailable(
-            "another message shares that title; cannot bind its visible row safely",
-        ));
+        return Err(ToolError::new(
+            Code::NotConfirmed,
+            Backend::GameBridge,
+            "The bridge did not confirm the requested flag on the same inbox message.",
+            CHECK_INBOX,
+        )
+        .with_details(json!({"message_id":id,"action":action,"may_have_run":true})));
     }
-    let flag = msg[key]
-        .as_bool()
-        .ok_or_else(|| unavailable("message flag absent or unknown"))?;
-    Ok((title, flag))
+    Ok(json!({"message_id":id,"action":action,"changed":before != after,"verified":true}))
 }
+
 pub(crate) fn run(v: &Value) -> ToolResult {
     let id = required(v, "message_id")?;
     let action = required(v, "action")?;
-    let (field, want, ev, ids): (_, _, &[&str], &[&str]) = match action {
-        "read" => (
-            "read",
-            true,
-            &["EventFmxMarkNewsItemAsRead", "#75"],
-            &["MarkAsReadButton"],
-        ),
-        "unread" => (
-            "read",
-            false,
-            &["EventFmxMarkNewsItemAsUnread", "#138"],
-            &["MarkAsUnreadButton"],
-        ),
-        "important" => (
-            "important",
-            true,
-            &["EventFmxMarkNewsItemImportant"],
-            &["MarkImportantButton"],
-        ),
-        _ => return Err(unavailable("unknown inbox flag")),
-    };
-    let initial = bridge::inbox_list(true, false)?;
-    let (title, old) = identity(&initial, id, field)?;
-    if old != want {
-        checked_click(|| {
-            let latest = bridge::inbox_list(true, false)?;
-            if identity(&latest, id, field)? != (title, old) {
-                return Err(unavailable(
-                    "message identity or flag changed before dispatch",
-                ));
-            }
-            // Do not open PortalMessagesTool: it can mark the first message read on focus.
-            let root = panel(&["PortalMessagesTool"])?;
-            let row = target(&root, title)?;
-            button(&row, ev, ids)
-        })?;
-        verified("inbox flag", || {
-            let now = bridge::inbox_list(true, false)?;
-            Ok((identity(&now, id, field)? == (title, want)).then_some(()))
-        })?;
+    if !matches!(action, "read" | "unread" | "important") {
+        return Err(ToolError::invalid(
+            "Unknown inbox flag.",
+            "Use read, unread or important.",
+        ));
     }
-    Ok(json!({"message_id":id,"action":action,"changed":old!=want,"verified":true}))
+    // The common guard owns previews and refuses writes in a live/unknown match state.
+    if v["apply"] != true {
+        return Err(ToolError::invalid(
+            "inbox mark was not confirmed.",
+            "Preview through game_inbox_mark, then pass apply: true.",
+        ));
+    }
+    let receipt = bridge::inbox_mark(id, action).map_err(|mut error| {
+        // No automatic repeat if the transport lost a reply after accepting the operation.
+        error.retryable = false;
+        error.next_step = CHECK_INBOX.into();
+        error
+    })?;
+    checked_receipt(id, action, receipt)
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn identity_is_stable_across_reordering_but_not_duplicate_titles() {
-        for title in ["Decisão do conselho", "Board decision"] {
-            let mut l = json!({"count":2,"partial":false,"messages":[{"id":"b","title":"Other","read":true},{"id":"a","title":title,"read":false,"important":true}]});
-            assert_eq!(identity(&l, "a", "read").unwrap(), (title, false));
-            assert_eq!(identity(&l, "a", "important").unwrap(), (title, true));
-            l["messages"][0]["title"] = json!(title);
-            assert!(identity(&l, "a", "read").is_err());
-            l["partial"] = json!(true);
-            assert!(identity(&l, "a", "read").is_err());
+    fn only_a_matching_native_observation_confirms_a_write_or_noop() {
+        for (action, want) in [("unread", false), ("read", true), ("important", true)] {
+            for before in [want, !want] {
+                let receipt = json!({"message_id":"n:1","action":action,"before":before,
+                    "after":want,"dispatched":before != want});
+                assert_eq!(
+                    checked_receipt("n:1", action, receipt.clone()).unwrap()["changed"],
+                    before != want
+                );
+                for (field, invalid) in [
+                    ("message_id", json!("n:2")),
+                    ("action", json!("other")),
+                    ("before", Value::Null),
+                    ("after", json!(!want)),
+                    ("after", Value::Null),
+                    ("dispatched", json!(before == want)),
+                ] {
+                    let mut bad = receipt.clone();
+                    bad[field] = invalid;
+                    assert_eq!(
+                        checked_receipt("n:1", action, bad).unwrap_err().code,
+                        Code::NotConfirmed
+                    );
+                }
+            }
         }
     }
 }
