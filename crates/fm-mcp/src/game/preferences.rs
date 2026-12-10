@@ -58,31 +58,39 @@ fn preferences_row(els: Vec<Element>) -> Result<Option<Element>, ToolError> {
         "Preferences menu row",
     )
 }
+fn fm_menu_button() -> Result<Option<Element>, ToolError> {
+    one(
+        shown(json!({"type":"SIDropdown"}))?
+            .into_iter()
+            .filter(|e| e.enabled && e.under(MENU))
+            .collect(),
+        "FM menu",
+    )
+}
+fn menu_rows() -> Result<Vec<Element>, ToolError> {
+    shown(json!({"name":ROW,"limit":40}))
+}
+fn entry_in(rows: Vec<Element>) -> Result<Option<Element>, ToolError> {
+    let mut texts = vec![];
+    for row in rows {
+        texts.extend(shown(json!({"under":row.path,"type":"SIText","limit":8}))?);
+    }
+    preferences_row(texts)
+}
+fn press_entry(entry: &Element) -> Result<(), ToolError> {
+    let expect = visible_text(entry)
+        .ok_or_else(|| not_confirmed(CARD, "the preference row lost its label"))?;
+    press_expected(entry, &expect)
+}
 fn open() -> Result<Element, ToolError> {
-    let menu = wait_for(CARD, "the FM menu dropdown", || {
-        one(
-            shown(json!({"type":"SIDropdown"}))?
-                .into_iter()
-                .filter(|e| e.enabled && e.under(MENU))
-                .collect(),
-            "FM menu",
-        )
-    })?;
+    let menu = wait_for(CARD, "the FM menu dropdown", fm_menu_button)?;
     bridge::ui_press(&menu.path, menu.name.as_deref(), false)?;
     let entry = wait_for(
         CARD,
         "the Preferences action inside the open FM menu",
-        || {
-            let mut texts = vec![];
-            for row in shown(json!({"name":ROW,"limit":40}))? {
-                texts.extend(shown(json!({"under":row.path,"type":"SIText","limit":8}))?);
-            }
-            preferences_row(texts)
-        },
+        || entry_in(menu_rows()?),
     )?;
-    let expect = visible_text(&entry)
-        .ok_or_else(|| not_confirmed(CARD, "the preference row lost its label"))?;
-    press_expected(&entry, &expect)?;
+    press_entry(&entry)?;
     wait_for_panel(CARD, CARD)?;
     named_wait(CARD, None)
 }
@@ -266,15 +274,42 @@ fn read_field(f: &Element) -> Result<String, ToolError> {
 fn option(els: Vec<Element>, want: &str) -> Result<Option<Element>, ToolError> {
     one(
         els.into_iter()
-            .filter(|e| {
-                e.enabled && visible_text(e).is_some_and(|s| labels::norm(&s) == labels::norm(want))
-            })
+            .filter(|e| e.enabled && visible_text(e).is_some_and(|s| same(&s, want)))
             .collect(),
         "exact language option",
     )
 }
+/// FM displays the native endonym even in an English client (#236). An unknown
+/// label is still accepted verbatim, but never by a prefix or accent folding.
+fn language_key(label: &str) -> String {
+    let key = labels::norm(label);
+    let native = match key.as_str() {
+        "danish" => "dansk",
+        "german" => "deutsch",
+        "british english" | "uk english" | "english (uk)" => "english",
+        "american english" | "us english" => "english (us)",
+        "spanish" => "español",
+        "latin american spanish" | "spanish (latin america)" => "español latinoamericano",
+        "french" => "français",
+        "italian" => "italiano",
+        "dutch" => "nederlands",
+        "norwegian" => "norsk",
+        "polish" => "polski",
+        "portuguese" => "português",
+        "swedish" => "svenska",
+        "turkish" => "türkçe",
+        "greek" => "ελληνικά",
+        "russian" => "русский",
+        "arabic" => "اَلْعَرَبِيَّةُ",
+        "korean" => "한국어",
+        "japanese" => "日本語",
+        "simplified chinese" | "chinese (simplified)" => "简体中文",
+        _ => return key,
+    };
+    native.to_owned()
+}
 fn same(actual: &str, want: &str) -> bool {
-    labels::norm(actual) == labels::norm(want)
+    language_key(actual) == language_key(want)
 }
 fn options_after(before: &[String]) -> Result<Option<Element>, ToolError> {
     one(
@@ -296,6 +331,86 @@ fn close_readback_if_possible(root: &Element) -> Result<bool, ToolError> {
     }
     Ok(false)
 }
+/// Confirmation may tear down the localized menu (even after a press was sent).
+/// Re-observe the current tree every time. Only menu navigation may be repeated;
+/// never a language selection or confirmation. One shared budget covers closing,
+/// reopening and binding, instead of restarting open()'s full waits on each retry.
+fn reopen_after_confirmation() -> Result<Element, ToolError> {
+    use crate::game::ui::pause;
+    use crate::reply::Code;
+    use std::time::{Duration, Instant};
+
+    const NAV_SETTLE_POLLS: u8 = 3;
+    let start = Instant::now();
+    let mut last_bridge_error = None;
+    let mut saw_close = false;
+    let mut requested_card = false;
+    let mut settling = 0;
+    for _ in 0..WAIT_TRIES {
+        if start.elapsed() >= Duration::from_secs(16) {
+            break;
+        }
+        let step = (|| {
+            if panel_open(CARD)? {
+                if !saw_close {
+                    return Ok(None); // This could still be the original, staged card.
+                }
+                if !requested_card {
+                    return Err(not_confirmed(
+                        CARD,
+                        "Preferences reopened independently after confirmation; inspect it before retrying",
+                    ));
+                }
+                return named(CARD, None);
+            }
+            saw_close = true;
+            if settling > 0 {
+                settling -= 1;
+                return Ok(None);
+            }
+            let rows = menu_rows()?;
+            if !rows.is_empty() {
+                if let Some(entry) = entry_in(rows)? {
+                    settling = NAV_SETTLE_POLLS;
+                    requested_card = true;
+                    press_entry(&entry)?;
+                }
+            } else if let Some(menu) = fm_menu_button()? {
+                settling = NAV_SETTLE_POLLS; // Give a dispatched navigation time to bind before trying again.
+                bridge::ui_press(&menu.path, menu.name.as_deref(), false)?;
+            }
+            Ok(None)
+        })();
+        match step {
+            Ok(Some(fresh)) => return Ok(fresh),
+            Ok(None) => {}
+            // The outgoing tree can also refuse a still-valid lookup while
+            // rebuilding. Only re-observe navigation; no settings write is retried.
+            Err(e)
+                if matches!(
+                    e.code,
+                    Code::BackendUnavailable | Code::Timeout | Code::BackendError
+                ) =>
+            {
+                last_bridge_error = Some(e.message);
+            }
+            Err(e) => {
+                return Err(
+                    e.next("Confirmation was already sent. Inspect the language before retrying.")
+                );
+            }
+        }
+        pause();
+    }
+    let mut message = String::from(
+        "confirmation was sent but Preferences could not be reopened for verification",
+    );
+    if let Some(reason) = last_bridge_error {
+        message.push_str(": ");
+        message.push_str(&reason);
+    }
+    Err(not_confirmed(CARD, message).next("Inspect the language before retrying."))
+}
 pub fn preferences_set(args: &Value) -> ToolResult {
     let want = args["language"]
         .as_str()
@@ -304,7 +419,7 @@ pub fn preferences_set(args: &Value) -> ToolResult {
         .ok_or_else(|| {
             ToolError::invalid(
                 "language is required",
-                "Pass the exact display-language label from the selector, e.g. English.",
+                "Pass the displayed language or its English name, e.g. Português or Portuguese.",
             )
         })?;
     // The common guard normally returns the preview without even requesting game_state.
@@ -363,9 +478,7 @@ pub fn preferences_set(args: &Value) -> ToolResult {
         ));
     }
     press_expected(&confirm, "ConfirmButton")?;
-    wait_for_panel_closed(CARD, CARD)?;
-    // Require a new Preferences card, not the staged value on the previous card.
-    let fresh=open().map_err(|_|not_confirmed(CARD,"confirmation was sent but Preferences could not be reopened; inspect the language before retrying"))?;
+    let fresh = reopen_after_confirmation()?;
     let actual = read_field(&field(&fresh)?)?;
     if !same(&actual, want) {
         return Err(not_confirmed(
@@ -414,6 +527,66 @@ mod tests {
             .is_err()
         );
     }
+    #[test]
+    fn aliases_match_the_endonym_for_selection_and_readback_but_not_its_variants() {
+        let options: Vec<_> = [
+            "English (US)",
+            "Español latinoamericano",
+            "Português",
+            "English",
+            "Español",
+            "Français",
+        ]
+        .iter()
+        .map(|name| e(name, name, true, &[]))
+        .collect();
+        for (alias, label) in [
+            (" pOrTuGuEsE ", "Português"),
+            ("Português", "Português"),
+            ("english", "English"),
+            ("US English", "English (US)"),
+            ("spanish", "Español"),
+            ("Latin American Spanish", "Español latinoamericano"),
+            ("french", "Français"),
+        ] {
+            assert_eq!(option(options.clone(), alias).unwrap().unwrap().path, label);
+            assert!(same(label, alias));
+        }
+        assert!(!same("English (US)", "English"));
+        assert!(!same("Español latinoamericano", "spanish"));
+        assert!(option(options, "Port").unwrap().is_none());
+        assert!(same("Another Locale", " another locale "));
+    }
+
+    #[test]
+    fn readback_expires_without_accepting_the_old_card_or_sending_a_write() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer};
+        for never_closed in [true, false] {
+            let server = ScriptedServer::start(move |line| {
+                let r: Value = serde_json::from_str(line).unwrap();
+                let result = match r["op"].as_str().unwrap() {
+                    "game_state" => {
+                        json!({"open_panels": if never_closed {vec![CARD]} else {vec![]}})
+                    }
+                    "ui_find" => json!({"matches":[]}),
+                    other => panic!("readback tried to mutate an unavailable screen: {other}"),
+                };
+                json!({"id":r["id"], "ok":true, "result":result}).to_string()
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let err = reopen_after_confirmation().unwrap_err();
+            assert!(err.message.contains("confirmation was sent"));
+            assert!(
+                server
+                    .requests()
+                    .iter()
+                    .filter(|r| r["op"] == "game_state")
+                    .count()
+                    <= WAIT_TRIES as usize
+            );
+        }
+    }
+
     #[test]
     fn dry_run_never_requires_a_bridge_or_reports_an_applied_change() {
         let preview = preferences_set(&json!({"language":"English","apply":false})).unwrap();
@@ -569,6 +742,14 @@ mod tests {
             } else {
                 ("Português", "English")
             };
+            let request = if route == "live-en" {
+                "portuguese"
+            } else {
+                "english"
+            };
+            let mut reload_reads = 0;
+            let mut swallow_menu_press = false;
+            let mut lose_entry_ack = false;
             let mut saved = initial;
             let mut staged = saved;
             let server = ScriptedServer::start(move |line| {
@@ -576,6 +757,14 @@ mod tests {
                 let result = match r["op"].as_str().unwrap() {
                     "game_state" => json!({"open_panels":if card{vec![CARD]}else{vec![]}}),
                     "ui_find" => {
+                        if reload_reads > 0 && r["type"] == "SIDropdown" {
+                            reload_reads -= 1;
+                            if reload_reads == 1 {
+                                return json!({"id":r["id"], "ok":false, "error":"the localized UI is being rebuilt"}).to_string();
+                            }
+                            return json!({"id":r["id"], "ok":true, "result":{"matches":[]}})
+                                .to_string();
+                        }
                         let mut tree = vec![fake::element(
                             "0/0",
                             Some("Dropdown"),
@@ -795,6 +984,7 @@ mod tests {
                     }
                     "ui_press" => {
                         match r["path"].as_str().unwrap() {
+                            "0/0" if swallow_menu_press => swallow_menu_press = false,
                             "0/0" => menu = true,
                             "0/1/0" => {
                                 menu = false;
@@ -842,6 +1032,13 @@ mod tests {
                                 dropdown = false;
                             }
                             "0/2/3" => {
+                                // The localized UI disappears and the first menu press
+                                // can land on the outgoing tree without opening a row.
+                                lose_entry_ack = route == "live-en";
+                                if route == "live-pt" {
+                                    reload_reads = 2;
+                                    swallow_menu_press = true;
+                                }
                                 if persist {
                                     saved = staged
                                 };
@@ -850,6 +1047,12 @@ mod tests {
                             "0/2/4" => card = false,
                             p => panic!("unexpected press {p}"),
                         };
+                        if r["path"] == "0/1/0" && lose_entry_ack {
+                            lose_entry_ack = false;
+                            // The card opened, even though its old row became stale
+                            // before the navigation response was delivered.
+                            return json!({"id":r["id"], "ok":false, "error":"path no longer resolves; call ui_find again"}).to_string();
+                        }
                         json!({})
                     }
                     op => panic!("unexpected op {op}"),
@@ -857,7 +1060,7 @@ mod tests {
                 json!({"id":r["id"],"ok":true,"result":result}).to_string()
             });
             let _env = BridgeEnv::set(server.addr());
-            let result = preferences_set(&json!({"language":want,"apply":true}));
+            let result = preferences_set(&json!({"language":request,"apply":true}));
             if persist {
                 let v = result.unwrap();
                 assert_eq!(v["language"], want);
@@ -868,6 +1071,8 @@ mod tests {
             }
             let requests = server.requests();
             for (p, expected) in [
+                ("0/0", if route == "live-pt" { 3 } else { 2 }),
+                ("0/5/0", 1),
                 (FORMATS_FIELD, usize::from(live)),
                 (
                     "0/2/8/0/1/0",
