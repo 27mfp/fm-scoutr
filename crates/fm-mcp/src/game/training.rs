@@ -3699,7 +3699,15 @@ mod coaches_manage {
         {
             return Some(header.to_vec());
         }
-        (categories == 0 || keys.len() == categories).then_some(keys)
+        if categories != 0 && keys.len() != categories {
+            return None;
+        }
+        // The three control-type queries are concatenated, not necessarily in sibling order.
+        // On separately indexed header/body panes only ordinal column positions are shared.
+        if keys.iter().all(|key| key.parse::<usize>().is_ok()) {
+            keys.sort_by_cached_key(|key| key.parse::<usize>().ok());
+        }
+        Some(keys)
     }
 
     fn is_coach_name_element(el: &Element) -> bool {
@@ -3713,6 +3721,12 @@ mod coaches_manage {
                 || el.under("CoachName")
                 || (el.text.as_deref().is_some_and(|t| t.contains("<link="))
                     && el.ancestors.iter().any(|a| a.contains("player_non-cell"))))
+    }
+
+    fn is_coach_column(label: &str) -> bool {
+        ["Coach", "Coaches", "Preparador", "Staff"]
+            .iter()
+            .any(|name| label.trim().eq_ignore_ascii_case(name))
     }
 
     fn is_category_header_element(el: &Element) -> bool {
@@ -3735,10 +3749,13 @@ mod coaches_manage {
         bound_coaches: Vec<CoachRow>,
         mut categories: Vec<CoachCategory>,
     ) -> (Vec<CoachRow>, Vec<CoachCategory>) {
-        // The category headers, in column order, after the coach column ("Preparador").
+        // The pinned name header can be visited last and in a different subtree. Exclude it
+        // before both counting categories and inferring the common parent of their columns.
+        categories.retain(|c| !is_coach_column(&c.name));
         let mut header_els: Vec<&Element> = Vec::new();
         for el in texts.iter().filter(|el| is_category_header_element(el)) {
             if let Some(name) = plain(el)
+                && !is_coach_column(&name)
                 && !header_els
                     .iter()
                     .any(|h| plain(h).is_some_and(|h| h.eq_ignore_ascii_case(&name)))
@@ -3748,16 +3765,6 @@ mod coaches_manage {
         }
         let header_prefix = (header_els.len() >= 2)
             .then(|| common_prefix(header_els.iter().map(|h| h.path.as_str())));
-        if header_els.len() >= 2
-            && header_els.first().and_then(|h| plain(h)).is_some_and(|h| {
-                let norm = h.trim().to_lowercase();
-                norm == "preparador" || norm == "coach" || norm == "coaches" || norm == "staff"
-            })
-        {
-            header_els.remove(0);
-        }
-        // On FM 27's TrainingCoachAssignmentsTool table the 9 training category columns
-        // ("Táct At", "Técn At", ..., "TBP") follow the coach column.
         if categories.is_empty() {
             for el in &header_els {
                 if let Some(name) = plain(el) {
@@ -3774,6 +3781,7 @@ mod coaches_manage {
                 .iter()
                 .map(|h| column_key(prefix, &h.path))
                 .collect::<Option<Vec<_>>>()
+                .filter(|keys| keys.iter().enumerate().all(|(i, k)| !keys[..i].contains(k)))
         });
         let named_categories = !categories.is_empty();
 
@@ -7316,6 +7324,113 @@ mod tests {
             None,
             &["staff-name-button-template"],
         )
+    }
+
+    #[test]
+    fn trailing_coach_header_is_not_a_training_category_in_en_or_pt() {
+        use coaches_manage::{merge_coaches_and_categories, remove_row_selectors};
+
+        // #237: no useful bound records, eight coaches, nine training columns, then
+        // the pinned name header. The checkboxes may arrive in separate type queries.
+        let en = [
+            "Att. Tactical",
+            "Att. Technical",
+            "Def. Tactical",
+            "Def. Technical",
+            "Poss. Tactical",
+            "Poss. Technical",
+            "Goalkeeping",
+            "Fitness",
+            "Set Pieces",
+        ];
+        let pt = [
+            "Táct At",
+            "Técn At",
+            "Táct Def",
+            "Técn Def",
+            "Táct Posse",
+            "Técn Posse",
+            "Guarda-Redes",
+            "Físico",
+            "TBP",
+        ];
+        // Cover both shared header/body keys and a body pane with a different column offset.
+        for (name_header, labels, offset) in [("Coach", en, 0), ("Preparador", pt, 2)] {
+            let mut texts: Vec<_> = labels
+                .iter()
+                .enumerate()
+                .map(|(c, label)| {
+                    element(
+                        &format!("0/h/scroll/{c}/text"),
+                        None,
+                        label,
+                        None,
+                        &["ColumnHeader"],
+                    )
+                })
+                .collect();
+            texts.push(element(
+                "0/h/pinned/0/text",
+                None,
+                name_header,
+                None,
+                &["ColumnHeader"],
+            ));
+            let mut toggles = Vec::new();
+            for (r, name) in COACH_NAMES.iter().enumerate() {
+                let row = format!("0/table/{r}");
+                texts.push(coach_name(&format!("{row}/name/text"), name));
+                toggles.push(element(
+                    &format!("{row}/select/t"),
+                    None,
+                    "",
+                    Some("true"),
+                    &["SelectionCell"],
+                ));
+                // Interleave control types rather than relying on checkbox discovery order.
+                for c in [0, 2, 4, 6, 8, 1, 3, 5, 7] {
+                    let checked = r != 7 && (c == r || c == 8);
+                    toggles.push(element(
+                        &format!("{row}/cells/{}/t", c + offset),
+                        None,
+                        "",
+                        Some(if checked { "true" } else { "false" }),
+                        &[],
+                    ));
+                }
+            }
+            remove_row_selectors(&mut toggles, &[]);
+            let (rows, categories) =
+                merge_coaches_and_categories(&texts, &toggles, &[], &[], vec![], vec![]);
+            assert_eq!(
+                categories
+                    .iter()
+                    .map(|cat| cat.name.as_str())
+                    .collect::<Vec<_>>(),
+                labels
+            );
+            assert_eq!(rows.len(), 8);
+            for (r, coach) in rows.iter().enumerate() {
+                assert_eq!(coach.name, COACH_NAMES[r]);
+                assert_eq!(coach.cells.len(), 9);
+                let mut expected = Vec::new();
+                for (c, cell) in coach.cells.iter().enumerate() {
+                    let checked = r != 7 && (c == r || c == 8);
+                    assert_eq!(
+                        (cell.category_index, cell.category.as_str(), cell.assigned),
+                        (c, labels[c], checked)
+                    );
+                    assert_eq!(
+                        cell.toggle_path.as_deref(),
+                        Some(format!("0/table/{r}/cells/{}/t", c + offset).as_str())
+                    );
+                    if checked {
+                        expected.push(labels[c]);
+                    }
+                }
+                assert_eq!(coach.assigned_categories, expected);
+            }
+        }
     }
 
     #[test]
