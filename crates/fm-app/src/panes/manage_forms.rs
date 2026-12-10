@@ -44,19 +44,6 @@ const STR_PARAMS: &[&str] = &[
     "categories",
 ];
 const INT_PARAMS: &[&str] = &["choices", "indices", "uids", "add_branch"];
-const KEY_LABELS: &[(&str, &str)] = &[
-    ("term", "Term"),
-    ("type", "Type"),
-    ("field", "Field"),
-    ("group", "Group"),
-    ("name", "Name"),
-];
-const VAL_LABELS: &[(&str, &str)] = &[
-    ("amount", "Amount / option:N"),
-    ("option", "Option"),
-    ("remove", "remove (optional)"),
-];
-
 impl TermEntry {
     pub fn new(key: impl Into<String>, value: impl Into<String>) -> Self {
         Self {
@@ -185,7 +172,7 @@ fn json_item_i64(i: Value) -> Option<i64> {
     }
 }
 
-pub fn structured_kind(action_name: &str, param_name: &str, schema: &Value) -> StructuredKind {
+pub fn structured_kind(_action_name: &str, param_name: &str, schema: &Value) -> StructuredKind {
     use StructuredKind::*;
     let ty = &schema["type"];
     if ty == "array"
@@ -195,9 +182,7 @@ pub fn structured_kind(action_name: &str, param_name: &str, schema: &Value) -> S
     {
         let items = schema.get("items");
         return match items.and_then(|i| i.get("type")) {
-            Some(Value::String(s)) if s == "object" => {
-                classify_object_array(action_name, param_name, items)
-            }
+            Some(Value::String(s)) if s == "object" => object_editor(param_name),
             Some(Value::String(s)) if s == "string" => StringList,
             Some(Value::String(s)) if s == "integer" => IntList,
             _ if INT_PARAMS.contains(&param_name) => IntList,
@@ -218,41 +203,16 @@ pub fn structured_kind(action_name: &str, param_name: &str, schema: &Value) -> S
     match param_name {
         p if STR_PARAMS.contains(&p) => StringList,
         p if INT_PARAMS.contains(&p) || p == "items" => IntList,
-        p if spec_for(p).is_some() => classify_object_array(action_name, p, None),
+        p if spec_for(p).is_some() => object_editor(p),
         _ => RawJson,
     }
 }
 
-fn classify_object_array(action: &str, param: &str, items: Option<&Value>) -> StructuredKind {
-    let key = if action == "game_squad_numbers_set" {
-        "numbers"
-    } else {
-        param
-    };
-    if let Some(s) = spec_for(key) {
-        return kv(s.kl, s.vl, s.vi);
-    }
-    let Some(p) = items.and_then(|i| i["properties"].as_object()) else {
-        return StructuredKind::RawJson;
-    };
-    if p.contains_key("uid") && p.contains_key("field") {
-        return kv("UID:Field", "Value", true);
-    }
-    if p.contains_key("name") && p.contains_key("number") {
-        return kv("Player", "Number", true);
-    }
-    let pick = |tbl: &[(&str, &'static str)]| {
-        tbl.iter()
-            .find_map(|&(k, l)| p.contains_key(k).then_some(l))
-    };
-    let Some(kl) = pick(KEY_LABELS) else {
-        return StructuredKind::RawJson;
-    };
-    let vi = ["amount", "value", "option"]
-        .into_iter()
-        .find_map(|k| p.get(k))
-        .is_some_and(|v| v["type"] == "integer");
-    kv(kl, pick(VAL_LABELS).unwrap_or("Value"), vi)
+/// A label that *looks* like a key is not enough: the editor must have a matching
+/// encoder for this parameter. Otherwise a generic {key,value} edit can silently
+/// discard the schema's actual property names. The JSON input preserves them.
+fn object_editor(param: &str) -> StructuredKind {
+    spec_for(param).map_or(StructuredKind::RawJson, |s| kv(s.kl, s.vl, s.vi))
 }
 
 pub fn parse_string_list(raw: &str) -> Vec<String> {
@@ -606,6 +566,48 @@ mod tests {
             structured_kind("custom", "payload", &json!({"type": "object"})),
             StructuredKind::RawJson
         );
+    }
+
+    #[test]
+    fn unknown_object_fields_use_the_lossless_json_editor() {
+        let custom = json!({"type": "array", "items": {"type": "object",
+            "required": ["name", "number", "unit"],
+            "properties": {"name": {"type": "string"}, "number": {"type": "integer"},
+                "unit": {"type": "string"}}}});
+        for tool in ["game_example", "game_squad_numbers_set"] {
+            assert_eq!(
+                structured_kind(tool, "measurements", &custom),
+                StructuredKind::RawJson
+            );
+        }
+    }
+
+    #[test]
+    fn catalogue_forms_keep_apply_out_of_the_input_and_default_to_preview() {
+        use crate::manage_view::ActionForm;
+        use fm_mcp::engine;
+        let catalog = engine::catalog();
+        for spec in catalog {
+            assert!(spec.params.iter().all(|p| p.name != "apply"));
+            assert!(
+                spec.params
+                    .iter()
+                    .all(|p| !param_schema(&spec.input_schema, &p.name).is_null())
+            );
+            if !spec.read_only {
+                assert_eq!(
+                    param_schema(&spec.input_schema, "apply")["default"],
+                    false,
+                    "{}",
+                    spec.name
+                );
+            }
+            if spec.params.iter().all(|p| !p.required) {
+                let read = spec.read_only;
+                let args = ActionForm::new(spec).build_arguments(false, None).unwrap();
+                assert_eq!(args.get("apply"), (!read).then_some(&Value::Bool(false)));
+            }
+        }
     }
 
     #[test]
