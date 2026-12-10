@@ -110,7 +110,7 @@ internal static class GameState
         }
     }
 
-    private static List<string> OpenPanels()
+    internal static List<string> OpenPanels()
     {
         var open = new List<string>();
         try
