@@ -3480,6 +3480,209 @@ fn ensure_unfiltered_player_search(root: &str, clear: bool) -> Result<(), ToolEr
     Ok(())
 }
 
+struct SearchPage {
+    scope: String,
+    scroll: Option<Element>,
+    maximum: f64,
+    texts: Vec<Element>,
+    empty: bool,
+}
+
+fn has_bound_player(texts: &[Element]) -> bool {
+    texts.iter().any(|el| {
+        el.name.as_deref() == Some("primary-text")
+            && el.under("player-name-button-template")
+            && plain(el).is_some()
+    })
+}
+
+/// Re-discover the body: the report's filter controls and even the headers can bind
+/// before the virtualised player rows. Never cache an initially missing table (#242).
+fn first_search_page(
+    root: &str,
+    strict: bool,
+    at_top: &mut Option<(String, f64)>,
+) -> Result<SearchPage, ToolError> {
+    let table = shown(json!({"name": "playertable", "under": root, "limit": 16}))?
+        .into_iter()
+        .next();
+    let container = table.as_ref().map_or(root, |t| t.path.as_str());
+    let mut scroll = None;
+    for kind in ["SIScrollView", "ScrollView"] {
+        scroll = shown(json!({"type": kind, "under": container, "limit": 40}))?
+            .into_iter()
+            .find(|el| {
+                (table.is_some() || el.under("playertable"))
+                    && !el.under("ScrollView_Headers")
+                    && !el.under("footer-scrollview")
+                    && el.name.as_deref().is_none_or(|name| {
+                        name != "ScrollView_Headers" && name != "footer-scrollview"
+                    })
+            });
+        if scroll.is_some() {
+            break;
+        }
+    }
+    let scope = scroll
+        .as_ref()
+        .map_or(container, |el| el.path.as_str())
+        .to_owned();
+    // The bridge caps even a requested limit of 800 at 200. Scope the text read to
+    // the table, not a whole report full of filter labels.
+    let read = || -> Result<Vec<Element>, ToolError> {
+        let mut texts = shown(json!({"type": "SIText", "under": scope, "limit": 200}))?;
+        if strict && table.is_none() && scroll.is_none() {
+            texts.retain(|el| el.under("playertable"));
+        }
+        Ok(texts)
+    };
+    let mut texts = read()?;
+    let mut maximum = 0.0;
+    if let Some(body) = &scroll
+        && (!strict || has_bound_player(&texts))
+    {
+        if at_top.as_ref().is_none_or(|(path, _)| path != &body.path) {
+            // An unbound body can still advertise zero scroll range. Reset the live
+            // body once, after it actually has names, and sample the top viewport.
+            let max = bridge::ui_set_value(&body.path, json!(0))
+                .ok()
+                .and_then(|v| v["max"].as_f64())
+                .unwrap_or_default();
+            *at_top = Some((body.path.clone(), max));
+            pause();
+            texts = read()?;
+        }
+        maximum = at_top.as_ref().map_or(0.0, |(_, max)| *max);
+    }
+    let mut empty = false;
+    if strict
+        && !has_bound_player(&texts)
+        && let Some(t) = &table
+    {
+        // A visible, nonempty game's no-items message inside this table is evidence;
+        // zero SIText matches, an unrelated inbox, headers or a hidden placeholder are not.
+        for marker in shown(json!({"name":"no-items-content","under":t.path,"limit":8}))? {
+            if plain(&marker).is_some()
+                || shown(json!({"type":"SIText","under":marker.path,"limit":8}))?
+                    .iter()
+                    .any(|el| plain(el).is_some())
+            {
+                empty = true;
+                break;
+            }
+        }
+    }
+    Ok(SearchPage {
+        scope,
+        scroll,
+        maximum,
+        texts,
+        empty,
+    })
+}
+
+/// Reapply the current (already verified clear) search once, using the same real
+/// Edit Search / Apply controls as recruitment::apply_name_search. No condition is
+/// added and no positional knowledge preset is selected.
+fn reapply_player_search(root: &str) -> Result<bool, ToolError> {
+    const CARD: &str = "PlayerSearchConditionFiltersCard";
+    if panel_open(CARD)? {
+        return Err(not_confirmed(
+            PLAYER_SEARCH_REPORT,
+            "an existing search editor is open; finish it before refreshing the player report",
+        ));
+    }
+    let Some(edit) = shown(json!({"type":"SIText","name":"label","under":root,"limit":100}))?
+        .into_iter()
+        .find(|el| {
+            el.enabled && el.under("PersonSearchFiltersBlock") && el.under("button-primary-label")
+        })
+    else {
+        return Ok(false);
+    };
+    ensure_unfiltered_player_search(root, false)?;
+    press(&edit)?;
+    let apply = wait_for(
+        CARD,
+        "the current search card's primary Apply button",
+        || {
+            let Some(card) = shown(json!({"name":CARD,"limit":8}))?.into_iter().next() else {
+                return Ok(None);
+            };
+            Ok(
+                shown(json!({"type":"SIText","name":"label","under":card.path,"limit":100}))?
+                    .into_iter()
+                    .find(|el| {
+                        el.enabled
+                            && el.under("confirm-cancel-buttons")
+                            && el.under("button-primary-leading-icon-label")
+                    }),
+            )
+        },
+    )?;
+    press(&apply)?;
+    crate::game::ui::wait_for_panel_closed(CARD, CARD)?;
+    Ok(true)
+}
+
+fn unfiltered_first_page() -> Result<SearchPage, ToolError> {
+    let mut at_top = None;
+    let mut last_empty: Option<String> = None;
+    let mut refreshed = false;
+    let mut tried_refresh = false;
+    let mut empty_after = MENU_TRIES;
+    for attempt in 0..(MENU_TRIES + READ_BACK_TRIES * 2) {
+        if attempt != 0 {
+            pause();
+        }
+        let Some(report) = shown(json!({"name":PLAYER_SEARCH_REPORT,"limit":4}))?
+            .into_iter()
+            .next()
+        else {
+            last_empty = None;
+            continue;
+        };
+        let page = match first_search_page(&report.path, true, &mut at_top) {
+            Err(e) if crate::game::ui::is_stale_path(&e) => {
+                last_empty = None;
+                continue;
+            }
+            result => result?,
+        };
+        if has_bound_player(&page.texts) {
+            if refreshed {
+                ensure_unfiltered_player_search(&report.path, false)?;
+            }
+            return Ok(page);
+        }
+        if tried_refresh
+            && attempt >= empty_after
+            && page.empty
+            && last_empty.as_ref() == Some(&page.scope)
+        {
+            if refreshed {
+                ensure_unfiltered_player_search(&report.path, false)?;
+            }
+            return Ok(page);
+        }
+        last_empty = page.empty.then(|| page.scope.clone());
+        if attempt >= MENU_TRIES && !tried_refresh {
+            tried_refresh = true;
+            refreshed = reapply_player_search(&report.path)?;
+            if refreshed {
+                // An unchanged Apply can leave the old empty message visible for a few frames.
+                empty_after = attempt + MENU_TRIES;
+                at_top = None;
+                last_empty = None;
+            }
+        }
+    }
+    Err(not_confirmed(
+        PLAYER_SEARCH_REPORT,
+        "the unfiltered player table showed neither bound player names nor a confirmed empty state; inspect PlayerSearchReport and retry",
+    ))
+}
+
 /// The `game_player_search` tool: open `PlayerSearchReport` (`RecruitmentScreen -> Base de dados
 /// de Jogadores`) via `SelectSubtabEvent`, optionally clear active filters and apply a built-in
 /// quick filter (`free_agents`/`expired_contract`, `loan_listed`, `transfer_listed`,
@@ -3618,16 +3821,11 @@ pub fn player_search(arguments: &Value) -> ToolResult {
         pause();
     }
 
-    // Locate the virtualised `playertable` body scroll view (ignoring outer layout scroll views,
-    // `ScrollView_Headers`, and `footer-scrollview`) so we only query table cells and can scroll
-    // through pages when `limit` exceeds one viewport.
-    let table_scroll = find(json!({ "type": "SIScrollView", "under": root, "limit": 16 }))?
-        .into_iter()
-        .find(|el| el.shown && el.under("playertable") && el.name.is_none());
-    let text_scope = table_scroll
-        .as_ref()
-        .map(|el| el.path.as_str())
-        .unwrap_or(root.as_str());
+    let first = if canonical == Some("all") {
+        unfiltered_first_page()?
+    } else {
+        first_search_page(&root, false, &mut None)?
+    };
 
     let mut players: Vec<Value> = Vec::new();
     let mut seen: std::collections::HashSet<(String, Option<u64>, Option<String>)> =
@@ -3662,15 +3860,10 @@ pub fn player_search(arguments: &Value) -> ToolResult {
         };
 
     let max_scroll_pages = if filter.is_active() { 40 } else { 20 };
-    if let Some(scroll) = &table_scroll {
-        let max = bridge::ui_set_value(&scroll.path, json!(0))
-            .ok()
-            .and_then(|v| v["max"].as_f64())
-            .unwrap_or(0.0);
-        pause();
-        let texts = shown(json!({ "type": "SIText", "under": text_scope, "limit": 800 }))?;
-        collect_page(&texts, &mut players, &mut seen);
-
+    collect_page(&first.texts, &mut players, &mut seen);
+    if let Some(scroll) = &first.scroll {
+        let max = first.maximum;
+        let text_scope = &first.scope;
         let mut offset = 0.0_f64;
         let mut stale_pages = 0usize;
         for _ in 0..max_scroll_pages {
@@ -3691,9 +3884,6 @@ pub fn player_search(arguments: &Value) -> ToolResult {
             }
         }
         let _ = bridge::ui_set_value(&scroll.path, json!(0.0));
-    } else {
-        let texts = shown(json!({ "type": "SIText", "under": text_scope, "limit": 800 }))?;
-        collect_page(&texts, &mut players, &mut seen);
     }
 
     let mut reply = json!({
@@ -4608,6 +4798,220 @@ mod tests {
                 player_search(&json!({"quick_filter": "full", "clear": false})).unwrap();
             assert_eq!(already_clear["players"], all["players"]);
             assert!(pressed.lock().unwrap().is_empty()); // Also works on a pristine report.
+        }
+    }
+
+    #[derive(Copy, Clone, PartialEq)]
+    enum SearchBinding {
+        Delayed,
+        NeedsApply,
+        Empty,
+        Never,
+    }
+
+    /// The report root and its clear control bind first. A scoped table appears
+    /// later; a header scroll, an unrelated player and an unrelated empty message
+    /// must never make this database ready. The script does not read a save.
+    fn binding_search_fixture(
+        pt: bool,
+        mode: SearchBinding,
+    ) -> (
+        crate::game::bridge::tests::ScriptedServer,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        use crate::game::bridge::tests::{ScriptedServer, id_of};
+        use crate::game::ui::fake;
+        const CARD: &str = "PlayerSearchConditionFiltersCard";
+        let pressed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = pressed.clone();
+        let mut polls = 0;
+        let mut editing = false;
+        let mut applied = false;
+        let mut rebound = 0;
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let id = id_of(line);
+            let op = req["op"].as_str().unwrap();
+            if op == "ui_find" && req["name"] == "playertable" {
+                polls += 1;
+                if applied {
+                    rebound += 1;
+                }
+            }
+            let el = fake::element;
+            let mut clear = el(
+                "0/ps/clear",
+                Some("label"),
+                "SIText",
+                Some(if pt { "Limpar" } else { "Clear" }),
+                &["clear-filter-enabled"],
+            );
+            clear["enabled"] = json!(false);
+            let mut ui = vec![
+                el("0/ps", Some(PLAYER_SEARCH_REPORT), "View", None, &[]),
+                clear,
+                el(
+                    "0/ps/other/name",
+                    Some("primary-text"),
+                    "SIText",
+                    Some("Not on the player table"),
+                    &["player-name-button-template"],
+                ),
+                el(
+                    "0/ps/other/empty",
+                    Some("no-items-content"),
+                    "SIText",
+                    Some("Unrelated notification"),
+                    &[],
+                ),
+            ];
+            if mode == SearchBinding::NeedsApply {
+                ui.push(el(
+                    "0/ps/edit",
+                    Some("label"),
+                    "SIText",
+                    Some(if pt { "Editar Pesquisa" } else { "Edit Search" }),
+                    &["button-primary-label", "PersonSearchFiltersBlock"],
+                ));
+                if editing {
+                    ui.push(el("0/card", Some(CARD), "View", None, &[]));
+                    ui.push(el(
+                        "0/card/apply",
+                        Some("label"),
+                        "SIText",
+                        Some(if pt { "Aplicar" } else { "Apply" }),
+                        &[
+                            "button-primary-leading-icon-label",
+                            "confirm-cancel-buttons",
+                        ],
+                    ));
+                }
+            }
+            if polls >= 2 {
+                ui.push(el("0/ps/table", Some("playertable"), "View", None, &[]));
+                ui.push(el(
+                    "0/ps/table/header",
+                    Some("ScrollView_Headers"),
+                    "SIScrollView",
+                    None,
+                    &["playertable"],
+                ));
+                ui.push(el(
+                    "0/ps/table/body",
+                    None,
+                    "ScrollView",
+                    None,
+                    &["playertable"],
+                ));
+                if mode == SearchBinding::Empty
+                    || (mode == SearchBinding::Delayed && polls < 4)
+                    || (mode == SearchBinding::NeedsApply && rebound < 3)
+                {
+                    ui.push(el(
+                        "0/ps/table/empty",
+                        Some("no-items-content"),
+                        "View",
+                        None,
+                        &["playertable"],
+                    ));
+                    ui.push(el(
+                        "0/ps/table/empty/text",
+                        None,
+                        "SIText",
+                        Some(if pt { "Sem resultados" } else { "No results" }),
+                        &["no-items-content"],
+                    ));
+                }
+                if (mode == SearchBinding::Delayed && polls >= 4)
+                    || (mode == SearchBinding::NeedsApply && rebound >= 3)
+                {
+                    for i in 0..25 {
+                        let name = match i {
+                            0 => "Allan Saint-Maximin".into(),
+                            1 => "Josh Sargent".into(),
+                            n => format!("Visible player {n}"),
+                        };
+                        ui.push(el(
+                            &format!("0/ps/table/body/{i}"),
+                            Some("primary-text"),
+                            "SIText",
+                            Some(&name),
+                            &["player-name-button-template"],
+                        ));
+                    }
+                }
+            }
+            let result = match op {
+                "game_state" => {
+                    let mut panels = vec![RECRUITMENT_SCREEN, PLAYER_SEARCH_REPORT];
+                    if editing {
+                        panels.push(CARD);
+                    }
+                    json!({"open_panels":panels})
+                }
+                "ui_find" => fake::find(&ui, &req),
+                "ui_set_value" => {
+                    assert_eq!(req["path"], "0/ps/table/body");
+                    json!({"max":0})
+                }
+                "ui_press" => {
+                    let p = req["path"].as_str().unwrap();
+                    match p {
+                        "0/ps/edit" if !editing && !applied => editing = true,
+                        "0/card/apply" if editing => {
+                            editing = false;
+                            applied = true;
+                        }
+                        _ => panic!("unexpected press {p}"),
+                    }
+                    log.lock().unwrap().push(p.to_owned());
+                    json!({"via":"SIButton.Submit"})
+                }
+                _ => panic!("unexpected op {op}"),
+            };
+            json!({"id":id,"ok":true,"result":result}).to_string()
+        });
+        (server, pressed)
+    }
+
+    #[test]
+    fn unfiltered_search_waits_for_the_real_table_or_applies_the_unchanged_query_in_pt_and_en() {
+        use crate::game::bridge::tests::BridgeEnv;
+        for pt in [true, false] {
+            for mode in [SearchBinding::Delayed, SearchBinding::NeedsApply] {
+                let (server, pressed) = binding_search_fixture(pt, mode);
+                let _env = BridgeEnv::set(server.addr());
+                let r = player_search(&json!({"quick_filter":"all"})).unwrap();
+                assert_eq!(r["count"], 25);
+                assert_eq!(r["scanned"], 25);
+                assert_eq!(r["players"][0]["name"], "Allan Saint-Maximin");
+                assert_eq!(r["players"][1]["name"], "Josh Sargent");
+                assert_eq!(r["quick_filter_resolution"], "unfiltered_report");
+                let want: &[&str] = if mode == SearchBinding::NeedsApply {
+                    &["0/ps/edit", "0/card/apply"]
+                } else {
+                    &[]
+                };
+                assert_eq!(pressed.lock().unwrap().as_slice(), want);
+            }
+        }
+    }
+
+    #[test]
+    fn unfiltered_search_distinguishes_a_confirmed_empty_table_from_an_unbound_report() {
+        use crate::game::bridge::tests::BridgeEnv;
+        for mode in [SearchBinding::Empty, SearchBinding::Never] {
+            let (server, pressed) = binding_search_fixture(false, mode);
+            let _env = BridgeEnv::set(server.addr());
+            let r = player_search(&json!({"quick_filter":"all"}));
+            if mode == SearchBinding::Empty {
+                let r = r.unwrap();
+                assert_eq!(r["scanned"], 0);
+                assert_eq!(r["players"], json!([]));
+            } else {
+                assert_eq!(r.unwrap_err().code, Code::NotConfirmed);
+            }
+            assert!(pressed.lock().unwrap().is_empty());
         }
     }
 
