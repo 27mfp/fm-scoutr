@@ -434,6 +434,8 @@ pub fn staff_search(args: &Value) -> ToolResult {
 
 #[cfg(test)]
 mod tests {
+    mod bug_history;
+
     use super::*;
     fn cell(path: &str, name: &str, text: &str, anc: &[&str], shown: bool) -> Element {
         Element::parse(&json!({"path":path,"name":name,"text":text,"shown":shown,"ancestors":anc}))

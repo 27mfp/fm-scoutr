@@ -3606,3 +3606,5 @@ fn contract_negotiate_output_schema_declares_the_new_term_and_type_fields() {
         assert!(types.get(field).is_some(), "bonus_types items lack {field}");
     }
 }
+
+mod bug_history;
