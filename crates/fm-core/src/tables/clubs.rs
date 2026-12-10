@@ -1526,6 +1526,8 @@ fn push_option_number(out: &mut String, name: &str, value: Option<u32>) {
 
 #[cfg(test)]
 mod tests {
+    mod bug_history;
+
     use super::*;
 
     /// A layout with one count-prefixed step of two 4-byte entries.

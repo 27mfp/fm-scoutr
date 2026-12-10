@@ -5630,6 +5630,8 @@ pub fn player_training_manage(arguments: &Value) -> ToolResult {
 
 #[cfg(test)]
 mod tests {
+    mod bug_history;
+
     use super::*;
 
     fn element(

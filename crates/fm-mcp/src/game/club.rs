@@ -9984,6 +9984,8 @@ mod talk_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
+    mod bug_history;
+
     use serde_json::json;
 
     use super::{Element, in_slot, tile_with_icon};
