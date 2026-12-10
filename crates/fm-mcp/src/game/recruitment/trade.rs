@@ -371,11 +371,17 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
         .get("action")
         .and_then(Value::as_str)
         .unwrap_or("read");
+    if arguments.get("minimum_value").is_some() && action != "shop" {
+        return Err(ToolError::invalid(
+            "minimum_value is only valid on an outgoing MLS trade request",
+            "Use action shop with the player and term exactly as the open card lists them.",
+        ));
+    }
     if action == "counter" {
         return counter(arguments);
     }
     if action == "shop" {
-        return shop();
+        return shop(arguments);
     }
     let answer = match action {
         "read" => None,
@@ -527,9 +533,167 @@ pub(crate) fn outgoing_action(offer: &Value) -> Option<String> {
     (!answers).then(|| (*only).to_string())
 }
 
+/// A request's minimum is not the Director of Football's recommendation or an incoming
+/// allocation-money row. Bind to the caller's exact player and displayed label from a read.
+#[derive(Clone, Copy)]
+pub(super) struct TradeMinimum<'a> {
+    pub(super) player: &'a str,
+    pub(super) term: &'a str,
+    pub(super) euros: i64,
+}
+
+fn minimum_spec(value: &Value) -> Result<TradeMinimum<'_>, ToolError> {
+    let bad = || {
+        ToolError::invalid(
+            "minimum_value needs player, term and a nonnegative integer euros",
+            "Copy the player and minimum-value row label from give.items on the open outgoing request.",
+        )
+    };
+    let text = |key: &str| value[key].as_str().map(str::trim).filter(|s| !s.is_empty());
+    Ok(TradeMinimum {
+        player: text("player").ok_or_else(bad)?,
+        term: text("term").ok_or_else(bad)?,
+        euros: value["euros"]
+            .as_i64()
+            .filter(|n| *n >= 0)
+            .ok_or_else(bad)?,
+    })
+}
+
+pub(super) fn minimum_row(texts: &[Element], want: TradeMinimum<'_>) -> Option<(String, i64)> {
+    let card = parse_trade_offer(texts);
+    outgoing_action(&card)?;
+    let [player, minimum] = card["give"]["items"].as_array()?.as_slice() else {
+        return None;
+    };
+    if player["value"].as_str()? != want.player || minimum["kind"].as_str()? != want.term {
+        return None;
+    }
+    let display = minimum["value"].as_str()?;
+    if !display.contains('€') {
+        return None;
+    }
+    let amount = parse_money(display)?;
+    let mut labels = texts
+        .iter()
+        .filter(|el| el.shown && named(el, ITEM_KIND) && plain(el).as_deref() == Some(want.term));
+    let label = labels.next()?;
+    if labels.next().is_some() {
+        return None;
+    }
+    // A recommendation elsewhere on the card can display the very same amount.
+    // Only the amount following this item's label, before another item/section, belongs to it.
+    let mut values = texts
+        .iter()
+        .skip_while(|el| el.path != label.path)
+        .skip(1)
+        .take_while(|el| {
+            !named(el, ITEM_KIND)
+                && !named(el, OFFERED)
+                && !named(el, RECEIVED)
+                && !SECTION_ENDS.iter().any(|name| named(el, name))
+        })
+        .filter(|el| el.shown && el.under("combobox") && plain(el).as_deref() == Some(display));
+    let value = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    let row = common_prefix([label.path.as_str(), value.path.as_str()].into_iter());
+    let prefix = format!("{row}/");
+    // A common *card* or section root would risk changing another amount.
+    if row.is_empty()
+        || texts.iter().any(|el| {
+            el.shown
+                && el.path.starts_with(&prefix)
+                && el.path != label.path
+                && (named(el, ITEM_KIND)
+                    || named(el, OFFERED)
+                    || named(el, RECEIVED)
+                    || SECTION_ENDS.iter().any(|name| named(el, name)))
+        })
+    {
+        return None;
+    }
+    Some((row, amount))
+}
+
+// A truncated search cannot prove that a second field/row is absent.
+fn minimum_elements(root: &str, ty: &str) -> Result<Vec<Element>, ToolError> {
+    let reply = bridge::ui_find(serde_json::Map::from_iter([
+        ("under".into(), json!(root)),
+        ("type".into(), json!(ty)),
+        ("limit".into(), json!(FIND_LIMIT)),
+    ]))?;
+    let items = reply["matches"]
+        .as_array()
+        .filter(|_| reply["complete"] == true)
+        .ok_or_else(|| not_confirmed("trade minimum", "incomplete card scan; request not sent"))?;
+    Ok(items.iter().map(Element::parse).collect())
+}
+
+fn minimum_texts(root: &str) -> Result<Vec<Element>, ToolError> {
+    Ok(minimum_elements(root, "SIText")?
+        .into_iter()
+        .filter(|el| el.shown)
+        .collect())
+}
+
+pub(super) fn set_minimum(
+    root: &str,
+    texts: &[Element],
+    want: TradeMinimum<'_>,
+) -> Result<Vec<Element>, ToolError> {
+    let no_row = || {
+        not_confirmed(
+            "trade minimum",
+            "the outgoing player's unique euro minimum row and editable field could not be identified; request not sent",
+        )
+    };
+    let (row, _) = minimum_row(texts, want).ok_or_else(no_row)?;
+    let fields = minimum_elements(&row, MONEY_FIELD)?;
+    let [field] = fields.as_slice() else {
+        return Err(no_row());
+    };
+    if !field.enabled || !field.path.starts_with(&format!("{row}/")) {
+        return Err(no_row());
+    }
+    // A compact display alone (e.g. €1.2M) does not prove that the exact integer was set.
+    let receipt = bridge::ui_set_value(&field.path, json!(want.euros))?;
+    if receipt["value"].as_i64() != Some(want.euros)
+        || receipt["path"] != field.path
+        || receipt["field"] != "FMCombobox"
+    {
+        return Err(not_confirmed(
+            "trade minimum",
+            "the editable field did not acknowledge the exact euro minimum; request not sent, inspect the open draft",
+        ));
+    }
+    wait_tries(
+        "trade minimum",
+        "the exact euro minimum on the same player's request; request not sent, inspect the open draft before retrying",
+        READ_BACK_TRIES,
+        || {
+            let fresh = minimum_texts(root)?;
+            Ok(minimum_row(&fresh, want)
+                .filter(|(_, now)| *now == want.euros)
+                .map(|_| fresh))
+        },
+    )
+}
+
 /// Shop the player on the open trade request to the other MLS clubs, then wait for the card to
 /// close (answering a confirmation if one opens).
-fn shop() -> ToolResult {
+fn shop(arguments: &Value) -> ToolResult {
+    if arguments.get("fee").is_some() {
+        return Err(ToolError::invalid(
+            "fee is a counteroffer argument; it will not set an MLS minimum",
+            "Pass minimum_value with the player, minimum-value term label, and euros.",
+        ));
+    }
+    let minimum = arguments
+        .get("minimum_value")
+        .map(minimum_spec)
+        .transpose()?;
     let not_open = || {
         ToolError::new(
             Code::PreconditionFailed,
@@ -541,7 +705,24 @@ fn shop() -> ToolResult {
     let Some((Card::Trade, root)) = trade_root()? else {
         return Err(not_open());
     };
-    let texts = card_texts(&root)?;
+    let initial = if minimum.is_some() {
+        minimum_texts(&root)?
+    } else {
+        card_texts(&root)?
+    };
+    let texts = match minimum {
+        Some(want) => {
+            let bound = crate::game::ui::speak_to_action_label(RESPONSE_SHOP)?;
+            if bound.is_none() || outgoing_action(&parse_trade_offer(&initial)) != bound {
+                return Err(not_confirmed(
+                    "trade minimum",
+                    "the open card has no verified outgoing MLS request action; request not sent",
+                ));
+            }
+            set_minimum(&root, &initial, want)?
+        }
+        None => initial,
+    };
     let before = parse_trade_offer(&texts);
     let Some(label) = outgoing_action(&before) else {
         let mut error = ToolError::invalid(
