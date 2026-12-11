@@ -334,72 +334,142 @@ fn overview_title(bar: &Element) -> R<Element> {
     unique(headings, "OverviewTitleBar profile heading")
 }
 
-fn action_frame(report: &Element, bar: &Element) -> R<Element> {
-    let mut frames = named(report, PROFILE_ACTIONS)?;
-    frames.extend(named(bar, PROFILE_ACTIONS)?);
-    frames.sort_by(|a, b| a.path.cmp(&b.path));
-    frames.dedup_by(|a, b| a.path == b.path);
-    unique(frames, "profile action area")
-}
-fn profile_actions(name: &str) -> R<Element> {
-    let report = panel(PLAYER)?;
-    let inside = named(&report, &["PlayerName", "PersonName", "PlayerHeaderName"])?;
-    if report.name.as_deref() == Some("PlayerReport") {
-        let bars = visible(json!({"name":"OverviewTitleBar"}))?
-            .into_iter()
-            .filter(|bar| ui::shared_segments(&report.path, &bar.path) > 0)
-            .collect::<Vec<_>>();
-        if !bars.is_empty() {
-            let bar = unique(bars, "OverviewTitleBar for this report")?;
-            if ui::plain(&overview_title(&bar)?).as_deref() != Some(name) {
-                return Err(unavailable(
-                    "overview title is not the exact requested player",
-                ));
-            }
-            if !inside.is_empty()
-                && ui::plain(&unique(inside, "profile identity")?).as_deref() != Some(name)
-            {
-                return Err(unavailable(
-                    "report and overview title identify different players",
-                ));
-            }
-            return action_frame(&report, &bar);
+/// A previous read or an abbreviation alone is not identity evidence for a write. Read
+/// the subject inside the current report, not a row, breadcrumb or label in a background
+/// title bar. The name slot can itself be the text or a container for the rendered name.
+fn report_subject(report: &Element) -> R<Element> {
+    let names = [
+        "PlayerName",
+        "PersonName",
+        "PlayerHeaderName",
+        "PlayerFullName",
+    ];
+    let mut excluded = Vec::new();
+    for kind in ["ListView", "TableView", "DropdownRow", "EntryElement"] {
+        excluded.extend(visible(json!({"type":kind,"under":report.path}))?);
+    }
+    excluded.extend(named(
+        report,
+        &[
+            "FrameActions",
+            "PlayerHeaderActions",
+            "Breadcrumb",
+            "Breadcrumbs",
+            "SearchResults",
+            "TableRow",
+            "PlayerRow",
+            "FloatingElement",
+            "TabButtons",
+        ],
+    )?);
+    let subject_scope = |e: &Element| {
+        report.contains(e)
+            && !excluded.iter().any(|p| p.path == e.path || p.contains(e))
+            && !e.ancestors.iter().any(|id| {
+                id.ends_with("Row")
+                    || [
+                        "NationLink",
+                        "ClubLink",
+                        "column-headers",
+                        "Breadcrumb",
+                        "Breadcrumbs",
+                        "SearchResults",
+                        "TableRow",
+                        "PlayerRow",
+                        "FloatingElement",
+                        "TooltipLabel",
+                        "FrameActions",
+                        "PlayerHeaderActions",
+                        "TabButtons",
+                    ]
+                    .contains(&id.as_str())
+            })
+    };
+    let mut titles = vec![];
+    for slot in named(report, &names)?.into_iter().filter(&subject_scope) {
+        if ui::plain(&slot).is_some() {
+            titles.push(slot);
+        } else {
+            titles.extend(
+                texts(&slot)?
+                    .into_iter()
+                    .filter(|e| subject_scope(e) && ui::plain(e).is_some()),
+            );
         }
     }
+    if titles.is_empty() {
+        // A generic "title" in the whole report might be an attribute, comparison or tab;
+        // it is a candidate only inside a dedicated, visible player header in this report.
+        for header in named(report, &["PlayerReportHeader", "PlayerProfileHeader"])?
+            .into_iter()
+            .filter(&subject_scope)
+        {
+            titles.push(overview_title(&header)?);
+        }
+    }
+    titles.sort_by(|a, b| a.path.cmp(&b.path));
+    titles.dedup_by(|a, b| a.path == b.path);
+    unique(
+        titles,
+        "report-owned player heading (need the visible full name in this header)",
+    )
+}
 
-    if !inside.is_empty() {
-        let title = unique(inside, "profile identity")?;
+fn profile_actions(name: &str) -> R<Element> {
+    let report = panel(PLAYER)?;
+    if report.name.as_deref() != Some("PlayerReport") {
+        let title = unique(
+            named(&report, &["PlayerName", "PersonName", "PlayerHeaderName"])?,
+            "profile identity",
+        )?;
         if ui::plain(&title).as_deref() != Some(name) {
             return Err(unavailable("profile is not the exact requested player"));
         }
         return unique(named(&report, PROFILE_ACTIONS)?, "profile action area");
     }
 
-    // PlayerReport's content and the title bar can be siblings. The existing
-    // recruitment::report_player reads PlayerName independently for that reason.
-    // For a write, never accept a random visible PlayerName (e.g. pitch cards):
-    // require the one exact identity inside a visible title bar, not a row, and
-    // keep the action scoped to that bar or the same visible report.
-    if report.name.as_deref() != Some("PlayerReport") {
-        return Err(unavailable("no identity in the requested profile"));
+    let subject = report_subject(&report)?;
+    // Even exact string equality on "D. Costa" does not distinguish Diogo from Daniel.
+    let abbreviated = name.split_whitespace().any(|token| {
+        token.ends_with('.')
+            && token
+                .trim_end_matches('.')
+                .split(['.', '-'])
+                .all(|part| part.chars().count() == 1 && part.chars().all(char::is_alphabetic))
+    });
+    if abbreviated || ui::plain(&subject).as_deref() != Some(name) {
+        return Err(unavailable(
+            "the report's own heading does not prove the exact requested player; an abbreviation alone cannot identify them",
+        ));
     }
-    let bars = visible(json!({"name":"TitleBar"}))?;
-    let titles = visible(json!({"name":"PlayerName", "type":"SIText"}))?;
+    let frames = named(&report, PROFILE_ACTIONS)?;
+    if !frames.is_empty() {
+        // Both owner and frame are inside PlayerReport. A concurrently rendered Portal,
+        // National Pool, or abbreviated generic overview title is not the active subject.
+        return unique(frames, "report-owned player action area");
+    }
+
+    // Some reports render the toolbar separately. Use it only with independent agreement
+    // between the report's own full name and that toolbar's own heading (and just one frame).
     let mut candidates = Vec::new();
-    for title in titles {
-        if ui::shared_segments(&report.path, &title.path) == 0 {
-            continue; // a different Unity document may still render behind the report
-        }
-        let owners: Vec<_> = bars.iter().filter(|bar| bar.contains(&title)).collect();
-        if !owners.is_empty() {
-            candidates.push((unique(owners, "owner of the profile title")?, title));
+    for id in ["TitleBar", "OverviewTitleBar"] {
+        for bar in visible(json!({"name":id}))?
+            .into_iter()
+            .filter(|bar| ui::shared_segments(&report.path, &bar.path) > 0 && !report.contains(bar))
+        {
+            let owned_frames = named(&bar, PROFILE_ACTIONS)?;
+            if owned_frames.is_empty() {
+                continue;
+            }
+            if ui::plain(&overview_title(&bar)?).as_deref() == Some(name) {
+                candidates.extend(owned_frames);
+            }
         }
     }
-    let (bar, title) = unique(candidates, "title-bar profile identity")?;
-    if ui::plain(&title).as_deref() != Some(name) {
-        return Err(unavailable("title bar is not the exact requested player"));
-    }
-    action_frame(&report, bar)
+    unique(
+        candidates,
+        "action frame independently corroborated by the full report identity",
+    )
 }
 
 /// Both sides of the toggle must be observed in the *same* identity-checked
