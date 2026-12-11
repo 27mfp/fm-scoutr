@@ -556,24 +556,94 @@ fn squad_label(label: &str) -> Option<(bool, String)> {
     }
     None
 }
+// PT can describe the senior squad as an equipa, plantel or seleção. For these
+// aliases the country is *not* inferred from a free-form suffix: require the visible
+// name inside ManagingNationButtons/NationButton and match the entire destination.
+fn portuguese_senior_action(label: &str, nation: &str) -> Option<bool> {
+    let label = super::labels::norm(label);
+    let nation = super::labels::norm(nation);
+    if nation.is_empty() {
+        return None;
+    }
+    let (call, dest) = [
+        (true, "convocar para "),
+        (true, "chamar para "),
+        (false, "retirar "),
+        (false, "remover "),
+        (false, "dispensar "),
+    ]
+    .into_iter()
+    .find_map(|(call, verb)| Some((call, label.strip_prefix(verb)?)))?;
+    if call && dest == nation {
+        return Some(true);
+    }
+    // Require word boundaries, not a trailing substring (e.g. Guiné vs. Guiné-Bissau).
+    let noun_and_prep = dest.strip_suffix(&nation)?.strip_suffix(' ')?;
+    let (noun, prep) = noun_and_prep.rsplit_once(' ')?;
+    if !matches!(prep, "de" | "do" | "da" | "dos" | "das") {
+        return None;
+    }
+    [
+        ("a equipa", "da equipa"),
+        ("a equipa nacional", "da equipa nacional"),
+        ("a seleção", "da seleção"),
+        ("a selecção", "da selecção"),
+        ("a seleção nacional", "da seleção nacional"),
+        ("a selecção nacional", "da selecção nacional"),
+        ("o plantel", "do plantel"),
+        ("a convocatória", "da convocatória"),
+    ]
+    .into_iter()
+    .any(|(to, from)| noun == if call { to } else { from })
+    .then_some(call)
+}
+
 fn leaf(player: &str, call: bool) -> R<(String, ui::Element)> {
     let h = named_menu(player)?;
     if h.children != 2 {
         return Err(unavailable("expected the National Team menu only"));
     }
     let mut xs = vec![];
-    for entry in entries(&h, 1)? {
-        if entry.row.enabled
-            && entry.text.enabled
-            && let Some((d, nation)) = squad_label(&entry.label)
-        {
+    let entries = entries(&h, 1)?;
+    let country = std::cell::OnceCell::new();
+    for entry in &entries {
+        if !entry.row.enabled || !entry.text.enabled {
+            continue;
+        }
+        let label = super::labels::norm(&entry.label);
+        let action = squad_label(&label).or_else(|| {
+            if !["convocar ", "chamar ", "retirar ", "remover ", "dispensar "]
+                .iter()
+                .any(|v| label.starts_with(v))
+            {
+                return None;
+            }
+            let name = country
+                .get_or_init(super::match_day::managed_nation_name)
+                .as_ref()?;
+            Some((
+                portuguese_senior_action(&label, name)?,
+                super::labels::norm(name),
+            ))
+        });
+        if let Some((d, nation)) = action {
             if d != call {
                 return Err(unavailable(
                     "the opposite national squad action is available",
                 ));
             }
-            xs.push((nation, entry.text));
+            xs.push((nation, entry.text.clone()));
         }
+    }
+    if xs.is_empty() {
+        let labels: Vec<String> = entries
+            .iter()
+            .take(12)
+            .map(|e| e.label.chars().take(80).collect())
+            .collect();
+        return Err(unavailable(format!(
+            "no exact enabled senior squad action for the player and nation; National Team menu: {labels:?}"
+        )));
     }
     unique(xs, "enabled senior national squad action for one nation")
 }
@@ -598,7 +668,10 @@ fn callup_confirmation(player: &str, nation: &str, action: &str) -> R<ui::Elemen
     let title = norm(&field("dialog-title")?);
     let question = norm(&field("dialog-description")?);
     let player = norm(player);
-    if title != norm(action) || squad_label(&title) != Some((true, nation.to_owned())) {
+    if title != norm(action)
+        || !(squad_label(&title) == Some((true, nation.to_owned()))
+            || portuguese_senior_action(&title, nation) == Some(true))
+    {
         return Err(unavailable(
             "not the dispatched senior national call-up dialog",
         ));
@@ -607,11 +680,14 @@ fn callup_confirmation(player: &str, nation: &str, action: &str) -> R<ui::Elemen
         && question == format!("do you want to call up {player} to the {nation} squad?")
     {
         ("yes", "no")
-    } else if title.starts_with("convocar para a ")
-        && ["seleção", "selecção"].iter().any(|term| {
-            ["pretende", "deseja"].iter().any(|verb| {
-                question == format!("{verb} convocar {player} para a {term} de {nation}?")
-            })
+    } else if portuguese_senior_action(&title, nation) == Some(true)
+        && ["pretende", "deseja", "quer"].iter().any(|verb| {
+            question
+                .strip_prefix(&format!("{verb} convocar {player} "))
+                .and_then(|q| q.strip_suffix('?'))
+                .is_some_and(|dest| {
+                    portuguese_senior_action(&format!("convocar {dest}"), nation) == Some(true)
+                })
         })
     {
         ("sim", "não")
@@ -1006,6 +1082,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn portuguese_senior_aliases_match_only_the_full_action_and_independently_named_country() {
+        for label in [
+            "Convocar para Portugal",
+            "Convocar para a equipa de Portugal",
+            "Convocar para o plantel de Portugal",
+        ] {
+            assert_eq!(portuguese_senior_action(label, "Portugal"), Some(true));
+        }
+        assert_eq!(
+            portuguese_senior_action("Dispensar do plantel do Brasil", "Brasil"),
+            Some(false)
+        );
+        for label in [
+            "Convocar",
+            "Convocar para a equipa sub-21 de Portugal",
+            "Convocar para França",
+            "Convocar para a equipa de Portugal B",
+            "Remover da lista preferencial de Portugal",
+        ] {
+            assert_eq!(portuguese_senior_action(label, "Portugal"), None);
+        }
+    }
+
     // Model the #261 NationalPoolScreen → National Shortlist case with a list (not name=table), normal
     // player-name links instead of pool-only templates, and a separate national owner.
     fn shortlist(player: &str) -> Vec<Value> {
@@ -1147,6 +1247,8 @@ mod tests {
             (true, false, "canonical inverse"),
             (true, false, "confirm"),
             (true, true, "confirm"),
+            (true, true, "confirm PT alias"),
+            (true, true, "wrong navigation nation"),
             (true, false, "confirm wrong player"),
             (true, true, "confirm wrong nation"),
             (true, false, "confirm wrong action"),
@@ -1176,7 +1278,16 @@ mod tests {
                 "National Team"
             };
             let noun = |call, country: &str| {
-                if pt {
+                if matches!(after, "confirm PT alias" | "wrong navigation nation") {
+                    format!(
+                        "{} {country}",
+                        if call {
+                            "Convocar para o plantel de"
+                        } else {
+                            "Dispensar do plantel de"
+                        }
+                    )
+                } else if pt {
                     format!(
                         "{} da seleção de {country}",
                         if call { "Convocar" } else { "Retirar" }
@@ -1239,6 +1350,31 @@ mod tests {
                             let node = |p: &str, n: Option<&str>, t: &str, s: Option<&str>| {
                                 fake::element(p, n, t, s, &[])
                             };
+                            if matches!(after, "confirm PT alias" | "wrong navigation nation") {
+                                xs.push(fake::element(
+                                    "0/menu/nation",
+                                    Some("NationButton"),
+                                    "SIButton",
+                                    None,
+                                    &["ManagingNationButtons"],
+                                ));
+                                xs.push(node(
+                                    "0/menu/nation/name",
+                                    Some("NationName"),
+                                    "SIText",
+                                    Some(if after == "wrong navigation nation" {
+                                        "França"
+                                    } else {
+                                        "Portugal"
+                                    }),
+                                ));
+                                xs.push(node(
+                                    "0/foreign/name",
+                                    Some("NationName"),
+                                    "SIText",
+                                    Some("Portugal"),
+                                ));
+                            }
                             xs.push(node(
                                 "1/0",
                                 Some("PlayerName"),
@@ -1343,19 +1479,27 @@ mod tests {
             assert!(server.requests().iter().all(|r| r["op"] != "ui_press"));
             args["apply"] = json!(true);
             let res = engine::execute("game_national_squad_manage", &args);
-            if matches!(after, "inverse" | "canonical inverse") || (after == "confirm" && call) {
+            if matches!(after, "inverse" | "canonical inverse")
+                || (matches!(after, "confirm" | "confirm PT alias") && call)
+            {
                 assert_eq!(res.unwrap()["verified"], true)
             } else {
                 assert!(res.is_err())
             }
             assert_eq!(
                 writes.load(Ordering::SeqCst),
-                usize::from(!matches!(after, "ambiguous" | "wrong player"))
+                usize::from(!matches!(
+                    after,
+                    "ambiguous" | "wrong player" | "wrong navigation nation"
+                ))
             );
             assert_eq!(
                 accepts.load(Ordering::SeqCst),
                 usize::from(
-                    call && matches!(after, "confirm" | "confirm persists" | "confirm no inverse")
+                    call && matches!(
+                        after,
+                        "confirm" | "confirm PT alias" | "confirm persists" | "confirm no inverse"
+                    )
                 )
             );
         }
