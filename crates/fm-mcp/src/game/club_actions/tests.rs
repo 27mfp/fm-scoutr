@@ -495,3 +495,113 @@ fn ambiguous_detached_profile_headers_do_not_dispatch() {
     );
     assert_eq!(hits.load(Ordering::SeqCst), 0);
 }
+
+// #286 reported these two panels, but not the title child; exercise supported
+// structural forms without claiming the fixtures are game captures.
+#[test]
+fn overview_title_bar_resolves_subject_and_reads_back_once_pt_en() {
+    for (want, other, label, title_name, follow) in [
+        ("Diogo Costa", "Rui Silva", "Continuar", "text", true),
+        (
+            "Jordan Pickford",
+            "Dean Henderson",
+            "Continue",
+            "title",
+            false,
+        ),
+    ] {
+        let (server, hits) = fx(
+            move |step| {
+                vec![
+                    node("0/8", "PlayerReport", None),
+                    node("0/2", "OverviewTitleBar", None),
+                    fake::element(
+                        "0/2/0/1",
+                        Some(title_name),
+                        "SIText",
+                        Some(&format!("<b>{want}</b>")),
+                        &["title", "OverviewTitleBar"],
+                    ),
+                    btn("0/2/3", "ContinueButton"),
+                    node("0/2/3/0", "title", Some(label)),
+                    node("0/2/7", "FrameActions", None),
+                    btn(
+                        "0/2/7/0",
+                        if (step == 0) == follow {
+                            "FollowPlayerButton"
+                        } else {
+                            "UnfollowPlayerButton"
+                        },
+                    ),
+                    node("0/9/0", "PlayerName", Some(other)),
+                ]
+            },
+            vec![("0/2/7/0", "")],
+        );
+        let _env = BridgeEnv::set(server.addr());
+        let action = if follow { "follow" } else { "unfollow" };
+        let request = |player, apply| json!({"player":player,"action":action,"apply":apply});
+        assert_eq!(
+            call("game_player_follow", request(want, false)).unwrap()["dry_run"],
+            true
+        );
+        assert!(call("game_player_follow", request(other, true)).is_err());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        let result = call("game_player_follow", request(want, true)).unwrap();
+        assert_eq!(result["verified"], true);
+        assert_eq!(result["following"], follow);
+        assert_eq!(
+            call("game_player_follow", request(want, true)).unwrap()["changed"],
+            false
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
+fn unproven_detached_overview_identity_never_dispatches() {
+    for variant in [
+        "generic",
+        "ambiguous",
+        "hidden",
+        "conflicting",
+        "another-document",
+        "breadcrumb",
+    ] {
+        let (server, hits) = fx(
+            move |_| {
+                let mut title = node("0/2/0", "title", Some("Diogo Costa"));
+                let mut nodes = vec![
+                    node("0/8", "PlayerReport", None),
+                    node("0/2", "OverviewTitleBar", None),
+                    node("0/8/1", "FrameActions", None),
+                    btn("0/8/1/0", "FollowPlayerButton"),
+                ];
+                match variant {
+                    "generic" => title["name"] = json!("text"),
+                    "ambiguous" => nodes.push(node("0/2/6", "title", Some("Diogo Jota"))),
+                    "hidden" => title["shown"] = json!(false),
+                    "conflicting" => {
+                        nodes.push(node("0/8/2", "PlayerHeaderName", Some("Diogo Jota")))
+                    }
+                    "another-document" => nodes[1]["path"] = json!("1/2"),
+                    "breadcrumb" => title["ancestors"] = json!(["Breadcrumb", "OverviewTitleBar"]),
+                    _ => unreachable!(),
+                }
+                nodes.push(title);
+                nodes
+            },
+            vec![],
+        );
+        let _env = BridgeEnv::set(server.addr());
+        assert!(
+            call(
+                "game_player_follow",
+                json!({"player":"Diogo Costa","action":"follow","apply":true})
+            )
+            .is_err(),
+            "{variant}"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "{variant}");
+    }
+}
