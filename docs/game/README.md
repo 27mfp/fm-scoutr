@@ -1212,16 +1212,16 @@ Do not promote these rows to live-proven coverage based on unit tests.
 
 ### Visible opponent, projection and career controls
 
-These five tools read the **currently visible** FM screen. They do not navigate to a
-different club or use save data to fill gaps in a scout report. The existing
+These five tools read **rendered** FM data. Affiliates can open the managed club’s own card;
+report readers can switch tabs inside the open report. They never substitute a different club or use save data to fill gaps in a scout report. The existing
 `game_opposition_report_read` opens the next opponent's report; open the report you
 actually want before calling `game_opponent_report_read`.
 
 | Tool | Visible input / result |
 | --- | --- |
-| `game_opponent_report_read {}` | Identifies the open report's expected XI, tactical style, formations, goals for/against, assists for/against and set pieces by section. Only rendered cells are returned; `not_rendered` identifies the rest. Switch tabs and read again if necessary. |
-| `game_finances_projection_read {}` | Open the club's finance projections/debt view. Annual rows retain displayed seasons, currencies and formatting. `complete_five_years` is false for partial data; absent debt is null, never assumed zero. |
-| `game_affiliates_manage` | `list` (default) reads affiliates. `propose` requires an exact visible candidate `club` and verifies it in pending proposals. `cancel` requires the active club name, `apply:true`, **and** `confirm_cancel:true`; the FM confirmation must identify that same club. |
+| `game_opponent_report_read {}` | Identifies the open report's expected XI, tactical style, formations, goals for/against, assists for/against and set pieces by section. Only rendered cells are returned; `not_rendered` identifies the rest. If the initial report has none of these sections, the reader selects a visible analysis tab. Text from an identified active tab or the default overview is reported separately, never presented as a predicted XI. |
+| `game_finances_projection_read {}` | From the club’s finances card, the reader selects Projections if necessary. If only the overview exposes an end-of-season projection, it is returned separately, without inventing annual rows. Annual rows retain displayed seasons, currencies and formatting. `complete_five_years` is false for partial data; absent debt is null, never assumed zero. |
+| `game_affiliates_manage` | `list` (default) opens the managed club’s Affiliates card if needed and reads affiliates. `propose` requires an exact visible candidate `club` and verifies it in pending proposals. `cancel` requires the active club name, `apply:true`, **and** `confirm_cancel:true`; the FM confirmation must identify that same club. |
 | `game_playable_leagues_manage` | On Add/Remove Leagues, `list` reads available/playable/scheduled sections. `add` takes an exact visible `league`. It will not commit an unverified batch or unrelated pending change; successful scheduling does not mean the league is playable immediately. |
 | `game_player_follow` | On the named player's profile pass `player` and `action:"follow"` or `"unfollow"`. Repeating the desired state is a no-op. A changed result requires the opposite control on that same profile. |
 
