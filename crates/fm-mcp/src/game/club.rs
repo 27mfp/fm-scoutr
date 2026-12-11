@@ -5807,25 +5807,68 @@ fn open_portal_secondary_entry(
     tab_labels: &[&str],
     entry_labels: &[&str],
 ) -> Result<String, ToolError> {
-    if !panel_open(target_panel)? && !open_by_event(PORTAL_SCREEN, target_panel)? {
+    let market = target_panel == JOB_MARKET_REPORT;
+    // Keep the established waits on the unrelated contract, holiday and calendar routes.
+    let budget = |market_tries| {
+        if market {
+            market_tries
+        } else {
+            crate::game::ui::WAIT_TRIES
+        }
+    };
+    let already_open = panel_open(target_panel)?;
+    let opened = if already_open {
+        true
+    } else if market {
+        // The job market is a manager-bound *portal* report, not the club staff
+        // JobCentreCard. Give its recorded event a short budget before the UI route.
         bridge::open_tab(Some(PORTAL_SCREEN))?;
-        wait_for_panel(PORTAL_SCREEN, PORTAL_SCREEN)?;
-        let tab = wait_for(PORTAL_SCREEN, "the secondary tab on PortalScreen", || {
-            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
-                .into_iter()
-                .find(|el| {
+        crate::game::ui::wait_for_panel_tries(PORTAL_SCREEN, PORTAL_SCREEN, READ_BACK_TRIES)?;
+        crate::game::secondary_tabs::open_current_within(target_panel, MENU_TRIES)?
+    } else {
+        open_by_event(PORTAL_SCREEN, target_panel)?
+    };
+    if !opened {
+        if !market {
+            bridge::open_tab(Some(PORTAL_SCREEN))?;
+            wait_for_panel(PORTAL_SCREEN, PORTAL_SCREEN)?;
+        }
+        let tab = crate::game::ui::wait_tries(
+            PORTAL_SCREEN,
+            "the secondary tab on PortalScreen",
+            budget(READ_BACK_TRIES),
+            || {
+                // Search the tab's own list, not the first 80 labels of a populated portal.
+                let candidates = if market {
+                    let mut tabs = Vec::new();
+                    for bar in shown(json!({"name": SECONDARY_TABS, "limit": 8}))? {
+                        tabs.extend(shown(
+                            json!({ "type": "SIText", "under": bar.path, "limit": 40 }),
+                        )?);
+                    }
+                    tabs
+                } else {
+                    shown(json!({ "type": "SIText", "limit": 80 }))?
+                };
+                Ok(candidates.into_iter().find(|el| {
                     el.under(SECONDARY_TABS)
                         && plain(el)
                             .as_deref()
                             .is_some_and(|s| matches_any_label(s, tab_labels))
                 }))
-        })?;
+            },
+        )?;
         press(&tab)?;
-        let menu = wait_for(PORTAL_SCREEN, "the PortalScreen dropdown opening", || {
-            Ok(find(json!({ "name": MENU, "limit": 3 }))?
-                .into_iter()
-                .find(|el| el.shown && el.children > 0))
-        })?;
+        let menu = crate::game::ui::wait_tries(
+            PORTAL_SCREEN,
+            "the PortalScreen dropdown opening",
+            budget(MENU_TRIES),
+            || {
+                Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.children > 0))
+            },
+        )?;
         let item = shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
             .into_iter()
             .find(|el| {
@@ -5840,14 +5883,19 @@ fn open_portal_secondary_entry(
                 )
             })?;
         press(&item)?;
-        wait_for_panel(target_panel, target_panel)?;
+        crate::game::ui::wait_for_panel_tries(target_panel, target_panel, budget(READ_BACK_TRIES))?;
         pause();
     }
-    let root = wait_for(target_panel, &format!("{target_panel} showing"), || {
-        Ok(find(json!({ "name": target_panel, "limit": 3 }))?
-            .into_iter()
-            .find(|el| el.shown && el.name.as_deref() == Some(target_panel)))
-    })?;
+    let root = crate::game::ui::wait_tries(
+        target_panel,
+        &format!("{target_panel} showing"),
+        budget(READ_BACK_TRIES),
+        || {
+            Ok(find(json!({ "name": target_panel, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.name.as_deref() == Some(target_panel)))
+        },
+    )?;
     Ok(root.path)
 }
 
@@ -5957,6 +6005,54 @@ fn job_rows(root: &str) -> Result<Vec<JobRow>, ToolError> {
         if let Some(row) = parse_job_row(&cell.path, selected, &texts) {
             rows.push(row);
         }
+    }
+    Ok(rows)
+}
+
+/// A virtualized page needs one batched text read, not one bridge call per
+/// row. Only a row truncated by the plugin's 200-match cap (or a row beyond
+/// that cap) needs the narrower query. UI traversal is depth-first: if it
+/// visited one text in a row and finished in a different subtree, the row is complete.
+fn read_job_page(root: &str) -> Result<Vec<JobRow>, ToolError> {
+    let cells = shown(json!({"type":"SelectionCell","under":root,"limit":60}))?;
+    if cells.is_empty() {
+        return Ok(Vec::new());
+    }
+    let table = common_prefix(cells.iter().map(|cell| parent(&cell.path)));
+    let fields = serde_json::Map::from_iter([
+        ("under".into(), json!(table)),
+        ("type".into(), json!("SIText")),
+        ("limit".into(), json!(crate::game::ui::FIND_LIMIT)),
+    ]);
+    let reply = bridge::ui_find(fields)?;
+    let texts: Vec<Element> = reply["matches"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(Element::parse)
+        .collect();
+    let complete = reply["complete"].as_bool() == Some(true);
+    let mut rows = Vec::new();
+    for cell in &cells {
+        let row_path = parent(&cell.path);
+        let prefix = format!("{row_path}/");
+        let slice: Vec<_> = texts
+            .iter()
+            .filter(|el| el.path.starts_with(&prefix))
+            .cloned()
+            .collect();
+        let fallback = !complete
+            && (slice.is_empty()
+                || texts
+                    .last()
+                    .is_some_and(|last| last.path.starts_with(&prefix)));
+        let row = if fallback {
+            let full = find(json!({"type":"SIText","under":row_path,"limit":40}))?;
+            parse_job_row(&cell.path, false, &full)
+        } else {
+            parse_job_row(&cell.path, false, &slice)
+        };
+        rows.extend(row);
     }
     Ok(rows)
 }
@@ -6258,7 +6354,8 @@ fn job_key(row: &JobRow) -> (String, Option<String>, Option<String>, Option<Stri
 /// scrolls it top to bottom and puts it back at the top. Returns the rows and whether the read
 /// reached the bottom.
 fn all_job_rows(root: &str) -> Result<(Vec<JobRow>, bool), ToolError> {
-    let first = job_rows(root)?;
+    let started = std::time::Instant::now();
+    let first = read_job_page(root)?;
     let Some(scroll) = first
         .first()
         .map(|row| job_table_scroll(root, &row.cell))
@@ -6277,21 +6374,31 @@ fn all_job_rows(root: &str) -> Result<(Vec<JobRow>, bool), ToolError> {
         .unwrap_or(0.0);
     let mut offset = 0.0_f64;
     let mut complete = false;
-    for _ in 0..JOB_TABLE_VIEWS {
-        pause();
-        for row in job_rows(root)? {
-            if seen.insert(job_key(&row)) {
-                rows.push(row);
+    let scan = (|| -> Result<(), ToolError> {
+        for page in 0..JOB_TABLE_VIEWS {
+            // Leave time in a standard 30-second tool call to restore the scroll
+            // position and any transient job-type filter. Never report a partial scan as complete.
+            if page != 0 && started.elapsed() >= std::time::Duration::from_secs(18) {
+                break;
             }
+            pause();
+            for row in read_job_page(root)? {
+                if seen.insert(job_key(&row)) {
+                    rows.push(row);
+                }
+            }
+            if offset >= max {
+                complete = true;
+                break;
+            }
+            offset = (offset + JOB_TABLE_STEP).min(max);
+            bridge::ui_set_value(&scroll, json!(offset))?;
         }
-        if offset >= max {
-            complete = true;
-            break;
-        }
-        offset = (offset + JOB_TABLE_STEP).min(max);
-        bridge::ui_set_value(&scroll, json!(offset))?;
-    }
-    let _ = bridge::ui_set_value(&scroll, json!(0));
+        Ok(())
+    })();
+    let restore = bridge::ui_set_value(&scroll, json!(0));
+    scan?;
+    restore?;
     Ok((rows, complete))
 }
 
@@ -6324,6 +6431,10 @@ pub fn job_market_read(arguments: &Value) -> ToolResult {
     let read = (|| {
         let summary = job_market_summary(&root_path)?;
         let (rows, complete) = all_job_rows(&root_path)?;
+        // The card can bind its heading before its virtual rows. A positive
+        // vacancy count is incompatible with a verified empty market.
+        let complete = complete
+            && !(rows.is_empty() && leading_count(summary.as_deref()).is_some_and(|n| n > 0));
         Ok::<_, ToolError>((summary, rows, complete))
     })();
     if let Some(before) = restore
@@ -10405,6 +10516,11 @@ pub(crate) mod tests {
 
         struct Market {
             popover: bool,
+            english: bool,
+            panel_open: bool,
+            page_text_limit: usize,
+            page_reads: usize,
+            row_reads: usize,
             /// Emprego, Clube, Internacional, Internacional (Camadas Jovens).
             job_type: [bool; 4],
             /// A box the game does not toggle when pressed.
@@ -10547,7 +10663,11 @@ pub(crate) mod tests {
                 "0/jm/header/title".into(),
                 "SIText",
                 Some("text"),
-                &format!("{vacant} Cargos Disponíveis"),
+                &if state.english {
+                    format!("{vacant} Available Jobs")
+                } else {
+                    format!("{vacant} Cargos Disponíveis")
+                },
                 &["header", "JobMarketTableBlock"],
             ));
             let first = (state.offset / ROW_HEIGHT).floor() as usize;
@@ -10594,7 +10714,13 @@ pub(crate) mod tests {
                 ));
                 out.push(element(format!("{row}/4"), "SIText", None, "-", &["View"]));
                 let security = if job.manager == "-" {
-                    "Disponível"
+                    if state.english {
+                        "Available"
+                    } else {
+                        "Disponível"
+                    }
+                } else if state.english {
+                    "Stable"
                 } else {
                     "Estável"
                 };
@@ -10668,7 +10794,18 @@ pub(crate) mod tests {
                 let request: Value = serde_json::from_str(line).unwrap();
                 let mut st = state.lock().unwrap();
                 let result = match request["op"].as_str().unwrap() {
-                    "game_state" => json!({ "open_panels": ["PortalScreen", "JobMarketReport"] }),
+                    "game_state" => {
+                        json!({ "open_panels": if st.panel_open {json!(["PortalScreen","JobMarketReport"])} else {json!(["OverviewTitleBar","PortalScreen"])} })
+                    }
+                    "open_tab" => {
+                        assert_eq!(request["panel"], "PortalScreen");
+                        json!({"dispatched":true})
+                    }
+                    "open_bound_secondary_tab" => {
+                        assert_eq!(request["panel"], "JobMarketReport");
+                        st.panel_open = true;
+                        json!({"dispatched":true})
+                    }
                     "ui_find" => {
                         let kind = request["type"].as_str();
                         let name = request["name"].as_str();
@@ -10683,7 +10820,21 @@ pub(crate) mod tests {
                                 })
                             })
                             .collect();
-                        json!({ "matches": matches })
+                        let page_texts = kind == Some("SIText") && request["under"] == SCROLL;
+                        let mut limit = request["limit"].as_u64().unwrap_or(200) as usize;
+                        if page_texts {
+                            st.page_reads += 1;
+                            limit = limit.min(st.page_text_limit);
+                        }
+                        if kind == Some("SIText")
+                            && under.as_ref().is_some_and(|p| {
+                                p.starts_with(&format!("{SCROLL}/")) && p != &format!("{SCROLL}/")
+                            })
+                        {
+                            st.row_reads += 1;
+                        }
+                        let complete = matches.len() < limit;
+                        json!({ "matches": matches.into_iter().take(limit).collect::<Vec<_>>(), "complete": complete })
                     }
                     "ui_set_value" => {
                         assert_eq!(request["path"], SCROLL);
@@ -10726,6 +10877,11 @@ pub(crate) mod tests {
         fn market_with(job_type: [bool; 4], stuck: Option<usize>) -> Arc<Mutex<Market>> {
             Arc::new(Mutex::new(Market {
                 popover: false,
+                english: false,
+                panel_open: true,
+                page_text_limit: 200,
+                page_reads: 0,
+                row_reads: 0,
                 job_type,
                 stuck,
                 emptied: false,
@@ -10733,6 +10889,48 @@ pub(crate) mod tests {
                 presses: Vec::new(),
                 offsets: Vec::new(),
             }))
+        }
+
+        #[test]
+        fn manager_bound_market_opens_from_the_portal_and_batches_virtual_rows_in_pt_and_en() {
+            for english in [false, true] {
+                let state = market();
+                {
+                    let mut st = state.lock().unwrap();
+                    st.english = english;
+                    st.panel_open = false;
+                }
+                let server = server(state.clone());
+                let _env = BridgeEnv::set(server.addr());
+                let result = super::super::job_market_read(&json!({})).unwrap();
+                assert_eq!(result["rows_read"], 36);
+                assert_eq!(result["complete"], true);
+                assert_eq!(
+                    result["summary"],
+                    if english {
+                        "1 Available Jobs"
+                    } else {
+                        "1 Cargos Disponíveis"
+                    }
+                );
+                let st = state.lock().unwrap();
+                assert!(st.page_reads > 0 && st.page_reads < 10);
+                assert_eq!(st.row_reads, 0);
+                assert!(st.presses.is_empty(), "no application or filter changes");
+            }
+        }
+
+        #[test]
+        fn capped_job_text_query_recovers_partial_and_missing_rows_without_cross_row_fields() {
+            let state = market();
+            state.lock().unwrap().page_text_limit = 9;
+            let server = server(state.clone());
+            let _env = BridgeEnv::set(server.addr());
+            let result = super::super::job_market_read(&json!({"available_only":true})).unwrap();
+            assert_eq!(result["rows_read"], 36);
+            assert_eq!(result["jobs"][0]["club"], "Portugal");
+            assert_eq!(result["jobs"][0]["security"], "Disponível");
+            assert!(state.lock().unwrap().row_reads > 0);
         }
 
         #[test]
