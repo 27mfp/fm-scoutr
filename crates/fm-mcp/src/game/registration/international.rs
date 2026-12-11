@@ -133,7 +133,10 @@ fn deadline_title(title: &str) -> bool {
     n.strip_suffix(" squad to be decided")
         .is_some_and(|s| !s.is_empty())
         || n.strip_prefix("convocatória de ")
-            .and_then(|s| s.strip_suffix(" por decidir"))
+            .and_then(|s| {
+                s.strip_suffix(" a ser decidida")
+                    .or_else(|| s.strip_suffix(" por decidir"))
+            })
             .is_some_and(|s| !s.is_empty())
 }
 fn pending_deadline() -> R<(String, String)> {
@@ -519,7 +522,9 @@ mod tests {
                         panels.push("UnrelatedScreen");
                     }
                     let completed = mode.starts_with("EN flow") || mode.starts_with("PT flow");
-                    let flow = if mode == "already continue" || (sent && completed) {
+                    let flow = if matches!(mode, "already continue" | "PT deadline title")
+                        || (sent && completed)
+                    {
                         "CanContinue"
                     } else {
                         "NeedAction"
@@ -527,6 +532,11 @@ mod tests {
                     json!({"phase":"in_game","flow_state":flow,"open_panels":panels,"is_live_match":false})
                 }
                 "inbox_list" => {
+                    let title = if mode == "PT deadline title" {
+                        "Convocatória de Portugal a ser decidida"
+                    } else {
+                        "Portugal squad to be decided"
+                    };
                     let items = if mode.starts_with("EN flow")
                         || mode.starts_with("PT flow")
                         || mode == "already continue"
@@ -539,7 +549,7 @@ mod tests {
                         ]
                     } else {
                         vec![
-                            json!({"id":"news:27","index":if sent{4}else{0},"title":"Portugal squad to be decided","responded":sent && mode!="unresolved"}),
+                            json!({"id":"news:27","index":if sent{4}else{0},"title":title,"responded":sent && mode!="unresolved"}),
                             json!({"id":"news:s","title":"Suggested Portugal squad","responded":!sent}),
                         ]
                     };
@@ -591,7 +601,7 @@ mod tests {
                     } else {
                         json!(picked.to_string())
                     };
-                    let (ask_label, confirm_label) = if mode.starts_with("PT flow") {
+                    let (ask_label, confirm_label) = if mode.starts_with("PT ") {
                         ("Pedir ao adjunto", "Confirmar")
                     } else {
                         ("Ask Assistant to Pick", "Confirm")
@@ -809,6 +819,38 @@ mod tests {
             };
             assert_eq!(*hits.lock().unwrap(), [expected, "0/card/control"]);
         }
+    }
+    #[test]
+    fn portuguese_registration_pins_the_actual_deadline_even_without_a_flow_transition() {
+        for title in [
+            "Portugal squad to be decided",
+            "Convocatória de Portugal por decidir",
+            "Convocatória de Cabo Verde a ser decidida",
+        ] {
+            assert!(deadline_title(title), "{title}");
+        }
+        for title in [
+            "Convocatória de a ser decidida",
+            "Re: Convocatória de Portugal a ser decidida",
+            "Convocatória de Portugal a ser decidida amanhã",
+        ] {
+            assert!(!deadline_title(title), "{title}");
+        }
+        let hits = Arc::new(Mutex::new(vec![]));
+        let server = server("PT deadline title", hits.clone());
+        let _env = BridgeEnv::set(server.addr());
+        let result = engine::execute(
+            "game_squad_register",
+            &json!({"ask_assistant":true,"apply":true}),
+        )
+        .unwrap();
+        assert_eq!(result["sent"]["evidence"], "inbox_response");
+        assert_eq!(result["sent"]["message_id"], "news:27");
+        assert_eq!(
+            result["sent"]["title"],
+            "Convocatória de Portugal a ser decidida"
+        );
+        assert_eq!(*hits.lock().unwrap(), ["0/card/ask", "0/card/control"]);
     }
     #[test]
     fn unrecognised_ambiguous_or_inert_selections_cannot_submit() {
