@@ -126,9 +126,9 @@ fn rows(t: &Table, view: View) -> R<Vec<(String, ui::Element)>> {
     }
     Ok(out)
 }
-fn selected(t: &Table, view: View, player: &str) -> R<ui::Element> {
+fn selected(cells: NamedCells, player: &str) -> R<ui::Element> {
     unique(
-        rows(t, view)?
+        cells
             .into_iter()
             .filter(|(n, _)| n == player)
             .map(|(_, e)| e)
@@ -275,40 +275,58 @@ fn rendered_pool() -> R<(NamedCells, &'static str)> {
     Ok((cells, source))
 }
 
-pub(crate) fn pool(v: &Value) -> ToolResult {
-    let view = if v["view"] == "squad" {
-        View::Squad
-    } else {
-        View::Pool
-    };
+struct NationalList {
+    cells: NamedCells,
+    panel: Option<String>,
+    source: &'static str,
+    on_screen: bool,
+}
+
+// Reads and squad actions must resolve the same active list (including National Shortlist).
+fn national_list(view: View) -> R<NationalList> {
     let open = ui::open_panels()?;
-    let (cells, panel, source) = if view == View::Pool && open.iter().any(|p| p == view.screen()) {
+    if view == View::Pool && open.iter().any(|p| p == view.screen()) {
         if open.iter().any(|p| p == view.other().screen()) {
             return Err(unavailable(
                 "both national screens are open; close the background screen",
             ));
         }
         let (cells, source) = rendered_pool()?;
-        (cells, Some(view.screen().to_owned()), source)
+        return Ok(NationalList {
+            cells,
+            panel: Some(view.screen().to_owned()),
+            source,
+            on_screen: true,
+        });
+    }
+    let t = table_on(view, &open)?;
+    Ok(NationalList {
+        cells: rows(&t, view)?,
+        panel: if t.real {
+            Some(view.screen().to_owned())
+        } else {
+            t.root.name
+        },
+        source: "rendered_player_list",
+        on_screen: t.real,
+    })
+}
+
+pub(crate) fn pool(v: &Value) -> ToolResult {
+    let view = if v["view"] == "squad" {
+        View::Squad
     } else {
-        let t = table_on(view, &open)?;
-        (
-            rows(&t, view)?,
-            if t.real {
-                Some(view.screen().to_owned())
-            } else {
-                t.root.name
-            },
-            "rendered_player_list",
-        )
+        View::Pool
     };
-    let players = cells
+    let list = national_list(view)?;
+    let players = list
+        .cells
         .into_iter()
         .map(|(name, _)| json!({"name":name}))
         .collect::<Vec<_>>();
     Ok(
         json!({"view":if view==View::Squad{"squad"}else{"pool"},"count":players.len(),"players":players,
-            "scope":"visible_rows","list_source":source,"panel":panel}),
+            "scope":"visible_rows","list_source":list.source,"panel":list.panel}),
     )
 }
 
@@ -331,7 +349,7 @@ fn legacy_manage(view: View, player: &str, call: bool) -> R<()> {
         if t.real {
             return Err(unavailable("national screen changed before dispatch"));
         }
-        let row = row_for(&t.root, &selected(&t, view, player)?)?;
+        let row = row_for(&t.root, &selected(rows(&t, view)?, player)?)?;
         if !legacy_actions(&row, !call)?.is_empty() {
             return Err(unavailable("membership is ambiguous"));
         }
@@ -363,28 +381,18 @@ fn legacy_manage(view: View, player: &str, call: bool) -> R<()> {
 
 // #261 recorded the player Actions menu, not a row button or an EventFmxDoAction payload.
 // Use the game's own entry interaction, never synthesize the mutation or a record.
-fn on_profile(player: &str) -> R<bool> {
-    if !ui::panel_open("PlayerReport")? {
-        return Ok(false);
-    }
-    let hits = visible(json!({"type":"SIText","name":"PlayerName"}))?;
-    Ok(hits.len() == 1 && ui::plain(&hits[0]).as_deref() == Some(player))
-}
-fn open_profile(view: View, player: &str) -> R<()> {
-    if ui::panel_open("PlayerReport")? {
+fn open_profile(view: View, player: &str, list: NationalList) -> R<()> {
+    if ui::panel_open("PlayerReport")? || !menus()?.is_empty() {
         return Err(unavailable(
-            "close the open player report before selecting a national row",
+            "close the open player report or actions menu before selecting a national row",
         ));
     }
-    let resolve = || {
-        let t = table(view)?;
-        if !t.real {
-            return Err(unavailable("national screen changed"));
-        }
-        selected(&t, view, player)
-    };
-    let a = resolve()?;
-    let b = resolve()?;
+    let a = selected(list.cells, player)?;
+    let fresh = national_list(view)?;
+    if !fresh.on_screen || list.source != fresh.source {
+        return Err(unavailable("national screen or list changed"));
+    }
+    let b = selected(fresh.cells, player)?;
     if a != b || !b.enabled {
         return Err(unavailable("national row was disabled or recycled"));
     }
@@ -393,9 +401,13 @@ fn open_profile(view: View, player: &str) -> R<()> {
         .filter(|_| raw.matches("<link=").count() == 1)
         .ok_or_else(|| unavailable("ambiguous name link"))?;
     bridge::ui_follow_link(&b.path, Some(raw), link)?;
-    ui::wait_for("national player", "the exact player's report", || {
-        Ok(on_profile(player)?.then_some(()))
-    })
+    // Opening this report only navigates. The toolbar can show initials; the full identity
+    // for a squad mutation is proved separately by the player Actions menu title.
+    ui::wait_for(
+        "national player",
+        "the selected row opening a player report",
+        || Ok(ui::panel_open("PlayerReport")?.then_some(())),
+    )
 }
 struct Entry {
     label: String,
@@ -431,15 +443,13 @@ fn menus() -> R<Vec<ui::Element>> {
     Ok(out)
 }
 fn named_menu(player: &str) -> R<ui::Element> {
-    if !on_profile(player)? {
-        return Err(unavailable("not on the exact named player's report"));
+    if !ui::panel_open("PlayerReport")? || ui::panel_open(super::club::MODAL_DIALOG)? {
+        return Err(unavailable("expected the player report without a dialog"));
     }
     let host = unique(menus()?, "open player actions menu")?;
-    if entries(&host, 0)?
-        .iter()
-        .filter(|e| e.label == player)
-        .count()
-        != 1
+    let top = entries(&host, 0)?;
+    if top.first().is_none_or(|e| e.label != player)
+        || top.iter().filter(|e| e.label == player).count() != 1
     {
         return Err(unavailable(
             "the Actions menu title does not identify the selected player",
@@ -448,7 +458,7 @@ fn named_menu(player: &str) -> R<ui::Element> {
     Ok(host)
 }
 fn show_national_menu(player: &str) -> R<()> {
-    if !on_profile(player)? || ui::panel_open(super::club::MODAL_DIALOG)? {
+    if !ui::panel_open("PlayerReport")? || ui::panel_open(super::club::MODAL_DIALOG)? {
         return Err(unavailable(
             "expected the player's report without a confirmation dialog",
         ));
@@ -567,8 +577,8 @@ fn leaf(player: &str, call: bool) -> R<(String, ui::Element)> {
     }
     unique(xs, "enabled senior national squad action for one nation")
 }
-fn real_manage(view: View, player: &str, call: bool) -> R<()> {
-    open_profile(view, player)?;
+fn real_manage(view: View, player: &str, call: bool, list: NationalList) -> R<()> {
+    open_profile(view, player, list)?;
     show_national_menu(player)?;
     let (nation, button) = leaf(player, call)?;
     if leaf(player, call)? != (nation.clone(), button.clone()) {
@@ -586,7 +596,7 @@ fn real_manage(view: View, player: &str, call: bool) -> R<()> {
     // same country. An unknown dialog or delayed state is explicitly unconfirmed.
     let mut opened = false;
     verified("national squad", || {
-        if !on_profile(player)? || ui::panel_open(super::club::MODAL_DIALOG)? {
+        if !ui::panel_open("PlayerReport")? || ui::panel_open(super::club::MODAL_DIALOG)? {
             return Ok(None);
         }
         let hosts = menus()?;
@@ -607,8 +617,9 @@ pub(crate) fn manage(v: &Value) -> ToolResult {
         "remove" => (View::Squad, false),
         _ => return Err(unavailable("unknown squad action")),
     };
-    if table(view)?.real {
-        real_manage(view, player, call)?
+    let list = national_list(view)?;
+    if list.on_screen {
+        real_manage(view, player, call, list)?
     } else {
         legacy_manage(view, player, call)?
     }
@@ -914,6 +925,74 @@ mod tests {
         );
     }
 
+    // Model the #261 NationalPoolScreen → National Shortlist case with a list (not name=table), normal
+    // player-name links instead of pool-only templates, and a separate national owner.
+    fn shortlist(player: &str) -> Vec<Value> {
+        let mut xs = vec![
+            fake::element(
+                "0/nat",
+                Some("NationalShortlistTool"),
+                "VisualElement",
+                None,
+                &[],
+            ),
+            fake::element("0/nat/list", Some("list"), "ListView", None, &[]),
+            fake::element(
+                "0/nat/list/8",
+                Some(View::Squad.template()),
+                "TemplateContainer",
+                None,
+                &[],
+            ),
+            cell("0/nat/list/8/name", player, &["BindingExpect"]),
+            cell("0/nat/list/8/nation", player, &["NationLink"]),
+            fake::element(
+                "9/list",
+                Some("table"),
+                "StreamedTable",
+                None,
+                &["ClubInternationals"],
+            ),
+            cell("9/list/0", player, &[View::Pool.template()]),
+        ];
+        for i in (0..16).filter(|i| *i != 8) {
+            xs.push(cell(
+                &format!("0/nat/list/{i}/name"),
+                &format!("Player {i}"),
+                &[View::Squad.template()],
+            ));
+        }
+        xs
+    }
+
+    #[test]
+    fn shortlist_recycled_player_row_is_not_clicked() {
+        let mut snapshot = 0;
+        let server = srv(move |q| match q["op"].as_str().unwrap() {
+            "game_state" => json!({"is_live_match":false,"open_panels":["NationalPoolScreen"]}),
+            "ui_find" => {
+                if q["name"] == "NationalShortlistTool" {
+                    snapshot += 1;
+                }
+                let xs = shortlist(if snapshot < 2 {
+                    "Gonçalo Guedes"
+                } else {
+                    "Outro"
+                });
+                fake::find(&xs, q)
+            }
+            x => panic!("unexpected write {x}"),
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let err = engine::execute(
+            "game_national_squad_manage",
+            &json!({"action":"call_up","player":"Gonçalo Guedes","apply":true}),
+        )
+        .unwrap_err();
+        assert!(err.message.contains("found 0"), "{err}");
+        assert!(server.requests().iter().all(|q| q["op"] != "ui_press"));
+    }
+
     #[test]
     fn actions_menu_dispatches_once_and_requires_inverse_on_same_player_and_country() {
         for (call, pt, after) in [
@@ -921,6 +1000,7 @@ mod tests {
             (false, false, "inverse"),
             (true, true, "inverse"),
             (false, true, "inverse"),
+            (true, false, "canonical inverse"),
             (true, false, "unchanged"),
             (false, false, "wrong country"),
             (true, true, "modal"),
@@ -928,7 +1008,10 @@ mod tests {
             (true, false, "wrong player"),
         ] {
             let view = if call { View::Pool } else { View::Squad };
-            let player = if call {
+            let use_shortlist = call && after == "inverse";
+            let player = if use_shortlist {
+                "Gonçalo Guedes"
+            } else if call {
                 "Geovany Quenda"
             } else {
                 "Diogo Costa"
@@ -957,6 +1040,11 @@ mod tests {
                 noun(!call, "Portugal"),
                 noun(!call, "França"),
             );
+            let name_path = if use_shortlist {
+                "0/nat/list/8/name"
+            } else {
+                "0/table/0"
+            };
             let writes = Arc::new(AtomicUsize::new(0));
             let count = writes.clone();
             let mut profile = false;
@@ -982,12 +1070,21 @@ mod tests {
                         json!({"is_live_match":false,"open_panels":panels})
                     }
                     "ui_find" => {
-                        let mut xs = fixture(view, player);
+                        let mut xs = if use_shortlist {
+                            shortlist(player)
+                        } else {
+                            fixture(view, player)
+                        };
                         if profile {
                             let node = |p: &str, n: Option<&str>, t: &str, s: Option<&str>| {
                                 fake::element(p, n, t, s, &[])
                             };
-                            xs.push(node("1/0", Some("PlayerName"), "SIText", Some(player)));
+                            xs.push(node(
+                                "1/0",
+                                Some("PlayerName"),
+                                "SIText",
+                                Some(if use_shortlist { "G. Guedes" } else { player }),
+                            ));
                             xs.push(node("1/1", Some("FrameActions"), "VisualElement", None));
                             xs.push(node("1/1/0", None, "SIText", Some("Actions")));
                             if depth > 0 {
@@ -1008,6 +1105,10 @@ mod tests {
                                     },
                                 );
                                 entry("2/0/1", group);
+                                if after == "wrong player" {
+                                    // A different entry bearing the exact name cannot establish identity.
+                                    entry("2/0/2", player);
+                                }
                                 if depth == 2 {
                                     entry("2/1/0", active);
                                     entry("2/1/1", "Remove from National Shortlist");
@@ -1027,7 +1128,7 @@ mod tests {
                         json!({})
                     }
                     "ui_press" => match q["path"].as_str().unwrap() {
-                        "0/table/0" => {
+                        path if path == name_path => {
                             assert_eq!(q["link"], 0);
                             assert!(q["expect"].as_str().unwrap().contains(player));
                             profile = true;
@@ -1052,6 +1153,19 @@ mod tests {
                 }
             });
             let _env = BridgeEnv::set(server.addr());
+            if use_shortlist {
+                let read =
+                    engine::execute("game_national_pool_read", &json!({"view":"pool"})).unwrap();
+                assert_eq!(read["list_source"], "national_shortlist");
+                assert_eq!(read["count"], 16);
+                assert!(
+                    read["players"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|p| p["name"] == player)
+                );
+            }
             let mut args = json!({"action":if call{"call_up"}else{"remove"},"player":player});
             assert_eq!(
                 engine::execute("game_national_squad_manage", &args).unwrap()["dry_run"],
@@ -1060,7 +1174,7 @@ mod tests {
             assert!(server.requests().iter().all(|r| r["op"] != "ui_press"));
             args["apply"] = json!(true);
             let res = engine::execute("game_national_squad_manage", &args);
-            if after == "inverse" {
+            if matches!(after, "inverse" | "canonical inverse") {
                 assert_eq!(res.unwrap()["verified"], true)
             } else {
                 assert!(res.is_err())
