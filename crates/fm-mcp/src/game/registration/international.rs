@@ -173,6 +173,137 @@ fn stable_button(assistant: bool) -> R<ui::Element> {
     Ok(b)
 }
 
+// Use a single state snapshot: a stale CanContinue (seen before we sent anything),
+// a closed card alone, or a switch to a different screen is not a submission receipt.
+fn has_panel(state: &Value, name: &str) -> bool {
+    state["open_panels"]
+        .as_array()
+        .is_some_and(|xs| xs.iter().any(|p| p == name))
+}
+fn deadline_portal(state: &Value) -> bool {
+    state["phase"] == "in_game"
+        && state["is_processing"] != true
+        && state["is_live_match"] != true
+        && has_panel(state, "PortalScreen")
+        && !has_panel(state, REGISTRATION)
+        && !has_panel(state, crate::game::club::MODAL_DIALOG)
+}
+fn need_action_here(state: &Value) -> bool {
+    deadline_portal(state) && has_panel(state, INTERNATIONAL) && state["flow_state"] == "NeedAction"
+}
+fn receipt(needed: bool, pinned: Option<&(String, String)>) -> R<Value> {
+    verified("international squad submission", || {
+        let state = bridge::game_state()?;
+        if has_panel(&state, crate::game::club::MODAL_DIALOG) {
+            return Err(unavailable(
+                "FM opened an unverified confirmation dialog; review it before retrying",
+            ));
+        }
+        if !deadline_portal(&state) || has_panel(&state, INTERNATIONAL) {
+            return Ok(None);
+        }
+        if needed && state["flow_state"] == "CanContinue" {
+            return Ok(Some(
+                json!({"confirmed":true,"evidence":"deadline_flow_transition",
+                "from":"NeedAction","to":"CanContinue"}),
+            ));
+        }
+        if let Some((id, title)) = pinned
+            && responded(id, title)?
+        {
+            return Ok(Some(json!({"confirmed":true,"evidence":"inbox_response",
+                "message_id":id,"title":title,"responded":true})));
+        }
+        Ok(None)
+    })
+}
+
+// The assistant chooses the squad; this is a panel action, not a mutation of virtualised
+// player rows. In particular, no part of this path (including read-back) calls choices().
+fn assistant_run(args: &Value, apply: bool) -> ToolResult {
+    let root = screen()?;
+    stable_button(true)?;
+    let confirm = button(&root, false)?;
+    if !apply {
+        return Ok(
+            json!({"panel":INTERNATIONAL,"dry_run":true,"applied":false,"planned_count":1,
+            "asked_assistant":"planned","players":[],"confirm_available":confirm.enabled,"sent":null,
+            "scope":"assistant selection on the open national deadline"}),
+        );
+    }
+    crate::write_guard::check_expect(args, 1, "national squad registration changes")?;
+    let needed = need_action_here(&bridge::game_state()?);
+    // The flow transition does not require an inbox row. Without an initial NeedAction,
+    // retain the stronger, preexisting same-message check rather than accepting CanContinue.
+    let pinned = if needed {
+        pending_deadline().ok()
+    } else {
+        Some(pending_deadline()?)
+    };
+    let expected_control = |ask| {
+        let current = screen()?;
+        if root != current {
+            return Err(unavailable(
+                "national registration panel changed before dispatch",
+            ));
+        }
+        stable_button(ask)
+    };
+    checked_click(|| {
+        if needed && !need_action_here(&bridge::game_state()?) {
+            return Err(unavailable(
+                "deadline is no longer awaiting selection; no assistant command sent",
+            ));
+        }
+        expected_control(true)
+    })?;
+    let still_open = ui::wait_for(
+        INTERNATIONAL,
+        "enabled national confirm or assistant closing the deadline",
+        || {
+            let state = bridge::game_state()?;
+            if state["is_processing"] == true {
+                return Ok(None);
+            }
+            if !deadline_portal(&state) {
+                return Err(unavailable(
+                    "context changed after asking the assistant; not confirming another screen",
+                ));
+            }
+            if !has_panel(&state, INTERNATIONAL) {
+                return Ok(Some(false));
+            }
+            let current = screen()?;
+            if current != root {
+                return Err(unavailable(
+                    "national registration panel was replaced after asking assistant",
+                ));
+            }
+            Ok(button(&current, false)?.enabled.then_some(true))
+        },
+    );
+    // The national tool can close asynchronously after the single assistant press, between
+    // two guard reads or before the explicit confirm is delivered. Never retry the click:
+    // only a contextual receipt can turn such a race into success.
+    let confirm_result = still_open.and_then(|open| {
+        if open {
+            checked_click(|| expected_control(false))
+        } else {
+            Ok(())
+        }
+    });
+    if let Err(error) = confirm_result
+        && has_panel(&bridge::game_state()?, INTERNATIONAL)
+    {
+        return Err(error);
+    }
+    let sent = receipt(needed, pinned.as_ref())?;
+    Ok(
+        json!({"panel":INTERNATIONAL,"applied":true,"planned_count":1,"asked_assistant":true,
+        "players":[],"sent":sent}),
+    )
+}
+
 pub(super) fn run(
     args: &Value,
     names: &[String],
@@ -185,6 +316,9 @@ pub(super) fn run(
             "choose either the assistant or explicit national selection changes",
             "Preview one selection mode at a time.",
         ));
+    }
+    if assistant {
+        return assistant_run(args, apply);
     }
     if names.iter().collect::<BTreeSet<_>>().len() != names.len() {
         return Err(unavailable(
@@ -207,34 +341,17 @@ pub(super) fn run(
         planned.push(json!({"name":name,"current_registered":x.picked,"target_registered":register,"will_change":changed}));
         changes += usize::from(changed);
     }
-    if assistant {
-        let _ = stable_button(true)?;
-        changes += 1;
-    }
     if !apply {
         return Ok(
             json!({"panel":INTERNATIONAL,"dry_run":true,"applied":false,"planned_count":changes,
-            "asked_assistant":if assistant{Some("planned")}else{None},"players":planned,"confirm_available":submit.enabled,"sent":null,
+            "asked_assistant":null,"players":planned,"confirm_available":submit.enabled,"sent":null,
             "scope":"currently rendered selection","next_step":"Review the list and quotas in FM. Apply with the preview's expected count to submit the national squad."}),
         );
     }
     crate::write_guard::check_expect(args, changes, "national squad registration changes")?;
     let (id, title) = pending_deadline()?;
-    if assistant {
-        let before = selection(&choices(&screen()?)?)?;
-        checked_click(|| stable_button(true))?;
-        ui::wait_for(
-            INTERNATIONAL,
-            "a different, non-empty selection after asking the assistant (nothing submitted)",
-            || {
-                let now = selection(&choices(&screen()?)?)?;
-                Ok(
-                    (now.keys().eq(before.keys()) && now != before && now.values().any(|x| *x))
-                        .then_some(()),
-                )
-            },
-        )?;
-    } else {
+    let needed = need_action_here(&bridge::game_state()?);
+    {
         for (name, plan) in names.iter().zip(&planned) {
             let reread = || target(&choices(&screen()?)?, name);
             let current = reread()?;
@@ -281,21 +398,10 @@ pub(super) fn run(
         }
         stable_button(false)
     })?;
-    verified("international squad submission", || {
-        let panels = ui::open_panels()?;
-        if panels.iter().any(|p| p == crate::game::club::MODAL_DIALOG) {
-            return Err(unavailable(
-                "FM opened a confirmation dialog whose national binding has not been verified; review it in FM before retrying",
-            ));
-        }
-        if panels.iter().any(|p| p == INTERNATIONAL) {
-            return Ok(None);
-        }
-        Ok(responded(&id, &title)?.then_some(()))
-    })?;
+    let sent = receipt(needed, Some(&(id, title)))?;
     Ok(
-        json!({"panel":INTERNATIONAL,"applied":true,"planned_count":changes,"asked_assistant":assistant,"players":planned,
-        "sent":{"confirmed":true,"message_id":id,"title":title,"responded":true}}),
+        json!({"panel":INTERNATIONAL,"applied":true,"planned_count":changes,
+        "asked_assistant":false,"players":planned,"sent":sent}),
     )
 }
 
@@ -324,13 +430,29 @@ mod tests {
                     if !sent {
                         panels.push(INTERNATIONAL)
                     }
-                    if sent && mode == "unrelated modal" {
+                    if sent && (mode == "unrelated modal" || mode == "EN flow modal") {
                         panels.push(crate::game::club::MODAL_DIALOG)
                     }
-                    json!({"phase":"in_game","flow_state":"NeedAction","open_panels":panels,"is_live_match":false})
+                    if sent && mode == "EN flow other screen" {
+                        panels.retain(|p| *p != "PortalScreen");
+                        panels.push("UnrelatedScreen");
+                    }
+                    let completed = mode.starts_with("EN flow") || mode.starts_with("PT flow");
+                    let flow = if mode == "already continue" || (sent && completed) {
+                        "CanContinue"
+                    } else {
+                        "NeedAction"
+                    };
+                    json!({"phase":"in_game","flow_state":flow,"open_panels":panels,"is_live_match":false})
                 }
                 "inbox_list" => {
-                    let items = if sent && mode == "lost ID" {
+                    let items = if mode.starts_with("EN flow")
+                        || mode.starts_with("PT flow")
+                        || mode == "already continue"
+                    {
+                        // Real resolved messages may disappear immediately; no invented responded:true.
+                        vec![]
+                    } else if sent && mode == "lost ID" {
                         vec![
                             json!({"id":"news:other","title":"Portugal squad to be decided","responded":true}),
                         ]
@@ -409,6 +531,22 @@ mod tests {
                     if mode == "no assistant" {
                         xs.retain(|x| x["path"] != "0/card/ask");
                     }
+                    if mode.starts_with("EN flow")
+                        || mode.starts_with("PT flow")
+                        || mode == "already continue"
+                    {
+                        // A name is rendered but doesn't have an individually identifiable row,
+                        // as in #283. An assistant request must never inspect a player widget.
+                        assert_ne!(q["name"], PLAYER_NAME);
+                        assert_ne!(q["type"], "SICheckBox");
+                        if mode.starts_with("PT flow") {
+                            xs[1]["text"] = json!("Confirmar");
+                            xs[4]["text"] = json!("Pedir ao adjunto");
+                        }
+                    }
+                    if mode == "disabled confirm" {
+                        xs[1]["enabled"] = json!(false);
+                    }
                     fake::find(&xs, &q)
                 }
                 "ui_press" => {
@@ -416,8 +554,9 @@ mod tests {
                     presses.lock().unwrap().push(path.to_owned());
                     match path {
                         "0/card/ask" | "0/card/row/pick" => {
-                            if mode != "assistant did nothing" {
-                                picked = true
+                            picked = true;
+                            if mode == "PT flow auto-close" && path == "0/card/ask" {
+                                sent = true;
                             }
                         }
                         "0/card/control" => {
@@ -470,7 +609,8 @@ mod tests {
             ("ambiguous confirm", false),
             ("no assistant", true),
             ("partial inbox", false),
-            ("assistant did nothing", true),
+            ("disabled confirm", true),
+            ("already continue", true),
         ] {
             let hits = Arc::new(Mutex::new(vec![]));
             let s = server(mode, hits.clone());
@@ -485,9 +625,51 @@ mod tests {
             let seen = hits.lock().unwrap();
             assert!(
                 seen.iter()
-                    .all(|h| mode == "assistant did nothing" && h == "0/card/ask"),
+                    .all(|h| mode == "disabled confirm" && h == "0/card/ask"),
                 "{mode}: {seen:?}"
             );
+        }
+    }
+    #[test]
+    fn assistant_does_not_bind_player_rows_and_verifies_only_a_new_deadline_transition() {
+        for mode in ["EN flow", "PT flow", "PT flow auto-close"] {
+            let hits = Arc::new(Mutex::new(vec![]));
+            let s = server(mode, hits.clone());
+            let _guard = BridgeEnv::set(s.addr());
+            let preview =
+                engine::execute("game_squad_register", &json!({"ask_assistant":true})).unwrap();
+            assert_eq!(preview["dry_run"], true);
+            assert!(hits.lock().unwrap().is_empty());
+            let out = engine::execute(
+                "game_squad_register",
+                &json!({"ask_assistant":true,"apply":true,"expect":1}),
+            )
+            .unwrap();
+            assert_eq!(out["sent"]["evidence"], "deadline_flow_transition");
+            assert_eq!(out["sent"]["to"], "CanContinue");
+            assert!(out["sent"].get("responded").is_none());
+            let expected = if mode.ends_with("auto-close") {
+                vec!["0/card/ask"]
+            } else {
+                vec!["0/card/ask", "0/card/control"]
+            };
+            assert_eq!(*hits.lock().unwrap(), expected);
+        }
+    }
+    #[test]
+    fn can_continue_on_another_screen_or_behind_a_modal_is_not_an_assistant_receipt() {
+        for mode in ["EN flow modal", "EN flow other screen"] {
+            let hits = Arc::new(Mutex::new(vec![]));
+            let s = server(mode, hits.clone());
+            let _guard = BridgeEnv::set(s.addr());
+            assert!(
+                engine::execute(
+                    "game_squad_register",
+                    &json!({"ask_assistant":true,"apply":true})
+                )
+                .is_err()
+            );
+            assert_eq!(*hits.lock().unwrap(), ["0/card/ask", "0/card/control"]);
         }
     }
     #[test]
