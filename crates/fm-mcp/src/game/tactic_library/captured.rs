@@ -329,7 +329,29 @@ fn caption(button: &ui::Element, labels: &[&str]) -> R<bool> {
         .filter_map(ui::plain)
         .collect::<Vec<_>>();
     ss.extend(ui::plain(button));
-    Ok(ss.iter().any(|s| ui::matches_any(s, labels)))
+    Ok(!ss.is_empty() && ss.iter().all(|s| ui::matches_any(s, labels)))
+}
+// Only the primary *button in this modal's visible primary branch* can save.
+// A reusable primary template and other Save labels also exist in the sheet.
+fn modal_save(root: &ui::Element) -> R<Option<ui::Element>> {
+    let containers = named(root, &["si-visible-primary"])?;
+    let mut matches = Vec::new();
+    for b in visible(
+        json!({"under":root.path, "type":"SIButton", "name":"buttons-button-primary-default"}),
+    )? {
+        if b.enabled && containers.iter().any(|c| c.contains(&b)) && caption(&b, SAVE)? {
+            matches.push(b);
+        }
+    }
+    if matches.is_empty() {
+        Ok(None)
+    } else {
+        unique(
+            matches,
+            "Save button inside this modal's visible primary branch",
+        )
+        .map(Some)
+    }
 }
 fn manager(menu: &ui::Element, sheet: &ui::Element) -> R<ui::Element> {
     let title = choose(sheet, menu, MANAGE_XI)?;
@@ -433,26 +455,16 @@ pub(super) fn preset_from_sheet(
         if r.path != root.path || f.path != field.path {
             return Err(unavailable("save form replaced"));
         }
-        let primaries = named(&r, &["buttons-button-primary-default"])?;
-        if primaries.len() > 1 {
-            return Err(unavailable("ambiguous Save button"));
-        }
-        Ok(
-            (f.value.as_deref() == Some(name) && primaries.first().is_some_and(|b| b.enabled))
-                .then_some(()),
-        )
+        Ok((f.value.as_deref() == Some(name) && modal_save(&r)?.is_some()).then_some(()))
     })?;
-    checked_click(|| {
+    let resolve_save = || {
         require_sheet(sheet)?;
         let (r, f) = save_form(&title)?.ok_or_else(|| unavailable("save editor closed"))?;
         if r.path != root.path || f.path != field.path || f.value.as_deref() != Some(name) {
             return Err(unavailable("saved name not bound to the same editor"));
         }
-        let primary = button(
-            &r,
-            &["EventFmxSaveTeamSelectionConfirm"],
-            &["buttons-button-primary-default"],
-        )?;
+        let primary =
+            modal_save(&r)?.ok_or_else(|| unavailable("no enabled primary Save in this form"))?;
         let cancel = unique(
             named(&r, &["buttons-button-secondary-default"])?,
             "Cancel on the Save Team Selection modal",
@@ -464,21 +476,34 @@ pub(super) fn preset_from_sheet(
             .into_iter()
             .flatten()
             .any(|it| {
+                let events = it["events"].as_array();
                 it["path"] == primary.path
-                    && matches_event(it, &["EventFmxSaveTeamSelectionConfirmOverwrite"])
+                    && (matches_event(it, &["EventFmxSaveTeamSelectionConfirmOverwrite"])
+                        || (events.is_some_and(|es| {
+                            es.iter()
+                                .any(|e| e["event_name"].is_string() || e["event_id"].is_number())
+                        }) && !matches_event(it, &["EventFmxSaveTeamSelectionConfirm"])))
             })
         {
             return Err(unavailable(
-                "the bound action would overwrite a selection; nothing confirmed",
+                "the primary button has an overwrite or unexpected binding; nothing confirmed",
             ));
         }
-        if !caption(&primary, SAVE)? || !caption(&cancel, CANCEL)? {
+        if !caption(&cancel, CANCEL)? {
             return Err(unavailable(
                 "not the Save/Cancel form; no overwrite or generic confirm allowed",
             ));
         }
         Ok(primary)
-    })?;
+    };
+    let primary = resolve_save()?;
+    if resolve_save()? != primary {
+        return Err(unavailable(
+            "the primary Save button changed; nothing confirmed",
+        ));
+    }
+    let guard = json!({"path":primary.path, "expect":"buttons-button-primary-default", "expect_type":"SIButton", "under_named":"si-visible-primary"});
+    bridge::request("ui_press", guard.as_object().unwrap().clone())?;
     verified(
         "close save form (never confirm an overwrite)",
         || match maybe_panel(&["GenericModalDialog"])? {
