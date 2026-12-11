@@ -2,7 +2,7 @@
 //!
 //! A pitch slot plays one **tactical role** in each **phase** (`GLOSSARY.md`). The game stores each
 //! as a single bit of a flags enum, which `squad_read` reports as the slot's `IPRole` and `OOPRole`
-//! entries: reading needs nothing more. Changing one goes through the team selection table: its
+//! entries. On an empty pitch the native lineup’s position records carry the same role flags. Changing one goes through the team selection table: its
 //! "Função CPB" and "Função SPB" cells open the role edit card, whose radios set the role at once,
 //! with no game event to send. A change counts as done only when `squad_read` shows it.
 //!
@@ -594,28 +594,108 @@ fn no_selection() -> ToolError {
     )
 }
 
-/// The `game_roles_read` tool: every pitch slot's role in both phases.
+fn role_row(
+    index: i64,
+    person: Option<&str>,
+    player_index: Option<i64>,
+    ip: Option<u64>,
+    oop: Option<u64>,
+) -> Value {
+    json!({
+        "slot": index,
+        "person": person,
+        "player_index": player_index,
+        "in_possession": role_json(Phase::InPossession, ip),
+        "out_of_possession": role_json(Phase::OutOfPossession, oop),
+    })
+}
+
+/// The pitch bindings describe a position even if it has no occupant. Their binding names are
+/// not team selection indexes: use TeamSelectionIndex, never the slot name or iteration order.
+fn bound_pitch_roles(reply: &Value) -> ToolResult {
+    let pitch = &reply["pitch"];
+    let absent = || {
+        ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "neither squad_read nor lineup_read found a bound pitch slot with a role",
+            OPEN_SELECTION,
+        )
+    };
+    if pitch["source"] != "tactic-positions2" {
+        return Err(absent());
+    }
+    let slots = pitch["slots"].as_array().ok_or_else(absent)?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut rows = std::collections::BTreeMap::new();
+    for slot in slots {
+        let numbers = &slot["numbers"];
+        let int = |key: &str| {
+            numbers[key]
+                .as_i64()
+                .or_else(|| numbers[key].as_str()?.parse().ok())
+        };
+        let Some(index) =
+            int("TeamSelectionIndex").filter(|index| (0..PITCH_SLOTS).contains(index))
+        else {
+            continue;
+        };
+        if !seen.insert(index) {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                format!(
+                    "lineup_read reports more than one pitch record for selection index {index}"
+                ),
+                OPEN_SELECTION,
+            ));
+        }
+        let role = |phase: Phase| {
+            let n = &numbers[phase.entry()];
+            n.as_u64().or_else(|| n.as_str()?.parse().ok())
+        };
+        let (ip, oop) = (role(Phase::InPossession), role(Phase::OutOfPossession));
+        if ip.is_none() && oop.is_none() {
+            continue;
+        }
+        let raw_player = int("PlayerIndex");
+        let empty = slot["empty"] == true || raw_player.is_some_and(|n| n < 0);
+        let person = if empty {
+            None
+        } else {
+            slot["player"].as_str().filter(|name| !name.is_empty())
+        };
+        let player_index = raw_player.filter(|n| *n >= 0 && !empty);
+        rows.insert(index, role_row(index, person, player_index, ip, oop));
+    }
+    if rows.is_empty() {
+        return Err(absent());
+    }
+    Ok(
+        json!({"complete":rows.len()==PITCH_SLOTS as usize,"slots":rows.into_values().collect::<Vec<_>>()}),
+    )
+}
+
+/// The `game_roles_read` tool: every pitch slot's role in both phases. The read-only fallback
+/// is intentionally not used by role edits: unoccupied positions cannot open a player's card.
 pub fn roles_read(_: &Value) -> ToolResult {
     let slots = pitch()?;
     if slots.is_empty() {
-        return Err(no_selection());
+        return bound_pitch_roles(&bridge::lineup_read()?);
     }
     let rows: Vec<Value> = slots
         .iter()
         .map(|slot| {
-            json!({
-                "slot": slot.index,
-                "person": slot.person,
-                "player_index": slot.player_index,
-                "in_possession": role_json(Phase::InPossession, slot.in_possession),
-                "out_of_possession": role_json(Phase::OutOfPossession, slot.out_of_possession),
-            })
+            role_row(
+                slot.index,
+                Some(&slot.person),
+                slot.player_index,
+                slot.in_possession,
+                slot.out_of_possession,
+            )
         })
         .collect();
-    Ok(json!({
-        "slots": rows,
-        "complete": slots.len() == PITCH_SLOTS as usize,
-    }))
+    Ok(json!({"slots":rows,"complete":slots.len()==PITCH_SLOTS as usize}))
 }
 
 /// Read the pitch until `done` holds, or give up after `READ_BACK_TRIES`.
@@ -2127,6 +2207,83 @@ mod tests {
             reply["slots"][2]["out_of_possession"],
             json!({"role": null, "value": 0})
         );
+    }
+
+    #[test]
+    fn empty_pitch_reads_all_eleven_roles_from_bindings_in_both_languages() {
+        // The labels table changes with the client language; the bound numbers do not.
+        for tactics in ["Tactics", "Tácticas"] {
+            crate::game::labels::testing::translate("Tácticas", tactics);
+            let server = ScriptedServer::start(move |line| {
+                let request: Value = serde_json::from_str(line).unwrap();
+                let result = match request["op"].as_str().unwrap() {
+                    "squad_read" => json!({"people":[]}),
+                    "lineup_read" => {
+                        let slots=(0..PITCH_SLOTS).rev().map(|i|json!({
+                            "slot":(i+20).to_string(),"empty":true,"player":null,
+                            "numbers":{"TeamSelectionIndex":i.to_string(),"PlayerIndex":"-1",
+                                "IPRole":if i==0 {"4096"} else {"2048"},
+                                "OOPRole":if i==0 {"2"} else {"4398046511104"}}
+                        })).collect::<Vec<_>>();
+                        json!({"pitch":{"source":"tactic-positions2","slots":slots,"total":11,"filled":0,"verified":true}})
+                    }
+                    op => panic!("role read must only observe the lineup, not {op}"),
+                };
+                json!({"id":id_of(line),"ok":true,"result":result}).to_string()
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let reply = roles_read(&json!({})).unwrap();
+            assert_eq!(reply["complete"], true);
+            let slots = reply["slots"].as_array().unwrap();
+            assert_eq!(slots.len(), 11);
+            for (i, s) in slots.iter().enumerate() {
+                assert_eq!(s["slot"], i);
+                assert!(s["person"].is_null() && s["player_index"].is_null());
+                assert_eq!(
+                    s["in_possession"]["value"],
+                    if i == 0 { 4096 } else { 2048 }
+                );
+                assert_eq!(
+                    s["out_of_possession"]["value"],
+                    if i == 0 { 2u64 } else { 4398046511104 }
+                );
+            }
+            assert_eq!(slots[0]["in_possession"]["role"], "BallPlayingGoalkeeper");
+            assert_eq!(slots[0]["out_of_possession"]["role"], "OPSweeperKeeper");
+        }
+        crate::game::labels::testing::set(&[]);
+    }
+
+    #[test]
+    fn bindings_never_invent_slots_roles_or_players_and_refuse_duplicates() {
+        let slot = |i: Value, ip: Value, oop: Value| {
+            json!({"slot":"0", "player":null, "empty":null,
+            "numbers":{"TeamSelectionIndex":i,"IPRole":ip,"OOPRole":oop}})
+        };
+        let select = |slots: Vec<Value>| {
+            bound_pitch_roles(
+                &json!({"pitch":{"source":"tactic-positions2","slots":slots,"verified":false}}),
+            )
+        };
+        let unknown = slot(json!(3), json!(1_u64 << 61), Value::Null);
+        let reply = select(vec![
+            unknown.clone(),
+            slot(json!("?"), json!("4096"), json!("2")),
+            slot(json!(11), json!("4096"), json!("2")),
+            slot(json!(4), Value::Null, json!("bad")),
+        ])
+        .unwrap();
+        assert_eq!(reply["complete"], false);
+        assert_eq!(reply["slots"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            reply["slots"][0]["in_possession"],
+            json!({"role":null,"value":1_u64<<61})
+        );
+        assert_eq!(
+            reply["slots"][0]["out_of_possession"],
+            json!({"role":null,"value":null})
+        );
+        assert!(select(vec![unknown.clone(), unknown]).is_err());
     }
 
     #[test]
