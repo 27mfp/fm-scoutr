@@ -565,6 +565,11 @@ fn portuguese_senior_action(label: &str, nation: &str) -> Option<bool> {
     if nation.is_empty() {
         return None;
     }
+    // FM 27.2 PT (#306): whole senior call-up action, not the shortlist entry
+    // beside it. The caller supplies the name from the manager's own NationButton.
+    if label.strip_prefix("chamar ao plantel de ") == Some(nation.as_str()) {
+        return Some(true);
+    }
     let (call, dest) = [
         (true, "convocar para "),
         (true, "chamar para "),
@@ -1088,6 +1093,7 @@ mod tests {
             "Convocar para Portugal",
             "Convocar para a equipa de Portugal",
             "Convocar para o plantel de Portugal",
+            "Chamar ao Plantel de Portugal",
         ] {
             assert_eq!(portuguese_senior_action(label, "Portugal"), Some(true));
         }
@@ -1097,6 +1103,10 @@ mod tests {
         );
         for label in [
             "Convocar",
+            "Chamar ao Plantel de Portugal Sub-21",
+            "Chamar ao Plantel de Portugal B",
+            "Chamar ao Plantel de Portugal depois",
+            "Remover da lista preferencial nacional",
             "Convocar para a equipa sub-21 de Portugal",
             "Convocar para França",
             "Convocar para a equipa de Portugal B",
@@ -1264,7 +1274,7 @@ mod tests {
             (true, false, "wrong player"),
         ] {
             let view = if call { View::Pool } else { View::Squad };
-            let use_shortlist = call && matches!(after, "inverse" | "confirm");
+            let use_shortlist = call && matches!(after, "inverse" | "confirm" | "confirm PT alias");
             let player = if use_shortlist {
                 "Gonçalo Guedes"
             } else if call {
@@ -1282,7 +1292,7 @@ mod tests {
                     format!(
                         "{} {country}",
                         if call {
-                            "Convocar para o plantel de"
+                            "Chamar ao Plantel de"
                         } else {
                             "Dispensar do plantel de"
                         }
@@ -1407,7 +1417,14 @@ mod tests {
                                 }
                                 if depth == 2 {
                                     entry("2/1/0", active);
-                                    entry("2/1/1", "Remove from National Shortlist");
+                                    entry(
+                                        "2/1/1",
+                                        if pt {
+                                            "Remover da lista preferencial nacional"
+                                        } else {
+                                            "Remove from National Shortlist"
+                                        },
+                                    );
                                     entry("2/1/2", "Add To National Squad Planner");
                                     if after == "ambiguous" {
                                         entry("2/1/3", "Call Up To France Squad");
