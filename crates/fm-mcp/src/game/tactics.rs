@@ -108,18 +108,31 @@ pub(crate) fn open_tactics() -> Result<(), ToolError> {
     if open_panels()?.iter().any(|panel| panel == TACTIC_TOOL) {
         return Ok(());
     }
-    let button = shown_under(TACTICS_BUTTON, "SIText")?
-        .into_iter()
-        .find(|element| element.under(MENU_BAR))
-        .ok_or_else(|| {
-            ToolError::new(
+    let navigation = shown(json!({"type":"SIText"}))?;
+    let club = navigation
+        .iter()
+        .find(|e| e.enabled && e.under(TACTICS_BUTTON) && e.under(MENU_BAR));
+    let nation = navigation
+        .iter()
+        .find(|e| e.enabled && e.under("NationTacticsButton") && e.under("ManagingNationButtons"));
+    let button = match (club, nation) {
+        (Some(button), None) | (None, Some(button)) => button,
+        (Some(_), Some(_)) => {
+            return Err(not_confirmed(
+                "tactics",
+                "both national and club tactics buttons are active; nothing was pressed",
+            ));
+        }
+        (None, None) => {
+            return Err(ToolError::new(
                 Code::PreconditionFailed,
                 Backend::GameBridge,
                 "the tactics screen is closed and the menu bar shows no tactics button",
                 "Close the screen in front (a match, a dialog) and retry.",
-            )
-        })?;
-    press(&button)?;
+            ));
+        }
+    };
+    press(button)?;
     wait_for_panel("tactics", TACTIC_TOOL)
 }
 
