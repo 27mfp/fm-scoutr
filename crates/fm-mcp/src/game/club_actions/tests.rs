@@ -435,6 +435,7 @@ fn report_content_uses_its_detached_title_bar_not_a_roster_name() {
                 vec![
                     node("0/6/0", "PlayerReport", None),
                     node("0/3", "TitleBar", None),
+                    node("0/6/0/1", "PlayerHeaderName", Some(want)),
                     node("0/3/0", "PlayerName", Some(want)),
                     node("0/3/1", "FrameActions", None),
                     btn(
@@ -514,6 +515,7 @@ fn overview_title_bar_resolves_subject_and_reads_back_once_pt_en() {
             move |step| {
                 vec![
                     node("0/8", "PlayerReport", None),
+                    node("0/8/1", "PlayerHeaderName", Some(want)),
                     node("0/2", "OverviewTitleBar", None),
                     fake::element(
                         "0/2/0/1",
@@ -567,6 +569,7 @@ fn unproven_detached_overview_identity_never_dispatches() {
         "conflicting",
         "another-document",
         "breadcrumb",
+        "detached-only",
     ] {
         let (server, hits) = fx(
             move |_| {
@@ -585,6 +588,7 @@ fn unproven_detached_overview_identity_never_dispatches() {
                         nodes.push(node("0/8/2", "PlayerHeaderName", Some("Diogo Jota")))
                     }
                     "another-document" => nodes[1]["path"] = json!("1/2"),
+                    "detached-only" => {}
                     "breadcrumb" => title["ancestors"] = json!(["Breadcrumb", "OverviewTitleBar"]),
                     _ => unreachable!(),
                 }
@@ -604,4 +608,135 @@ fn unproven_detached_overview_identity_never_dispatches() {
         );
         assert_eq!(hits.load(Ordering::SeqCst), 0, "{variant}");
     }
+}
+
+#[test]
+fn report_owned_full_identity_and_control_outweigh_an_unrelated_bar_in_pt_and_en() {
+    for (name, background, use_container) in [
+        ("Diogo Costa", "National Pool", false),
+        ("Diogo Costa", "D. Costa", true),
+        ("Rui Silva", "Portal", true),
+    ] {
+        let (s, hits) = fx(
+            move |step| {
+                let mut xs = vec![
+                    node("0/8", "PlayerReport", None),
+                    node("0/2", "OverviewTitleBar", None),
+                    node("0/2/0", "title", Some(background)),
+                    node("0/2/1", "FrameActions", None),
+                    btn("0/2/1/0", "FollowPlayerButton"),
+                    node("0/8/3", "PlayerHeaderActions", None),
+                    btn(
+                        "0/8/3/0",
+                        if step == 0 {
+                            "FollowPlayerButton"
+                        } else {
+                            "UnfollowPlayerButton"
+                        },
+                    ),
+                ];
+                if use_container {
+                    xs.push(node("0/8/2", "PlayerName", None));
+                    xs.push(node("0/8/2/0", "text", Some(name)));
+                } else {
+                    xs.push(node("0/8/2", "PlayerReportHeader", None));
+                    xs.push(node("0/8/2/0", "title", Some(name)));
+                }
+                xs
+            },
+            vec![("0/8/3/0", "")],
+        );
+        let _env = BridgeEnv::set(s.addr());
+        let args = |p, apply| json!({"player":p,"action":"follow","apply":apply});
+        assert_eq!(
+            call("game_player_follow", args(name, false)).unwrap()["dry_run"],
+            true
+        );
+        assert!(call("game_player_follow", args("Daniel Costa", true)).is_err());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        let done = call("game_player_follow", args(name, true)).unwrap();
+        assert_eq!(done["verified"], true);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
+fn initials_or_another_players_row_are_not_a_report_identity() {
+    for (initial, roster) in [(true, false), (false, true), (true, true)] {
+        let (s, hits) = fx(
+            move |_| {
+                let mut xs = vec![
+                    node("0/8", "PlayerReport", None),
+                    node("0/2", "OverviewTitleBar", None),
+                    node("0/2/0", "title", Some("Diogo Costa")),
+                    node("0/8/3", "PlayerHeaderActions", None),
+                    btn("0/8/3/0", "FollowPlayerButton"),
+                ];
+                if initial {
+                    xs.push(node("0/8/1", "PlayerName", Some("D. Costa")));
+                }
+                if roster {
+                    xs.push(node("0/8/6", "TableRow", None));
+                    xs.push(node("0/8/6/0", "PlayerName", Some("Diogo Costa")));
+                }
+                xs
+            },
+            vec![],
+        );
+        let _env = BridgeEnv::set(s.addr());
+        assert!(
+            call(
+                "game_player_follow",
+                json!({"player":"Diogo Costa","action":"follow","apply":true})
+            )
+            .is_err()
+        );
+        assert!(
+            call(
+                "game_player_follow",
+                json!({"player":"D. Costa","action":"follow","apply":true})
+            )
+            .is_err()
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
+fn report_switched_after_click_is_not_a_follow_receipt() {
+    let (s, hits) = fx(
+        |step| {
+            vec![
+                node("0/8", "PlayerReport", None),
+                node(
+                    "0/8/1",
+                    "PlayerHeaderName",
+                    Some(if step == 0 {
+                        "Diogo Costa"
+                    } else {
+                        "Daniel Costa"
+                    }),
+                ),
+                node("0/8/3", "PlayerHeaderActions", None),
+                btn(
+                    "0/8/3/0",
+                    if step == 0 {
+                        "FollowPlayerButton"
+                    } else {
+                        "UnfollowPlayerButton"
+                    },
+                ),
+            ]
+        },
+        vec![("0/8/3/0", "")],
+    );
+    let _env = BridgeEnv::set(s.addr());
+    assert!(
+        call(
+            "game_player_follow",
+            json!({"player":"Diogo Costa","action":"follow","apply":true})
+        )
+        .is_err()
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
 }

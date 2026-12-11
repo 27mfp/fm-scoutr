@@ -186,24 +186,93 @@ fn has_panel(state: &Value, name: &str) -> bool {
         .as_array()
         .is_some_and(|xs| xs.iter().any(|p| p == name))
 }
-fn deadline_portal(state: &Value) -> bool {
+fn same_portal(state: &Value) -> bool {
     state["phase"] == "in_game"
         && state["is_processing"] != true
         && state["is_live_match"] != true
         && has_panel(state, "PortalScreen")
         && !has_panel(state, REGISTRATION)
-        && !has_panel(state, crate::game::club::MODAL_DIALOG)
+}
+fn deadline_portal(state: &Value) -> bool {
+    same_portal(state) && !has_panel(state, crate::game::club::MODAL_DIALOG)
 }
 fn need_action_here(state: &Value) -> bool {
     deadline_portal(state) && has_panel(state, INTERNATIONAL) && state["flow_state"] == "NeedAction"
 }
-fn receipt(needed: bool, pinned: Option<&(String, String)>) -> R<Value> {
+// Only the extra modal produced by an explicitly dispatched national footer Confirm
+// can be acknowledged. Scope all labels and the enabled action to that one dialog.
+fn submit_modal_button() -> R<ui::Element> {
+    let modal = crate::game::club::MODAL_DIALOG;
+    let state = bridge::game_state()?;
+    if !same_portal(&state) || !has_panel(&state, modal) {
+        return Err(unavailable(
+            "national submission confirmation is not on the same portal",
+        ));
+    }
+    let root = unique(visible(json!({"name":modal}))?, "national submission modal")?;
+    let field = |key| -> R<String> {
+        let item = unique(
+            visible(json!({"under":root.path,"name":key,"type":"SIText"}))?,
+            key,
+        )?;
+        ui::plain(&item).ok_or_else(|| unavailable("confirmation text is missing"))
+    };
+    let title = labels::norm(&field("dialog-title")?);
+    let desc = labels::norm(&field("dialog-description")?);
+    let confirm = match (title.as_str(), desc.as_str()) {
+        ("please confirm", "submit completed squad list?") => "confirm",
+        ("confirmar" | "por favor, confirme", "enviar lista completa do plantel?") => "confirmar",
+        _ => {
+            return Err(unavailable(
+                "unexpected national submission dialog; left untouched",
+            ));
+        }
+    };
+    let button = unique(
+        visible(
+            json!({"under":root.path,"name":"buttons-button-primary-default","type":"SIButton"}),
+        )?
+        .into_iter()
+        .filter(|b| {
+            b.enabled
+                && b.under("si-visible-primary")
+                && b.under("notifications-modal-dialog-actions-default")
+                && root.contains(b)
+        })
+        .collect(),
+        "enabled primary submission button inside the dialog actions",
+    )?;
+    let caption = unique(
+        texts(&button)?
+            .into_iter()
+            .filter_map(|t| ui::plain(&t))
+            .collect(),
+        "primary button caption",
+    )?;
+    if labels::norm(&caption) != confirm {
+        return Err(unavailable(
+            "unexpected primary action on national submission dialog",
+        ));
+    }
+    Ok(button)
+}
+fn receipt(needed: bool, pinned: Option<&(String, String)>, footer_sent: bool) -> R<Value> {
+    let mut modal_acknowledged = false;
     verified("international squad submission", || {
         let state = bridge::game_state()?;
         if has_panel(&state, crate::game::club::MODAL_DIALOG) {
-            return Err(unavailable(
-                "FM opened an unverified confirmation dialog; review it before retrying",
-            ));
+            if !footer_sent {
+                return Err(unavailable(
+                    "unexpected confirmation dialog; left untouched",
+                ));
+            }
+            if !modal_acknowledged {
+                checked_click(submit_modal_button)?;
+                modal_acknowledged = true;
+            }
+            // The click alone is not a receipt. A lingering or replacement modal must
+            // never receive a second press; keep waiting for the original read-back.
+            return Ok(None);
         }
         if !deadline_portal(&state) || has_panel(&state, INTERNATIONAL) {
             return Ok(None);
@@ -293,17 +362,17 @@ fn assistant_run(args: &Value, apply: bool) -> ToolResult {
     // only a contextual receipt can turn such a race into success.
     let confirm_result = still_open.and_then(|open| {
         if open {
-            checked_click(|| expected_control(false))
+            checked_click(|| expected_control(false)).map(|()| true)
         } else {
-            Ok(())
+            Ok(false)
         }
     });
-    if let Err(error) = confirm_result
-        && has_panel(&bridge::game_state()?, INTERNATIONAL)
-    {
-        return Err(error);
-    }
-    let sent = receipt(needed, pinned.as_ref())?;
+    let footer_sent = match confirm_result {
+        Ok(sent) => sent,
+        Err(error) if has_panel(&bridge::game_state()?, INTERNATIONAL) => return Err(error),
+        Err(_) => false, // no positive footer dispatch; never answer a new modal.
+    };
+    let sent = receipt(needed, pinned.as_ref(), footer_sent)?;
     Ok(
         json!({"panel":INTERNATIONAL,"applied":true,"planned_count":1,"asked_assistant":true,
         "players":[],"sent":sent}),
@@ -404,7 +473,7 @@ pub(super) fn run(
         }
         stable_button(false)
     })?;
-    let sent = receipt(needed, Some(&(id, title)))?;
+    let sent = receipt(needed, Some(&(id, title)), false)?;
     Ok(
         json!({"panel":INTERNATIONAL,"applied":true,"planned_count":changes,
         "asked_assistant":false,"players":planned,"sent":sent}),
@@ -428,6 +497,7 @@ mod tests {
     fn server(mode: &'static str, presses: Arc<Mutex<Vec<String>>>) -> ScriptedServer {
         let mut picked = false;
         let mut sent = false;
+        let mut acknowledged = false;
         ScriptedServer::start(move |line| {
             let q: Value = serde_json::from_str(line).unwrap();
             let result = match q["op"].as_str().unwrap() {
@@ -436,7 +506,12 @@ mod tests {
                     if !sent {
                         panels.push(INTERNATIONAL)
                     }
-                    if sent && (mode == "unrelated modal" || mode == "EN flow modal") {
+                    if sent
+                        && (mode == "unrelated modal"
+                            || mode == "EN flow modal"
+                            || (mode.contains("final dialog")
+                                && (!acknowledged || mode.ends_with("lingers"))))
+                    {
                         panels.push(crate::game::club::MODAL_DIALOG)
                     }
                     if sent && mode == "EN flow other screen" {
@@ -558,6 +633,84 @@ mod tests {
                             &["AutoSelect", "AssistantEnabled", "Frame"],
                         ),
                     ]);
+                    if mode.contains("final dialog") {
+                        let pt = mode.starts_with("PT flow");
+                        let mut description = if pt {
+                            "Enviar lista completa do plantel?"
+                        } else {
+                            "Submit completed squad list?"
+                        };
+                        if mode.ends_with("other action") {
+                            description = "Discard squad list?";
+                        }
+                        let primary = if mode.ends_with("wrong label") {
+                            "Cancel"
+                        } else if pt {
+                            "Confirmar"
+                        } else {
+                            "Confirm"
+                        };
+                        xs.extend([
+                            fake::element(
+                                "0/modal",
+                                Some(crate::game::club::MODAL_DIALOG),
+                                "VisualElement",
+                                None,
+                                &[],
+                            ),
+                            fake::element(
+                                "0/modal/title",
+                                Some("dialog-title"),
+                                "SIText",
+                                Some(if pt { "Confirmar" } else { "Please Confirm" }),
+                                &[],
+                            ),
+                            fake::element(
+                                "0/modal/desc",
+                                Some("dialog-description"),
+                                "SIText",
+                                Some(description),
+                                &[],
+                            ),
+                            fake::element(
+                                "0/modal/yes",
+                                Some("buttons-button-primary-default"),
+                                "SIButton",
+                                None,
+                                &[
+                                    "si-visible-primary",
+                                    "notifications-modal-dialog-actions-default",
+                                    "GenericModalDialog",
+                                ],
+                            ),
+                            fake::element(
+                                "0/modal/yes/label",
+                                Some("text"),
+                                "SIText",
+                                Some(primary),
+                                &[],
+                            ),
+                            fake::element(
+                                "0/modal/no",
+                                Some("buttons-button-secondary-default"),
+                                "SIButton",
+                                None,
+                                &[
+                                    "si-visible-secondary",
+                                    "notifications-modal-dialog-actions-default",
+                                ],
+                            ),
+                        ]);
+                        if mode.ends_with("ambiguous") {
+                            xs.push(fake::element(
+                                "0/modal2",
+                                Some(crate::game::club::MODAL_DIALOG),
+                                "VisualElement",
+                                None,
+                                &[],
+                            ));
+                        }
+                    }
                     if mode == "duplicate assistant" {
                         let mut twin = xs[4].clone();
                         twin["path"] = json!("0/card/second-ask");
@@ -614,6 +767,10 @@ mod tests {
                         "0/card/control" => {
                             assert!(!sent);
                             sent = true
+                        }
+                        "0/modal/yes" => {
+                            assert!(sent && !acknowledged);
+                            acknowledged = true;
                         }
                         x => panic!("unrelated action: {x}"),
                     }
@@ -708,6 +865,38 @@ mod tests {
                 vec!["0/card/ask", "0/card/control"]
             };
             assert_eq!(*hits.lock().unwrap(), expected);
+        }
+    }
+    #[test]
+    fn only_a_proven_final_squad_modal_after_the_footer_is_acknowledged_once() {
+        for (mode, positive, presses) in [
+            ("EN flow final dialog", true, 3),
+            ("PT flow final dialog", true, 3),
+            ("EN flow final dialog other action", false, 2),
+            ("EN flow final dialog wrong label", false, 2),
+            ("EN flow final dialog ambiguous", false, 2),
+            ("EN flow final dialog lingers", false, 3),
+        ] {
+            let hits = Arc::new(Mutex::new(vec![]));
+            let s = server(mode, hits.clone());
+            let _guard = BridgeEnv::set(s.addr());
+            let args = |apply| json!({"ask_assistant":true,"apply":apply});
+            assert_eq!(
+                engine::execute("game_squad_register", &args(false)).unwrap()["dry_run"],
+                true
+            );
+            assert!(hits.lock().unwrap().is_empty());
+            let out = engine::execute("game_squad_register", &args(true));
+            if positive {
+                assert_eq!(out.unwrap()["sent"]["confirmed"], true);
+            } else {
+                assert!(out.is_err(), "{mode}");
+            }
+            assert_eq!(
+                &*hits.lock().unwrap(),
+                &["0/card/ask", "0/card/control", "0/modal/yes"][..presses],
+                "{mode}"
+            );
         }
     }
     #[test]
