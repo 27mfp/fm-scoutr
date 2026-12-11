@@ -11,8 +11,8 @@
 use serde_json::{Value, json};
 
 use crate::game::ui::{
-    Element, find, not_confirmed, open_panels, pause, plain, press, shown, strip_markup, wait_for,
-    wait_for_panel,
+    Element, MENU_TRIES, not_confirmed, open_panels, pause, plain, press, shown, strip_markup,
+    wait_for, wait_for_panel,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -92,15 +92,71 @@ fn close_card(panel: &str) {
     pause();
 }
 
+enum AdviceCard {
+    Open(Element),
+    Unavailable { available: Vec<&'static str> },
+}
+
+const MENU_OPTIONS: [(&str, &str); 4] = [
+    ("TacticsEvaluation", "evaluation"),
+    ("StartingXI", "starting_xi"),
+    ("UpcomingMatch", "staff_meeting"),
+    ("DataHub", "data_hub"),
+];
+
+/// A generic FloatingElement can also be a tooltip or an unrelated selector.
+const OPTION_SWITCH: &str = "AdviceOptionSwitch";
+fn advice_menu() -> Result<Option<Element>, ToolError> {
+    let mut menus = Vec::new();
+    for menu in shown(json!({"name":FLOATING_MENU,"limit":12}))? {
+        if menu.children > 0
+            && (!shown(json!({"name":OPTION_SWITCH,"under":menu.path,"limit":32}))?.is_empty()
+                // A zero-size template wrapper does not itself count as "shown";
+                // a visible caption under that exact switch still proves its owner.
+                || shown(json!({"type":"SIText","under":menu.path}))?.iter().any(|text|text.under(OPTION_SWITCH)))
+        {
+            menus.push(menu);
+        }
+    }
+    if menus.len() > 1 {
+        return Err(not_confirmed(
+            "tactics_advice",
+            "ambiguous visible Advice menus; nothing was selected",
+        ));
+    }
+    Ok(menus.pop())
+}
+
+/// Separate not offered from an unreadable menu or failed panel transition.
+/// Only enabled options belonging to a rendered AdviceOptionSwitch can be selected.
+fn offered(menu: &Element) -> Result<Vec<(&'static str, &'static str, Element)>, ToolError> {
+    let mut options = vec![];
+    for (anchor, key) in MENU_OPTIONS {
+        let mut matches = shown(json!({"name":anchor,"under":menu.path,"limit":10}))?
+            .into_iter()
+            .filter(|e| e.enabled && e.under(OPTION_SWITCH) && menu.contains(e));
+        if let Some(first) = matches.next() {
+            if matches.next().is_some() {
+                return Err(not_confirmed(
+                    "tactics_advice",
+                    format!("duplicate advice option {anchor}; nothing was selected"),
+                ));
+            }
+            options.push((anchor, key, first));
+        }
+    }
+    Ok(options)
+}
+
 /// Open one of the Tactics `Conselho` overlay cards via `AdviceDropdownVisible`.
-fn open_advice_card(section: AdviceSection) -> Result<Element, ToolError> {
+fn open_advice_card(section: AdviceSection) -> Result<AdviceCard, ToolError> {
     let panel = section.panel();
     let step = "tactics_advice";
     if let Some(existing) = shown(json!({ "name": panel, "limit": 2 }))?
         .into_iter()
         .next()
     {
-        return Ok(existing);
+        return Ok(AdviceCard::Open(existing));
     }
     crate::game::tactics::open_tactics()?;
     let host = wait_for(step, "AdviceDropdownVisible on tactics screen", || {
@@ -118,31 +174,45 @@ fn open_advice_card(section: AdviceSection) -> Result<Element, ToolError> {
             )
         })?;
 
-    let open_floating = || -> Result<Option<Element>, ToolError> {
-        Ok(find(json!({ "name": FLOATING_MENU, "limit": 5 }))?
-            .into_iter()
-            .find(|el| el.shown && el.children > 0))
-    };
-    let menu = if let Some(existing) = open_floating()? {
+    let menu = if let Some(existing) = advice_menu()? {
         existing
     } else {
         press(&dropdown)?;
-        wait_for(step, "Conselho dropdown menu opening", open_floating)?
+        wait_for(
+            step,
+            "a bound Advice dropdown (AdviceOptionSwitch)",
+            advice_menu,
+        )?
     };
-    let anchor = section.anchor();
-    let target = shown(json!({ "name": anchor, "under": menu.path, "limit": 3 }))?
-        .into_iter()
-        .next()
-        .ok_or_else(|| {
-            let _ = press(&dropdown);
-            ToolError::new(
-                Code::NotFound,
-                Backend::GameBridge,
-                format!("Conselho option {anchor:?} is not present in the dropdown"),
-                "Retry from the Tactics screen when the club has an assistant manager.",
-            )
-        })?;
-    press(&target)?;
+    let mut options = offered(&menu)?;
+    if !options.iter().any(|(id, _, _)| *id == section.anchor()) {
+        // The switch tree often appears before its options bind. Give an absent
+        // option the same settling window as other menu reads, without re-pressing.
+        for _ in 1..MENU_TRIES {
+            pause();
+            if advice_menu()?.as_ref().is_none_or(|m| m.path != menu.path) {
+                return Err(not_confirmed(
+                    step,
+                    "the Advice menu changed while reading its options",
+                ));
+            }
+            options = offered(&menu)?;
+            if options.iter().any(|(id, _, _)| *id == section.anchor()) {
+                break;
+            }
+        }
+    }
+    let Some((_, _, target)) = options
+        .iter()
+        .find(|(anchor, _, _)| *anchor == section.anchor())
+    else {
+        // Close only the advice dropdown we identified, not another floating element.
+        press(&dropdown)?;
+        return Ok(AdviceCard::Unavailable {
+            available: options.iter().map(|(_, key, _)| *key).collect(),
+        });
+    };
+    press(target)?;
     wait_for_panel(step, panel)?;
     pause();
     wait_for(step, &format!("{panel} root element"), || {
@@ -150,6 +220,7 @@ fn open_advice_card(section: AdviceSection) -> Result<Element, ToolError> {
             .into_iter()
             .next())
     })
+    .map(AdviceCard::Open)
 }
 
 /// Parse visible `SIText` lines of `TacticsEvaluationCard` into structured summary JSON.
@@ -376,7 +447,15 @@ pub(crate) fn parse_staff_meeting_texts(texts: &[String]) -> Value {
 }
 
 fn read_section(section: AdviceSection) -> Result<Value, ToolError> {
-    let card = open_advice_card(section)?;
+    let card = match open_advice_card(section)? {
+        AdviceCard::Open(card) => card,
+        AdviceCard::Unavailable { available } => {
+            return Ok(json!({
+                "available":false,"reason":"option_not_offered","option":section.anchor(),
+                "available_options":available
+            }));
+        }
+    };
     let raw_texts: Vec<String> = shown(json!({
         "type": "SIText",
         "under": card.path,
@@ -459,7 +538,21 @@ pub fn tactics_advice_apply(arguments: &Value) -> ToolResult {
             _ => "apply_recommended".to_string(),
         });
 
-    let card = open_advice_card(section)?;
+    let card = match open_advice_card(section)? {
+        AdviceCard::Open(card) => card,
+        AdviceCard::Unavailable { available } => {
+            return Err(ToolError::new(
+                Code::NotFound,
+                Backend::GameBridge,
+                format!(
+                    "The current Advice menu does not offer {}; no action was applied.",
+                    section.anchor()
+                ),
+                "Read game_tactics_advice_read for the options available in this context.",
+            )
+            .with_details(json!({"available_options":available})));
+        }
+    };
     let texts = shown(json!({ "type": "SIText", "under": card.path, "limit": 140 }))?;
     let needle_match = |el: &Element| -> bool {
         let Some(s) = plain(el) else {
@@ -661,6 +754,141 @@ pub fn match_rules_read(_arguments: &Value) -> ToolResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn national_advice_keeps_available_cards_when_upcoming_match_is_not_offered_pt_en() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use crate::game::ui::fake::{element, find};
+        for (nav, advice) in [("Táticas", "Conselho"), ("Tactics", "Advice")] {
+            let mut tactics = false;
+            let mut menu = false;
+            let mut card: Option<&'static str> = None;
+            let server = ScriptedServer::start(move |line| {
+                let r: Value = serde_json::from_str(line).unwrap();
+                let mut els = vec![element(
+                    "0/nation",
+                    Some("label"),
+                    "SIText",
+                    Some(nav),
+                    &["NationTacticsButton", "ManagingNationButtons"],
+                )];
+                // The unrelated/hidden controls must never be clicked, even if they have the right name.
+                let mut hidden = element(
+                    "0/foreign",
+                    Some("label"),
+                    "SIText",
+                    Some(nav),
+                    &["ClubTacticsButton", "MenuBar"],
+                );
+                hidden["shown"] = json!(false);
+                els.push(hidden);
+                if tactics {
+                    els.push(element(
+                        "0/t/host",
+                        Some(ADVICE_DROPDOWN_HOST),
+                        "VisualElement",
+                        None,
+                        &[],
+                    ));
+                    els.push(element(
+                        "0/t/host/dd",
+                        None,
+                        "SIDropdown",
+                        Some(advice),
+                        &[ADVICE_DROPDOWN_HOST],
+                    ));
+                }
+                if menu {
+                    let mut pop = element("0/m", Some(FLOATING_MENU), "VisualElement", None, &[]);
+                    pop["children"] = json!(3);
+                    els.push(pop);
+                    els.push(element(
+                        "0/m/s",
+                        Some(OPTION_SWITCH),
+                        "VisualElement",
+                        None,
+                        &[],
+                    ));
+                    for (id, key) in [
+                        ("TacticsEvaluation", "eval"),
+                        ("StartingXI", "xi"),
+                        ("DataHub", "data"),
+                    ] {
+                        els.push(element(
+                            &format!("0/m/s/{key}"),
+                            Some(id),
+                            "TemplateContainer",
+                            None,
+                            &[OPTION_SWITCH],
+                        ));
+                    }
+                    els.push(element(
+                        "0/m/banner",
+                        Some("UpcomingMatch"),
+                        "VisualElement",
+                        None,
+                        &["UnrelatedBanner"],
+                    ));
+                }
+                if let Some(panel) = card {
+                    els.push(element("0/card", Some(panel), "VisualElement", None, &[]));
+                    els.push(element(
+                        "0/card/close",
+                        Some(CLOSE_BUTTON),
+                        "SIButton",
+                        None,
+                        &[],
+                    ));
+                    els.push(element("0/card/item", None, "SIText", Some("4-3-3"), &[]));
+                }
+                let value = match r["op"].as_str().unwrap() {
+                    "ui_find" => find(&els, &r),
+                    "game_state" => {
+                        let mut p = vec![if tactics {
+                            "TacticalPlannerTool"
+                        } else {
+                            "InternationalSquadScreen"
+                        }];
+                        p.extend(card);
+                        json!({"open_panels":p})
+                    }
+                    "ui_press" => {
+                        match r["path"].as_str().unwrap() {
+                            "0/nation" => tactics = true,
+                            "0/t/host/dd" => menu = !menu,
+                            "0/m/s/eval" => {
+                                menu = false;
+                                card = Some(TACTICS_EVAL_CARD)
+                            }
+                            "0/m/s/xi" => {
+                                menu = false;
+                                card = Some(SUGGESTED_LINEUP_CARD)
+                            }
+                            "0/card/close" => card = None,
+                            other => panic!("wrong action: {other}"),
+                        }
+                        json!({"pressed":true})
+                    }
+                    op => panic!("unexpected {op}"),
+                };
+                json!({"id":id_of(line),"ok":true,"result":value}).to_string()
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let all = tactics_advice_read(&json!({})).unwrap();
+            assert_eq!(all["evaluation"]["panel"], TACTICS_EVAL_CARD);
+            assert_eq!(all["starting_xi"]["panel"], SUGGESTED_LINEUP_CARD);
+            assert_eq!(all["staff_meeting"]["available"], false);
+            assert_eq!(
+                all["staff_meeting"]["available_options"],
+                json!(["evaluation", "starting_xi", "data_hub"])
+            );
+            let one = tactics_advice_read(&json!({"section":"staff_meeting"})).unwrap();
+            assert_eq!(one["data"], all["staff_meeting"]);
+            let apply = tactics_advice_apply(&json!({"section":"staff_meeting"})).unwrap_err();
+            assert_eq!(apply.code, Code::NotFound);
+            assert!(apply.message.contains("no action was applied"));
+        }
+    }
 
     #[test]
     fn parse_advice_section_variants() {
