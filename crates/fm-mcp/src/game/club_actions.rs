@@ -278,23 +278,50 @@ const PLAYER: &[&str] = &[
     "PlayerProfileSite",
     "PersonProfilePanel",
 ];
-fn player(name: &str) -> R<Element> {
-    let r = panel(PLAYER)?;
-    let title = unique(
-        named(&r, &["PlayerName", "PersonName", "PlayerHeaderName"])?,
-        "profile identity",
-    )?;
-    if ui::plain(&title).as_deref() != Some(name) {
-        return Err(unavailable("profile is not the exact requested player"));
+const PROFILE_ACTIONS: &[&str] = &["FrameActions", "PlayerHeaderActions"];
+fn profile_actions(name: &str) -> R<Element> {
+    let report = panel(PLAYER)?;
+    let inside = named(&report, &["PlayerName", "PersonName", "PlayerHeaderName"])?;
+    if !inside.is_empty() {
+        let title = unique(inside, "profile identity")?;
+        if ui::plain(&title).as_deref() != Some(name) {
+            return Err(unavailable("profile is not the exact requested player"));
+        }
+        return unique(named(&report, PROFILE_ACTIONS)?, "profile action area");
     }
-    Ok(r)
+
+    // PlayerReport's content and the title bar can be siblings. The existing
+    // recruitment::report_player reads PlayerName independently for that reason.
+    // For a write, never accept a random visible PlayerName (e.g. pitch cards):
+    // require the one exact identity inside a visible title bar, not a row, and
+    // keep the action scoped to that bar or the same visible report.
+    if report.name.as_deref() != Some("PlayerReport") {
+        return Err(unavailable("no identity in the requested profile"));
+    }
+    let bars = visible(json!({"name":"TitleBar"}))?;
+    let titles = visible(json!({"name":"PlayerName", "type":"SIText"}))?;
+    let mut candidates = Vec::new();
+    for title in titles {
+        if ui::shared_segments(&report.path, &title.path) == 0 {
+            continue; // a different Unity document may still render behind the report
+        }
+        let owners: Vec<_> = bars.iter().filter(|bar| bar.contains(&title)).collect();
+        if !owners.is_empty() {
+            candidates.push((unique(owners, "owner of the profile title")?, title));
+        }
+    }
+    let (bar, title) = unique(candidates, "title-bar profile identity")?;
+    if ui::plain(&title).as_deref() != Some(name) {
+        return Err(unavailable("title bar is not the exact requested player"));
+    }
+    let mut frames = named(&report, PROFILE_ACTIONS)?;
+    frames.extend(named(bar, PROFILE_ACTIONS)?);
+    frames.sort_by(|a, b| a.path.cmp(&b.path));
+    frames.dedup_by(|a, b| a.path == b.path);
+    unique(frames, "profile action area")
 }
 fn follow_button(name: &str, follow: bool) -> R<Vec<Element>> {
-    let profile = player(name)?;
-    let r = unique(
-        named(&profile, &["FrameActions", "PlayerHeaderActions"])?,
-        "profile action area",
-    )?;
+    let r = profile_actions(name)?;
     if follow {
         controls(
             &r,

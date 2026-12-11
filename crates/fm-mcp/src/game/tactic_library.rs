@@ -44,8 +44,47 @@ fn changed_slot(before: &Value, after: &Value, action: &str, label: &str) -> boo
         _ => false,
     }
 }
-fn dropdown() -> R<ui::Element> {
-    panel(&["FloatingElement"])
+/// FM keeps idle FloatingElements around, and even active tooltips use this
+/// host (see internationals::open_menu). Only disregard an empty host or a
+/// branch consisting entirely of tooltip labels and their wrappers. Anything
+/// else is a potential foreign menu and must block the opener before a write.
+fn floating_menu() -> R<Option<ui::Element>> {
+    let mut occupied = Vec::new();
+    for host in visible(json!({"name":"FloatingElement"}))? {
+        // A populated menu can exceed the bridge's 200-node traversal result
+        // cap long before it has 200 rows. Classify its controls, not its entire
+        // descendant list. A button containing its own tooltip still blocks.
+        let mut menu_control = false;
+        for kind in ["DropdownRow", "EntryElement", "SIButton"] {
+            if !visible(json!({"under":host.path, "type":kind}))?.is_empty() {
+                menu_control = true;
+                break;
+            }
+        }
+        if menu_control {
+            occupied.push(host);
+            continue;
+        }
+        let contents: Vec<_> = visible(json!({"under":host.path}))?
+            .into_iter()
+            .filter(|n| host.contains(n))
+            .collect();
+        let tips: Vec<_> = contents
+            .iter()
+            .filter(|n| n.name.as_deref() == Some("TooltipLabel"))
+            .collect();
+        let passive = contents
+            .iter()
+            .all(|n| tips.iter().any(|tip| tip.path == n.path || n.contains(tip)));
+        if !passive {
+            occupied.push(host);
+        }
+    }
+    if occupied.is_empty() {
+        Ok(None)
+    } else {
+        unique(occupied, "non-tooltip floating menu").map(Some)
+    }
 }
 pub(crate) fn slot(v: &Value) -> ToolResult {
     let action = required(v, "action")?;
@@ -73,17 +112,20 @@ pub(crate) fn slot(v: &Value) -> ToolResult {
     if action == "rename" && old["tactic"] == next {
         return Ok(json!({"slot":wanted,"verified":true,"changed":false}));
     }
-    if !visible(json!({"name":"FloatingElement"}))?.is_empty() {
-        return Err(unavailable(
-            "close the existing floating menu before managing tactics",
-        ));
-    }
-    let picker = panel(&["tactics-picker"])?;
-    let opener = unique(
-        named(&picker, &["tactics-picker-focusser"])?,
-        "active tactic menu",
-    )?;
-    click(&opener)?;
+    checked_click(|| {
+        if floating_menu()?.is_some() {
+            return Err(unavailable(
+                "close the existing floating menu before managing tactics",
+            ));
+        }
+        if slot_state()? != old {
+            return Err(unavailable("active tactic changed before opening its menu"));
+        }
+        unique(
+            named(&panel(&["tactics-picker"])?, &["tactics-picker-focusser"])?,
+            "active tactic menu",
+        )
+    })?;
     let events: &[&str] = match action {
         "rename" => &["EventFmxRenameTactic"],
         "duplicate" => &["EventFmxDuplicateTactic"],
@@ -95,14 +137,29 @@ pub(crate) fn slot(v: &Value) -> ToolResult {
         "duplicate" => &["DuplicateTacticButton"],
         _ => &["DeleteTacticButton"],
     };
-    verified("open tactic menu", || {
-        Ok((visible(json!({"name":"FloatingElement"}))?.len() == 1).then_some(()))
+    let opened = verified("open tactic menu and bind requested action", || {
+        let Some(menu) = floating_menu()? else {
+            return Ok(None);
+        };
+        let actions = controls(&menu, events, ids)?;
+        match actions.len() {
+            0 => Ok(None),
+            1 => Ok(Some(menu)),
+            _ => Err(unavailable(
+                "more than one matching tactic action in the open menu",
+            )),
+        }
     })?;
     checked_click(|| {
         if slot_state()? != old {
             return Err(unavailable("active tactic changed"));
         }
-        button(&dropdown()?, events, ids)
+        let current =
+            floating_menu()?.ok_or_else(|| unavailable("tactic menu closed before dispatch"))?;
+        if current.path != opened.path {
+            return Err(unavailable("tactic menu changed before dispatch"));
+        }
+        button(&current, events, ids)
     })?;
     if action == "rename" {
         let dlg = wait_panel(&["RenameTacticDialog", "RenameTacticPopup"])?;
@@ -165,10 +222,67 @@ fn selected_name(root: &ui::Element) -> R<Option<String>> {
 fn unique_label(xs: &[String], name: &str) -> bool {
     xs.iter().filter(|s| s.as_str() == name).count() == 1
 }
+const TEAM_SHEET: &[&str] = &["FullScreenTeamSelection", "TacticalPlannerTool"];
+const NO_PRESETS: &str = "no bound team-selection preset list is visible; the tactics pitch or its Quick Pick button is not proof of a preset manager. Open the saved team selections and inspect their list and action bindings; no preset was changed";
+
+/// If controls are rendered inline instead of in a named manager, a matching
+/// caption is *not* enough to write. Do not assume a particular skin has them.
+/// Only load when the exact, unique row exposes the documented select event
+/// (#164) AND a bound current-preset field is already available for read-back.
+fn inline_load(name: &str) -> ToolResult {
+    let get = || -> R<(String, ui::Element, String)> {
+        let sheet = maybe_panel(TEAM_SHEET)?.ok_or_else(|| unavailable(NO_PRESETS))?;
+        let current = selected_name(&sheet)?
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| unavailable(NO_PRESETS))?;
+        let cells = visible(json!({"under":sheet.path,"text":name,"type":"SIText"}))?
+            .into_iter()
+            .filter(|n| {
+                ui::plain(n).as_deref() == Some(name)
+                    && !n.under("column-headers")
+                    && !n.under("NationLink")
+                    && !matches!(
+                        n.name.as_deref(),
+                        Some("ActiveSelectionName" | "CurrentPresetName" | "TooltipLabel")
+                    )
+            })
+            .collect();
+        let cell = unique(cells, "exact rendered preset row label")?;
+        let row = row_for(&sheet, &cell)?;
+        let pick = button(&row, &["EventFmxSelectTeamSelection"], &[])?;
+        Ok((sheet.path, pick, current))
+    };
+    let (owner, first, before) = get()?;
+    if before == name {
+        return Ok(json!({"action":"load","name":name,"verified":true,"changed":false}));
+    }
+    checked_click(|| {
+        let (scope, pick, current) = get()?;
+        if scope != owner || pick != first || current != before {
+            return Err(unavailable(
+                "preset or its owning team sheet changed before load",
+            ));
+        }
+        Ok(pick)
+    })?;
+    verified("inline team-selection preset", || {
+        let Some(sheet) = maybe_panel(TEAM_SHEET)? else {
+            return Ok(None);
+        };
+        Ok((sheet.path == owner && selected_name(&sheet)?.as_deref() == Some(name)).then_some(()))
+    })?;
+    Ok(json!({"action":"load","name":name,"verified":true,"changed":true}))
+}
 pub(crate) fn preset(v: &Value) -> ToolResult {
     let action = required(v, "action")?;
     let name = required(v, "name")?;
-    let root = panel(PRESETS)?;
+    let Some(root) = maybe_panel(PRESETS)? else {
+        return if action == "load" {
+            inline_load(name)
+        } else {
+            Err(unavailable(NO_PRESETS))
+        };
+    };
     let before = named_presets(&root)?;
     let new_name = if action == "rename" {
         required(v, "new_name")?
@@ -290,6 +404,157 @@ mod tests {
         for label in ["Titulares", "First XI"] {
             assert!(unique_label(&[label.into()], label));
             assert!(!unique_label(&[label.into(), label.into()], label));
+        }
+    }
+}
+
+#[cfg(test)]
+mod live_binding_regressions {
+    use super::*;
+    use crate::game::{
+        bridge::tests::{BridgeEnv, ScriptedServer, id_of},
+        ui::fake,
+    };
+    fn server(elements: Vec<Value>) -> ScriptedServer {
+        ScriptedServer::start(move |line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(q["op"], "ui_find", "lookup must not dispatch actions");
+            json!({"id":id_of(line),"ok":true,"result":fake::find(&elements,&q)}).to_string()
+        })
+    }
+
+    #[test]
+    fn empty_float_and_tooltip_do_not_hide_or_impersonate_a_menu() {
+        for tip in ["Uma dica", "A tooltip"] {
+            for mode in 0..4 {
+                let mut xs = vec![
+                    fake::element("0/17", Some("FloatingElement"), "VisualElement", None, &[]),
+                    fake::element("0/18", Some("FloatingElement"), "VisualElement", None, &[]),
+                    fake::element("0/18/0", None, "VisualElement", None, &["FloatingElement"]),
+                    fake::element(
+                        "0/18/0/0",
+                        Some("TooltipLabel"),
+                        "SIText",
+                        Some(tip),
+                        &["FloatingElement"],
+                    ),
+                ];
+                if mode == 1 || mode == 3 {
+                    xs.push(fake::element(
+                        "0/19",
+                        Some("FloatingElement"),
+                        "VisualElement",
+                        None,
+                        &[],
+                    ));
+                    xs.push(fake::element(
+                        "0/19/0",
+                        None,
+                        "DropdownRow",
+                        None,
+                        &["FloatingElement"],
+                    ));
+                }
+                if mode == 2 || mode == 3 {
+                    xs[2]["type"] = json!("SIButton"); // foreign menu with its own hint
+                }
+                let s = server(xs);
+                let _env = BridgeEnv::set(s.addr());
+                let menu = floating_menu();
+                if mode == 3 {
+                    assert!(menu.is_err());
+                } else {
+                    assert_eq!(
+                        menu.unwrap().map(|m| m.path),
+                        match mode {
+                            1 => Some("0/19".into()),
+                            2 => Some("0/18".into()),
+                            _ => None,
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inline_load_requires_the_row_bound_select_event_and_reads_the_new_active_name() {
+        for (label, allowed) in [
+            ("Onze titular", true),
+            ("First eleven", true),
+            ("First eleven", false),
+        ] {
+            let mut selected = false;
+            let srv = ScriptedServer::start(move |line| {
+                let q: Value = serde_json::from_str(line).unwrap();
+                let result = match q["op"].as_str().unwrap() {
+                    "ui_find" => fake::find(
+                        &[
+                            fake::element("0", Some("FullScreenTeamSelection"), "Panel", None, &[]),
+                            fake::element(
+                                "0/2",
+                                Some("CurrentPresetName"),
+                                "SIText",
+                                Some(if selected { label } else { "B" }),
+                                &[],
+                            ),
+                            fake::element("0/4", Some("TableRow"), "VisualElement", None, &[]),
+                            fake::element("0/4/0", Some("text"), "SIText", Some(label), &[]),
+                            fake::element("0/4/1", None, "SIButton", None, &[]),
+                        ],
+                        &q,
+                    ),
+                    "ui_bindings" => json!({"items":[{"path":"0/4/1","events":[{"event_name":
+                        if allowed {"EventFmxSelectTeamSelection"} else {"EventFmxQuickPick"}}]}]}),
+                    "ui_press" => {
+                        assert!(allowed && !selected);
+                        assert_eq!(q["path"], "0/4/1");
+                        selected = true;
+                        json!({})
+                    }
+                    other => panic!("unexpected operation: {other}"),
+                };
+                json!({"id":id_of(line),"ok":true,"result":result}).to_string()
+            });
+            let _env = BridgeEnv::set(srv.addr());
+            let output = preset(&json!({"action":"load","name":label}));
+            if allowed {
+                assert_eq!(output.unwrap()["verified"], true);
+                assert_eq!(
+                    preset(&json!({"action":"load","name":label})).unwrap()["changed"],
+                    false
+                );
+            } else {
+                assert!(output.is_err());
+            }
+            assert_eq!(
+                srv.requests()
+                    .iter()
+                    .filter(|q| q["op"] == "ui_press")
+                    .count(),
+                usize::from(allowed)
+            );
+        }
+    }
+
+    #[test]
+    fn plain_team_sheet_is_not_a_preset_manager_and_quick_pick_is_not_pressed() {
+        for name in ["Titulares", "Starting XI"] {
+            let s = server(vec![
+                fake::element("0/6", Some("FullScreenTeamSelection"), "Panel", None, &[]),
+                fake::element(
+                    "0/6/1",
+                    Some("SpeakToActionsVisible-QuickPick"),
+                    "VisualElement",
+                    None,
+                    &["FullScreenTeamSelection"],
+                ),
+            ]);
+            let _env = BridgeEnv::set(s.addr());
+            for cmd in ["load", "save", "rename"] {
+                let e = preset(&json!({"action":cmd,"name":name,"new_name":"B"})).unwrap_err();
+                assert!(e.message.contains("no bound team-selection preset list"));
+            }
         }
     }
 }
