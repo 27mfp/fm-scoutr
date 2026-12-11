@@ -983,9 +983,8 @@ pub(crate) struct Played {
     pub(crate) venue: Option<Venue>,
     /// UI path of the score cell, so a neutral venue can open `PastMatchTeamReport`.
     pub(crate) score_path: Option<String>,
-    /// When `venue == Some(Venue::Neutral)`, whether the managed club is nominal home (`true`)
-    /// or nominal away (`false`), resolved from `PastMatchTeamReport`.
-    pub(crate) neutral_club_is_home: Option<bool>,
+    /// Nominal home/away side from an identified match report, independent of physical venue.
+    pub(crate) report_home_side: Option<bool>,
 }
 
 impl Played {
@@ -995,17 +994,17 @@ impl Played {
     }
 
     /// The managed club's goals and the opponent's, when the venue says which side is which. A
-    /// neutral venue uses `neutral_club_is_home` once resolved from `PastMatchTeamReport`.
+    /// neutral venue uses `report_home_side` once resolved from `PastMatchTeamReport`.
     pub(crate) fn oriented(&self) -> Option<(u32, u32)> {
         self.orient(self.goals)
     }
 
     /// A home-first pair (the goals, the shoot-out) as the managed club's and the opponent's.
     fn orient(&self, (home, away): (u32, u32)) -> Option<(u32, u32)> {
-        let club_is_home = match self.venue? {
-            Venue::Home => true,
-            Venue::Away => false,
-            Venue::Neutral => self.neutral_club_is_home?,
+        let club_is_home = match self.venue {
+            Some(Venue::Home) => true,
+            Some(Venue::Away) => false,
+            Some(Venue::Neutral) | None => self.report_home_side?,
         };
         Some(if club_is_home {
             (home, away)
@@ -1017,6 +1016,60 @@ impl Played {
 
 fn is_score_cell(text: &Element) -> bool {
     FIXTURE_SCORES.iter().any(|cell| text.under(cell))
+}
+
+// Only team identities printed by the UI. A player's nationality/name, stadium country
+// or flag in a ratings row is not a match participant.
+fn team_cell(el: &Element) -> bool {
+    el.shown
+        && ![
+            "Player",
+            "player-name-button-template",
+            "Stadium",
+            "column-headers",
+        ]
+        .iter()
+        .any(|a| el.under(a))
+        && (matches!(
+            el.name.as_deref(),
+            Some("ClubName" | "TeamName" | "NationName")
+        ) || [CLUB_LINK, "NationLink", "TeamLink"]
+            .iter()
+            .any(|a| el.under(a)))
+}
+
+fn unique<T: PartialEq>(mut values: impl Iterator<Item = T>) -> Option<T> {
+    let first = values.next()?;
+    values.all(|other| other == first).then_some(first)
+}
+
+// FixtureSchedule/Agenda is the managed team's own schedule: its single team cell is the
+// opponent and its C/F/N or H/A/N marker is relative to the manager, not to the scoreboard.
+// Limit the search at the previous score or date so a binding row cannot borrow a team.
+fn fixture_identity(texts: &[Element], at: usize) -> (Option<String>, Option<Venue>) {
+    fn date(el: &Element) -> bool {
+        plain(el).is_some_and(|s| {
+            s.split_whitespace().any(|word| {
+                let fields: Vec<_> = word.split('/').collect();
+                (2..=3).contains(&fields.len())
+                    && fields
+                        .iter()
+                        .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+        })
+    }
+    let from = texts[..at]
+        .iter()
+        .rposition(|t| is_score_cell(t) || date(t))
+        .map_or(0, |i| i + 1);
+    let row = &texts[from..at];
+    let opponent = unique(row.iter().filter(|t| team_cell(t)).filter_map(plain));
+    let venue = unique(
+        row.iter()
+            .filter(|t| t.shown && !team_cell(t))
+            .filter_map(|t| plain(t).as_deref().and_then(Venue::parse)),
+    );
+    (opponent, venue)
 }
 
 /// The latest played fixture in a fixtures list, read in tree order.
@@ -1045,14 +1098,7 @@ pub(crate) fn latest_result(texts: &[Element]) -> Option<Played> {
         }
     }
     let (at, score, goals, penalties) = newest?;
-    let club_at = texts[..at].iter().rposition(|text| text.under(CLUB_LINK));
-    let opponent = club_at.and_then(|club| plain(&texts[club]));
-    let venue = club_at.and_then(|club| {
-        texts[club + 1..at]
-            .iter()
-            .filter(|text| !text.under(CLUB_LINK) && !is_score_cell(text))
-            .find_map(|text| plain(text).as_deref().and_then(Venue::parse))
-    });
+    let (opponent, venue) = fixture_identity(texts, at);
     Some(Played {
         score,
         goals,
@@ -1060,7 +1106,7 @@ pub(crate) fn latest_result(texts: &[Element]) -> Option<Played> {
         opponent,
         venue,
         score_path: Some(texts[at].path.clone()),
-        neutral_club_is_home: None,
+        report_home_side: None,
     })
 }
 
@@ -1109,15 +1155,31 @@ pub(crate) fn post_match_result(title: &[Element], rows: &[Element]) -> Option<P
         let (goals, penalties) = plain(score)
             .filter(|_| score.under(ROUND_SCORE))
             .and_then(|s| parse_result_cell(&s))?;
-        let home = rows[..at]
+        // A scheduled row may not have a score at all. The following home side (or
+        // preceding away side) also starts/ends a fixture, even without a score cell.
+        let start = rows[..at]
             .iter()
-            .rev()
-            .find(|text| text.under(ROUND_HOME) && text.under(CLUB_LINK))
-            .and_then(plain)?;
-        let away = rows[at + 1..]
+            .rposition(|t| t.under(ROUND_SCORE) || (t.under(ROUND_AWAY) && team_cell(t)))
+            .map_or(0, |i| i + 1);
+        let end = rows[at + 1..]
             .iter()
-            .find(|text| text.under(ROUND_AWAY) && text.under(CLUB_LINK))
-            .and_then(plain)?;
+            .position(|t| t.under(ROUND_SCORE) || (t.under(ROUND_HOME) && team_cell(t)))
+            .map_or(rows.len(), |i| at + 1 + i);
+        let home = unique(
+            rows[start..at]
+                .iter()
+                .filter(|t| t.under(ROUND_HOME) && team_cell(t))
+                .filter_map(plain),
+        )?;
+        let away = unique(
+            rows[at + 1..end]
+                .iter()
+                .filter(|t| t.under(ROUND_AWAY) && team_cell(t))
+                .filter_map(plain),
+        )?;
+        if home == away {
+            return None;
+        }
         let venue = if away == opponent {
             Venue::Home
         } else if home == opponent {
@@ -1132,7 +1194,7 @@ pub(crate) fn post_match_result(title: &[Element], rows: &[Element]) -> Option<P
             opponent: Some(opponent.clone()),
             venue: Some(venue),
             score_path: None,
-            neutral_club_is_home: None,
+            report_home_side: None,
         })
     })
 }
@@ -1385,6 +1447,15 @@ fn read_result(log: &mut Log, before: &Before) -> Result<Value, ToolError> {
         if played.is_some() {
             break;
         }
+        // The current partial fixture's score path is only actionable on this screen.
+        if let Some(mut pending) =
+            latest_result(&fixture_texts()?).filter(|row| !before.is_previous(row))
+        {
+            orient_via_report(&mut pending, log);
+            if pending.report_home_side.is_some() && !before.is_previous(&pending) {
+                return Ok(result_json(pending, "fixtures"));
+            }
+        }
         bridge::open_tab(Some(screen))?;
         played = wait_tries(
             "result",
@@ -1429,7 +1500,7 @@ fn read_result(log: &mut Log, before: &Before) -> Result<Value, ToolError> {
         fallback = fallback.filter(Played::is_complete);
     }
     if let Some(mut played) = played.or(fallback) {
-        orient_neutral_via_report(&mut played, log);
+        orient_via_report(&mut played, log);
         return Ok(result_json(played, "fixtures"));
     }
     let list = bridge::inbox_list(false, false).ok();
@@ -2454,14 +2525,19 @@ pub(crate) fn past_match_report_sides(
         let s = strip_markup(el.text.as_deref()?);
         (!s.is_empty()).then_some(s)
     };
-    let home = texts
-        .iter()
-        .find(|el| el.name.as_deref() == Some("ClubName") && el.under(ROUND_HOME))
-        .and_then(plain)?;
-    let away = texts
-        .iter()
-        .find(|el| el.name.as_deref() == Some("ClubName") && el.under(ROUND_AWAY))
-        .and_then(plain)?;
+    let side = |anchor| {
+        unique(
+            texts
+                .iter()
+                .filter(|el| el.under(anchor) && team_cell(el))
+                .filter_map(plain),
+        )
+    };
+    let home = side(ROUND_HOME)?;
+    let away = side(ROUND_AWAY)?;
+    if home.eq_ignore_ascii_case(&away) {
+        return None;
+    }
     let score = texts
         .iter()
         .find(|el| el.name.as_deref() == Some("IsMatch"))
@@ -2469,21 +2545,140 @@ pub(crate) fn past_match_report_sides(
     Some((home, away, score))
 }
 
-/// When a fixture row is marked neutral (`Venue::Neutral`), open its `PastMatchTeamReport` via
-/// the score cell so we can see which team is nominal home vs away and orient the score.
-fn orient_neutral_via_report(played: &mut Played, log: &mut Log) {
-    if played.venue != Some(Venue::Neutral) || played.neutral_club_is_home.is_some() {
+// The bridge returns at most twelve ancestors per text. In a deeply nested team link the
+// side can fall off the list. Re-query each *unique visible side of this report* by path,
+// never pair two unconstrained team labels by their display order.
+fn read_report_sides(
+    report: &Element,
+    texts: &[Element],
+) -> Result<Option<(String, String, Option<String>)>, ToolError> {
+    if let Some(sides) = past_match_report_sides(texts) {
+        return Ok(Some(sides));
+    }
+    let side = |anchor| -> Result<Option<String>, ToolError> {
+        let roots = shown(json!({"name":anchor,"under":report.path,"limit":8}))?;
+        let mut roots = roots
+            .iter()
+            .filter(|n| n.name.as_deref() == Some(anchor) && report.contains(n));
+        let Some(root) = roots.next() else {
+            return Ok(None);
+        };
+        if roots.next().is_some() {
+            return Ok(None);
+        }
+        let cells = shown(json!({"type":"SIText","under":root.path,"limit":80}))?;
+        Ok(unique(
+            cells
+                .iter()
+                .filter(|n| root.contains(n) && team_cell(n))
+                .filter_map(plain),
+        ))
+    };
+    let (Some(home), Some(away)) = (side(ROUND_HOME)?, side(ROUND_AWAY)?) else {
+        return Ok(None);
+    };
+    if home.eq_ignore_ascii_case(&away) {
+        return Ok(None);
+    }
+    let score = unique(
+        texts
+            .iter()
+            .filter(|t| t.shown && t.name.as_deref() == Some("IsMatch"))
+            .filter_map(plain),
+    );
+    Ok(Some((home, away, score)))
+}
+
+/// A visible link/name *inside* the manager's own nation button, not any national team
+/// the user might happen to be viewing. A generic navigation caption isn't an identity.
+fn managed_nation_name() -> Option<String> {
+    let controls = shown(json!({"name":"NationButton","limit":12})).ok()?;
+    let mut own = controls
+        .iter()
+        .filter(|n| n.name.as_deref() == Some("NationButton") && n.under("ManagingNationButtons"));
+    let button = own.next()?;
+    if own.next().is_some() {
+        return None;
+    }
+    let labels = shown(json!({"type":"SIText","under":button.path,"limit":20})).ok()?;
+    unique(
+        labels
+            .iter()
+            .filter(|n| button.contains(n) && team_cell(n))
+            .filter_map(plain),
+    )
+}
+
+fn resolve_report(played: &mut Played, home: &str, away: &str, managed: Option<&str>) -> bool {
+    let side_of = |name: &str| match (
+        name.trim().eq_ignore_ascii_case(home),
+        name.trim().eq_ignore_ascii_case(away),
+    ) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        _ => None,
+    };
+    let us = managed.and_then(side_of);
+    let via_opponent = played
+        .opponent
+        .as_deref()
+        .and_then(side_of)
+        .map(|side| !side);
+    let via_venue = match played.venue {
+        Some(Venue::Home) => Some(true),
+        Some(Venue::Away) => Some(false),
+        _ => None,
+    };
+    // A named participant contradicting the report means it is not safe to orient this row.
+    if managed.is_some() && us.is_none() || played.opponent.is_some() && via_opponent.is_none() {
+        return false;
+    }
+    let Some(is_home) = unique([us, via_opponent, via_venue].into_iter().flatten()) else {
+        return false;
+    };
+    played.opponent = Some(if is_home { away } else { home }.to_owned());
+    played.report_home_side = Some(is_home);
+    // A nominal home side need not have home venue (international tournament games).
+    true
+}
+
+fn orient_via_report(played: &mut Played, log: &mut Log) {
+    if played.is_complete() && played.venue != Some(Venue::Neutral) {
         return;
     }
-    let (Some(score_path), Some(opponent)) = (&played.score_path, &played.opponent) else {
+    let Some(score_path) = &played.score_path else {
         return;
     };
+    // A fallback row may have come from a screen since replaced by the retry loop.
+    // Re-check the current score cell before touching that transient path.
+    let Ok(current) = fixture_texts() else { return };
+    let Some(current) = latest_result(&current) else {
+        return;
+    };
+    if current.score_path != played.score_path
+        || current.score != played.score
+        || current.venue != played.venue
+        || current.opponent != played.opponent
+    {
+        return;
+    }
+    let managed = if played.opponent.is_none() {
+        managed_nation_name()
+    } else {
+        None
+    };
+    if played.opponent.is_none()
+        && managed.is_none()
+        && !matches!(played.venue, Some(Venue::Home | Venue::Away))
+    {
+        return;
+    }
     if bridge::ui_press(score_path, None, false).is_err() {
         return;
     }
     let Ok(report) = wait_tries(
         "result",
-        "PastMatchTeamReport opening for neutral venue orientation",
+        "PastMatchTeamReport opening for fixture orientation",
         BIND_TRIES,
         || {
             Ok(find(json!({ "name": PAST_MATCH_REPORT, "limit": 3 }))?
@@ -2496,20 +2691,17 @@ fn orient_neutral_via_report(played: &mut Played, log: &mut Log) {
     let Ok(texts) = shown(json!({ "type": "SIText", "under": report.path, "limit": 60 })) else {
         return;
     };
-    if let Some((home, away, _)) = past_match_report_sides(&texts) {
-        if home.eq_ignore_ascii_case(opponent) {
-            played.neutral_club_is_home = Some(false);
-            log.push(
-                Stage::Finished,
-                format!("oriented neutral venue via PastMatchTeamReport ({home} vs {away})"),
-            );
-        } else if away.eq_ignore_ascii_case(opponent) {
-            played.neutral_club_is_home = Some(true);
-            log.push(
-                Stage::Finished,
-                format!("oriented neutral venue via PastMatchTeamReport ({home} vs {away})"),
-            );
+    if let Ok(Some((home, away, score))) = read_report_sides(&report, &texts)
+        && match score.as_deref() {
+            Some(s) => parse_result_cell(s) == Some((played.goals, played.penalties)),
+            None => played.venue == Some(Venue::Neutral) && played.opponent.is_some(),
         }
+        && resolve_report(played, &home, &away, managed.as_deref())
+    {
+        log.push(
+            Stage::Finished,
+            format!("oriented fixture via PastMatchTeamReport ({home} vs {away})"),
+        );
     }
 }
 
@@ -2587,15 +2779,9 @@ pub fn match_report_read(arguments: &Value) -> ToolResult {
             let Some(score) = plain(el).filter(|s| !scores_in(s).is_empty()) else {
                 continue;
             };
-            let club_at = texts[..at].iter().rposition(|t| t.under(CLUB_LINK));
-            let opp = club_at.and_then(|c| plain(&texts[c])).unwrap_or_default();
-            let venue = club_at.and_then(|c| {
-                texts[c + 1..at]
-                    .iter()
-                    .filter(|t| !t.under(CLUB_LINK) && !t.under(FIXTURE_CELL))
-                    .find_map(|t| plain(t).as_deref().and_then(Venue::parse))
-                    .map(|v| v.name().to_string())
-            });
+            let (opponent, venue) = fixture_identity(&texts, at);
+            let opp = opponent.unwrap_or_default();
+            let venue = venue.map(|v| v.name().to_owned());
             played_rows.push((opp, venue, score, el.clone()));
         }
 
@@ -2630,7 +2816,7 @@ pub fn match_report_read(arguments: &Value) -> ToolResult {
         let s = strip_markup(el.text.as_deref()?);
         (!s.is_empty()).then_some(s)
     };
-    let (home_team, away_team, score) = past_match_report_sides(&texts).ok_or_else(|| {
+    let (home_team, away_team, score) = read_report_sides(&report, &texts)?.ok_or_else(|| {
         not_confirmed(
             PAST_MATCH_REPORT,
             "could not read HomeTeam/AwayTeam on PastMatchTeamReport",
@@ -2923,7 +3109,7 @@ mod tests {
             opponent: Some("Chigaco Fire".into()),
             venue: Some(Venue::Neutral),
             score_path: Some("0/6/0/score".into()),
-            neutral_club_is_home: None,
+            report_home_side: None,
         };
         assert_eq!(played.oriented(), None);
 
@@ -2967,7 +3153,7 @@ mod tests {
         assert_eq!(away, "Houston");
         assert_eq!(score.as_deref(), Some("0 - 1"));
         if home.eq_ignore_ascii_case(played.opponent.as_deref().unwrap()) {
-            played.neutral_club_is_home = Some(false);
+            played.report_home_side = Some(false);
         }
         assert_eq!(played.oriented(), Some((1, 0)));
     }
@@ -4063,7 +4249,7 @@ mod tests {
             opponent: Some("Benfica".into()),
             venue: Some(Venue::Home),
             score_path: None,
-            neutral_club_is_home: None,
+            report_home_side: None,
         };
         assert_eq!(result_json(played, "fixtures")["shootout"], Value::Null);
     }
@@ -4081,7 +4267,7 @@ mod tests {
             opponent: None,
             venue: None,
             score_path: None,
-            neutral_club_is_home: None,
+            report_home_side: None,
         };
         assert!(before.is_previous(&row));
         row.opponent = Some("Strasbourg".into());
@@ -4109,6 +4295,108 @@ mod tests {
     }
 
     #[test]
+    fn national_fixture_has_manager_relative_home_away_and_outcome_in_both_languages() {
+        for (away, home_marker, away_marker) in [("Denmark", "H", "A"), ("Dinamarca", "C", "F")] {
+            for (marker, goals, venue, outcome) in [
+                (home_marker, (2, 0), "home", "win"),
+                (away_marker, (0, 2), "away", "loss"),
+            ] {
+                let texts = [
+                    row("0/2/0", "24/9/2026", &["View"]),
+                    row(
+                        "0/2/1",
+                        &format!("<link=\"0\">{away}</link>"),
+                        &["NationLink"],
+                    ),
+                    row("0/2/2", marker, &["VenueBadge"]),
+                    row("0/2/3", "2 - 0", &[FIXTURE_CELL]),
+                ];
+                let played = result_json(latest_result(&texts).unwrap(), "fixtures");
+                assert_eq!(played["opponent"], away);
+                assert_eq!(played["venue"], venue);
+                assert_eq!(
+                    (
+                        played["goals_for"].as_i64().unwrap(),
+                        played["goals_against"].as_i64().unwrap()
+                    ),
+                    goals
+                );
+                assert_eq!(played["outcome"], outcome);
+            }
+        }
+    }
+
+    #[test]
+    fn report_reads_deep_international_side_links_and_the_visible_managers_own_nation() {
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let nodes = match (req["op"].as_str(),req["name"].as_str(),req["under"].as_str()) {
+                (Some("game_state"),_,_) => return json!({"id":id_of(line),"ok":true,"result":{"open_panels":[PAST_MATCH_REPORT]}}).to_string(),
+                (Some("ui_find"),Some(PAST_MATCH_REPORT),_) => json!([{"path":"0/r","name":PAST_MATCH_REPORT,"shown":true}]),
+                (Some("ui_find"),Some("NationButton"),_) => json!([{"path":"0/nav","name":"NationButton","shown":true,"ancestors":["ManagingNationButtons"]}]),
+                (Some("ui_find"),None,Some("0/nav")) => json!([{"path":"0/nav/1","shown":true,"name":"NationName","text":"Portugal"}, {"path":"0/other/1","shown":true,"name":"NationName","text":"Spain"}, {"path":"0/nav/2","shown":true,"name":"label","text":"Nation"}]),
+                (Some("ui_find"),None,Some("0/r")) => json!([{"path":"0/r/s","name":"IsMatch","text":"2 - 0","shown":true}]),
+                (Some("ui_find"),Some(ROUND_HOME),Some("0/r")) => json!([{"path":"0/r/h","name":ROUND_HOME,"shown":true}]),
+                (Some("ui_find"),Some(ROUND_AWAY),Some("0/r")) => json!([{"path":"0/r/a","name":ROUND_AWAY,"shown":true}]),
+                (Some("ui_find"),None,Some("0/r/h")) => json!([{"path":"0/r/h/name","name":"primary-text","text":"Portugal","shown":true,"ancestors":["NationLink","View"]}]),
+                (Some("ui_find"),None,Some("0/r/a")) => json!([{"path":"0/r/a/name","name":"primary-text","text":"Dinamarca","shown":true,"ancestors":["TeamLink","View"]}]),
+                other => panic!("unexpected bridge request: {other:?}"),
+            };
+            json!({"id":id_of(line),"ok":true,"result":{"matches":nodes}}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        assert_eq!(managed_nation_name().as_deref(), Some("Portugal"));
+        let answer = match_report_read(&json!({})).unwrap();
+        assert_eq!(answer["home_team"], "Portugal");
+        assert_eq!(answer["away_team"], "Dinamarca");
+        assert_eq!(answer["goals"], json!([2, 0]));
+    }
+
+    #[test]
+    fn a_binding_national_fixture_does_not_borrow_its_neighbours_team_or_guess_between_nations() {
+        let mut texts = vec![
+            row("r1/name", "Denmark", &["NationLink"]),
+            row("r1/venue", "H", &["VenueBadge"]),
+            row("r1/score", "2 - 0", &[FIXTURE_CELL]),
+            row("r2/score", "0 - 0", &[FIXTURE_CELL]),
+        ];
+        let played = latest_result(&texts).unwrap();
+        assert_eq!((played.opponent, played.venue), (None, None));
+        texts.insert(3, row("r2/name1", "Portugal", &["NationLink"]));
+        texts.insert(4, row("r2/name2", "France", &["NationLink"]));
+        assert_eq!(latest_result(&texts).unwrap().opponent, None);
+    }
+
+    #[test]
+    fn report_identifies_nations_on_their_own_sides_ignoring_hidden_and_player_links() {
+        for away in ["Denmark", "Dinamarca"] {
+            let mut cells = vec![
+                row("a", "Portugal", &["NationLink", ROUND_HOME]),
+                row("b", away, &["NationLink", ROUND_AWAY]),
+                row("c", "Wrong", &["NationLink", "Player", ROUND_HOME]),
+                row("d", "Hidden", &["NationLink", ROUND_AWAY]),
+            ];
+            cells[3].shown = false;
+            let (h, a, _) = past_match_report_sides(&cells).unwrap();
+            assert_eq!((h.as_str(), a.as_str()), ("Portugal", away));
+            let mut played = latest_result(&[
+                row("r/v", "N", &["VenueBadge"]),
+                row("r/s", "2 - 0", &[FIXTURE_CELL]),
+            ])
+            .unwrap();
+            assert!(!resolve_report(&mut played, &h, &a, None));
+            assert!(!resolve_report(&mut played, &h, &a, Some("Port")));
+            assert!(resolve_report(&mut played, &h, &a, Some("Portugal")));
+            assert_eq!(played.opponent.as_deref(), Some(away));
+            assert_eq!(played.oriented(), Some((2, 0)));
+            assert_eq!(played.venue, Some(Venue::Neutral));
+            assert!(!resolve_report(&mut played, &h, &a, Some(away)));
+            cells.push(row("e", "Spain", &["NationLink", ROUND_HOME]));
+            assert!(past_match_report_sides(&cells).is_none());
+        }
+    }
+
+    #[test]
     fn todays_shootout_is_the_latest_result_not_the_match_before() {
         // Live (2026-12-09): Strasbourg 0-1 on 11/8, then the FA Community Shield on 16/8.
         let texts = [
@@ -4128,7 +4416,7 @@ mod tests {
         assert_eq!(played.penalties, Some((3, 2)));
         let mut away = played;
         away.venue = Some(Venue::Neutral);
-        away.neutral_club_is_home = Some(false);
+        away.report_home_side = Some(false);
         let reply = result_json(away, "fixtures");
         assert_eq!(reply["outcome"], json!("draw"));
         assert_eq!(reply["shootout"], json!("loss"));
