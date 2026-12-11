@@ -1,0 +1,530 @@
+//! Live FM27 menus (#270). A label can only disambiguate rows of a menu we opened
+//! from the right SIDropdown. Never search the entire screen for Save or Clear.
+use super::*;
+use crate::game::bridge;
+
+const MANAGE_LINE: &[&str] = &[
+    "Manage Team Line-up",
+    "Manage Team Starting XI",
+    "Gerir formação inicial da equipa",
+    "Gerir alinhamento da equipa",
+    "Gerir onze da equipa",
+    "Gerir equipa inicial",
+];
+const SAVE_XI: &[&str] = &[
+    "Save Team Selection",
+    "Gravar Selecção da Equipa",
+    "Guardar seleção de equipa",
+    "Guardar selecção da equipa",
+    "Guardar seleção da equipa",
+];
+const MANAGE_XI: &[&str] = &["Manage Selection", "Gerir seleção", "Gerir selecção"];
+const SAVE: &[&str] = &["Save", "Guardar", "Gravar"];
+const CANCEL: &[&str] = &["Cancel", "Cancelar"];
+
+pub(super) fn slot_opener(picker: &ui::Element, action: &str) -> R<ui::Element> {
+    let dropdowns = visible(json!({"under":picker.path, "type":"SIDropdown"}))?;
+    let found = dropdowns
+        .into_iter()
+        .filter(|n| {
+            n.enabled
+                && match action {
+                    "duplicate" => {
+                        n.name.as_deref() == Some("dropdown-base-no-background")
+                            && n.under("dropdown")
+                            && !n.under("tactics-picker-focusser")
+                            && !n.under("active")
+                    }
+                    _ => {
+                        n.name.as_deref() == Some("dropdown")
+                            && n.under("tactics-picker-focusser")
+                            && n.under("active")
+                    }
+                }
+        })
+        .collect::<Vec<_>>();
+    if found.is_empty() {
+        // Older skins expose a directly actionable button, not the focus wrapper.
+        return unique(
+            visible(
+                json!({"under":picker.path,"type":"SIButton","name":"tactics-picker-focusser"}),
+            )?,
+            "tactic menu opener",
+        );
+    }
+    unique(found, "slot-owned tactic dropdown")
+}
+
+struct Row {
+    label: String,
+    row: ui::Element,
+    child: Option<ui::Element>,
+}
+fn level(menu: &ui::Element, depth: u8) -> R<Vec<Row>> {
+    let prefix = format!("{}/{}/", menu.path, depth);
+    let mut entries = vec![];
+    // Query below the existing host, not a possibly absent /1 path while
+    // Unity is binding the submenu. Child indexes are local to this host.
+    let rendered = visible(json!({"under":menu.path,"type":"DropdownRow"}))?;
+    let typed: Vec<_> = rendered
+        .iter()
+        .filter(|row| row.path.starts_with(&prefix))
+        .collect();
+    if typed.is_empty() {
+        // Some skins expose only the text entries (the same path used by
+        // game_quick_pick). Still restrict both level and entry identity.
+        for cell in visible(json!({"under":menu.path,"type":"SIText","name":"text"}))?
+            .into_iter()
+            .filter(|e| e.path.starts_with(&prefix) && !e.under("TooltipLabel"))
+        {
+            if let Some(label) = ui::plain(&cell) {
+                entries.push(Row {
+                    label,
+                    row: cell,
+                    child: None,
+                })
+            }
+        }
+    } else {
+        for row in typed {
+            let labels = texts(row)?
+                .into_iter()
+                .filter(|n| {
+                    n.name.as_deref() != Some("TooltipLabel")
+                        && !n.under("TooltipLabel")
+                        && ui::plain(n).is_some()
+                })
+                .collect::<Vec<_>>();
+            // Dividers and just-mounted rows can have no text. They are not
+            // actions; let the enclosing wait poll for a bound option.
+            if labels.is_empty() {
+                continue;
+            }
+            let cell = unique(labels, "label in one dropdown row")?;
+            let mut children = named(row, &["ChildDropdown"])?;
+            if children.len() > 1 {
+                return Err(unavailable("ambiguous dropdown row opener"));
+            }
+            entries.push(Row {
+                label: ui::plain(&cell).unwrap(),
+                row: cell,
+                child: children.pop(),
+            });
+        }
+    }
+    Ok(entries)
+}
+/// The bridge rechecks the full visible caption on the game thread. A recycled
+/// option path cannot run the entry that replaced it between lookup and press.
+pub(super) fn press_item(find: impl Fn() -> R<ui::Element>) -> R<()> {
+    let a = find()?;
+    let b = find()?;
+    if a != b || !b.enabled {
+        return Err(unavailable("dropdown item moved or was disabled"));
+    }
+    if b.text.is_some()
+        && !matches!(
+            b.name.as_deref(),
+            Some(
+                "ChildDropdown"
+                    | "RenameTacticButton"
+                    | "DuplicateTacticButton"
+                    | "DeleteTacticButton"
+            )
+        )
+    {
+        let q = json!({"path":b.path,"exact_text":b.text,"expect_type":"SIText","under_named":"FloatingElement"});
+        bridge::request("ui_press", q.as_object().unwrap().clone())?;
+        Ok(())
+    } else {
+        click(&b)
+    }
+}
+fn one<'a>(rows: &'a [Row], labels: &[&str]) -> R<Option<&'a Row>> {
+    let xs = rows
+        .iter()
+        .filter(|r| ui::matches_any(&r.label, labels))
+        .collect::<Vec<_>>();
+    if xs.is_empty() {
+        Ok(None)
+    } else {
+        unique(xs, "matching menu entry").map(Some)
+    }
+}
+pub(super) fn slot_choices(
+    menu: &ui::Element,
+    events: &[&str],
+    ids: &[&str],
+    action: &str,
+) -> R<Vec<ui::Element>> {
+    let bound = controls(menu, events, &[])?;
+    if !bound.is_empty() {
+        return Ok(bound);
+    }
+    let rows = level(menu, 0)?;
+    if rows.is_empty() {
+        return controls(menu, events, ids);
+    }
+    // A named entry in the wrong dropdown must never get a write. In particular
+    // Save / Load are tactic-file actions, not a way to rename the active slot.
+    let target = match action {
+        "duplicate"
+            if one(
+                &rows,
+                &[
+                    "Create New Tactic",
+                    "Criar Nova Táctica",
+                    "Criar Nova Tática",
+                ],
+            )?
+            .is_some()
+                && one(
+                    &rows,
+                    &["Load Tactic", "Carregar Táctica", "Carregar Tática"],
+                )?
+                .is_some() =>
+        {
+            one(&rows, &["Copy Tactic", "Copiar Táctica", "Copiar Tática"])?
+        }
+        "delete"
+            if one(&rows, SAVE)?.is_some()
+                && one(&rows, &["Load...", "Load…", "Carregar...", "Carregar…"])?.is_some() =>
+        {
+            one(
+                &rows,
+                &[
+                    "Clear Slot",
+                    "Limpar espaço",
+                    "Limpar posição",
+                    "Limpar vaga",
+                ],
+            )?
+        }
+        "rename" => {
+            let bound = controls(menu, events, ids)?;
+            if bound.is_empty() && one(&rows, SAVE)?.is_some() {
+                return Err(unavailable(
+                    "the active tactic dropdown offers file Save/Load, not Rename; no file or tactic was changed",
+                ));
+            }
+            return Ok(bound);
+        }
+        _ => None,
+    };
+    Ok(target
+        .filter(|r| r.row.enabled)
+        .map(|r| r.row.clone())
+        .into_iter()
+        .collect())
+}
+pub(super) fn quick_pick(sheet: &ui::Element) -> R<Option<ui::Element>> {
+    let found: Vec<_> = visible(
+        json!({"under":sheet.path,"name":"dropdown-base-no-background","type":"SIDropdown"}),
+    )?
+    .into_iter()
+    .filter(|n| {
+        n.enabled
+            && n.under("SpeakToActionsVisible-QuickPick")
+            && n.under("DropdownMode")
+            && n.under("dropdown")
+    })
+    .collect();
+    if found.is_empty() {
+        Ok(None)
+    } else {
+        unique(found, "Quick Pick dropdown (not Quick Pick itself)").map(Some)
+    }
+}
+fn require_sheet(sheet: &ui::Element) -> R<()> {
+    if panel(TEAM_SHEET)?.path != sheet.path {
+        return Err(unavailable("team sheet changed; no action dispatched"));
+    }
+    Ok(())
+}
+fn current_menu(menu: &ui::Element) -> R<ui::Element> {
+    floating_menu()?
+        .filter(|m| m.path == menu.path)
+        .ok_or_else(|| unavailable("team selection menu changed before dispatch"))
+}
+fn submenu(sheet: &ui::Element, opener: &ui::Element) -> R<ui::Element> {
+    checked_click(|| {
+        require_sheet(sheet)?;
+        if floating_menu()?.is_some()
+            || maybe_panel(&["GenericModalDialog"])?.is_some()
+            || quick_pick(sheet)?.as_ref() != Some(opener)
+        {
+            return Err(unavailable(
+                "another menu/dialog is open or the Quick Pick dropdown moved",
+            ));
+        }
+        Ok(opener.clone())
+    })?;
+    let menu = verified("Quick Pick menu", || {
+        let Some(m) = floating_menu()? else {
+            return Ok(None);
+        };
+        Ok(one(&level(&m, 0)?, MANAGE_LINE)?.is_some().then_some(m))
+    })?;
+    press_item(|| {
+        require_sheet(sheet)?;
+        let rows = level(&current_menu(&menu)?, 0)?;
+        let row =
+            one(&rows, MANAGE_LINE)?.ok_or_else(|| unavailable("Manage Team Line-up missing"))?;
+        Ok(row.child.as_ref().unwrap_or(&row.row).clone())
+    })?;
+    verified("Manage Team Line-up submenu", || {
+        let rows = level(&current_menu(&menu)?, 1)?;
+        Ok((one(&rows, SAVE_XI)?.is_some() && one(&rows, MANAGE_XI)?.is_some()).then_some(()))
+    })?;
+    Ok(menu)
+}
+fn choose(sheet: &ui::Element, menu: &ui::Element, labels: &[&str]) -> R<String> {
+    let lookup = || -> R<(String, ui::Element)> {
+        require_sheet(sheet)?;
+        let rows = level(&current_menu(menu)?, 1)?;
+        let r = one(&rows, labels)?.ok_or_else(|| unavailable("team-selection submenu changed"))?;
+        Ok((r.label.clone(), r.child.as_ref().unwrap_or(&r.row).clone()))
+    };
+    let (label, target) = lookup()?;
+    press_item(|| {
+        let (new, n) = lookup()?;
+        if label != new || target != n {
+            return Err(unavailable("team selection action changed"));
+        }
+        Ok(n)
+    })?;
+    Ok(label)
+}
+fn titled(root: &ui::Element, title: &str) -> R<bool> {
+    let ts = named(root, &["dialog-title"])?;
+    Ok(ts.len() == 1 && ui::plain(&ts[0]).as_deref() == Some(title))
+}
+fn save_form(title: &str) -> R<Option<(ui::Element, ui::Element)>> {
+    let Some(root) = maybe_panel(&["GenericModalDialog"])? else {
+        return Ok(None);
+    };
+    if named(&root, &["dialog-title"])?.is_empty() {
+        return Ok(None);
+    }
+    if !titled(&root, title)? {
+        return Err(unavailable("a different modal is open; not confirming"));
+    }
+    let editors = visible(json!({"under":root.path,"type":"BindableTextEditBox"}))?;
+    let fields: Vec<_> = visible(json!({"under":root.path,"type":"TextField"}))?
+        .into_iter()
+        .filter(|n| {
+            n.enabled && (n.under("BindableTextEditBox") || editors.iter().any(|e| e.contains(n)))
+        })
+        .collect();
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    let field = unique(fields, "save selection BindableTextEditBox/TextField")?;
+    Ok(Some((root, field)))
+}
+fn caption(button: &ui::Element, labels: &[&str]) -> R<bool> {
+    let mut ss = texts(button)?
+        .iter()
+        .filter(|e| e.name.as_deref() != Some("TooltipLabel") && !e.under("TooltipLabel"))
+        .filter_map(ui::plain)
+        .collect::<Vec<_>>();
+    ss.extend(ui::plain(button));
+    Ok(ss.iter().any(|s| ui::matches_any(s, labels)))
+}
+fn manager(menu: &ui::Element, sheet: &ui::Element) -> R<ui::Element> {
+    let title = choose(sheet, menu, MANAGE_XI)?;
+    verified("Manage Selection panel", || {
+        if let Some(root) = maybe_panel(PRESETS)? {
+            return Ok(Some(root));
+        }
+        let Some(root) = maybe_panel(&["GenericModalDialog"])? else {
+            return Ok(None);
+        };
+        if !titled(&root, &title)? {
+            return Err(unavailable("unexpected dialog after Manage Selection"));
+        }
+        Ok(Some(root))
+    })
+}
+/// A visible label is a manager row only if that row carries the game's
+/// selection event; titles, current-preset text and stale form fields do not count.
+pub(super) fn manager_names(root: &ui::Element) -> R<Vec<String>> {
+    let names = named_presets(root)?;
+    if !names.is_empty() || root.name.as_deref() != Some("GenericModalDialog") {
+        return Ok(names);
+    }
+    controls(root, &["EventFmxSelectTeamSelection"], &[])?
+        .iter()
+        .map(|b| {
+            let row = row_for(root, b)?;
+            let names = texts(&row)?
+                .iter()
+                .filter(|e| e.name.as_deref() != Some("TooltipLabel") && !e.under("TooltipLabel"))
+                .filter_map(ui::plain)
+                .collect();
+            unique(names, "one visible name on each bound preset row")
+        })
+        .collect()
+}
+pub(super) fn manager_title(root: &ui::Element) -> R<Option<String>> {
+    if root.name.as_deref() != Some("GenericModalDialog") {
+        return Ok(None);
+    }
+    let t = unique(named(root, &["dialog-title"])?, "manager title")?;
+    ui::plain(&t)
+        .filter(|s| ui::matches_any(s, MANAGE_XI))
+        .map(Some)
+        .ok_or_else(|| unavailable("dialog is not Manage Selection"))
+}
+pub(super) fn current_manager(root: &ui::Element, title: Option<&str>) -> R<Option<ui::Element>> {
+    let Some(now) = maybe_panel(&[root
+        .name
+        .as_deref()
+        .ok_or_else(|| unavailable("manager has no panel identity"))?])?
+    else {
+        return Ok(None);
+    };
+    if root.path != now.path {
+        return Err(unavailable("preset manager replaced"));
+    }
+    if let Some(t) = title
+        && !titled(&now, t)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(now))
+}
+pub(super) fn preset_from_sheet(
+    sheet: &ui::Element,
+    opener: &ui::Element,
+    args: &Value,
+    action: &str,
+    name: &str,
+) -> ToolResult {
+    if let Some(dialog) = maybe_panel(&["GenericModalDialog"])? {
+        // The post-save inspection can legitimately leave Manage Selection
+        // open. Never open a dropdown behind that (or any unrelated) modal.
+        if action == "save" {
+            return Err(unavailable(
+                "close the open manager/dialog before saving a selection",
+            ));
+        }
+        manager_title(&dialog)?;
+        return named_preset(args, action, name, &dialog);
+    }
+    let menu = submenu(sheet, opener)?;
+    let rows = level(&menu, 1)?;
+    if action != "save" {
+        let root = manager(&menu, sheet)?;
+        return named_preset(args, action, name, &root);
+    }
+    if rows.iter().any(|r| r.label.eq_ignore_ascii_case(name)) {
+        return Err(unavailable(
+            "that preset name is already in the menu; overwrite refused",
+        ));
+    }
+    let title = choose(sheet, &menu, SAVE_XI)?;
+    let (root, field) = verified("Save Team Selection editor", || save_form(&title))?;
+    bridge::ui_set_value(&field.path, json!(name))?;
+    verified("bind the requested selection name and enable Save", || {
+        let Some((r, f)) = save_form(&title)? else {
+            return Ok(None);
+        };
+        if r.path != root.path || f.path != field.path {
+            return Err(unavailable("save form replaced"));
+        }
+        let primaries = named(&r, &["buttons-button-primary-default"])?;
+        if primaries.len() > 1 {
+            return Err(unavailable("ambiguous Save button"));
+        }
+        Ok(
+            (f.value.as_deref() == Some(name) && primaries.first().is_some_and(|b| b.enabled))
+                .then_some(()),
+        )
+    })?;
+    checked_click(|| {
+        require_sheet(sheet)?;
+        let (r, f) = save_form(&title)?.ok_or_else(|| unavailable("save editor closed"))?;
+        if r.path != root.path || f.path != field.path || f.value.as_deref() != Some(name) {
+            return Err(unavailable("saved name not bound to the same editor"));
+        }
+        let primary = button(
+            &r,
+            &["EventFmxSaveTeamSelectionConfirm"],
+            &["buttons-button-primary-default"],
+        )?;
+        let cancel = unique(
+            named(&r, &["buttons-button-secondary-default"])?,
+            "Cancel on the Save Team Selection modal",
+        )?;
+        let binding = bridge::ui_bindings(std::slice::from_ref(&primary.path), false)?;
+        if binding
+            .as_ref()
+            .and_then(|b| b["items"].as_array())
+            .into_iter()
+            .flatten()
+            .any(|it| {
+                it["path"] == primary.path
+                    && matches_event(it, &["EventFmxSaveTeamSelectionConfirmOverwrite"])
+            })
+        {
+            return Err(unavailable(
+                "the bound action would overwrite a selection; nothing confirmed",
+            ));
+        }
+        if !caption(&primary, SAVE)? || !caption(&cancel, CANCEL)? {
+            return Err(unavailable(
+                "not the Save/Cancel form; no overwrite or generic confirm allowed",
+            ));
+        }
+        Ok(primary)
+    })?;
+    verified(
+        "close save form (never confirm an overwrite)",
+        || match maybe_panel(&["GenericModalDialog"])? {
+            None => Ok(Some(())),
+            Some(r) if titled(&r, &title)? => Ok(None),
+            Some(_) => Err(unavailable(
+                "another confirmation is open; no overwrite was authorized",
+            )),
+        },
+    )?;
+    let receipt_menu = submenu(sheet, opener)?;
+    let entries = level(&receipt_menu, 1)?;
+    if !unique_label(
+        &entries.iter().map(|r| r.label.clone()).collect::<Vec<_>>(),
+        name,
+    ) {
+        let r = manager(&receipt_menu, sheet)?;
+        let owner_title = manager_title(&r)?;
+        verified("saved name in Manage Selection", || {
+            require_sheet(sheet)?;
+            let Some(current) = current_manager(&r, owner_title.as_deref())? else {
+                return Ok(None);
+            };
+            Ok(unique_label(&manager_names(&current)?, name).then_some(()))
+        })?;
+        return Ok(
+            json!({"action":"save","name":name,"verified":true,"changed":true,"left_open":"Manage Selection"}),
+        );
+    }
+    // Restore the sheet after inspecting the submenu; never toggle a replacement
+    // popup. The save is already independently verified if cleanup is unavailable.
+    let closed = checked_click(|| {
+        require_sheet(sheet)?;
+        let rows = level(&current_menu(&receipt_menu)?, 1)?;
+        if one(&rows, MANAGE_XI)?.is_none() || quick_pick(sheet)?.as_ref() != Some(opener) {
+            return Err(unavailable("menu changed before closing"));
+        }
+        Ok(opener.clone())
+    })
+    .is_ok()
+        && verified("close preset menu", || {
+            Ok(floating_menu()?.is_none().then_some(()))
+        })
+        .is_ok();
+    Ok(json!({"action":"save","name":name,"verified":true,"changed":true,"menu_closed":closed}))
+}
+
+#[cfg(test)]
+mod tests;
