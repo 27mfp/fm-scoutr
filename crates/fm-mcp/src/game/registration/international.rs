@@ -218,46 +218,68 @@ fn submit_modal_button() -> R<ui::Element> {
             visible(json!({"under":root.path,"name":key,"type":"SIText"}))?,
             key,
         )?;
-        ui::plain(&item).ok_or_else(|| unavailable("confirmation text is missing"))
+        ui::plain(&item)
+            .filter(|_| root.contains(&item))
+            .ok_or_else(|| unavailable("confirmation text is missing"))
     };
     let title = labels::norm(&field("dialog-title")?);
     let desc = labels::norm(&field("dialog-description")?);
-    let confirm = match (title.as_str(), desc.as_str()) {
-        ("please confirm", "submit completed squad list?") => "confirm",
-        ("confirmar" | "por favor, confirme", "enviar lista completa do plantel?") => "confirmar",
+    let (confirm, cancel) = match (title.as_str(), desc.as_str()) {
+        ("please confirm", "submit completed squad list?") => ("confirm", None),
+        ("confirmar" | "por favor, confirme", "enviar lista completa do plantel?") => {
+            ("confirmar", None)
+        }
+        // #306 captured the unpunctuated title AND both action captions. Require
+        // their separate button roles: a Confirmar elsewhere is not permission.
+        ("por favor confirme", "enviar lista completa do plantel?") => {
+            ("confirmar", Some("cancelar"))
+        }
         _ => {
             return Err(unavailable(
                 "unexpected national submission dialog; left untouched",
             ));
         }
     };
-    let button = unique(
-        visible(
-            json!({"under":root.path,"name":"buttons-button-primary-default","type":"SIButton"}),
-        )?
-        .into_iter()
-        .filter(|b| {
-            b.enabled
-                && b.under("si-visible-primary")
-                && b.under("notifications-modal-dialog-actions-default")
-                && root.contains(b)
-        })
-        .collect(),
-        "enabled primary submission button inside the dialog actions",
-    )?;
-    let caption = unique(
-        texts(&button)?
-            .into_iter()
-            .filter_map(|t| ui::plain(&t))
-            .collect(),
-        "primary button caption",
-    )?;
-    if labels::norm(&caption) != confirm {
-        return Err(unavailable(
-            "unexpected primary action on national submission dialog",
-        ));
+    let choice = |name, slot, expected| -> R<ui::Element> {
+        let button = unique(
+            visible(json!({"under":root.path,"name":name,"type":"SIButton"}))?
+                .into_iter()
+                .filter(|b| {
+                    b.enabled
+                        && b.under(slot)
+                        && b.under("notifications-modal-dialog-actions-default")
+                        && root.contains(b)
+                })
+                .collect(),
+            "enabled submission button inside the dialog actions",
+        )?;
+        let caption = unique(
+            texts(&button)?
+                .into_iter()
+                .filter(|t| button.contains(t))
+                .filter_map(|t| ui::plain(&t))
+                .collect(),
+            "submission button caption",
+        )?;
+        if labels::norm(&caption) != expected {
+            return Err(unavailable(
+                "unexpected button caption on national submission dialog",
+            ));
+        }
+        Ok(button)
+    };
+    if let Some(cancel) = cancel {
+        choice(
+            "buttons-button-secondary-default",
+            "si-visible-secondary",
+            cancel,
+        )?;
     }
-    Ok(button)
+    choice(
+        "buttons-button-primary-default",
+        "si-visible-primary",
+        confirm,
+    )
 }
 fn receipt(needed: bool, pinned: Option<&(String, String)>, footer_sent: bool) -> R<Value> {
     let mut modal_acknowledged = false;
@@ -672,7 +694,13 @@ mod tests {
                                 "0/modal/title",
                                 Some("dialog-title"),
                                 "SIText",
-                                Some(if pt { "Confirmar" } else { "Please Confirm" }),
+                                Some(if mode.contains("captured PT") {
+                                    "Por Favor Confirme"
+                                } else if pt {
+                                    "Confirmar"
+                                } else {
+                                    "Please Confirm"
+                                }),
                                 &[],
                             ),
                             fake::element(
@@ -711,6 +739,19 @@ mod tests {
                                 ],
                             ),
                         ]);
+                        xs.push(fake::element(
+                            "0/modal/no/text",
+                            Some("text"),
+                            "SIText",
+                            Some(if mode.ends_with("wrong cancel") {
+                                "Sair"
+                            } else if pt {
+                                "Cancelar"
+                            } else {
+                                "Cancel"
+                            }),
+                            &[],
+                        ));
                         if mode.ends_with("ambiguous") {
                             xs.push(fake::element(
                                 "0/modal2",
@@ -914,6 +955,11 @@ mod tests {
         for (mode, positive, presses) in [
             ("EN flow final dialog", true, 3),
             ("PT flow final dialog", true, 3),
+            ("PT flow final dialog captured PT", true, 3),
+            ("PT flow final dialog captured PT other action", false, 2),
+            ("PT flow final dialog captured PT wrong label", false, 2),
+            ("PT flow final dialog captured PT wrong cancel", false, 2),
+            ("PT flow final dialog captured PT lingers", false, 3),
             ("EN flow final dialog other action", false, 2),
             ("EN flow final dialog wrong label", false, 2),
             ("EN flow final dialog ambiguous", false, 2),
