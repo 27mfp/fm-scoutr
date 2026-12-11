@@ -1220,10 +1220,13 @@ pub fn list() -> Vec<Value> {
              world. Returns while it does; next, game_new_career_begin. Also works on the team \
              choice screen game_new_career_advanced opens \
              (GameCreationAdvancedSetupChooseTeamScreen), whose league list is nation, then \
-             gender, then competition among the playable nations only.",
+             gender, then competition among the playable nations only. For a national team use team_type: nation \
+             on that screen: select the exact nation, verify its header, and stop there unless start_world is true.",
             json!({
+                "team_type": {"type":"string","enum":["club","nation"],"default":"club","description":"Choose a club as usual, or a national team in Advanced Setup."},
+                "start_world": {"type":"boolean","description":"National teams only: after verified selection, continue to the manager profile and start creating the world. Defaults to false."},
                 "continent": {"type": "string", "description": "The nation dropdown's continent, for example Europa; narrows the search for nation."},
-                "nation": {"type": "string", "description": "A nation as the dropdown lists it, for example Portugal; left out, the nation on screen. Searched in every continent unless continent is given."},
+                "nation": {"type": "string", "description": "For a national team, required: its exact visible name in the current or specified continent. For a club: the nation of its league; left out, the nation on screen."},
                 "random_nation": {"type": "boolean", "default": false, "description": "Draw the nation (and its continent, unless given) at random."},
                 "league": {"type": "string", "description": "A league of the nation as the screen lists it, for example Liga Portugal 2; left out, the league selected on screen."},
                 "random_league": {"type": "boolean", "default": false, "description": "Draw the league at random among the nation's."},
@@ -3841,6 +3844,8 @@ pub fn output(name: &str) -> Value {
             "open_panels": {"type": "array"}
         }),
         "game_new_career_club" => json!({
+            "team_type": {"type":"string","description":"nation for national-team selection."},
+            "verified": {"type":"boolean","description":"For national teams, the selected row and national team header both match."},
             "nation": {"type": ["object", "null"], "description": "{continent, nation} when a nation was chosen; null when the screen's was kept."},
             "league": {"type": "string"},
             "club": {"type": "string"},
@@ -3848,7 +3853,7 @@ pub fn output(name: &str) -> Value {
             "profile": {"type": ["string", "null"]},
             "seed": {"type": "integer"},
             "gender": {"type": ["string", "null"], "description": "After Advanced Setup: the gender row chosen, as the game labels it."},
-            "screen": {"type": "string", "description": "Always GameCreationLoadingScreen."}
+            "screen": {"type": "string", "description": "GameCreationLoadingScreen after world creation starts, or GameCreationAdvancedSetupChooseTeamScreen after selecting a national team without starting the world."}
         }),
         "game_match_play" => json!({
             "stages": {"type": "array", "items": {"type": "object"}, "description": "One entry per step done: {stage, did}."},
