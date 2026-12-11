@@ -81,23 +81,34 @@ fn set_continent(root: &Element, want: &str) -> Result<(), ToolError> {
         "continent dropdown",
     )?;
     let list = open_list(STEP, || press(&dd))?;
-    let choices = visible(json!({"type":"DropdownRow","under":list}))?
-        .into_iter()
-        .filter(|e| e.enabled && parent(&e.path) == list)
-        .collect::<Vec<_>>();
-    let texts = labels(&choices)?;
-    let choice = one(
-        choices
-            .into_iter()
-            .zip(texts)
-            .filter_map(|(row, text)| {
-                text.is_some_and(|s| same(&strip_markup(&s), want))
-                    .then_some(row)
+    let rows = visible(json!({"type":"DropdownRow","under":list}))?;
+    let texts = visible(json!({"type":"SIText","under":list}))?;
+    let row = one(
+        rows.into_iter()
+            .filter(|row| row.enabled && parent(&row.path) == list)
+            .filter(|row| {
+                texts.iter().any(|text| {
+                    row.contains(text) && plain(text).is_some_and(|label| same(&label, want))
+                })
             })
             .collect(),
         &format!("continent option {want:?}"),
     )?;
-    press(&choice)?;
+    // The popup is a separate tree. The DropdownRow can receive a navigation submit
+    // without activating the inner SIButton. Press the option's own control, not its
+    // text, a neighbouring row, or a button on the underlying screen.
+    let buttons = visible(json!({"type":"SIButton","under":row.path}))?;
+    let control = match only(buttons, "buttons in the requested continent option")? {
+        Some(button) if button.enabled && !button.under(CHILD_DROPDOWN) => button,
+        Some(_) => {
+            return Err(not_confirmed(
+                STEP,
+                "continent option is not a selectable leaf",
+            ));
+        }
+        None => row, // Flat popups handle submission on the row itself.
+    };
+    press(&control)?;
     wait_for(STEP, "the chosen continent in the dropdown", || {
         let Some(root) = variables()? else {
             return Ok(None);

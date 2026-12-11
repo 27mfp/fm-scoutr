@@ -7,6 +7,9 @@ use std::sync::{Arc, Mutex};
 struct State {
     tab: bool,
     popup: bool,
+    button_row: bool,
+    extra_button: bool,
+    stale_continent: bool,
     europe: bool,
     selected: bool,
     stale_header: bool,
@@ -147,7 +150,23 @@ impl State {
             {
                 let r = format!("0/list/{i}");
                 v.push(el(&r, None, "DropdownRow", None, &[]));
-                v.push(el(&format!("{r}/t"), None, "SIText", Some(c), &[]));
+                let label_parent = if self.button_row {
+                    let button = format!("{r}/control");
+                    v.push(el(&button, None, "SIButton", None, &[]));
+                    if i == 1 && self.extra_button {
+                        v.push(el(&format!("{r}/other"), None, "SIButton", None, &[]));
+                    }
+                    button
+                } else {
+                    r
+                };
+                v.push(el(
+                    &format!("{label_parent}/t"),
+                    None,
+                    "SIText",
+                    Some(c),
+                    &[],
+                ));
             }
         }
         for (i, c) in [country, if self.duplicate { country } else { "Other" }]
@@ -201,8 +220,9 @@ fn server(state: Arc<Mutex<State>>, pt: bool) -> ScriptedServer {
                 match p {
                     "0/tab/n" => s.tab = true,
                     "0/root/drop" => s.popup = true,
-                    "0/list/1" => {
-                        s.europe = true;
+                    "0/list/1" if s.button_row => {} // A navigation submit need not select its option.
+                    "0/list/1" | "0/list/1/control" => {
+                        s.europe = !s.stale_continent;
                         s.popup = false;
                         s.selected = false;
                     }
@@ -320,5 +340,44 @@ fn ambiguous_missing_or_unconfirmed_nations_never_advance_the_career() {
         let s = state.lock().unwrap();
         assert_eq!(s.presses.len(), expected_nation_presses);
         assert_eq!(s.stage, 0);
+    }
+}
+
+#[test]
+fn continent_switch_presses_the_matching_option_button_and_requires_readback() {
+    for pt in [false, true] {
+        let continent = if pt { "Europa" } else { "Europe" };
+        let args =
+            json!({"team_type":"nation","nation":"Portugal","continent":continent,"apply":true});
+        for (extra_button, stale_continent) in [(false, false), (true, false), (false, true)] {
+            let state = Arc::new(Mutex::new(State {
+                tab: true,
+                button_row: true,
+                extra_button,
+                stale_continent,
+                ..Default::default()
+            }));
+            let srv = server(state.clone(), pt);
+            let _env = BridgeEnv::set(srv.addr());
+            let result = crate::engine::execute("game_new_career_club", &args);
+            let state = state.lock().unwrap();
+            let mut expected = vec!["0/root/drop"];
+            if !extra_button {
+                expected.push("0/list/1/control");
+            }
+            if extra_button || stale_continent {
+                assert!(result.is_err());
+            } else {
+                let output = result.unwrap();
+                assert_eq!(
+                    output["nation"],
+                    json!({"nation":"Portugal","continent":continent})
+                );
+                assert_eq!(output["verified"], true);
+                expected.push("0/root/table/rows/0/sel/t");
+            }
+            assert_eq!(state.presses, expected);
+            assert_eq!(state.stage, 0);
+        }
     }
 }
