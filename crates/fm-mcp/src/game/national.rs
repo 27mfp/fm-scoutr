@@ -577,6 +577,76 @@ fn leaf(player: &str, call: bool) -> R<(String, ui::Element)> {
     }
     unique(xs, "enabled senior national squad action for one nation")
 }
+// A Yes button alone is not consent. Bind this optional second dispatch to the senior
+// call-up that FM just reported handling, the same full player and the same nation.
+fn callup_confirmation(player: &str, nation: &str, action: &str) -> R<ui::Element> {
+    use super::labels::norm;
+    let modal = super::club::MODAL_DIALOG;
+    if !ui::panel_open(modal)? {
+        return Err(unavailable("call-up confirmation is no longer open"));
+    }
+    let root = unique(visible(json!({"name":modal}))?, "active call-up dialog")?;
+    let field = |key| -> R<String> {
+        let field = unique(
+            visible(json!({"under":root.path,"type":"SIText","name":key}))?,
+            key,
+        )?;
+        ui::plain(&field)
+            .filter(|_| root.contains(&field))
+            .ok_or_else(|| unavailable("missing call-up dialog text"))
+    };
+    let title = norm(&field("dialog-title")?);
+    let question = norm(&field("dialog-description")?);
+    let player = norm(player);
+    if title != norm(action) || squad_label(&title) != Some((true, nation.to_owned())) {
+        return Err(unavailable(
+            "not the dispatched senior national call-up dialog",
+        ));
+    }
+    let (yes, no) = if title.starts_with("call up to ")
+        && question == format!("do you want to call up {player} to the {nation} squad?")
+    {
+        ("yes", "no")
+    } else if title.starts_with("convocar para a ")
+        && ["seleção", "selecção"].iter().any(|term| {
+            ["pretende", "deseja"].iter().any(|verb| {
+                question == format!("{verb} convocar {player} para a {term} de {nation}?")
+            })
+        })
+    {
+        ("sim", "não")
+    } else {
+        return Err(unavailable(
+            "unexpected player, nation or question in call-up dialog",
+        ));
+    };
+    let choice = |name, expected: &str| -> R<ui::Element> {
+        let b = unique(
+            visible(json!({"under":root.path,"type":"SIButton","name":name}))?,
+            name,
+        )?;
+        if !root.contains(&b) || !b.enabled {
+            return Err(unavailable(
+                "call-up dialog button is disabled or unrelated",
+            ));
+        }
+        let mut captions = texts(&b)?
+            .iter()
+            .filter(|t| b.contains(t))
+            .filter_map(ui::plain)
+            .chain(ui::plain(&b))
+            .map(|s| norm(&s))
+            .collect::<Vec<_>>();
+        captions.sort();
+        captions.dedup();
+        if captions != [expected] {
+            return Err(unavailable("unexpected call-up dialog button label"));
+        }
+        Ok(b)
+    };
+    choice("buttons-button-secondary-default", no)?;
+    choice("buttons-button-primary-default", yes)
+}
 fn real_manage(view: View, player: &str, call: bool, list: NationalList) -> R<()> {
     open_profile(view, player, list)?;
     show_national_menu(player)?;
@@ -584,6 +654,7 @@ fn real_manage(view: View, player: &str, call: bool, list: NationalList) -> R<()
     if leaf(player, call)? != (nation.clone(), button.clone()) {
         return Err(unavailable("player action changed before dispatch"));
     }
+    let action = ui::plain(&button).ok_or_else(|| unavailable("missing national action label"))?;
     let response = bridge::ui_press(&button.path, button.text.as_deref(), false)?;
     if response["via"] != "MenuEntry.HandleInteraction" {
         return Err(ui::not_confirmed(
@@ -595,8 +666,18 @@ fn real_manage(view: View, player: &str, call: bool, list: NationalList) -> R<()
     // the same player's visible menu once when FM closes it and require the inverse for the
     // same country. An unknown dialog or delayed state is explicitly unconfirmed.
     let mut opened = false;
+    let mut confirmed = false;
     verified("national squad", || {
-        if !ui::panel_open("PlayerReport")? || ui::panel_open(super::club::MODAL_DIALOG)? {
+        if ui::panel_open(super::club::MODAL_DIALOG)? {
+            if call && !confirmed {
+                checked_click(|| callup_confirmation(player, &nation, &action))?;
+                confirmed = true;
+                opened = false;
+            }
+            // Never press again on a lingering/replaced dialog. Closing it is not read-back.
+            return Ok(None);
+        }
+        if !ui::panel_open("PlayerReport")? {
             return Ok(None);
         }
         let hosts = menus()?;
@@ -993,6 +1074,69 @@ mod tests {
         assert!(server.requests().iter().all(|q| q["op"] != "ui_press"));
     }
 
+    fn dialog(pt: bool, player: &str, action: &str, scenario: &str) -> Vec<Value> {
+        let subject = if scenario == "confirm wrong player" {
+            "João Silva"
+        } else {
+            player
+        };
+        let country = if scenario == "confirm wrong nation" {
+            "France"
+        } else {
+            "Portugal"
+        };
+        let question = if pt {
+            format!("Pretende convocar {subject} para a seleção de {country}?")
+        } else {
+            format!("Do you want to call up {subject} to the {country} squad?")
+        };
+        let mut xs = vec![
+            fake::element(
+                "3",
+                Some(super::super::club::MODAL_DIALOG),
+                "VisualElement",
+                None,
+                &[],
+            ),
+            fake::element("3/0", Some("dialog-title"), "SIText", Some(action), &[]),
+            fake::element(
+                "3/1",
+                Some("dialog-description"),
+                "SIText",
+                Some(&question),
+                &[],
+            ),
+            fake::element(
+                "3/2",
+                Some("buttons-button-primary-default"),
+                "SIButton",
+                None,
+                &[],
+            ),
+            fake::element(
+                "3/2/0",
+                Some("text"),
+                "SIText",
+                Some(if pt { "Sim" } else { "Yes" }),
+                &[],
+            ),
+            fake::element(
+                "3/3",
+                Some("buttons-button-secondary-default"),
+                "SIButton",
+                Some(if pt { "Não" } else { "No" }),
+                &[],
+            ),
+        ];
+        match scenario {
+            "confirm ambiguous" => xs.push(xs[3].clone()),
+            "confirm wrong action" => xs[1]["text"] = "Clear Squad".into(),
+            "confirm wrong buttons" => xs[4]["text"] = "No".into(),
+            _ => {}
+        }
+        xs
+    }
+
     #[test]
     fn actions_menu_dispatches_once_and_requires_inverse_on_same_player_and_country() {
         for (call, pt, after) in [
@@ -1001,6 +1145,16 @@ mod tests {
             (true, true, "inverse"),
             (false, true, "inverse"),
             (true, false, "canonical inverse"),
+            (true, false, "confirm"),
+            (true, true, "confirm"),
+            (true, false, "confirm wrong player"),
+            (true, true, "confirm wrong nation"),
+            (true, false, "confirm wrong action"),
+            (true, false, "confirm wrong buttons"),
+            (true, false, "confirm ambiguous"),
+            (true, false, "confirm persists"),
+            (true, false, "confirm no inverse"),
+            (false, false, "confirm"),
             (true, false, "unchanged"),
             (false, false, "wrong country"),
             (true, true, "modal"),
@@ -1008,7 +1162,7 @@ mod tests {
             (true, false, "wrong player"),
         ] {
             let view = if call { View::Pool } else { View::Squad };
-            let use_shortlist = call && after == "inverse";
+            let use_shortlist = call && matches!(after, "inverse" | "confirm");
             let player = if use_shortlist {
                 "Gonçalo Guedes"
             } else if call {
@@ -1047,24 +1201,30 @@ mod tests {
             };
             let writes = Arc::new(AtomicUsize::new(0));
             let count = writes.clone();
+            let accepts = Arc::new(AtomicUsize::new(0));
+            let yes_presses = accepts.clone();
             let mut profile = false;
             let mut depth = 0;
             let server = srv(move |q| {
                 let sent = count.load(Ordering::SeqCst) > 0;
-                let active = if !sent || after == "unchanged" {
-                    &before
-                } else if after == "wrong country" {
-                    &wrong
-                } else {
-                    &inverse
-                };
+                let pending = sent
+                    && after.starts_with("confirm")
+                    && (yes_presses.load(Ordering::SeqCst) == 0 || after == "confirm persists");
+                let active =
+                    if !sent || pending || matches!(after, "unchanged" | "confirm no inverse") {
+                        &before
+                    } else if after == "wrong country" {
+                        &wrong
+                    } else {
+                        &inverse
+                    };
                 match q["op"].as_str().unwrap() {
                     "game_state" => {
                         let mut panels = vec![view.screen()];
                         if profile {
                             panels.push("PlayerReport");
                         }
-                        if sent && after == "modal" {
+                        if (sent && after == "modal") || pending {
                             panels.push(super::super::club::MODAL_DIALOG);
                         }
                         json!({"is_live_match":false,"open_panels":panels})
@@ -1119,6 +1279,9 @@ mod tests {
                                 }
                             }
                         }
+                        if pending {
+                            xs.extend(dialog(pt, player, &before, after));
+                        }
                         fake::find(&xs, q)
                     }
                     "ui_hover" => {
@@ -1128,6 +1291,12 @@ mod tests {
                         json!({})
                     }
                     "ui_press" => match q["path"].as_str().unwrap() {
+                        "3/2" => {
+                            assert!(pending && call);
+                            assert_eq!(q["expect"], "buttons-button-primary-default");
+                            assert_eq!(yes_presses.fetch_add(1, Ordering::SeqCst), 0);
+                            json!({})
+                        }
                         path if path == name_path => {
                             assert_eq!(q["link"], 0);
                             assert!(q["expect"].as_str().unwrap().contains(player));
@@ -1174,7 +1343,7 @@ mod tests {
             assert!(server.requests().iter().all(|r| r["op"] != "ui_press"));
             args["apply"] = json!(true);
             let res = engine::execute("game_national_squad_manage", &args);
-            if matches!(after, "inverse" | "canonical inverse") {
+            if matches!(after, "inverse" | "canonical inverse") || (after == "confirm" && call) {
                 assert_eq!(res.unwrap()["verified"], true)
             } else {
                 assert!(res.is_err())
@@ -1182,6 +1351,12 @@ mod tests {
             assert_eq!(
                 writes.load(Ordering::SeqCst),
                 usize::from(!matches!(after, "ambiguous" | "wrong player"))
+            );
+            assert_eq!(
+                accepts.load(Ordering::SeqCst),
+                usize::from(
+                    call && matches!(after, "confirm" | "confirm persists" | "confirm no inverse")
+                )
             );
         }
     }
