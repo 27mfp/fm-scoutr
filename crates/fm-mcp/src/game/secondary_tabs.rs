@@ -210,28 +210,37 @@ pub(crate) fn open_by_event(screen: &str, panel: &str) -> Result<bool, ToolError
 /// person's id). Always dispatches so a panel already in `open_panels` for another object rebinds
 /// to the current one.
 pub(crate) fn open_current_by_event(panel: &str) -> Result<bool, ToolError> {
+    open_current_within(panel, WAIT_TRIES)
+}
+
+/// A caller with another verified route (or an actionable blocker) need not spend
+/// the entire generic navigation timeout on an event that a teamless portal ignores.
+pub(super) fn open_current_within(panel: &str, tries: u32) -> Result<bool, ToolError> {
     let Some(tab) = ROWS.iter().find(|tab| tab.panel == panel) else {
         return Ok(false);
     };
-    dispatch_and_wait(tab)
+    dispatch_within(tab, tries)
 }
 
 fn dispatch_and_wait(tab: &SecondaryTab) -> Result<bool, ToolError> {
+    dispatch_within(tab, WAIT_TRIES)
+}
+
+fn dispatch_within(tab: &SecondaryTab, tries: u32) -> Result<bool, ToolError> {
     if !bridge::open_secondary_tab(tab.panel, tab.asset_guid, tab.bound)? {
         return Ok(false);
     }
     // A dispatched event the game ignores (a tab disabled for this club, say) leaves the screen
     // as it was; the label path may still reach the panel, so it is not an error yet.
-    if !poll_panel(tab.panel)? {
+    if !poll_panel(tab.panel, tries)? {
         return Ok(false);
     }
-    wait_for_panel(tab.panel, tab.panel)?;
     pause();
     Ok(true)
 }
 
-fn poll_panel(panel: &str) -> Result<bool, ToolError> {
-    for _ in 0..WAIT_TRIES {
+fn poll_panel(panel: &str, tries: u32) -> Result<bool, ToolError> {
+    for _ in 0..tries {
         if panel_open(panel)? {
             return Ok(true);
         }
