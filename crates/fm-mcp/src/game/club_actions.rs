@@ -279,9 +279,94 @@ const PLAYER: &[&str] = &[
     "PersonProfilePanel",
 ];
 const PROFILE_ACTIONS: &[&str] = &["FrameActions", "PlayerHeaderActions"];
+/// The overview bar also contains controls such as Continue. A label in a
+/// button, menu, tab, tooltip, or the actions frame is not the profile title.
+fn overview_title(bar: &Element) -> R<Element> {
+    let mut excluded = Vec::new();
+    for kind in [
+        "SIButton",
+        "SIDropdown",
+        "DropdownRow",
+        "EntryElement",
+        "ListView",
+        "SIScrollView",
+    ] {
+        excluded.extend(visible(json!({"under":bar.path,"type":kind}))?);
+    }
+    // The title may be a named SIText or a rich-text child of the title frame.
+    // Never use the first or the only matching name in the whole bar: a menu,
+    // breadcrumb or search result can also name somebody other than the subject.
+    let heading_ids = [
+        "PlayerName",
+        "PersonName",
+        "PlayerHeaderName",
+        "title",
+        "Title",
+        "title-text",
+    ];
+    let headings = texts(bar)?
+        .into_iter()
+        .filter(|n| {
+            bar.contains(n)
+                && ui::plain(n).is_some()
+                && heading_ids
+                    .iter()
+                    .any(|id| n.name.as_deref() == Some(*id) || n.under(id))
+                && !excluded.iter().any(|e| e.contains(n))
+                && ![
+                    "FrameActions",
+                    "PlayerHeaderActions",
+                    "ContinueButton",
+                    "BackButton",
+                    "TabButtons",
+                    "SecondaryTabsList",
+                    "FloatingElement",
+                    "TooltipLabel",
+                    "column-headers",
+                    "Breadcrumb",
+                    "Breadcrumbs",
+                    "SearchResults",
+                ]
+                .iter()
+                .any(|id| n.name.as_deref() == Some(*id) || n.under(id))
+        })
+        .collect();
+    unique(headings, "OverviewTitleBar profile heading")
+}
+
+fn action_frame(report: &Element, bar: &Element) -> R<Element> {
+    let mut frames = named(report, PROFILE_ACTIONS)?;
+    frames.extend(named(bar, PROFILE_ACTIONS)?);
+    frames.sort_by(|a, b| a.path.cmp(&b.path));
+    frames.dedup_by(|a, b| a.path == b.path);
+    unique(frames, "profile action area")
+}
 fn profile_actions(name: &str) -> R<Element> {
     let report = panel(PLAYER)?;
     let inside = named(&report, &["PlayerName", "PersonName", "PlayerHeaderName"])?;
+    if report.name.as_deref() == Some("PlayerReport") {
+        let bars = visible(json!({"name":"OverviewTitleBar"}))?
+            .into_iter()
+            .filter(|bar| ui::shared_segments(&report.path, &bar.path) > 0)
+            .collect::<Vec<_>>();
+        if !bars.is_empty() {
+            let bar = unique(bars, "OverviewTitleBar for this report")?;
+            if ui::plain(&overview_title(&bar)?).as_deref() != Some(name) {
+                return Err(unavailable(
+                    "overview title is not the exact requested player",
+                ));
+            }
+            if !inside.is_empty()
+                && ui::plain(&unique(inside, "profile identity")?).as_deref() != Some(name)
+            {
+                return Err(unavailable(
+                    "report and overview title identify different players",
+                ));
+            }
+            return action_frame(&report, &bar);
+        }
+    }
+
     if !inside.is_empty() {
         let title = unique(inside, "profile identity")?;
         if ui::plain(&title).as_deref() != Some(name) {
@@ -314,35 +399,26 @@ fn profile_actions(name: &str) -> R<Element> {
     if ui::plain(&title).as_deref() != Some(name) {
         return Err(unavailable("title bar is not the exact requested player"));
     }
-    let mut frames = named(&report, PROFILE_ACTIONS)?;
-    frames.extend(named(bar, PROFILE_ACTIONS)?);
-    frames.sort_by(|a, b| a.path.cmp(&b.path));
-    frames.dedup_by(|a, b| a.path == b.path);
-    unique(frames, "profile action area")
+    action_frame(&report, bar)
 }
-fn follow_button(name: &str, follow: bool) -> R<Vec<Element>> {
-    let r = profile_actions(name)?;
-    if follow {
-        controls(
-            &r,
-            &["EventFmxAddPlayerToFavourite"],
-            &["FollowPlayerButton"],
-        )
-    } else {
-        controls(
-            &r,
-            &["EventFmxRemovePlayerFromFavourite"],
-            &["UnfollowPlayerButton"],
-        )
-    }
-}
-fn following(name: &str) -> R<bool> {
-    match (
-        follow_button(name, true)?.len(),
-        follow_button(name, false)?.len(),
-    ) {
-        (1, 0) => Ok(false),
-        (0, 1) => Ok(true),
+
+/// Both sides of the toggle must be observed in the *same* identity-checked
+/// frame. The clicked button is re-resolved by checked_click before dispatch.
+fn follow_state(name: &str) -> R<(bool, Element)> {
+    let frame = profile_actions(name)?;
+    let follow = controls(
+        &frame,
+        &["EventFmxAddPlayerToFavourite"],
+        &["FollowPlayerButton"],
+    )?;
+    let unfollow = controls(
+        &frame,
+        &["EventFmxRemovePlayerFromFavourite"],
+        &["UnfollowPlayerButton"],
+    )?;
+    match (follow.as_slice(), unfollow.as_slice()) {
+        ([button], []) => Ok((false, button.clone())),
+        ([], [button]) => Ok((true, button.clone())),
         _ => Err(unavailable(
             "ambiguous or absent follow state for this player",
         )),
@@ -351,16 +427,17 @@ fn following(name: &str) -> R<bool> {
 pub(crate) fn follow(v: &Value) -> ToolResult {
     let name = required(v, "player")?;
     let desired = v["action"] == "follow";
-    let changed = following(name)? != desired;
+    let changed = follow_state(name)?.0 != desired;
     if changed {
         checked_click(|| {
-            if following(name)? == desired {
+            let (following, button) = follow_state(name)?;
+            if following == desired {
                 return Err(unavailable("player follow state changed before dispatch"));
             }
-            unique(follow_button(name, desired)?, "player follow action")
+            Ok(button)
         })?;
         verified("player follow state", || {
-            Ok((following(name)? == desired).then_some(()))
+            Ok((follow_state(name)?.0 == desired).then_some(()))
         })?;
     }
     Ok(json!({"player":name,"following":desired,"changed":changed,"verified":true}))
