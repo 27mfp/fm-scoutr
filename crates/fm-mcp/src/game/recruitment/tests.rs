@@ -3608,3 +3608,5 @@ fn contract_negotiate_output_schema_declares_the_new_term_and_type_fields() {
 }
 
 mod bug_history;
+
+mod issue158;

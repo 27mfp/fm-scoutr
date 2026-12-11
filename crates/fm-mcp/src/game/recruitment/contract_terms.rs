@@ -509,9 +509,12 @@ pub(crate) struct Row {
 
 impl Row {
     fn value_dropdown(&self) -> Option<&Element> {
-        self.elements
+        let mut dropdowns = self
+            .elements
             .iter()
-            .find(|element| named(element, VALUE_DROPDOWN) && element.shown)
+            .filter(|element| named(element, VALUE_DROPDOWN) && element.shown);
+        let first = dropdowns.next()?;
+        dropdowns.next().is_none().then_some(first)
     }
 
     fn chosen(&self) -> Option<String> {
@@ -535,6 +538,9 @@ impl Row {
     }
 
     fn removable(&self) -> Option<&Element> {
+        if self.section == "main" {
+            return None;
+        }
         self.elements
             .iter()
             .find(|element| named(element, DELETE_BUTTON) && element.shown && element.enabled)
@@ -569,6 +575,40 @@ impl Row {
     }
 }
 
+/// A named main-term container is the row, whether or not its template draws a delete button.
+/// Do not borrow the nearest button from a different term, or infer a row from screen order.
+fn main_container(label: &Element) -> Option<&str> {
+    (section(label) == Some("main"))
+        .then(|| {
+            label
+                .ancestors
+                .iter()
+                .find(|ancestor| ancestor.ends_with(TERM_SUFFIX))
+                .map(String::as_str)
+        })
+        .flatten()
+}
+
+fn main_row_path<'a>(
+    label: &Element,
+    labels: &[Element],
+    containers: &'a [Element],
+) -> Option<&'a str> {
+    let identity = main_container(label)?;
+    let mut matching = containers.iter().filter(|container| {
+        container.shown
+            && named(container, identity)
+            && container.contains(label)
+            && labels
+                .iter()
+                .filter(|other| container.contains(other))
+                .count()
+                == 1
+    });
+    let row = matching.next()?;
+    matching.next().is_none().then_some(row.path.as_str())
+}
+
 /// Every row the card shows, in screen order.
 pub(crate) fn rows(root: &str) -> Result<Vec<Row>, ToolError> {
     let labels: Vec<Element> = shown(json!({ "name": TERM_LABEL, "under": root }))?
@@ -579,13 +619,59 @@ pub(crate) fn rows(root: &str) -> Result<Vec<Row>, ToolError> {
         .into_iter()
         .filter(|delete| named(delete, DELETE_BUTTON))
         .collect();
+    let mut anchored = row_paths(&labels, &deletes);
+    // Keep an existing narrow anchor when its delete control really belongs to this main
+    // term. A single main label next to a different row's delete otherwise "matches" the card.
+    anchored.retain(|(n, path)| {
+        let Some(name) = main_container(&labels[*n]) else {
+            return true;
+        };
+        let prefix = format!("{path}/");
+        deletes.iter().any(|d| {
+            d.path.starts_with(&prefix)
+                && d.under(name)
+                && common_prefix([d.path.as_str(), labels[*n].path.as_str()].into_iter()) == *path
+        })
+    });
+    let missing: BTreeSet<_> = labels
+        .iter()
+        .enumerate()
+        .filter(|(n, _)| !anchored.iter().any(|(i, _)| i == n))
+        .filter_map(|(_, label)| main_container(label))
+        .collect();
+    let mut containers = Vec::new();
+    for name in missing {
+        containers.extend(shown(json!({ "name": name, "under": root }))?);
+    }
     let mut rows = Vec::new();
-    for (n, path) in row_paths(&labels, &deletes) {
-        let label = &labels[n];
+    for (n, label) in labels.iter().enumerate() {
+        let path = anchored
+            .iter()
+            .find(|(i, _)| *i == n)
+            .map(|(_, p)| p.as_str())
+            .or_else(|| main_row_path(label, &labels, &containers));
+        let Some(path) = path else {
+            continue;
+        };
+        let label_text = plain(label).unwrap_or_default();
+        if label_text.trim().is_empty() {
+            continue;
+        }
+        let elements = find(json!({ "under": path, "limit": ROW_LIMIT }))?;
+        // Card refresh between queries: never offer the controls of a replacement row.
+        let mut current = elements
+            .iter()
+            .filter(|element| named(element, TERM_LABEL) && element.shown);
+        if !current.next().is_some_and(|el| {
+            el.path == label.path && plain(el).is_some_and(|t| same_label(&t, &label_text))
+        }) || current.next().is_some()
+        {
+            continue;
+        }
         rows.push(Row {
-            elements: find(json!({ "under": path, "limit": ROW_LIMIT }))?,
-            path,
-            label: plain(label).unwrap_or_default(),
+            elements,
+            path: path.into(),
+            label: label_text,
             section: section(label).unwrap_or("main"),
         });
     }
@@ -595,10 +681,13 @@ pub(crate) fn rows(root: &str) -> Result<Vec<Row>, ToolError> {
 /// The row at `path` read again, when it still bears `label`.
 fn reread(path: &str, label: &str) -> Result<Option<Row>, ToolError> {
     let elements = find(json!({ "under": path, "limit": ROW_LIMIT }))?;
-    let shows = elements
+    let mut current = elements
         .iter()
-        .filter(|element| named(element, TERM_LABEL) && element.shown)
-        .find_map(plain);
+        .filter(|el| named(el, TERM_LABEL) && el.shown);
+    let shows = current.next().and_then(plain);
+    if current.next().is_some() {
+        return Ok(None);
+    }
     Ok(shows
         .filter(|shows| same_label(shows, label))
         .map(|shows| Row {
@@ -1227,7 +1316,15 @@ pub(crate) fn set_value(row: &Row, value: &TermValue) -> Result<Row, ToolError> 
                 close_dropdown(STEP, &dropdown)?;
                 return Err(out_of_range(&row.label, *index, &options));
             };
-            let label = plain(entry).unwrap_or_default();
+            let Some(label) =
+                plain(entry).filter(|label| !label.trim().is_empty() && entry.enabled)
+            else {
+                close_dropdown(STEP, &dropdown)?;
+                return Err(ToolError::invalid(
+                    "the chosen option is disabled or not bound",
+                    "Read the row's available options again.",
+                ));
+            };
             press(entry)?;
             wait_tries(
                 STEP,

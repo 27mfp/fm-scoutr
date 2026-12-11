@@ -873,6 +873,9 @@ pub fn list() -> Vec<Value> {
             json!({
                 "index": {"type": "integer", "minimum": 0, "description": "The inbox message holding the offer (game_inbox_list); omit when the offer is already open. Counter requires index or message_id."},
                 "message_id": {"type": "string", "minLength": 1, "description": "Stable ID from game_advance's blocker or the inbox. Resolves the current message even if its index moved. Takes precedence over index."},
+                "minimum_value": {"type": "object", "additionalProperties": false, "required": ["player", "term", "euros"], "properties": {
+                    "player": {"type": "string", "minLength": 1}, "term": {"type": "string", "minLength": 1}, "euros": {"type": "integer", "minimum": 0}
+                }, "description": "shop only, optional: copy the player and minimum-value label from give.items on your outgoing MLS request. With apply: true the exact euro amount must be read back before the request can be sent; a failed check leaves the unsent draft open."},
                 "action": {"type": "string", "enum": ["read", "accept", "reject", "advice", "counter", "shop"], "description": "read (default), accept or reject the offer, advice to ask the Director of Football, counter to send other terms back, or shop to send your own open MLS trade request to the league."},
                 "use_suggestion": {"type": "boolean", "description": "counter only: take the Director of Football's suggested terms; excludes fee."},
                 "fee": {"type": "integer", "minimum": 0, "description": "counter on a transfer only: the fee in euros, confirmed by the amount shown."},
