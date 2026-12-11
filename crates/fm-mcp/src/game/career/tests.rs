@@ -3193,3 +3193,28 @@ fn advance_stops_busy_when_the_game_is_late_with_its_inbox() {
 }
 
 mod bug_history;
+
+#[test]
+fn national_deadline_respond_routes_to_registration_not_meeting() {
+    let panels = [
+        "GameVersion",
+        "GameWorldBackground",
+        "InternationalSquadRegistrationTool",
+        "OverviewTitleBar",
+        "PortalScreen",
+        "Watermark",
+    ]
+    .map(str::to_owned);
+    for title in ["Portugal squad to be decided", "Convocatória de Portugal"] {
+        let owner = tool_for(&panels, &[title, "Respond"]);
+        assert_eq!(owner, Some("game_squad_register"));
+        assert_eq!(
+            blocker_next_step(owner, &panels, Some(0)),
+            "Call game_squad_register."
+        );
+    }
+    assert_eq!(
+        tool_for(&[], &["Portugal squad to be decided", "Respond"]),
+        Some("game_squad_register")
+    );
+}
