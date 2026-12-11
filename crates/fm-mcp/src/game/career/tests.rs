@@ -3218,3 +3218,76 @@ fn national_deadline_respond_routes_to_registration_not_meeting() {
         Some("game_squad_register")
     );
 }
+
+#[test]
+fn unemployed_portal_hands_job_interviews_back_in_pt_and_en_without_reading_or_answering_them() {
+    for title in ["Arsenal propõe entrevista", "Arsenal job interview"] {
+        let mut read_once = false;
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let result = match req["op"].as_str().unwrap() {
+                "game_state" => {
+                    json!({"phase":"in_game","flow_state":"Messages","open_panels":["OverviewTitleBar",PORTAL]})
+                }
+                "inbox_list" => {
+                    assert!(
+                        !read_once,
+                        "a read-only handoff needs no second inbox listing"
+                    );
+                    read_once = true;
+                    assert_ne!(req["detail"], true);
+                    json!({"messages":[{"index":3,"id":"job:7","title":title,"can_respond":true,"responded":false,"read":false}]})
+                }
+                op => {
+                    panic!("a pending interview must not be opened, answered, or marked read: {op}")
+                }
+            };
+            reply(line, result)
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let result = advance(&json!({"apply":true,"days_or_times":3})).unwrap();
+        assert_eq!(result["stopped"], "blocked");
+        assert_eq!(result["blocker"]["tool"], "game_job_interview");
+        assert_eq!(result["blocker"]["id"], "job:7");
+        assert_eq!(result["continues"], 0);
+    }
+}
+
+#[test]
+fn portal_message_event_must_release_the_gate_or_return_a_blocker_not_another_continue() {
+    for released in [false, true] {
+        let mut continued = false;
+        let mut tried = false;
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let result = match req["op"].as_str().unwrap() {
+                "game_state" => {
+                    json!({"phase":"in_game","flow_state":if !continued || tried && released {"CanContinue"}else{"Messages"},"open_panels":if tried && released {json!([PORTAL,INBOX])}else{json!(["OverviewTitleBar",PORTAL])}})
+                }
+                "continue_game" => {
+                    assert!(!continued);
+                    continued = true;
+                    json!({"flow_state":"Messages"})
+                }
+                "inbox_list" => {
+                    json!({"partial":false,"messages":[{"read":true,"title":"Report","can_respond":false}]})
+                }
+                "open_secondary_tab" => {
+                    assert_eq!(req["panel"], INBOX);
+                    assert!(!tried);
+                    tried = true;
+                    json!({"dispatched":true})
+                }
+                op => panic!("extra Continue, UI write or repeated dispatch: {op}"),
+            };
+            reply(line, result)
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let result = advance(&json!({"apply":true,"days_or_times":1})).unwrap();
+        assert_eq!(
+            result["stopped"],
+            if released { "max_continues" } else { "blocked" }
+        );
+        assert_eq!(result["continues"], 1);
+    }
+}
