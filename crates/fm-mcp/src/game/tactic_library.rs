@@ -1,3 +1,4 @@
+mod captured;
 use super::{tactics, ui, visible_actions::*};
 use crate::reply::ToolResult;
 use serde_json::{Value, json};
@@ -113,7 +114,7 @@ pub(crate) fn slot(v: &Value) -> ToolResult {
         return Ok(json!({"slot":wanted,"verified":true,"changed":false}));
     }
     checked_click(|| {
-        if floating_menu()?.is_some() {
+        if floating_menu()?.is_some() || maybe_panel(&["GenericModalDialog"])?.is_some() {
             return Err(unavailable(
                 "close the existing floating menu before managing tactics",
             ));
@@ -121,10 +122,7 @@ pub(crate) fn slot(v: &Value) -> ToolResult {
         if slot_state()? != old {
             return Err(unavailable("active tactic changed before opening its menu"));
         }
-        unique(
-            named(&panel(&["tactics-picker"])?, &["tactics-picker-focusser"])?,
-            "active tactic menu",
-        )
+        captured::slot_opener(&panel(&["tactics-picker"])?, action)
     })?;
     let events: &[&str] = match action {
         "rename" => &["EventFmxRenameTactic"],
@@ -141,7 +139,7 @@ pub(crate) fn slot(v: &Value) -> ToolResult {
         let Some(menu) = floating_menu()? else {
             return Ok(None);
         };
-        let actions = controls(&menu, events, ids)?;
+        let actions = captured::slot_choices(&menu, events, ids, action)?;
         match actions.len() {
             0 => Ok(None),
             1 => Ok(Some(menu)),
@@ -150,7 +148,7 @@ pub(crate) fn slot(v: &Value) -> ToolResult {
             )),
         }
     })?;
-    checked_click(|| {
+    captured::press_item(|| {
         if slot_state()? != old {
             return Err(unavailable("active tactic changed"));
         }
@@ -159,7 +157,10 @@ pub(crate) fn slot(v: &Value) -> ToolResult {
         if current.path != opened.path {
             return Err(unavailable("tactic menu changed before dispatch"));
         }
-        button(&current, events, ids)
+        unique(
+            captured::slot_choices(&current, events, ids, action)?,
+            "tactic action",
+        )
     })?;
     if action == "rename" {
         let dlg = wait_panel(&["RenameTacticDialog", "RenameTacticPopup"])?;
@@ -277,13 +278,23 @@ pub(crate) fn preset(v: &Value) -> ToolResult {
     let action = required(v, "action")?;
     let name = required(v, "name")?;
     let Some(root) = maybe_panel(PRESETS)? else {
+        if let Some(sheet) = maybe_panel(TEAM_SHEET)?
+            && let Some(dropdown) = captured::quick_pick(&sheet)?
+        {
+            return captured::preset_from_sheet(&sheet, &dropdown, v, action, name);
+        }
         return if action == "load" {
             inline_load(name)
         } else {
             Err(unavailable(NO_PRESETS))
         };
     };
-    let before = named_presets(&root)?;
+    named_preset(v, action, name, &root)
+}
+fn named_preset(v: &Value, action: &str, name: &str, root: &ui::Element) -> ToolResult {
+    let title = captured::manager_title(root)?;
+    let owner = || captured::current_manager(root, title.as_deref());
+    let before = captured::manager_names(root)?;
     let new_name = if action == "rename" {
         required(v, "new_name")?
     } else {
@@ -304,6 +315,14 @@ pub(crate) fn preset(v: &Value) -> ToolResult {
         "save" | "load" | "rename" => {}
         _ => return Err(unavailable("unknown preset action")),
     }
+    if action == "load" && title.is_some() {
+        let cur = selected_name(root)?.filter(|s| !s.is_empty()).ok_or_else(|| {
+            unavailable("Manage Selection has no bound current selection for read-back; capture its visible rows and actions")
+        })?;
+        if cur == name {
+            return Ok(json!({"action":action,"name":name,"verified":true,"changed":false}));
+        }
+    }
     let (ev, ids): (&[&str], &[&str]) = match action {
         "save" => (&["EventFmxSaveTeamSelection"], &["SaveTeamSelectionButton"]),
         "load" => (
@@ -316,14 +335,18 @@ pub(crate) fn preset(v: &Value) -> ToolResult {
         ),
     };
     checked_click(|| {
-        let root = panel(PRESETS)?;
-        if named_presets(&root)? != before {
+        let root = owner()?.ok_or_else(|| unavailable("preset manager no longer visible"))?;
+        if captured::manager_names(&root)? != before {
             return Err(unavailable("preset list changed before dispatch"));
         }
         if action == "save" {
             button(&root, ev, ids)
         } else {
-            button(&target(&root, name)?, ev, ids)
+            button(
+                &target(&root, name)?,
+                ev,
+                if title.is_some() { &[] } else { ids },
+            )
         }
     })?;
     if action != "load" {
@@ -342,10 +365,10 @@ pub(crate) fn preset(v: &Value) -> ToolResult {
         fill(&dlg, new_name, confirms, &["ConfirmButton"])?;
     }
     verified("team selection preset", || {
-        let Some(root) = maybe_panel(PRESETS)? else {
+        let Some(root) = owner()? else {
             return Ok(None);
         };
-        let xs = named_presets(&root)?;
+        let xs = captured::manager_names(&root)?;
         let success = match action {
             "save" => xs.len() == before.len() + 1 && unique_label(&xs, name),
             "rename" => {
