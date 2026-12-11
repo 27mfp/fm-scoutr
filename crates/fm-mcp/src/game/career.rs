@@ -1096,6 +1096,8 @@ enum Outcome {
     Moved,
     /// A message needs a screen: the blocker and the others behind it.
     Blocked(Value),
+    /// A fresh, read-only snapshot with no index-changing action to reconcile.
+    CurrentBlocker(Value),
 }
 
 /// Clear the inbox's hold on the calendar: send the assistant to a press conference, mark the rest
@@ -1103,9 +1105,61 @@ enum Outcome {
 /// or an answer.
 fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome, ToolError> {
     let state = flow.state.clone().unwrap_or_default();
-    // Detail, because the plugin binds the priority flag (`holding`) only in the detailed rows.
-    let messages = parse_messages(&bridge::inbox_list(true, false)?);
+    // On the portal (including a sacked manager), a title-bar Continue is not
+    // a route to the inbox. The lightweight listing works without a club. Prefer
+    // an explicit interview hand-off without hydrating nine option chains or
+    // opening the inbox, which could mark its focused decision read (#294).
+    let portal_gate = state == "Messages"
+        && flow.panels.iter().any(|panel| panel == PORTAL)
+        && !flow.panels.iter().any(|panel| panel == INBOX);
+    let list = if portal_gate {
+        // This is a gate probe, not an explicit detailed inbox read: a busy
+        // plugin should yield a retryable result, not four long retry windows.
+        bridge::request("inbox_list", Default::default())?
+    } else {
+        bridge::inbox_list(true, false)?
+    };
+    let messages = parse_messages(&list);
     let pending = respondable(&messages, &state);
+    if portal_gate {
+        if let Some(message) = pending
+            .iter()
+            .find(|msg| tool_for(&[], &[&msg.title]) == Some("game_job_interview"))
+        {
+            return Ok(Outcome::CurrentBlocker(blocker(
+                message,
+                "an unanswered interview needs the manager's decision; nothing was marked read",
+                &[],
+                &flow.panels,
+            )));
+        }
+        if pending.len() > 1 {
+            // The UI can mark the focused item read on entry. Don't open it
+            // over multiple unanswered decisions or spend the caller's whole
+            // timeout fetching their option chains one by one.
+            let mut found = blocker(
+                pending[0],
+                "multiple unanswered portal messages need inspection; no response was sent",
+                &[],
+                &flow.panels,
+            );
+            found["pending"] = json!(
+                pending
+                    .iter()
+                    .map(|m| json!({"id":m.id,"index":m.index,"title":m.title}))
+                    .collect::<Vec<_>>()
+            );
+            return Ok(Outcome::CurrentBlocker(found));
+        }
+        // A partial snapshot cannot establish that the unseen rows contain no
+        // decisions. Don't mark the entire inbox read on that evidence.
+        if list["partial"] == true {
+            return Ok(Outcome::CurrentBlocker(json!({
+                "reason":"The portal returned only part of the inbox; pending decisions cannot be ruled out.",
+                "next_step":"Inspect the remaining inbox messages before advancing. Nothing was marked read."
+            })));
+        }
+    }
     let mut blockers: Vec<Value> = Vec::new();
     let mut answered = 0;
     for listed in &pending {
@@ -1164,10 +1218,34 @@ fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome
     }
 
     // Reports and staff recommendations without options can clear when read.
-    open_inbox_with_button("messages")?;
-    let button = wait_for("messages", "the mark-all-read control appearing", || {
-        first_named(MARK_ALL_READ)
-    })?;
+    if portal_gate {
+        // Use the recorded parameterless inbox subtab event on the existing
+        // portal. Never press Continue a second time in a message gate.
+        let opened = secondary_tabs::open_current_within(INBOX, OPEN_TRIES)?;
+        if Flow::read()?.state.as_deref() != Some(state.as_str()) {
+            let action = if !messages.is_empty() && messages.iter().all(|message| message.read) {
+                "all_read_already"
+            } else {
+                "inbox_gate_cleared"
+            };
+            run.log.push(json!({ "action": action }));
+            return Ok(Outcome::Moved);
+        }
+        if !opened {
+            return Ok(Outcome::CurrentBlocker(json!({
+                "reason":"The portal's Messages tab did not open; no messages were marked read.",
+                "next_step":"Inspect the pending messages with game_inbox_list, or open Messages on the portal. Do not send another Continue until the inbox gate clears."
+            })));
+        }
+    } else {
+        open_inbox_with_button("messages")?;
+    }
+    let button = wait_tries(
+        "messages",
+        "the mark-all-read control appearing",
+        if portal_gate { OPEN_TRIES } else { WAIT_TRIES },
+        || first_named(MARK_ALL_READ),
+    )?;
     if button.enabled {
         press(&button)?;
         run.log.push(json!({ "action": "mark_all_read" }));
@@ -1388,6 +1466,10 @@ fn advance_loop(max: u64, answer: Answer, run: &mut Run) -> ToolResult {
                     }
                     other => other?,
                 };
+                if let Outcome::CurrentBlocker(found) = outcome {
+                    let next_step = found["next_step"].as_str().unwrap_or_default().to_string();
+                    return Ok(report(run, &flow, "blocked", found, next_step));
+                }
                 if let Outcome::Blocked(found) = outcome {
                     // A late re-read keeps the blocker found as it was rather than losing it.
                     let found = match bridge::inbox_list(false, false) {
