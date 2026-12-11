@@ -423,3 +423,75 @@ fn absent_or_ambiguous_reports_fail_without_any_dispatch() {
         assert_eq!(ct.load(Ordering::SeqCst), 0)
     }
 }
+
+#[test]
+fn report_content_uses_its_detached_title_bar_not_a_roster_name() {
+    for (want, other, follow) in [
+        ("Diogo Costa", "Diogo Jota", true),
+        ("John Smith", "John Doe", false),
+    ] {
+        let (s, n) = fx(
+            move |step| {
+                vec![
+                    node("0/6/0", "PlayerReport", None),
+                    node("0/3", "TitleBar", None),
+                    node("0/3/0", "PlayerName", Some(want)),
+                    node("0/3/1", "FrameActions", None),
+                    btn(
+                        "0/3/1/1",
+                        if (step == 0) == follow {
+                            "FollowPlayerButton"
+                        } else {
+                            "UnfollowPlayerButton"
+                        },
+                    ),
+                    node("0/7/2", "PlayerName", Some(other)),
+                ]
+            },
+            vec![("0/3/1/1", "")],
+        );
+        let _env = BridgeEnv::set(s.addr());
+        let action = if follow { "follow" } else { "unfollow" };
+        let wrong = call(
+            "game_player_follow",
+            json!({"player":other,"action":action,"apply":true}),
+        )
+        .unwrap_err();
+        assert_eq!(wrong.code, crate::reply::Code::PreconditionFailed);
+        assert_eq!(n.load(Ordering::SeqCst), 0);
+        let ok = call(
+            "game_player_follow",
+            json!({"player":want,"action":action,"apply":true}),
+        )
+        .unwrap();
+        assert_eq!(ok["verified"], true);
+        assert_eq!(n.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
+fn ambiguous_detached_profile_headers_do_not_dispatch() {
+    let (s, hits) = fx(
+        |_| {
+            vec![
+                node("0/6/0", "PlayerReport", None),
+                node("0/3", "TitleBar", None),
+                node("0/3/0", "PlayerName", Some("Diogo Costa")),
+                node("0/3/1", "FrameActions", None),
+                btn("0/3/1/0", "FollowPlayerButton"),
+                node("0/4", "TitleBar", None),
+                node("0/4/0", "PlayerName", Some("Diogo Costa")),
+            ]
+        },
+        vec![],
+    );
+    let _env = BridgeEnv::set(s.addr());
+    assert!(
+        call(
+            "game_player_follow",
+            json!({"player":"Diogo Costa","action":"follow","apply":true})
+        )
+        .is_err()
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+}
