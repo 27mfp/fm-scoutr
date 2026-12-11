@@ -38,12 +38,66 @@ fn open(screen: &str, panel: &str) -> Result<Element, ToolError> {
     })
 }
 
+/// A national career exposes its directory as "Nation Staff" on NationScreen.
+const NATION_STAFF_LABELS: &[&str] = &[
+    "Nation Staff",
+    "Equipa técnica da seleção",
+    "Equipa técnica da selecção",
+];
+
+fn national_directory(screen: &str) -> Result<Element, ToolError> {
+    secondary_tabs::bring_to_front(screen)?;
+    let tab = wait_for(screen, "one visible Nation Staff navigation tab", || {
+        unique(
+            shown(json!({"type":"SIText","limit":200}))?
+                .into_iter()
+                .filter(|t| {
+                    t.enabled
+                        && t.under("SecondaryTabsList")
+                        && plain(t).is_some_and(|s| labels::is_label(&s, NATION_STAFF_LABELS))
+                })
+                .collect(),
+            screen,
+        )
+    })?;
+    let former_club_card = panel_open(ALL)?;
+    crate::game::ui::press(&tab)?;
+    // Ancestor lists in a dump can be shortened. Scope by full path to a unique
+    // rendered primary (or to a newly opened, verified shared staff card).
+    wait_for(
+        screen,
+        "the rendered national staff directory (StaffContractsTable)",
+        || {
+            let owners = if !former_club_card && panel_open(ALL)? {
+                shown(json!({"name":ALL}))?
+            } else {
+                shown(json!({"name":screen}))?
+            };
+            let Some(owner) = unique(owners, screen)? else {
+                return Ok(None);
+            };
+            unique(
+                shown(json!({"name":CONTRACTS,"under":owner.path}))?
+                    .into_iter()
+                    .filter(|t| t.name.as_deref() == Some(CONTRACTS) && owner.contains(t))
+                    .collect(),
+                screen,
+            )
+        },
+    )
+}
+
 fn names(root: &Element, search: bool) -> Result<Vec<Element>, ToolError> {
     let mut found = shown(json!({"name":"primary-text","under":root.path}))?;
     if !search {
         // On the club screen the same linked label is simply named "text".
         // Never treat arbitrary links elsewhere in the department as staff.
-        for table in shown(json!({"name":CONTRACTS,"under":root.path}))? {
+        let tables = if root.name.as_deref() == Some(CONTRACTS) {
+            vec![root.clone()]
+        } else {
+            shown(json!({"name":CONTRACTS,"under":root.path}))?
+        };
+        for table in tables {
             found.extend(shown(
                 json!({"name":"text","type":"SIText","text":"<link=","under":table.path}),
             )?);
@@ -334,14 +388,28 @@ fn read_page(
 
 fn read(args: &Value, search: bool) -> ToolResult {
     let panel = if search { SEARCH } else { ALL };
-    let root = open(
-        if search {
-            "RecruitmentScreen"
-        } else {
-            "ClubScreen"
-        },
-        panel,
-    )?;
+    let screen = if search {
+        "RecruitmentScreen"
+    } else {
+        "ClubScreen"
+    };
+    let national = secondary_tabs::national_primary(screen)?;
+    let root = match national {
+        Some(n) if !search => national_directory(n)?,
+        Some(n) => {
+            secondary_tabs::bring_to_front(n)?;
+            if !secondary_tabs::open_current_by_event(panel)? {
+                return Err(not_confirmed(
+                    panel,
+                    format!("The national-team navigation on {n} has no enabled {panel} entry."),
+                ));
+            }
+            wait_for(panel, "a visible staff search panel", || {
+                unique(shown(json!({"name":panel}))?, panel)
+            })?
+        }
+        None => open(screen, panel)?,
+    };
     if search
         && let Some(n) = args["name"]
             .as_str()
@@ -409,10 +477,14 @@ fn read(args: &Value, search: bool) -> ToolResult {
     } else {
         page = read_page(initial_root, initial, args, search)?;
     }
-    if !panel_open(panel)? {
-        return Err(not_confirmed(panel, "staff panel closed during the read"));
+    let active_panel = national.filter(|_| !search).unwrap_or(panel);
+    if !panel_open(active_panel)? {
+        return Err(not_confirmed(
+            active_panel,
+            "staff panel closed during the read",
+        ));
     }
-    let mut result = json!({"panel":panel,"staff":page.staff,"scope":"rendered_rows","observed_name_cells":page.observed,
+    let mut result = json!({"panel":active_panel,"staff":page.staff,"scope":"rendered_rows","observed_name_cells":page.observed,
         "scroll_offset":page.offset,"scroll_max":page.max,"note":if page.observed==0 {
             "No staff name cells are currently visible. This does not establish that the club or database is empty."
         }else{"Only rendered names and cell text are returned. The default scroll page is zero."}});
@@ -440,6 +512,64 @@ mod tests {
     fn cell(path: &str, name: &str, text: &str, anc: &[&str], shown: bool) -> Element {
         Element::parse(&json!({"path":path,"name":name,"text":text,"shown":shown,"ancestors":anc}))
     }
+    #[test]
+    fn national_staff_opens_its_secondary_tab_and_ignores_outside_staff_tables() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use crate::game::ui::fake::{element, find};
+        for label in ["Nation Staff", "Equipa técnica da seleção"] {
+            let mut active = false;
+            let server = ScriptedServer::start(move |line| {
+                let r: Value = serde_json::from_str(line).unwrap();
+                let mut els = vec![
+                    element("0/n", Some("NationScreen"), "VisualElement", None, &[]),
+                    element(
+                        "0/nav/staff",
+                        Some("text"),
+                        "SIText",
+                        Some(label),
+                        &["SecondaryTabsList"],
+                    ),
+                    element(
+                        "0/foreign/table",
+                        Some(CONTRACTS),
+                        "StreamedTable",
+                        None,
+                        &["ClubAllStaffTool"],
+                    ),
+                ];
+                if active {
+                    els.push(element(
+                        "0/n/dir/table",
+                        Some(CONTRACTS),
+                        "StreamedTable",
+                        None,
+                        &["View"],
+                    ));
+                }
+                let value = match r["op"].as_str().unwrap() {
+                    "open_tab" => {
+                        assert_eq!(r["panel"], "NationScreen");
+                        json!({"dispatched":true})
+                    }
+                    "game_state" => json!({"open_panels":["NationScreen"]}),
+                    "ui_find" => find(&els, &r),
+                    "ui_press" => {
+                        assert_eq!(r["path"], "0/nav/staff");
+                        active = true;
+                        json!({"pressed":true})
+                    }
+                    op => panic!("unexpected {op}"),
+                };
+                json!({"id":id_of(line),"ok":true,"result":value}).to_string()
+            });
+            let _env = BridgeEnv::set(server.addr());
+            assert_eq!(
+                national_directory("NationScreen").unwrap().path,
+                "0/n/dir/table"
+            );
+        }
+    }
+
     #[test]
     fn inferred_row_slot_does_not_collapse_homonyms_or_mix_neighbouring_row_numbers() {
         let v = cell("0/2", "View", "", &[CONTRACTS], true);
