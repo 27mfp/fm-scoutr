@@ -79,23 +79,100 @@ fn cell(root: &Element, ns: &[Element], ids: &[&str]) -> R<Option<String>> {
         ))),
     }
 }
-fn player_identity(name: &str) -> R<Element> {
+// These two tools read the open report; they never resolve a Person or dispatch an
+// action. A compatible initial is useful for a read but does not prove a full name.
+#[derive(Debug, PartialEq)]
+struct ReportTitle {
+    path: String,
+    shown: String,
+    name_match: &'static str,
+}
+
+fn name_match(shown: &str, requested: &str) -> Option<&'static str> {
+    let shown = shown.to_lowercase();
+    let requested = requested.to_lowercase();
+    let mut left = shown.split_whitespace();
+    let mut right = requested.split_whitespace();
+    let first = left.next()?;
+    let wanted = right.next()?;
+    // Only the first given name may be abbreviated. Do not ignore different
+    // compound surnames, accept surname-only queries or use prefix matching.
+    let initial = first.strip_suffix('.').filter(|s| {
+        s.chars().count() == 1
+            && s.chars().all(char::is_alphabetic)
+            && left.clone().next().is_some()
+    });
+    let matched = if let Some(i) = initial {
+        (wanted == first || wanted.starts_with(i) && wanted.chars().all(char::is_alphabetic))
+            .then_some("compatible_abbreviation")
+    } else {
+        (first == wanted).then_some("exact_title")
+    };
+    matched.filter(|_| left.eq(right))
+}
+
+fn player_identity(name: &str) -> R<(Element, ReportTitle)> {
     let r = panel(&["PlayerReport"])?;
-    let title = unique(
-        named(&r, &["PlayerName"])?
+    // A report may itself contain names of teammates/opponents. Only a direct title
+    // or an explicitly owned profile header can stand in for the page-shell title.
+    let inside: Vec<_> = named(&r, &["PlayerName"])?
+        .into_iter()
+        .filter(|n| {
+            !n.under("column-headers")
+                && (n.path.rsplit_once('/').is_some_and(|(p, _)| p == r.path)
+                    || n.under("PlayerProfileHeader")
+                    || n.under("PlayerReportHeader"))
+        })
+        .collect();
+    let mut titles = Vec::new();
+    if !inside.is_empty() {
+        titles.push(unique(inside, "profile title")?);
+    }
+    if let Some(bar) = maybe_panel(&["OverviewTitleBar"])? {
+        // In the live FM27 layout the heading is in the page shell, not a child
+        // of the report. Require the Player branch of its viewed-entity switch.
+        if bar.path.split('/').next() != r.path.split('/').next() {
+            return Err(unavailable(
+                "profile heading and report belong to different UI documents",
+            ));
+        }
+        let names: Vec<_> = named(&bar, &["PlayerName"])?
             .into_iter()
-            .filter(|n| n.shown)
-            .collect(),
-        "profile title",
-    )?;
-    if known(&title).as_deref() != Some(name) {
+            .filter(|n| n.under("Player") && n.under("ViewedEntityTypeSwitch"))
+            .collect();
+        if !names.is_empty() {
+            titles.push(unique(
+                names,
+                "player heading in the active overview title bar",
+            )?);
+        }
+    }
+    if titles
+        .iter()
+        .any(|t| known(t).and_then(|s| name_match(&s, name)).is_none())
+    {
         return Err(unavailable("open the exact named player's report first"));
     }
-    Ok(r)
+    let title = titles
+        .into_iter()
+        .next()
+        .ok_or_else(|| unavailable("no visible player profile heading"))?;
+    let shown =
+        known(&title).ok_or_else(|| unavailable("no rendered player name in the heading"))?;
+    let name_match = name_match(&shown, name)
+        .ok_or_else(|| unavailable("open the exact named player's report first"))?;
+    Ok((
+        r,
+        ReportTitle {
+            path: title.path,
+            shown,
+            name_match,
+        },
+    ))
 }
 fn profile(v: &Value, fields: &[(&str, &[&str])]) -> ToolResult {
     let name = required(v, "player")?;
-    let r = player_identity(name)?;
+    let (r, title) = player_identity(name)?;
     let ids: Vec<_> = fields
         .iter()
         .flat_map(|(_, ids)| ids.iter().copied())
@@ -115,10 +192,13 @@ fn profile(v: &Value, fields: &[(&str, &[&str])]) -> ToolResult {
             "no visible evidence for this player; open the relevant permit or trial details, do not interpret missing data as no permit or no trial",
         ));
     }
-    if player_identity(name)?.path != r.path {
+    let (after, after_title) = player_identity(name)?;
+    if after.path != r.path || after_title != title {
         return Err(unavailable("player report changed during read"));
     }
-    Ok(json!({"player":name,"fields":data,"not_rendered":missing,"scope":"visible_player_report"}))
+    Ok(
+        json!({"player":title.shown,"requested_player":name,"name_match":title.name_match,"fields":data,"not_rendered":missing,"scope":"visible_player_report"}),
+    )
 }
 pub(crate) fn permit(v: &Value) -> ToolResult {
     profile(v, PERMIT)

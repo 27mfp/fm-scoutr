@@ -2494,13 +2494,13 @@ pub fn list() -> Vec<Value> {
         tool_requiring(
             "game_work_permit_read",
             "Return rendered permit/GBE status, chance, costs and application data for the named player. Missing evidence is not a refusal or approval.",
-            json!({"player": {"type": "string", "description": "Exact full name on the open PlayerReport.", "minLength": 1, "maxLength": 200}}),
+            json!({"player": {"type": "string", "description": "Name expected on the open PlayerReport. If the heading abbreviates it, the result reports the visible name, not a verified full identity.", "minLength": 1, "maxLength": 200}}),
             json!(["player"]),
         ),
         tool_requiring(
             "game_trial_read",
             "Read the named player’s rendered trial state, dates, club, offer and terms. Does not offer, terminate or withdraw a trial.",
-            json!({"player": {"type": "string", "description": "Exact full name on the open PlayerReport.", "minLength": 1, "maxLength": 200}}),
+            json!({"player": {"type": "string", "description": "Name expected on the open PlayerReport. If the heading abbreviates it, the result reports the visible name, not a verified full identity.", "minLength": 1, "maxLength": 200}}),
             json!(["player"]),
         ),
         tool_requiring(
@@ -4219,7 +4219,7 @@ pub fn output(name: &str) -> Value {
         }),
 
         "game_work_permit_read" | "game_trial_read" => {
-            json!({"player":{"type":"string"},"fields":{"type":"object"},"not_rendered":{"type":"array","items":{"type":"string"}},"scope":{"type":"string"}})
+            json!({"player":{"type":"string","description":"Name as displayed in the open report heading."},"requested_player":{"type":"string"},"name_match":{"type":"string","enum":["exact_title","compatible_abbreviation"]},"fields":{"type":"object"},"not_rendered":{"type":"array","items":{"type":"string"}},"scope":{"type":"string"}})
         }
         "game_expiring_contracts_read" => {
             json!({"league":{"type":"string"},"excluded_club":{"type":"string"},"observed":{"type":"integer"},"unclassified":{"type":"integer"},"players":{"type":"array","items":{"type":"object"}},"from":{"type":"string"},"through":{"type":"string"},"scope":{"type":"string"}})
