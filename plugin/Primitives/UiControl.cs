@@ -136,7 +136,7 @@ internal static class UiControl
         try { return element.GetIl2CppType().Name; } catch { return null; }
     }
 
-    private static bool Shown(VisualElement element)
+    internal static bool Shown(VisualElement element)
     {
         try
         {
@@ -162,6 +162,21 @@ internal static class UiControl
         }
         limit = Math.Clamp(limit <= 0 ? 50 : limit, 1, 200);
         var matches = new List<object>();
+        var result = VisitMatches(text, name, type, under, limit, (el, path) => matches.Add(Describe(el, path)));
+        return new Dictionary<string, object>
+        {
+            ["matches"] = matches,
+            ["visited"] = result.Visited,
+            ["complete"] = result.Complete,
+        };
+    }
+
+    // Visit the actual Unity control on the current game-thread call. Includes physical
+    // hierarchy children, just like ui_find; never retain controls across bridge requests.
+    internal static (int Visited, bool Complete) VisitMatches(string text, string name, string type,
+        string under, int limit, Action<VisualElement, string> visit)
+    {
+        var countMatched = 0;
         var visited = 0;
         var roots = new List<(VisualElement Root, string Path)>();
         if (!string.IsNullOrEmpty(under))
@@ -179,24 +194,25 @@ internal static class UiControl
         var seen = new HashSet<IntPtr>();
         foreach (var (root, rootPath) in roots)
         {
-            if (matches.Count >= limit) break;
+            if (countMatched >= limit) break;
             if (root == null) continue;
             var pending = new Stack<(VisualElement Element, string Path, int Depth)>();
             pending.Push((root, rootPath, 0));
-            while (pending.Count > 0 && visited < MaxNodes && matches.Count < limit)
+            while (pending.Count > 0 && visited < MaxNodes && countMatched < limit)
             {
                 var (element, path, depth) = pending.Pop();
                 if (!seen.Add(element.Pointer)) continue;
                 visited++;
                 var elementName = element.name;
-                var elementText = Text(element) ?? FieldValue(element);
+                var elementText = string.IsNullOrEmpty(text) ? null : Text(element) ?? FieldValue(element);
                 var textHit = string.IsNullOrEmpty(text)
                     || (elementText != null && elementText.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0);
                 var nameHit = string.IsNullOrEmpty(name) || elementName == name;
                 var typeHit = string.IsNullOrEmpty(type) || TypeName(element) == type;
                 if (textHit && nameHit && typeHit)
                 {
-                    matches.Add(Describe(element, path));
+                    countMatched++;
+                    visit(element, path);
                 }
                 if (depth >= MaxDepth) continue;
                 int count = 0;
@@ -240,12 +256,7 @@ internal static class UiControl
                 }
             }
         }
-        return new Dictionary<string, object>
-        {
-            ["matches"] = matches,
-            ["visited"] = visited,
-            ["complete"] = visited < MaxNodes && matches.Count < limit,
-        };
+        return (visited, visited < MaxNodes && countMatched < limit);
     }
 
     /// <summary>
