@@ -3452,11 +3452,33 @@ fn require_panel(panel: &str, next_step: &str) -> Result<Vec<String>, ToolError>
     .with_details(json!({ "open_panels": panels })))
 }
 
+mod advanced_nation;
+
 /// The `game_new_career_club` tool: on the team choice screen, choose a club (the one named, or
 /// one drawn from the league on screen), confirm it on the game setup screen, confirm the
 /// profile, and start creating the world. Returns while the world is being created.
 pub fn choose_club(arguments: &Value) -> ToolResult {
     let panels = open_panels()?;
+    if text_arg(arguments, "team_type") == Some("nation") {
+        if !panels.iter().any(|p| p == ADVANCED_CHOOSE_TEAM)
+            || panels.iter().any(|p| p == TEAM_CHOICE)
+        {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                "national-team selection requires the Advanced Setup team-choice screen",
+                "Open Advanced Setup first; Quick Start only supports club selection.",
+            )
+            .with_details(json!({"open_panels":panels})));
+        }
+        return advanced_nation::run(arguments);
+    }
+    if arguments.get("start_world").is_some() {
+        return Err(ToolError::invalid(
+            "start_world is an option for team_type: nation only",
+            "The existing club workflow starts world creation when applied.",
+        ));
+    }
     if panels.iter().any(|p| p == ADVANCED_CHOOSE_TEAM) && !panels.iter().any(|p| p == TEAM_CHOICE)
     {
         return advanced_club::run(arguments);
