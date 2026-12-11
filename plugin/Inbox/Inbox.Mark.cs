@@ -17,6 +17,8 @@ internal static partial class Inbox
         public Channel Flag;
         public bool? Before;
         public bool Dispatched;
+        public long NextProbeAt;
+        public int ProbeCount;
         public bool Want => Action != "unread";
         public string Property => Action == "important" ? "NewsItemIsImportant" : "NewsItemHasBeenRead";
     }
@@ -97,13 +99,27 @@ internal static partial class Inbox
             mark.Flag = OpenChannel(job, mark.Target, field, job.Human, job.Team);
             return true;
         }
-        if (!mark.Flag.Ready) return false;
-        var observed = ParseBool(mark.Flag.Value);
-        if (!observed.HasValue)
+        var verifyingImportance = mark.Dispatched && mark.Action == "important";
+        if (!mark.Flag.Ready && !verifyingImportance) return false;
+        // An independent read leaf can be updated before (or without) its first callback.
+        var observed = mark.Flag.Ready ? ParseBool(mark.Flag.Value) : null;
+        if (verifyingImportance)
+        {
+            // This is a separate, post-dispatch read leaf, never the write channel. The
+            // callback snapshot may remain stale even when the live leaf has refreshed.
+            try
+            {
+                var key = mark.Flag.Key;
+                var valueNow = ParseBool(BindingsInstance().GetNode(ref key)?.Value);
+                if (valueNow.HasValue) observed = valueNow;
+            }
+            catch { /* The independent callback remains usable if the node is not ready. */ }
+        }
+        if (!observed.HasValue && !verifyingImportance)
             throw new InvalidOperationException(mark.Property + " did not report a boolean");
 
         if (!mark.Before.HasValue) mark.Before = observed;
-        if (observed.Value == mark.Want)
+        if (observed == mark.Want)
         {
             job.Reply = new Dictionary<string, object> {
                 ["message_id"] = mark.Id, ["action"] = mark.Action, ["before"] = mark.Before.Value,
@@ -112,7 +128,21 @@ internal static partial class Inbox
             job.Step = Step.Cleanup; // owned channels drain before completing the task
             return true;
         }
-        if (mark.Dispatched) return false; // await a fresh callback; watchdog never resends
+        if (mark.Dispatched)
+        {
+            // A read opened immediately after an asynchronous write may cache the old flag
+            // and not deliver another callback. Reopen only the independent read subscription,
+            // at most twice, within the original watchdog. The mutation is never repeated.
+            if (mark.Action == "important" && mark.ProbeCount < 2 && Environment.TickCount64 >= mark.NextProbeAt)
+            {
+                mark.ProbeCount++;
+                mark.NextProbeAt = Environment.TickCount64 + 750;
+                job.Sweep.Add(mark.Flag);
+                mark.Flag = null;
+                return true;
+            }
+            return false;
+        }
 
         var interop = SI.Core.GameSubsystems.Get<FM.GamePlugin.GameInteropSubsystem>()
             ?? throw new InvalidOperationException("the game interoperability subsystem is unavailable");
@@ -129,6 +159,7 @@ internal static partial class Inbox
         // Keep the write channel owned until cleanup: the game may consume the queued
         // update on a later frame. Re-resolve the ID and use a distinct fresh channel for
         // verification; neither an acknowledgement nor an echo on the write leaf suffices.
+        mark.NextProbeAt = Environment.TickCount64 + 250;
         ResetMarkScan(job, mark, keepWriteChannel: mark.Action == "important");
         return true;
     }

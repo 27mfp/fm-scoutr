@@ -66,10 +66,57 @@ foreach (var screen in NationalNameScope.Layouts)
     }
     var read = NationalPeople.Read(null,(id,path)=>found.Add(id));
     Check(read == (true,1,0) && found.Count == 1 && found[0] == person.Id, "bound identity from visible " + screen.Table);
+    if (screen == pool)
+    {
+        anchor.name = "ListViewFrame";
+        var unrelated = NationalPeople.Read(null, (id, path) => found.Add(id));
+        Check(!unrelated.Complete && unrelated.Observed == 0 && found.Count == 1,
+            "a generic list frame alone is not the national pool owner");
+        anchor.name = screen.Anchor;
+    }
     template.m_core.ValueProperties.Add(new(new(new SI.Core.TypedValue(new FM.UI.PersonReference("another-id")))));
     var conflict = NationalPeople.Read(null,(id,path)=>found.Add(id));
     Check(!conflict.Complete && conflict.Unresolved == 1 && found.Count == 1, "conflict fails closed in actual reader");
     table.visible = false;
     var hidden = NationalPeople.Read(null,(id,path)=>found.Add(id));
     Check(!hidden.Complete && hidden.Observed == 0 && found.Count == 1,"hidden table not read");
+}
+
+// #285: same names/markup as a club page are not a licence to enumerate every person
+// in the global tree. A matchday inbox task is not one of the squad's 21 visible players.
+{
+    var global = new SI.Bindable.IReadOnlyNode { Name = "ImmediateUserRequiredTask", Value = new(new SI.Core.Record {
+        { 1, new(new FM.UI.PersonReference("task-only")) } }) };
+    Inbox.Tree.RootNode = new SI.Bindable.IReadOnlyNode { FirstChild = global };
+    UiControl.Elements.Clear();
+    GameState.Panels.Clear();
+    GameState.Panels.Add(squad.Panel);
+    var root = new UnityEngine.UIElements.VisualElement { name = squad.Anchor };
+    var table = new UnityEngine.UIElements.VisualElement { name = squad.Table, type = "StreamedTable", parent = root };
+    UiControl.Elements.Add("0/2",table);
+    for (var i = 0; i < 21; i++)
+    {
+        var template = new SI.Bindable.BindingRoot { name = squad.Template,parent = table };
+        var cell = new UnityEngine.UIElements.VisualElement { name = "primary-text",type = "SIText",parent = template };
+        UiControl.Elements.Add("0/2/" + i + "/1",cell);
+        // ShowPerson and the label are siblings. Event source is a nested typed record,
+        // not an id in the hyperlink. Each row has a separate owner, including homonyms.
+        var button = new UnityEngine.SIButton { name = "ShowPerson",parent = template };
+        button.Events.Add(new UnityEngine.Context { SourceKey = 100+i });
+        var nested = new SI.Core.Record {{1,new SI.Core.TypedValue(new FM.UI.PersonReference("player:"+i))}};
+        Inbox.Tree.Nodes[100+i] = new SI.Bindable.Bindings.Node { Value = new(new SI.Core.Record {{2,new(nested)}}) };
+    }
+    var reply = (System.Collections.Generic.Dictionary<string,object>)SquadRead.Run(null);
+    var rows = (System.Collections.Generic.List<System.Collections.Generic.Dictionary<string,object>>)reply["people"];
+    Check(rows.Count == 21 && rows.TrueForAll(r=>((string)r["person"]).StartsWith("player:",StringComparison.Ordinal)), "21 visible squad references, no unrelated global task");
+    Check((bool)reply["complete"] && (int)reply["national_unresolved"]==0, "all 21 rows resolved");
+    Inbox.Tree.Nodes.Remove(106);
+    reply = (System.Collections.Generic.Dictionary<string,object>)SquadRead.Run(null);
+    rows = (System.Collections.Generic.List<System.Collections.Generic.Dictionary<string,object>>)reply["people"];
+    var missing = (System.Collections.Generic.List<string>)reply["national_unresolved_paths"];
+    Check(rows.Count == 20 && !(bool)reply["complete"] && missing.Count==1 && missing[0]=="0/2/6/1","unresolved row exposes its own path, not a task record");
+    GameState.Panels.Clear();
+    reply = (System.Collections.Generic.Dictionary<string,object>)SquadRead.Run(null);
+    rows = (System.Collections.Generic.List<System.Collections.Generic.Dictionary<string,object>>)reply["people"];
+    Check(rows.Count==1 && ((string)rows[0]["person"])=="task-only","outside national screens legacy binding traversal is unchanged");
 }
