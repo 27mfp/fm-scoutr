@@ -65,7 +65,9 @@ struct Table {
     real: bool,
 }
 fn table(view: View) -> R<Table> {
-    let open = ui::open_panels()?;
+    table_on(view, &ui::open_panels()?)
+}
+fn table_on(view: View, open: &[String]) -> R<Table> {
     if open.iter().any(|p| p == view.screen()) {
         if open.iter().any(|p| p == view.other().screen()) {
             return Err(unavailable(
@@ -134,19 +136,179 @@ fn selected(t: &Table, view: View, player: &str) -> R<ui::Element> {
         "player (exact visible name)",
     )
 }
+// A bound national list can live beneath a different subtab/table name. Use evidence from
+// BOTH sides: a national owner plus rendered, linked player-name cells in its own list. The
+// active screen alone does not establish ownership (other UIDocuments can still be shown).
+const POOL_OWNERS: &[&str] = &[
+    "VisualElement-NationalTeam",
+    "NationalTeam",
+    "NationalPoolTool",
+    "NationalPoolTable",
+    "NationalPoolScreen",
+    "NationalShortlistTool",
+];
+
+type NamedCells = Vec<(String, ui::Element)>;
+
+fn pool_list_cells(root: &ui::Element, shortlist: bool) -> R<NamedCells> {
+    let templates = [View::Pool.template(), View::Squad.template()];
+    let templates = if shortlist {
+        &templates[..]
+    } else {
+        &templates[..1]
+    };
+    let excluded = |el: &ui::Element| {
+        ["NationLink", "ClubLink", "column-headers"]
+            .iter()
+            .any(|id| el.under(id))
+    };
+    // Ask for one bounded set per list, not one bridge round trip per player. Paths prove
+    // ownership even when the bridge's short ancestor-name window ends before the template.
+    let markers = named(root, templates)?
+        .into_iter()
+        .filter(|m| !excluded(m))
+        .collect::<Vec<_>>();
+    let mut out = Vec::new();
+    let mut bound = std::collections::HashSet::new();
+    for cell in visible(json!({"under":root.path,"type":"SIText","name":"primary-text"}))? {
+        if !root.contains(&cell)
+            || excluded(&cell)
+            || !cell
+                .text
+                .as_deref()
+                .is_some_and(|s| first_link(s).is_some())
+        {
+            continue;
+        }
+        let mut parents = markers.iter().filter(|m| m.contains(&cell));
+        if let Some(marker) = parents.next() {
+            if parents.next().is_some() || !bound.insert(marker.path.as_str()) {
+                return Err(unavailable(
+                    "a national player-name template has ambiguous linked names",
+                ));
+            }
+        } else if !templates.iter().any(|id| cell.under(id)) {
+            continue;
+        }
+        if let Some(name) = ui::plain(&cell) {
+            out.push((name, cell));
+        }
+    }
+    Ok(out)
+}
+
+fn rendered_pool() -> R<(NamedCells, &'static str)> {
+    let mut owners = vec![];
+    for &id in POOL_OWNERS {
+        owners.extend(visible(json!({"name":id}))?);
+    }
+    let mut candidates = Vec::new();
+    for kind in [
+        "StreamedTable",
+        "ListView",
+        "MultiColumnListView",
+        "SIScrollView",
+        "ScrollView",
+    ] {
+        candidates.extend(visible(json!({"type":kind}))?);
+    }
+    for name in [
+        "ListViewFrame",
+        "BindableSwitchElement_ListView",
+        "NationalPoolTable",
+    ] {
+        candidates.extend(visible(json!({"name":name}))?);
+    }
+    candidates.sort_by(|a, b| {
+        b.path
+            .len()
+            .cmp(&a.path.len())
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    candidates.dedup_by(|a, b| a.path == b.path);
+    let mut hits: Vec<(ui::Element, NamedCells, &'static str)> = vec![];
+    for candidate in candidates {
+        let owned_by = |id: &str| {
+            candidate.name.as_deref() == Some(id)
+                || candidate.under(id)
+                || owners
+                    .iter()
+                    .any(|o| o.name.as_deref() == Some(id) && o.contains(&candidate))
+        };
+        let national = POOL_OWNERS.iter().any(|id| owned_by(id));
+        let shortlist = owned_by("NationalShortlistTool");
+        if !national {
+            continue;
+        }
+        // A wrapper is not a second list. Only independently qualified innermost lists count.
+        if hits.iter().any(|(child, ..)| candidate.contains(child)) {
+            continue;
+        }
+        let cells = pool_list_cells(&candidate, shortlist)?;
+        let canonical_empty = candidate.name.as_deref() == Some("NationalPoolTable")
+            || (candidate.name.as_deref() == Some("table")
+                && ["VisualElement-NationalTeam", "NationalTeam"]
+                    .iter()
+                    .any(|id| owned_by(id))
+                && candidate.under("ListViewFrame"));
+        let explicit_empty = cells.is_empty()
+            && canonical_empty
+            && !named(&candidate, &["EmptyState", "NoResults"])?.is_empty();
+        if !cells.is_empty() || explicit_empty {
+            hits.push((
+                candidate,
+                cells,
+                if shortlist {
+                    "national_shortlist"
+                } else {
+                    "national_player_list"
+                },
+            ));
+        }
+    }
+    if hits.is_empty() {
+        return Err(unavailable(
+            "NationalPoolScreen has no identifiable rendered national player list on this subtab. Show its player list, not a scout report or dashboard tile. No players or empty result were inferred.",
+        ));
+    }
+    let (_, cells, source) = unique(hits, "bound national player list on the current subtab")?;
+    Ok((cells, source))
+}
+
 pub(crate) fn pool(v: &Value) -> ToolResult {
     let view = if v["view"] == "squad" {
         View::Squad
     } else {
         View::Pool
     };
-    let t = table(view)?;
-    let players = rows(&t, view)?
+    let open = ui::open_panels()?;
+    let (cells, panel, source) = if view == View::Pool && open.iter().any(|p| p == view.screen()) {
+        if open.iter().any(|p| p == view.other().screen()) {
+            return Err(unavailable(
+                "both national screens are open; close the background screen",
+            ));
+        }
+        let (cells, source) = rendered_pool()?;
+        (cells, Some(view.screen().to_owned()), source)
+    } else {
+        let t = table_on(view, &open)?;
+        (
+            rows(&t, view)?,
+            if t.real {
+                Some(view.screen().to_owned())
+            } else {
+                t.root.name
+            },
+            "rendered_player_list",
+        )
+    };
+    let players = cells
         .into_iter()
         .map(|(name, _)| json!({"name":name}))
         .collect::<Vec<_>>();
     Ok(
-        json!({"view":if view==View::Squad{"squad"}else{"pool"},"count":players.len(),"players":players,"scope":"visible_rows","panel":if t.real {Some(view.screen())}else{t.root.name.as_deref()}}),
+        json!({"view":if view==View::Squad{"squad"}else{"pool"},"count":players.len(),"players":players,
+            "scope":"visible_rows","list_source":source,"panel":panel}),
     )
 }
 
@@ -540,6 +702,163 @@ mod tests {
             assert!(server.requests().iter().all(|r| r["op"] != "ui_press"));
         }
     }
+    #[test]
+    fn pool_subtabs_discover_a_renamed_or_deep_list_only_under_its_national_owner() {
+        for (subtab, owner, kind, kind_name, template, player) in [
+            (
+                "Overview",
+                "VisualElement-NationalTeam",
+                "VisualElement",
+                "ListViewFrame",
+                View::Pool.template(),
+                "Mateus Mané",
+            ),
+            (
+                "Relatórios de observação",
+                "NationalPoolScreen",
+                "SIScrollView",
+                "renamed",
+                View::Pool.template(),
+                "João Silva",
+            ),
+            (
+                "National Shortlist",
+                "NationalShortlistTool",
+                "ListView",
+                "list",
+                View::Squad.template(),
+                "Ben White",
+            ),
+        ] {
+            let server = srv(move |q| match q["op"].as_str().unwrap() {
+                "game_state" => {
+                    json!({"open_panels":[View::Pool.screen(),subtab],"is_live_match":false})
+                }
+                "ui_find" => {
+                    let mut hidden = cell("0/p/list/hidden/name", "Hidden", &[template]);
+                    hidden["shown"] = false.into();
+                    fake::find(
+                        &[
+                            fake::element("0/p", Some(owner), "VisualElement", None, &[]),
+                            // No name=table and no national owner in the truncated ancestors.
+                            fake::element(
+                                "0/p/list",
+                                Some(kind_name),
+                                kind,
+                                None,
+                                &["Clip", "View"],
+                            ),
+                            fake::element(
+                                "0/p/list/row",
+                                Some(template),
+                                "TemplateContainer",
+                                None,
+                                &["View"],
+                            ),
+                            cell(
+                                "0/p/list/row/name",
+                                player,
+                                &["BindingExpect", "TemplateContainer"],
+                            ), // deep
+                            cell("0/p/list/row/nation", "Portugal", &["NationLink"]),
+                            hidden,
+                            fake::element(
+                                "9/list",
+                                Some("table"),
+                                "StreamedTable",
+                                None,
+                                &["ListViewFrame"],
+                            ),
+                            cell("9/list/0", "Other tab", &[template]),
+                        ],
+                        q,
+                    )
+                }
+                x => panic!("unexpected {x}"),
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let got = pool(&json!({"view":"pool"})).unwrap();
+            assert_eq!(got["players"], json!([{"name":player}]));
+            assert_eq!(
+                got["list_source"],
+                if owner == "NationalShortlistTool" {
+                    "national_shortlist"
+                } else {
+                    "national_player_list"
+                }
+            );
+            assert_eq!(got["scope"], "visible_rows");
+            assert!(server.requests().iter().all(|q| q["op"] != "ui_press"));
+        }
+    }
+
+    #[test]
+    fn unrelated_report_empty_placeholder_unbound_and_competing_lists_do_not_read_as_the_pool() {
+        for case in ["generic", "empty", "unbound", "two", "valid_empty"] {
+            let server = srv(move |q| match q["op"].as_str().unwrap() {
+                "game_state" => json!({"open_panels":[View::Pool.screen()]}),
+                "ui_find" => {
+                    let canonical = case == "valid_empty";
+                    let mut xs = vec![
+                        fake::element(
+                            "0/root",
+                            Some(if canonical {
+                                "NationalTeam"
+                            } else {
+                                "NationalPoolScreen"
+                            }),
+                            "VisualElement",
+                            None,
+                            &[],
+                        ),
+                        fake::element(
+                            "0/root/list",
+                            Some("table"),
+                            "StreamedTable",
+                            None,
+                            if canonical { &["ListViewFrame"] } else { &[] },
+                        ),
+                    ];
+                    match case {
+                        "generic" => xs.push(cell(
+                            "0/root/list/1",
+                            "Player from unrelated scout report",
+                            &[View::Squad.template()],
+                        )),
+                        "two" => xs.extend([
+                            cell("0/root/list/1", "A", &[View::Pool.template()]),
+                            fake::element("0/root/another", Some("renamed"), "ListView", None, &[]),
+                            cell("0/root/another/2", "B", &[View::Pool.template()]),
+                        ]),
+                        "unbound" => xs.push(fake::element(
+                            "0/root/list/1",
+                            Some("primary-text"),
+                            "SIText",
+                            Some("João"),
+                            &[View::Pool.template()],
+                        )),
+                        _ => xs.push(fake::element(
+                            "0/root/list/empty",
+                            Some("NoResults"),
+                            "VisualElement",
+                            None,
+                            &[],
+                        )),
+                    }
+                    fake::find(&xs, q)
+                }
+                x => panic!("unexpected {x}"),
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let result = pool(&json!({"view":"pool"}));
+            if case == "valid_empty" {
+                assert_eq!(result.unwrap()["count"], 0)
+            } else {
+                assert!(result.is_err(), "{case}")
+            }
+        }
+    }
+
     #[test]
     fn wrong_view_and_duplicate_names_do_not_open_any_player() {
         for duplicate in [true, false] {
