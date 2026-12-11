@@ -1,3 +1,4 @@
+global using Il2CppInterop.Runtime.InteropTypes;
 // Minimal public-shape stand-ins for the adapter's touched interfaces. These tests are not
 // an ABI check against the build-specific game assemblies.
 using System;
@@ -14,7 +15,11 @@ namespace UnityEngine.UIElements
     {
         public string name, type;
         public bool visible = true;
-        public VisualElement parent;
+        private VisualElement owner;
+        private readonly List<VisualElement> children = new();
+        public VisualElement parent { get => owner; set { owner?.children.Remove(this); owner=value; value?.children.Add(this); } }
+        public int childCount => children.Count;
+        public VisualElement ElementAt(int index) => children[index];
         public VisualElement hierarchy => this;
     }
 }
@@ -25,7 +30,7 @@ namespace UnityEngine
 }
 namespace SI.Core
 {
-    internal sealed record TypedValue(object Value) { public bool IsNull => Value == null; }
+    internal sealed record TypedValue(object Value) { public bool IsNull => Value == null; public Type DataType => Value?.GetType(); public string AsString() => Value?.ToString(); }
     internal class Record : Dictionary<uint, TypedValue> { }
 }
 namespace FM.UI { internal sealed record PersonReference(string Id) { public string GetPersistentIdentity() => Id; } }
@@ -38,8 +43,16 @@ namespace SI.Bindable
         internal sealed record Property(CellValue Value);
         internal sealed record CellValue(TypedValue TypedValue);
     }
+    internal class IReadOnlyNode
+    {
+        public IReadOnlyNode FirstChild { get; set; }
+        public IReadOnlyNode NextSibling { get; set; }
+        public string Name { get; set; }
+        public TypedValue Value { get; set; }
+    }
     internal class Bindings
     {
+        public IReadOnlyNode RootNode { get; set; }
         public class Node { public TypedValue Value; }
         public Dictionary<int,Node> Nodes = new();
         public bool TryGetNode(ref int key, out object node)
@@ -56,6 +69,7 @@ namespace FmAgent
         public static Bindings Tree = new();
         public static Bindings BindingsInstance() => Tree;
         public static object Raw(TypedValue v) => v?.Value;
+        public static string PropertyName(uint key) => key.ToString();
     }
     internal static class GameState
     {

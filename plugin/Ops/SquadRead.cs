@@ -19,13 +19,20 @@ internal static class SquadRead
 
     public static object Run(string filter)
     {
-        var root = Inbox.BindingsInstance()?.RootNode
-            ?? throw new InvalidOperationException("the bindings tree is unavailable");
+        var open = GameState.OpenPanels();
+        var nationalOnly = NationalPeople.IsActive(open);
         // One person is bound in many records (the pitch slot, the drag payload, the table row…):
         // their entries are merged, the first record to name an entry winning.
         var people = new Dictionary<string, (SortedDictionary<string, string> Entries, SortedSet<string> BoundAt)>(StringComparer.Ordinal);
         var pending = new Stack<(IReadOnlyNode Node, string Path)>();
-        if (root.FirstChild is { } first) pending.Push((first, ""));
+        // A person's appearance in an inbox task is not evidence that they belong to the
+        // open national roster. The national view is sourced exclusively from its table.
+        if (!nationalOnly)
+        {
+            var root = Inbox.BindingsInstance()?.RootNode
+                ?? throw new InvalidOperationException("the bindings tree is unavailable");
+            if (root.FirstChild is { } first) pending.Push((first, ""));
+        }
         var visited = 0;
         var truncated = false;
         for (; pending.Count > 0 && visited < MaxNodes; visited++)
@@ -66,6 +73,7 @@ internal static class SquadRead
 
         // Club selection bindings are unchanged. Some national rows exist only as controls:
         // their rendered name button binds the person, not a row Record in the global tree.
+        var unresolvedPaths = new List<string>();
         var national = NationalPeople.Read(filter, (id, source) =>
         {
             if (!people.TryGetValue(id, out var known))
@@ -75,7 +83,7 @@ internal static class SquadRead
                 people.Add(id, known);
             }
             known.BoundAt.Add(source);
-        });
+        }, open, path => { if (unresolvedPaths.Count < 3) unresolvedPaths.Add(path); });
         var list = new List<Dictionary<string, object>>();
         foreach (var (person, (entries, boundAt)) in people)
         {
@@ -98,8 +106,10 @@ internal static class SquadRead
             ["complete"] = pending.Count == 0 && !truncated && national.Complete,
             ["national_name_cells"] = national.Observed,
             ["national_unresolved"] = national.Unresolved,
+            ["national_unresolved_paths"] = unresolvedPaths,
             ["note"] = !national.Complete
                 ? "national player bindings are partial: the table or an unambiguous bound person reference is unavailable"
+                : nationalOnly ? "only typed references from rendered national player rows; no global/task records or inferred selection indices"
                 : list.Count == 0
                 ? "no bound record carried a person; open a squad or team selection screen"
                 : "selection_index is the record's Index: 0-10 the pitch slots, 11 and up the bench, as the team selection screen numbers them",

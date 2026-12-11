@@ -7,6 +7,9 @@ using SI.Core;
 // Compile the real MarkStep with only its game/channel boundaries faked. No game, save
 // or proprietary assemblies are loaded. In particular NewsItemReference has NO bool setter.
 FmAgent.Inbox.CheckImportant(false);
+FmAgent.Inbox.CheckImportant(false, reprobe: true);
+FmAgent.Inbox.CheckImportant(false, liveNode: true);
+FmAgent.Inbox.CheckImportant(false, reprobe: true, exhaust: true);
 FmAgent.Inbox.CheckImportant(true);
 Console.WriteLine("important: verified, echoed/stale read-back, reorder, no-op: PASS");
 
@@ -48,6 +51,8 @@ namespace FmAgent
             ((FM.UI.NewsItemReference[])list.Data)[i];
         private static uint PropertyId(string property) => property == "NewsItemIsImportant" ? 11U : 22U;
         private static bool? ParseBool(TypedValue v) => v?.Data as bool?;
+        private static readonly Bindings render = new();
+        private static Bindings BindingsInstance() => render;
         private static bool initiallyStarred;
         private static Channel OpenChannel(Job job, FM.UI.NewsItemReference target, Field field,
             FM.UI.NewsItemReference human, FM.UI.NewsItemReference team)
@@ -65,9 +70,10 @@ namespace FmAgent
             for (int i = 0; i < 32 && !done(); i++) MarkStep(active);
             Check(done(), "state machine did not reach expected step");
         }
-        internal static void CheckImportant(bool alreadyStarred)
+        internal static void CheckImportant(bool alreadyStarred, bool reprobe = false, bool liveNode = false, bool exhaust = false)
         {
             initiallyStarred = alreadyStarred;
+            render.Nodes.Clear();
             var writes = GameSubsystems.Interop.Writes;
             writes.Clear();
             _ = BeginMark("news:73", "important");
@@ -76,6 +82,7 @@ namespace FmAgent
             if (!alreadyStarred)
             {
                 TickUntil(() => writes.Count > 0);
+                active.Mark.NextProbeAt = long.MaxValue; // no dependency on machine timing
                 var write = active.Flags[0];
                 Check(writes[0] == (write.Key, true) && !active.Sweep.Contains(write),
                     "write did not target or retain the live importance leaf");
@@ -87,7 +94,32 @@ namespace FmAgent
                 Check(active.Reply == null && writes.Count == 1, "stale read confirmed or resent");
                 var readback = active.Flags[1];
                 Check(readback.Key != write.Key, "verification reused the write channel");
-                readback.Value = TypedValue.Create(true); // independent native callback
+                if (reprobe)
+                {
+                    readback.Ready = false; // no first callback from the new subscription
+                    active.Mark.NextProbeAt = 0;
+                    TickUntil(() => active.Flags.Count == 3);
+                    Check(active.Sweep.Contains(readback) && !active.Sweep.Contains(write) &&
+                          writes.Count == 1 && active.Reply == null, "refresh resent the write or reused its channel");
+                    readback = active.Flags[2];
+                    if (exhaust)
+                    {
+                        readback.Ready = false;
+                        active.Mark.NextProbeAt = 0;
+                        TickUntil(() => active.Flags.Count == 4);
+                        readback = active.Flags[3];
+                        active.Mark.NextProbeAt = 0;
+                        for (int i = 0; i < 10; i++) MarkStep(active);
+                        Check(active.Flags.Count == 4 && writes.Count == 1 && active.Reply == null,
+                            "probe budget exceeded or a missing callback confirmed the flag");
+                    }
+                }
+                if (liveNode)
+                {
+                    readback.Ready = false;
+                    render.Nodes[readback.Key] = new() { Value = TypedValue.Create(true) };
+                }
+                else readback.Value = TypedValue.Create(true); // independent native callback
             }
             TickUntil(() => active.Step == Step.Cleanup);
             var r = (Dictionary<string, object>)active.Reply;
@@ -98,7 +130,12 @@ namespace FmAgent
     }
 }
 
-namespace SI.Bindable { public static class Bindings { public record struct Key(int Id); } }
+namespace SI.Bindable { public class Bindings {
+    public record struct Key(int Id);
+    public class Node { public TypedValue Value; }
+    public Dictionary<Key,Node> Nodes = new();
+    public Node GetNode(ref Key key) => Nodes.GetValueOrDefault(key);
+} }
 namespace SI.Core
 {
     public sealed class TypedValue
