@@ -28,6 +28,7 @@ fn inbox_flags_do_not_open_message_repeat_dispatch_or_accept_stale_readback() {
         ("unread", false, true),
         ("important", true, true),
         ("read", true, false),
+        ("important", true, false),
     ] {
         let n = Arc::new(AtomicUsize::new(0));
         let seen = n.clone();
@@ -86,6 +87,39 @@ fn inbox_flags_do_not_open_message_repeat_dispatch_or_accept_stale_readback() {
                 .all(|op| op == "game_state" || op == "inbox_mark")
         );
         assert_eq!(count(&n), 1);
+    }
+}
+#[test]
+fn important_ack_or_another_messages_star_does_not_confirm_or_repeat_the_write() {
+    for reply in [
+        json!({"message_id":"news:73","action":"important","before":false,"dispatched":true}),
+        json!({"message_id":"news:74","action":"important","before":false,"after":true,"dispatched":true}),
+    ] {
+        let srv = scripted(move |q| match q["op"].as_str() {
+            Some("game_state") => json!({"is_live_match":false}),
+            Some("inbox_mark") => {
+                assert_eq!(q["message_id"], "news:73");
+                assert_eq!(q["action"], "important");
+                assert_eq!(q["confirm"], true);
+                reply.clone()
+            }
+            op => panic!("unexpected inbox op {op:?}"),
+        });
+        let _env = BridgeEnv::set(srv.addr());
+        let error = engine::execute(
+            "game_inbox_mark",
+            &json!({"action":"important","message_id":"news:73","apply":true}),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, crate::reply::Code::NotConfirmed);
+        assert!(!error.retryable);
+        assert_eq!(
+            srv.requests()
+                .iter()
+                .filter(|q| q["op"] == "inbox_mark")
+                .count(),
+            1
+        );
     }
 }
 #[test]
