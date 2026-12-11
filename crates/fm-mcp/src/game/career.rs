@@ -667,7 +667,7 @@ fn open_screen_tool(panels: &[String]) -> Option<&'static str> {
         Some("game_trade_offer")
     } else if open(SET_PIECES_TOOL) {
         Some("game_set_pieces_setup")
-    } else if open(REGISTRATION_CARD) {
+    } else if open(REGISTRATION_CARD) || open(super::registration::INTERNATIONAL) {
         Some("game_squad_register")
     } else if open(NUMBERS_TOOL) {
         Some("game_squad_numbers_set")
@@ -744,6 +744,7 @@ fn tool_for(panels: &[String], texts: &[&str]) -> Option<&'static str> {
         "escolhas no plantel",
         "inscreve jogadores",
         "squad selection",
+        "squad to be decided",
         "register players",
     ]) {
         // Before "plantel": a signing's "Inscrição do Plantel" and UEFA registration prompts
@@ -780,6 +781,7 @@ fn blocker_next_step(tool: Option<&str>, panels: &[String], index: Option<i64>) 
                 || screen_open(TACTIC_TOOL)
                 || screen_open(SET_PIECES_TOOL)
                 || screen_open(REGISTRATION_CARD)
+                || screen_open(super::registration::INTERNATIONAL)
                 || screen_open(NUMBERS_TOOL)
                 || trade_open =>
         {
