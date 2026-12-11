@@ -51,6 +51,22 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
             "Cancel",
             "overwrite",
         ),
+        (
+            "Manage Team Line-up",
+            "Save Team Selection",
+            "Manage Selection",
+            "Save",
+            "Cancel",
+            "ambiguous",
+        ),
+        (
+            "Gerir formação inicial da equipa",
+            "Guardar seleção de equipa",
+            "Gerir seleção",
+            "Guardar",
+            "Cancelar",
+            "missing branch",
+        ),
     ] {
         let mut phase = 0;
         let mut saved = false;
@@ -120,8 +136,35 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
                             ),
                             el("0/14/2", "editor", "BindableTextEditBox", None),
                             el("0/14/2/0", "name", "TextField", None),
+                            // Same caption/template on the sheet and elsewhere in
+                            // this dialog; neither is *this form's* Save action.
+                            el("0/2/9", "buttons-button-primary-default", "SIButton", None),
+                            el("0/2/9/0", "text", "SIText", Some(save_button)),
                             el("0/14/3", "buttons-button-primary-default", "SIButton", None),
                             el("0/14/3/0", "text", "SIText", Some(save_button)),
+                            el(
+                                "0/14/5",
+                                if failure == "missing branch" {
+                                    "secondary"
+                                } else {
+                                    "si-visible-primary"
+                                },
+                                "VisualElement",
+                                None,
+                            ),
+                            el(
+                                "0/14/5/0",
+                                "buttons-button-primary-default",
+                                "SIButton",
+                                None,
+                            ),
+                            el("0/14/5/0/0", "text", "SIText", Some(save_button)),
+                            el(
+                                "0/14/5/1",
+                                "buttons-button-primary-default",
+                                "SIText",
+                                Some(save_button),
+                            ),
                             el(
                                 "0/14/4",
                                 "buttons-button-secondary-default",
@@ -130,6 +173,15 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
                             ),
                             el("0/14/4/0", "text", "SIText", Some(cancel)),
                         ]);
+                        if failure == "ambiguous" {
+                            xs.push(el(
+                                "0/14/5/2",
+                                "buttons-button-primary-default",
+                                "SIButton",
+                                None,
+                            ));
+                            xs.push(el("0/14/5/2/0", "text", "SIText", Some(save_button)));
+                        }
                         for x in &mut xs {
                             if x["type"] == "TextField" {
                                 x["value"] = json!(field)
@@ -146,7 +198,7 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
                     json!({})
                 }
                 "ui_bindings" if failure == "overwrite" => {
-                    json!({"items":[{"path":"0/14/3","events":[{"event_name":"EventFmxSaveTeamSelectionConfirm"},{"event_name":"EventFmxSaveTeamSelectionConfirmOverwrite"}]}]})
+                    json!({"items":[{"path":"0/14/5/0","events":[{"event_name":"EventFmxSaveTeamSelectionConfirm"},{"event_name":"EventFmxSaveTeamSelectionConfirmOverwrite"}]}]})
                 }
                 "ui_bindings" => json!({"items":[]}),
                 "ui_press" => {
@@ -157,7 +209,9 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
                         (1, "0/22/0/4/1") if line.starts_with("Gerir") => phase = 2,
                         (2, "0/22/1/0/0") => phase = 3,
                         (2, "0/2/0") if saved => phase = 0,
-                        (3, "0/14/3") => {
+                        (3, "0/14/5/0") => {
+                            assert_eq!(q["under_named"], "si-visible-primary");
+                            assert_eq!(q["expect_type"], "SIButton");
                             assert!(failure.is_empty() && !saved && field == "My XI");
                             saved = true;
                             phase = 0
@@ -189,7 +243,7 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
             assert!(
                 srv.requests()
                     .iter()
-                    .all(|q| q["op"] != "ui_press" || q["path"] != "0/14/3")
+                    .all(|q| q["op"] != "ui_press" || q["path"] != "0/14/5/0")
             );
             if failure == "wrong modal" {
                 assert!(srv.requests().iter().all(|q| q["op"] != "ui_set_value"));
@@ -293,15 +347,27 @@ fn copy_and_clear_use_different_dropdowns_and_never_treat_save_as_rename() {
 
 #[test]
 fn slot_actions_execute_once_and_only_succeed_after_the_picker_changes() {
-    for (duplicate, changed) in [(true, true), (false, true), (true, false)] {
+    // The existing source may stay active after Copy. The inactive
+    // destination shows only a number and must never be pressed to read its name.
+    for (duplicate, changed, keep_source, transient) in [
+        (true, true, false, false),
+        (true, true, true, false),
+        (false, true, false, false),
+        (true, false, false, false),
+        (true, false, true, true),
+    ] {
         let mut phase = 0;
+        let mut snapshots = 0;
         let srv = ScriptedServer::start(move |s| {
             let q: Value = serde_json::from_str(s).unwrap();
             let result = match q["op"].as_str().unwrap() {
                 "game_state" => json!({"is_live_match":false}),
                 "ui_find" => {
-                    let done = phase == 2 && changed;
-                    let current = if !done {
+                    if phase == 2 && q["under"] == "0/2" && q["type"] == "SIText" {
+                        snapshots += 1;
+                    }
+                    let done = phase == 2 && (changed || transient && snapshots == 1);
+                    let current = if !done || keep_source {
                         "2"
                     } else if duplicate {
                         "3"
@@ -321,7 +387,7 @@ fn slot_actions_execute_once_and_only_succeed_after_the_picker_changes() {
                             "0/2/1",
                             Some("text"),
                             "SIText",
-                            Some(if !done {
+                            Some(if !done || keep_source {
                                 "4-4-2"
                             } else if duplicate {
                                 "4-4-2 (2)"
@@ -364,7 +430,7 @@ fn slot_actions_execute_once_and_only_succeed_after_the_picker_changes() {
                             "0/2/7",
                             Some("text"),
                             "SIText",
-                            Some("2"),
+                            Some(if keep_source { "3" } else { "2" }),
                             &["tactics-picker"],
                         ));
                     }
@@ -374,7 +440,11 @@ fn slot_actions_execute_once_and_only_succeed_after_the_picker_changes() {
                             rows(
                                 &mut xs,
                                 0,
-                                &["Create New Tactic", "Load Tactic", "Copy Tactic"],
+                                if keep_source {
+                                    &["Criar Nova Táctica", "Carregar Táctica", "Copiar Táctica"]
+                                } else {
+                                    &["Create New Tactic", "Load Tactic", "Copy Tactic"]
+                                },
                             )
                         } else {
                             rows(
@@ -400,7 +470,9 @@ fn slot_actions_execute_once_and_only_succeed_after_the_picker_changes() {
                     } else {
                         assert_eq!(
                             q["exact_text"],
-                            if duplicate {
+                            if keep_source {
+                                "Copiar Táctica"
+                            } else if duplicate {
                                 "Copy Tactic"
                             } else {
                                 "Clear Slot"
@@ -422,9 +494,31 @@ fn slot_actions_execute_once_and_only_succeed_after_the_picker_changes() {
             &json!({"action":if duplicate{"duplicate"}else{"delete"},"slot":2,"apply":true}),
         );
         if changed {
-            assert_eq!(res.unwrap()["verified"], true)
+            let receipt = res.unwrap();
+            assert_eq!(receipt["verified"], true);
+            if duplicate {
+                assert_eq!(receipt["destination_slot"], 3);
+                assert_eq!(
+                    receipt["destination_name"],
+                    if keep_source {
+                        Value::Null
+                    } else {
+                        json!("4-4-2 (2)")
+                    }
+                );
+                assert_eq!(receipt["tactic_contents_verified"], false);
+            }
         } else {
-            assert!(res.is_err())
+            let error = res.unwrap_err();
+            assert_eq!(error.code, crate::reply::Code::NotConfirmed, "{error:?}");
+            assert!(error.next_step.starts_with("Do not repeat Copy Tactic"));
+            let details = error.details.unwrap();
+            assert_eq!(
+                details["step"],
+                "Copy Tactic: one stable new destination slot"
+            );
+            assert_eq!(details["last_observed"]["slots"], json!([1, 2]));
+            assert_eq!(details["verified"], false);
         }
         assert_eq!(
             srv.requests()
@@ -500,6 +594,36 @@ fn manage_selection_load_requires_its_own_bound_row_and_current_name() {
                 .filter(|q| q["op"] == "ui_press")
                 .count(),
             usize::from(bound)
+        );
+    }
+}
+
+#[test]
+fn a_copy_needs_one_new_destination_and_cannot_relabel_or_replace_the_source() {
+    for name in ["Posse", "Possession"] {
+        let before = json!({"slot": 1, "tactic": name, "slots": [1,2]});
+        for (active, label, slots, expected) in [
+            (1, name.to_string(), vec![1, 2, 3], Some(3)),
+            (3, format!("{name} (2)"), vec![1, 2, 3], Some(3)),
+            (1, name.to_string(), vec![1, 2], None),
+            (1, name.to_string(), vec![1, 3], None),
+            (2, name.to_string(), vec![1, 2, 3], None),
+            (1, format!("Not {name}"), vec![1, 2, 3], None),
+            (3, format!("Not {name}"), vec![1, 2, 3], None),
+            (1, name.to_string(), vec![1, 2, 2, 3], None),
+        ] {
+            assert_eq!(
+                copy_destination(
+                    &before,
+                    &json!({"slot":active,"tactic":label,"slots":slots})
+                ),
+                expected
+            );
+        }
+        let one = json!({"slot":1,"tactic":name,"slots":[1]});
+        assert_eq!(
+            copy_destination(&one, &json!({"slot":1,"tactic":name,"slots":[1,2,3]})),
+            None
         );
     }
 }

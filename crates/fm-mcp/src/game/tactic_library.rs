@@ -31,19 +31,78 @@ fn changed_slot(before: &Value, after: &Value, action: &str, label: &str) -> boo
                 && a.is_subset(&b)
                 && after["slot"].as_u64().is_some_and(|s| a.contains(&s))
         }
-        "duplicate" => {
-            a.len() == b.len() + 1
-                && b.is_subset(&a)
-                && after["slot"]
-                    .as_u64()
-                    .is_some_and(|s| a.contains(&s) && !b.contains(&s))
-                && after["tactic"]
-                    .as_str()
-                    .zip(before["tactic"].as_str())
-                    .is_some_and(|(new, old)| !old.is_empty() && new.contains(old))
-        }
+        "duplicate" => copy_destination(before, after).is_some(),
         _ => false,
     }
+}
+/// One observed addition, no removals, same source. FM can leave the source
+/// active; in that case the added slot has a number, *not* a visible name.
+fn copy_destination(before: &Value, after: &Value) -> Option<u64> {
+    let (b, a) = (slots(before).ok()?, slots(after).ok()?);
+    let source = before["slot"].as_u64()?;
+    let active = after["slot"].as_u64()?;
+    let label = before["tactic"].as_str()?.trim();
+    let now = after["tactic"].as_str()?.trim();
+    if label.is_empty() || !b.contains(&source) || !b.is_subset(&a) || a.len() != b.len() + 1 {
+        return None;
+    }
+    let dest = *a.difference(&b).next()?;
+    // Only the active destination exposes its label; do not treat "Not Attack"
+    // as a copy of "Attack", nor switch the active tactic to inspect another slot.
+    let numbered_copy = now
+        .strip_prefix(label)
+        .and_then(|s| s.strip_prefix(" ("))
+        .and_then(|s| s.strip_suffix(')'))
+        .and_then(|n| n.parse::<u32>().ok())
+        .is_some_and(|n| n >= 2);
+    ((active == source && now == label) || (active == dest && (now == label || numbered_copy)))
+        .then_some(dest)
+}
+/// Passive picker read: tactic_choose can navigate when no picker is visible.
+fn copy_snapshot(owner: &ui::Element, before: &Value) -> R<Option<Value>> {
+    let Some(p) = maybe_panel(&["tactics-picker"])? else {
+        return Ok(None);
+    };
+    if p.path != owner.path
+        || floating_menu()?.is_some()
+        || maybe_panel(&["GenericModalDialog"])?.is_some()
+    {
+        return Ok(None);
+    }
+    let picker = tactics::parse_picker(&texts(&p)?);
+    let Some((active, label)) = picker.active else {
+        return Ok(None);
+    };
+    let mut nums = vec![active];
+    nums.extend(picker.others.into_iter().map(|(slot, _)| slot));
+    nums.sort_unstable();
+    // Preserve the usual game_tactic_choose read-back shape.
+    let mut after = before.clone();
+    after["slot"] = json!(active);
+    after["tactic"] = json!(label);
+    after["slots"] = json!(nums);
+    Ok(Some(after))
+}
+fn copy_receipt(owner: &ui::Element, before: &Value) -> ToolResult {
+    let mut previous = None;
+    let mut last_observed = None;
+    const STEP: &str = "Copy Tactic: one stable new destination slot";
+    let (destination, after) = verified(STEP, || {
+        let now = copy_snapshot(owner, before)?;
+        if let Some(n) = &now { last_observed = Some(n.clone()); }
+        let receipt = now.and_then(|n| copy_destination(before, &n).map(|d| (d,n)));
+        let stable = receipt.is_some() && receipt == previous;
+        previous = receipt.clone();
+        Ok(if stable { receipt } else { None })
+    }).map_err(|e| e.next(
+        "Do not repeat Copy Tactic. Capture the visible tactics-picker slot numbers and active name before/after Copy, and any floating menu/dialog that stays open."
+    ).with_details(json!({"step":STEP,"before":before,"last_observed":last_observed,"verified":false})))?;
+    let name = (after["slot"] == destination).then(|| after["tactic"].clone());
+    Ok(
+        json!({"before":before,"after":after,"changed":true,"verified":true,
+        "destination_slot":destination,"destination_name":name,
+        "verification_scope":"one new rendered slot after Copy Tactic","tactic_contents_verified":false}),
+    )
 }
 /// FM keeps idle FloatingElements around, and even active tooltips use this
 /// host (see internationals::open_menu). Only disregard an empty host or a
@@ -103,6 +162,14 @@ pub(crate) fn slot(v: &Value) -> ToolResult {
     } else {
         ""
     };
+    if action == "duplicate"
+        && (old["tactic"].as_str().is_none_or(|s| s.trim().is_empty())
+            || !slots(&old)?.contains(&wanted))
+    {
+        return Err(unavailable(
+            "Copy Tactic requires an identifiable source slot and visible tactic name",
+        ));
+    }
     if (action == "duplicate" && slots(&old)?.len() >= 3)
         || (action == "delete" && slots(&old)?.len() <= 1)
     {
@@ -148,8 +215,9 @@ pub(crate) fn slot(v: &Value) -> ToolResult {
             )),
         }
     })?;
+    let picker = panel(&["tactics-picker"])?;
     captured::press_item(|| {
-        if slot_state()? != old {
+        if panel(&["tactics-picker"])?.path != picker.path || slot_state()? != old {
             return Err(unavailable("active tactic changed"));
         }
         let current =
@@ -162,6 +230,9 @@ pub(crate) fn slot(v: &Value) -> ToolResult {
             "tactic action",
         )
     })?;
+    if action == "duplicate" {
+        return copy_receipt(&picker, &old);
+    }
     if action == "rename" {
         let dlg = wait_panel(&["RenameTacticDialog", "RenameTacticPopup"])?;
         fill(
