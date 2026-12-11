@@ -104,7 +104,7 @@ fn enrich_xi(record: &mut Value) {
     }
     record["observed"] = Value::Object(fields);
 }
-fn report(ns: &[Element], rows: &[Element]) -> R<Value> {
+fn report(ns: &[Element], rows: &[Element]) -> Option<Value> {
     let mut out = Map::new();
     let mut missing = Vec::new();
     for (field, ids) in SECTIONS {
@@ -120,17 +120,128 @@ fn report(ns: &[Element], rows: &[Element]) -> R<Value> {
             out.insert(field.to_string(), json!(records));
         }
     }
-    if out.is_empty() {
+    (!out.is_empty())
+        .then(|| json!({"sections":out,"not_rendered":missing,"scope":"visible_report_only"}))
+}
+/// Only tab titles belonging to this report/card are navigation candidates, never a
+/// matching heading in the body, sidebar, tooltip or overlaid menu. The repeated
+/// navigation-tab templates have no unique ID; match their exact localized title.
+fn read_tab_target(root: &Element, labels: &[&str]) -> R<Option<Element>> {
+    let mut matches: Vec<_> = named(root, &["navigation-tab-title-text"])?
+        .into_iter()
+        .filter(|t| t.enabled && t.under("TabButtons") && !t.under("FloatingElement"))
+        .filter(|t| ui::plain(t).is_some_and(|s| super::labels::is_label(&s, labels)))
+        .collect();
+    if matches.len() > 1 {
         return Err(unavailable(
-            "report present, but none of its expected sections are rendered; select an analysis tab",
+            "multiple matching visible analysis/projection tabs; not navigating",
         ));
     }
-    Ok(json!({"sections":out,"not_rendered":missing,"scope":"visible_report_only"}))
+    Ok(matches.pop())
 }
+
+/// If the initial data isn't bound, open at most one matching subtab. Require data
+/// or a visible matching content owner after the click, not just a changed tab title.
+/// Failures (truncation, ambiguity, bridge error) are *not* an empty snapshot.
+fn open_read_tab(
+    ids: &[&str],
+    root: &Element,
+    tab: &Element,
+    read: impl Fn(&Element, &[Element]) -> R<Option<Value>>,
+) -> R<Option<Value>> {
+    let same = panel(ids)?;
+    if same.path != root.path || same.name != root.name {
+        return Err(unavailable("report changed before selecting the tab"));
+    }
+    let label = ui::plain(tab).ok_or_else(|| unavailable("tab has no visible title"))?;
+    super::bridge::ui_press(&tab.path, Some(&label), false)?;
+    ui::poll_for(ui::READ_BACK_TRIES, || {
+        let Some(now) = maybe_panel(ids)? else {
+            return Ok(None);
+        };
+        // A finance subcard may appear *inside* the same ClubFinancesCard.
+        if (now.path != root.path || now.name != root.name) && !root.contains(&now) {
+            return Err(unavailable(
+                "report identity changed while its tab was binding",
+            ));
+        }
+        read(&now, &texts(&now)?)
+    })
+}
+
 pub(crate) fn opponent(_: &Value) -> ToolResult {
-    let root = panel(&["TeamReportSite", "OpponentReportCard"])?;
+    let ids = &["TeamReportSite", "OpponentReportCard"];
+    let root = panel(ids)?;
     let ns = texts(&root)?;
-    report(&ns, &row_nodes(&root, &ns)?)
+    if let Some(v) = report(&ns, &row_nodes(&root, &ns)?) {
+        return Ok(v);
+    }
+    let sections_missing = || SECTIONS.iter().map(|(key, _)| *key).collect::<Vec<_>>();
+    // Known default TeamReportSite layout. Its manager/next match and notable players
+    // are not a predicted XI, goal analysis or an expected formation.
+    let clean: Vec<_> = ns
+        .iter()
+        .filter(|n| content(n).is_some())
+        .cloned()
+        .collect();
+    let overview = super::opposition::parse_overview(&clean);
+    let overview_reply = || {
+        (overview["next_match"]["opponent"].is_string() || overview["notable_players"].as_array().is_some_and(|v|!v.is_empty())).then(|| json!({"sections":{},"overview":overview,"not_rendered":sections_missing(),"scope":"visible_opponent_overview"}))
+    };
+    // These are analysis *tabs* in the existing opposition report, not a new
+    // search for some other club. Prefer formation if both tabs exist.
+    for labels in [
+        &["Análise da Formação", "Formation Analysis"][..],
+        &["Análise dos Golos", "Goal Analysis", "Goals Analysis"][..],
+        &["Análise das Bolas Paradas", "Set Piece Analysis"][..],
+    ] {
+        let Some(tab) = read_tab_target(&root, labels)? else {
+            continue;
+        };
+        let composition = tab
+            .ancestors
+            .iter()
+            .take_while(|a| a.as_str() != "TabButtons")
+            .find(|a| a.ends_with("GridCompositionSet"));
+        let outcome = open_read_tab(ids, &root, &tab, |r, ns| {
+            if let Some(mut out) = report(ns, &row_nodes(r, ns)?) {
+                out["analysis_tab"] = json!(ui::plain(&tab));
+                return Ok(Some(out));
+            }
+            // Some builds render the analysis as generic SIText cells instead of
+            // named fields. Do not infer goals/assists/formation from text order.
+            let Some(comp) = composition else {
+                return Ok(None);
+            };
+            let panes: Vec<_> = named(r, &[comp.as_str()])?
+                .into_iter()
+                .filter(|n| n.under("TabsContent"))
+                .collect();
+            if panes.is_empty() {
+                return Ok(None);
+            }
+            let pane = unique(panes, "active analysis content")?;
+            let observed: Vec<_> = ns
+                .iter()
+                .filter(|n| pane.contains(n))
+                .filter_map(content)
+                .collect();
+            Ok((!observed.is_empty()).then(|| json!({"sections":{},"not_rendered":sections_missing(),
+                "analysis_tab":ui::plain(&tab),"analysis_texts":observed,"scope":"visible_analysis_tab"})))
+        })?;
+        return outcome
+            .or_else(|| {
+                overview_reply().map(|mut v| {
+                    v["scope"] = json!("overview_before_tab_selection");
+                    v["analysis_status"] = json!("tab_content_not_confirmed");
+                    v
+                })
+            })
+            .ok_or_else(|| {
+                unavailable("analysis tab selected; no verifiable report data has bound")
+            });
+    }
+    overview_reply().ok_or_else(|| unavailable("no bound opponent analysis sections, supported analysis tab or identifiable report overview"))
 }
 const FORECAST: &[&str] = &[
     "FinanceProjectionsData",
@@ -175,7 +286,7 @@ fn amount(ns: &[Element], ids: &[&str]) -> R<Option<String>> {
     }
     Ok(candidates.into_iter().next())
 }
-fn projection(ns: &[Element], rows: &[Element]) -> R<Value> {
+fn projection(ns: &[Element], rows: &[Element]) -> R<Option<Value>> {
     let mut by_row: BTreeMap<String, Vec<Element>> = BTreeMap::new();
     for n in ns
         .iter()
@@ -216,9 +327,7 @@ fn projection(ns: &[Element], rows: &[Element]) -> R<Value> {
     let net = amount(ns, &["NetDebtValue", "NetDebt"])?;
     let transfers = amount(ns, &["TransferDebtValue", "TransferDebt"])?;
     if years.is_empty() && net.is_none() && transfers.is_none() {
-        return Err(unavailable(
-            "no annual projections or debt amounts are visible; open the projections/debt view",
-        ));
+        return Ok(None);
     }
     years.sort_by_key(|row| row["year"].as_str().and_then(start_year));
     let full = unique_years.len() == 5
@@ -226,12 +335,50 @@ fn projection(ns: &[Element], rows: &[Element]) -> R<Value> {
             .last()
             .zip(unique_years.first())
             .is_some_and(|(hi, lo)| hi - lo == 4);
-    Ok(
+    Ok(Some(
         json!({"annual":years,"complete_five_years":full,"net_debt":net,"transfer_debt":transfers,"scope":"visible_finance_panel"}),
-    )
+    ))
 }
 pub(crate) fn finances(_: &Value) -> ToolResult {
-    let root = panel(&["ClubFinancesCard", "FinanceProjectionsCard"])?;
+    let ids = &["ClubFinancesCard", "FinanceProjectionsCard"];
+    let root = panel(ids)?;
     let ns = texts(&root)?;
-    projection(&ns, &row_nodes(&root, &ns)?)
+    let read = |r: &Element, ns: &[Element]| projection(ns, &row_nodes(r, ns)?);
+    if let Some(v) = read(&root, &ns)? {
+        return Ok(v);
+    }
+    // The verified Finances overview exposes the current season's projection
+    // without an annual date. Never fabricate five years, a season or zero debt.
+    let summary: Vec<_> = ns
+        .iter()
+        .filter(|n| n.name.as_deref() == Some("ProjectionsValue") && n.under("Projection"))
+        .cloned()
+        .collect();
+    let season = amount(&summary, &["ProjectionsValue"])?;
+    let partial = || {
+        season.as_ref().map(|v| json!({"annual":[],"complete_five_years":false,
+       "net_debt":null,"transfer_debt":null,"season_projection":v,"scope":"visible_finance_overview"}))
+    };
+    if let Some(tab) = read_tab_target(&root, &["Projeções", "Projecções", "Projections"])? {
+        return open_read_tab(ids, &root, &tab, read)?
+            .or_else(|| {
+                partial().map(|mut v| {
+                    v["scope"] = json!("overview_before_tab_selection");
+                    v["projection_status"] = json!("tab_content_not_confirmed");
+                    v
+                })
+            })
+            .ok_or_else(|| {
+                unavailable("projections tab selected; annual rows and debt amounts have not bound")
+            });
+    }
+    if let Some(v) = partial() {
+        return Ok(v);
+    }
+    Err(unavailable(
+        "no projection/debt data or uniquely identifiable projections tab in the visible finances card",
+    ))
 }
+
+#[cfg(test)]
+mod navigation_tests;
