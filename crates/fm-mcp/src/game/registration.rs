@@ -28,6 +28,8 @@ use crate::reply::{Backend, Code, ToolError, ToolResult};
 
 /// The registration card a signing's "Inscrição do Plantel" opens.
 const REGISTRATION: &str = "SquadRegistrationCard";
+pub(super) const INTERNATIONAL: &str = "InternationalSquadRegistrationTool";
+mod international;
 /// The squad numbers screen a signing's "Atribuir Numeração" opens.
 const NUMBERS: &str = "SquadNumbersTool";
 /// A row's player name: the `primary-text` of the name button.
@@ -316,6 +318,9 @@ pub fn squad_register(arguments: &Value) -> ToolResult {
         .or_else(|| arguments.get("apply"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    if panel_open(INTERNATIONAL)? {
+        return international::run(arguments, &names, ask_assistant, register, apply);
+    }
     let card = require_panel(REGISTRATION, "Inscrição do Plantel")?;
     let checkbox = wait_for(
         REGISTRATION,
