@@ -2523,19 +2523,19 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "game_opponent_report_read",
-            "Read structured, rendered opponent report sections; open the report and desired analysis tab first.",
+            "Read the open opponent report. If needed, select a visible analysis tab. Report overview or tab text separately from identified structured sections.",
             json!({}),
             json!([]),
         ),
         tool_requiring(
             "game_finances_projection_read",
-            "Read the displayed annual projection rows (up to five), net debt and transfer debt. Missing values are not zero.",
+            "Read the open finances card, selecting Projections when available. Never infer annual rows from the overview season projection, or zero from missing debt.",
             json!({}),
             json!([]),
         ),
         tool_requiring(
             "game_affiliates_manage",
-            "List active affiliates, propose a uniquely visible candidate or cancel one exact existing partnership with explicit confirmation.",
+            "Open Club → Affiliates when needed to list active affiliates, propose a uniquely visible candidate or cancel one exact existing partnership with explicit confirmation.",
             json!({"action": {"type": "string", "enum": ["list", "propose", "cancel"], "default": "list", "description": "Requested operation; list is read-only."}, "club": {"type": "string", "description": "Exact visible club for propose or cancel."}, "confirm_cancel": {"type": "boolean", "description": "Separate irreversible cancellation acknowledgement in addition to apply:true."}}),
             json!([]),
         ),
@@ -4228,10 +4228,10 @@ pub fn output(name: &str) -> Value {
             json!({"active":{"type":"string"},"previous":{"type":"string"},"selectable":{"type":"array","items":{"type":"string"}},"changed":{"type":"boolean"},"verified":{"type":"boolean"},"scope":{"type":"string"}})
         }
         "game_opponent_report_read" => {
-            json!({"sections":{"type":"object"},"not_rendered":{"type":"array","items":{"type":"string"}},"scope":{"type":"string"}})
+            json!({"sections":{"type":"object"},"overview":{"type":"object"},"analysis_tab":{"type":"string"},"analysis_status":{"type":"string"},"analysis_texts":{"type":"array","items":{"type":"string"}},"not_rendered":{"type":"array","items":{"type":"string"}},"scope":{"type":"string"}})
         }
         "game_finances_projection_read" => {
-            json!({"annual":{"type":"array","items":{"type":"object"}},"complete_five_years":{"type":"boolean"},"net_debt":{"type":["string","null"]},"transfer_debt":{"type":["string","null"]},"scope":{"type":"string"}})
+            json!({"annual":{"type":"array","items":{"type":"object"}},"season_projection":{"type":"string"},"projection_status":{"type":"string"},"complete_five_years":{"type":"boolean"},"net_debt":{"type":["string","null"]},"transfer_debt":{"type":["string","null"]},"scope":{"type":"string"}})
         }
         "game_affiliates_manage" | "game_player_follow" | "game_playable_leagues_manage" => {
             json!({"affiliates":{"type":"array","items":{"type":"string"}},"available":{"type":"array","items":{"type":"string"}},"playable":{"type":"array","items":{"type":"string"}},"scheduled":{"type":"array","items":{"type":"string"}},"verified":{"type":"boolean"},"changed":{"type":"boolean"},"following":{"type":"boolean"},"state":{"type":"string"},"club":{"type":"string"},"player":{"type":"string"},"league":{"type":"string"},"scope":{"type":"string"}})

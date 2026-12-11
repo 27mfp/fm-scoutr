@@ -100,11 +100,25 @@ fn cancel_row(name: &str) -> R<Element> {
         target(&root, name)
     }
 }
+fn open_affiliates() -> R<()> {
+    if maybe_panel(AFF)?.is_none() {
+        // Recorded SelectSubtabEvent binds the managed club (not a GUID-only open).
+        if !super::secondary_tabs::open_by_event("ClubScreen", AFF[0])? {
+            return Err(unavailable(
+                "Club → Affiliates could not be opened for the managed club",
+            ));
+        }
+        ui::wait_for(AFF[0], "visible ClubAffiliatesCard", || maybe_panel(AFF))?;
+    }
+    Ok(())
+}
 pub(crate) fn affiliates_list() -> ToolResult {
+    open_affiliates()?;
     Ok(json!({"affiliates":active_names()?,"scope":"visible_rows"}))
 }
 pub(crate) fn affiliates(v: &Value) -> ToolResult {
     let club = required(v, "club")?;
+    open_affiliates()?;
     match v["action"].as_str() {
         Some("propose") => {
             if contains_one(&section(AFF, PENDING)?, club)? {
