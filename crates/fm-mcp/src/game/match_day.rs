@@ -2591,7 +2591,7 @@ fn read_report_sides(
 
 /// A visible link/name *inside* the manager's own nation button, not any national team
 /// the user might happen to be viewing. A generic navigation caption isn't an identity.
-fn managed_nation_name() -> Option<String> {
+pub(super) fn managed_nation_name() -> Option<String> {
     let controls = shown(json!({"name":"NationButton","limit":12})).ok()?;
     let mut own = controls
         .iter()
