@@ -707,6 +707,98 @@ fn quick_pick_dropdown(mode: Option<&QuickPickMode>, list_only: bool) -> ToolRes
     }))
 }
 
+/// Only this negotiated result is evidence that the game thread returned *before* dispatch.
+fn undispatched_ambiguity(reply: &Value) -> bool {
+    reply["dispatched"] == false
+        && reply["reason"] == "ambiguous_bound_target"
+        && reply["event_id"] == EVENT_QUICK_PICK
+        && reply["target"]["type"] == TEAM_TACTIC
+        && reply["target"]["candidates"]
+            .as_u64()
+            .is_some_and(|n| n > 1)
+}
+
+/// With two native targets, let the game's visible Quick Pick choose the tactic that owns the
+/// selection screen. Do not reuse a pre-existing floating menu, a truncated search or a mode index.
+fn visible_default_quick_pick() -> ToolResult {
+    const STEP: &str = "quick_pick_target";
+    let guard = |message| not_confirmed(STEP, message);
+    let search = |q: Value| -> Result<Vec<Element>, ToolError> {
+        let reply = bridge::ui_find(q.as_object().unwrap().clone())?;
+        let rows = reply["matches"]
+            .as_array()
+            .filter(|_| reply["complete"] == true)
+            .ok_or_else(|| guard("the visible control search was incomplete"))?;
+        Ok(rows
+            .iter()
+            .map(Element::parse)
+            .filter(|e| e.shown)
+            .collect())
+    };
+    let only = |els: Vec<Element>| -> Result<Element, ToolError> {
+        let [el] = els.as_slice() else {
+            return Err(guard("expected exactly one visible Quick Pick control"));
+        };
+        if !el.enabled || el.path.is_empty() {
+            return Err(guard("the visible Quick Pick control is unavailable"));
+        }
+        Ok(el.clone())
+    };
+    let on_selection = || -> Result<(), ToolError> {
+        if crate::game::ui::panel_open("FullScreenTeamSelection")? {
+            Ok(())
+        } else {
+            Err(guard(
+                "FullScreenTeamSelection is not open; nothing was selected",
+            ))
+        }
+    };
+    on_selection()?;
+    let popups = || search(json!({"name": FLOATING_MENU,"limit":200}));
+    if popups()?.iter().any(|e| e.children > 0) {
+        return Err(guard("another menu is already open; nothing was selected"));
+    }
+    let host = only(search(json!({"name": QUICK_PICK_HOST,"limit":200}))?)?;
+    let dropdown = only(search(
+        json!({"type":"SIDropdown","under":host.path,"limit":200}),
+    )?)?;
+    if !host.contains(&dropdown) {
+        return Err(guard("dropdown is not inside the Quick Pick control"));
+    }
+    let fields =
+        json!({"path":dropdown.path,"expect_type":"SIDropdown","under_named":QUICK_PICK_HOST});
+    bridge::request("ui_press", fields.as_object().unwrap().clone())?;
+    let menu = wait_for(STEP, "the Quick Pick menu opening", || {
+        let els: Vec<_> = popups()?.into_iter().filter(|e| e.children > 0).collect();
+        if els.is_empty() {
+            Ok(None)
+        } else {
+            only(els).map(Some)
+        }
+    })?;
+    let rows = search(json!({"type":"SIText","name":"text","under":menu.path,"limit":200}))?;
+    // The independently observed PT/EN menu contains both Quick Pick and Clear Selection.
+    // The exact label identifies the normal action; the sibling label checks menu identity.
+    let labelled = |el: &Element, labels: &[&str]| {
+        menu.contains(el) && plain(el).is_some_and(|s| crate::game::labels::is_label(&s, labels))
+    };
+    if !rows
+        .iter()
+        .any(|e| labelled(e, &["Limpar", "Clear Selection"]))
+    {
+        return Err(guard("menu does not contain the expected Quick Pick modes"));
+    }
+    let item = only(
+        rows.iter()
+            .filter(|e| labelled(e, &["Escolha Rápida", "Quick Pick"]))
+            .cloned()
+            .collect(),
+    )?;
+    on_selection()?;
+    let fields = json!({"path":item.path, "exact_text":item.text,"expect_type":"SIText","under_named":FLOATING_MENU});
+    bridge::request("ui_press", fields.as_object().unwrap().clone())
+}
+
 /// The `game_quick_pick` tool: the game's own quick pick, confirmed when the eleven pitch slots
 /// each hold one person. Supports optional `mode` (0..6, alias such as `rotate`, `youth`,
 /// `unrestricted`, `pick_roles`, `clear`, or menu label) and `list_only: true` via the
@@ -721,8 +813,21 @@ pub fn quick_pick(arguments: &Value) -> ToolResult {
         return quick_pick_dropdown(mode.as_ref(), list_only);
     }
     let before = selection()?;
-    let dispatch =
-        bridge::send_event(EVENT_QUICK_PICK, TEAM_TACTIC, Value::Null).map_err(refused)?;
+    let fields = json!({"event_id":EVENT_QUICK_PICK, "target":{"bound":TEAM_TACTIC},
+        "value":null, "report_ambiguity":true});
+    let native =
+        bridge::request("send_event", fields.as_object().unwrap().clone()).map_err(refused)?;
+    let via_control = undispatched_ambiguity(&native);
+    let dispatch = if via_control {
+        visible_default_quick_pick()?
+    } else if native["dispatched"] == true {
+        native
+    } else {
+        return Err(not_confirmed(
+            "quick_pick",
+            "native dispatch status is unknown; inspect the selection before retrying",
+        ));
+    };
     // With the pitch already full, a full eleven proves nothing until the selection moves: wait
     // for a change, and take an unchanged eleven only once the read-back has run out (the quick
     // pick may well choose the same players).
@@ -748,6 +853,12 @@ pub fn quick_pick(arguments: &Value) -> ToolResult {
         )
         .with_details(json!({"dispatch": dispatch, "filled": filled})));
     };
+    if via_control && eleven(&before).is_some_and(|old| old == pitch) {
+        return Err(not_confirmed(
+            "quick_pick",
+            "the Quick Pick control was pressed but the eleven was already full and did not change; inspect the pitch before retrying",
+        ));
+    }
     let mut bench: Vec<&Selected> = after
         .iter()
         .filter(|person| {
@@ -1037,6 +1148,108 @@ mod tests {
             .collect();
         assert_eq!(sent[0]["event_id"], json!(EVENT_QUICK_PICK));
         assert_eq!(sent[0]["value"], Value::Null);
+    }
+
+    #[test]
+    fn default_pick_on_two_native_targets_uses_one_observed_option_and_reads_back() {
+        for (pick, clear) in [
+            ("Quick Pick", "Clear Selection"),
+            ("Escolha Rápida", "Limpar"),
+        ] {
+            let mut menu = false;
+            let mut picked = false;
+            let server = ScriptedServer::start(move |line| {
+                let r: Value = serde_json::from_str(line).unwrap();
+                let el = |path, text, children: u32| json!({"path":path,"shown":true,"enabled":true,"text":text,"children":children});
+                let result = match r["op"].as_str().unwrap() {
+                    "squad_read" => json!({"people":if picked { eleven_from(100) } else {vec![]} }),
+                    "send_event" => {
+                        assert_eq!(r["report_ambiguity"], true);
+                        json!({"event_id":43,"dispatched":false,"reason":"ambiguous_bound_target","target":{"type":TEAM_TACTIC,"candidates":2}})
+                    }
+                    "game_state" => json!({"open_panels":["FullScreenTeamSelection"]}),
+                    "ui_find" => {
+                        let rows = if r["name"] == QUICK_PICK_HOST {
+                            vec![el("1/1", "", 1)]
+                        } else if r["type"] == "SIDropdown" {
+                            vec![el("1/1/1", "", 1)]
+                        } else if r["name"] == FLOATING_MENU {
+                            if menu { vec![el("2/1", "", 2)] } else { vec![] }
+                        } else {
+                            vec![el("2/1/0", clear, 0), el("2/1/1", pick, 0)]
+                        };
+                        json!({"complete":true,"matches":rows})
+                    }
+                    "ui_press" => {
+                        if r["path"] == "1/1/1" {
+                            assert!(!menu);
+                            menu = true;
+                        } else {
+                            assert_eq!(r["path"], "2/1/1");
+                            assert_eq!(r["exact_text"], pick);
+                            assert!(!picked);
+                            picked = true;
+                        }
+                        json!({"via":"SIButton"})
+                    }
+                    op => panic!("unexpected op {op}"),
+                };
+                json!({"id":id_of(line),"ok":true,"result":result}).to_string()
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let result = quick_pick(&json!({})).unwrap();
+            assert_eq!(result["confirmed"], true);
+            assert_eq!(result["pitch"].as_array().unwrap().len(), 11);
+            let reqs = server.requests();
+            assert_eq!(reqs.iter().filter(|r| r["op"] == "send_event").count(), 1);
+            assert_eq!(reqs.iter().filter(|r| r["op"] == "ui_press").count(), 2);
+        }
+    }
+
+    #[test]
+    fn ambiguous_target_with_an_existing_popup_or_incomplete_search_never_clicks() {
+        for complete in [true, false] {
+            let server = ScriptedServer::start(move |line| {
+                let r: Value = serde_json::from_str(line).unwrap();
+                let result = match r["op"].as_str().unwrap() {
+                    "squad_read" => json!({"people":[]}),
+                    "send_event" => {
+                        json!({"event_id": 43,"dispatched":false,"reason":"ambiguous_bound_target","target":{"type":TEAM_TACTIC,"candidates":2}})
+                    }
+                    "game_state" => json!({"open_panels":["FullScreenTeamSelection"]}),
+                    "ui_find" => {
+                        json!({"complete":complete, "matches":[{"path":"0/popup","shown":true,"children":5}]})
+                    }
+                    op => panic!("must not use unrelated controls: {op}"),
+                };
+                json!({"id":id_of(line),"ok":true,"result":result}).to_string()
+            });
+            let _env = BridgeEnv::set(server.addr());
+            assert!(quick_pick(&json!({})).is_err());
+            assert!(!server.requests().iter().any(|r| r["op"] == "ui_press"));
+        }
+    }
+
+    #[test]
+    fn unknown_dispatch_never_falls_back_to_clicks() {
+        for result in [
+            json!({"dispatched":false}),
+            json!({"dispatched":false,"reason":"ambiguous_bound_target","event_id":43,"target":{"type":"wrong","candidates":2}}),
+            Value::Null,
+        ] {
+            let server = ScriptedServer::start(move |line| {
+                let r: Value = serde_json::from_str(line).unwrap();
+                match r["op"].as_str().unwrap() {
+                    "squad_read"=>json!({"id":id_of(line),"ok":true,"result":{"people":[]}}),
+                    "send_event" if result.is_null()=>json!({"id":id_of(line),"ok":false,"error":"ambiguous or failed; no proof of dispatch status"}),
+                    "send_event"=>json!({"id":id_of(line),"ok":true,"result":result}),
+                    op=>panic!("unexpected retry or UI access: {op}")
+                }.to_string()
+            });
+            let _env = BridgeEnv::set(server.addr());
+            assert!(quick_pick(&json!({})).is_err());
+            assert_eq!(server.requests().len(), 2);
+        }
     }
 
     #[test]

@@ -57,7 +57,7 @@ internal static class UiControl
                 return request["link"] is { } link
                     ? PressLink(Str("path"), Str("expect"), link.GetValue<int>())
                     : Press(Str("path"), Str("expect"), request["submit_event"]?.GetValue<bool>() ?? false,
-                        request["toggle"]?.GetValue<bool>() ?? false);
+                        request["toggle"]?.GetValue<bool>() ?? false, Str("exact_text"), Str("expect_type"), Str("under_named"));
             case "ui_hover":
                 return Hover(Str("path"), Str("expect"));
             case "ui_pointer" when Str("action") is "down" or "move" or "up":
@@ -587,9 +587,20 @@ internal static class UiControl
         return reply;
     }
 
-    public static object Press(string path, string expect, bool submitEvent, bool toggle = false)
+    public static object Press(string path, string expect, bool submitEvent, bool toggle = false,
+        string exactText = null, string expectType = null, string underNamed = null)
     {
         var element = Resolve(path);
+        if (exactText != null || expectType != null || underNamed != null)
+        {
+            var ancestor = element.hierarchy.parent;
+            while (ancestor != null && ancestor.name != underNamed) ancestor = ancestor.hierarchy.parent;
+            if (!Shown(element) || !element.enabledInHierarchy ||
+                (exactText != null && Text(element) != exactText) ||
+                (expectType != null && TypeName(element) != expectType) ||
+                (underNamed != null && ancestor == null))
+                throw new InvalidOperationException("the visible control or its context changed; nothing was pressed");
+        }
         Expect(element, path, expect);
         if (element.panel == null)
         {

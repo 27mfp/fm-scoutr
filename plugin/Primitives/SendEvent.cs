@@ -49,6 +49,23 @@ internal static class SendEvent
             throw new ArgumentException("send_event needs target.bound, a reference type name such as FM.UI.TeamTacticReference");
         }
         var (target, candidates) = Bound(targetType);
+        if (candidates > 1)
+        {
+            // Only negotiated callers can receive an undispatched result. Older clients (and
+            // all non-opt-in operations) still get the original refusal, never false success.
+            if (request["report_ambiguity"]?.GetValue<bool>() == true)
+            {
+                return new Dictionary<string, object>
+                {
+                    ["dispatched"] = false,
+                    ["reason"] = "ambiguous_bound_target",
+                    ["event_id"] = eventId,
+                    ["target"] = new { type = targetType, candidates },
+                };
+            }
+            throw new InvalidOperationException(
+                "the bindings tree holds " + candidates + " different bound " + targetType + " values; refusing to guess which the screen uses");
+        }
         if (target == null)
         {
             throw new InvalidOperationException(
@@ -110,12 +127,11 @@ internal static class SendEvent
                 // a node whose value will not unwrap is not the target
             }
         }
-        if (hashes.Count > 1)
+        if (pending.Count != 0)
         {
-            throw new InvalidOperationException(
-                "the bindings tree holds " + hashes.Count + " different bound " + typeName + " values; refusing to guess which the screen uses");
+            throw new InvalidOperationException("the bindings scan is incomplete; refusing to choose a target");
         }
-        return (found, hashes.Count);
+        return (hashes.Count == 1 ? found : null, hashes.Count);
     }
 
     private static TypedValue Build(JsonNode spec, int depth)
