@@ -312,3 +312,143 @@ fn recycled_name_slot_rejects_instead_of_attaching_someone_elses_contract() {
     .unwrap_err();
     assert!(err.message.contains("rows changed"))
 }
+
+fn report_shell(shown: &str, permit: &str, trial: &str) -> Vec<Value> {
+    vec![
+        el("0/3/0", "OverviewTitleBar", None, &[]),
+        el(
+            "0/3/0/0/0/0/2/0",
+            "PlayerName",
+            Some(shown),
+            &["Player", "ViewedEntityTypeSwitch", "PhoneSwitch"],
+        ),
+        el("0/7/0", "PlayerReport", None, &[]),
+        el("0/7/0/2", "WorkPermitStatus", Some(permit), &[]),
+        el("0/7/0/3", "TrialStatus", Some(trial), &[]),
+        // The name on a related player's row is not a profile heading.
+        el(
+            "0/7/0/5/1",
+            "PlayerName",
+            Some("Someone Else"),
+            &["PlayerRow"],
+        ),
+        el(
+            "0/3/0/1/1",
+            "PlayerName",
+            Some("Background Club"),
+            &["Club", "ViewedEntityTypeSwitch"],
+        ),
+        el(
+            "0/2/0",
+            "WorkPermitChance",
+            Some("not from the report"),
+            &[],
+        ),
+    ]
+}
+
+#[test]
+fn report_shell_reads_visible_player_without_claiming_an_initial_proves_identity() {
+    for (want, title, observed, permit, trial, matched) in [
+        (
+            "Bukayo Saka",
+            "<link=\"0\"><style=\"Norml\">B. Saka</style></link>",
+            "B. Saka",
+            "Under review",
+            "On trial",
+            "compatible_abbreviation",
+        ),
+        (
+            "Diogo Costa",
+            "<link=\"0\">D. Costa</link>",
+            "D. Costa",
+            "Em análise",
+            "Em teste",
+            "compatible_abbreviation",
+        ),
+        (
+            "Bukayo Saka",
+            "Bukayo Saka",
+            "Bukayo Saka",
+            "Granted",
+            "Trial offered",
+            "exact_title",
+        ),
+        (
+            "D. Costa",
+            "D. Costa",
+            "D. Costa",
+            "Em análise",
+            "Em teste",
+            "compatible_abbreviation",
+        ),
+    ] {
+        let (s, hits) = fixture(move |_| report_shell(title, permit, trial), vec![]);
+        let _e = BridgeEnv::set(s.addr());
+        for (tool, value) in [
+            ("game_work_permit_read", permit),
+            ("game_trial_read", trial),
+        ] {
+            let r = engine::execute(tool, &json!({"player": want})).unwrap();
+            assert_eq!(r["player"], observed);
+            assert_eq!(r["requested_player"], want);
+            assert_eq!(r["name_match"], matched);
+            assert_eq!(r["fields"], json!({"status":value}));
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
+fn report_shell_rejects_mismatch_ambiguous_stale_or_non_player_headings() {
+    for mode in [
+        "wrong_initial",
+        "compound_surname",
+        "surname_only",
+        "duplicates",
+        "background",
+        "hidden",
+        "stale",
+        "other_document",
+        "conflict",
+    ] {
+        let mut reads = 0;
+        let s = ScriptedServer::start(move |line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(q["op"], "ui_find");
+            if q["name"] == "PlayerReport" {
+                reads += 1;
+            }
+            let mut rows = report_shell("B. Saka", "Granted", "On trial");
+            match mode {
+                "duplicates" => {
+                    let mut duplicate = rows[1].clone();
+                    duplicate["path"] = json!("0/3/0/0/0/0/2/1");
+                    rows.push(duplicate);
+                }
+                "background" => rows[1]["ancestors"] = json!(["Club", "ViewedEntityTypeSwitch"]),
+                "hidden" => rows[1]["shown"] = json!(false),
+                // Both captions match Bukayo Saka but evidence changed during the read.
+                "stale" if reads > 1 => rows[1]["text"] = json!("Bukayo Saka"),
+                "other_document" => {
+                    rows[0]["path"] = json!("1/3/0");
+                    rows[1]["path"] = json!("1/3/0/0");
+                }
+                "conflict" => rows.push(el("0/7/0/1", "PlayerName", Some("Billy Jones"), &[])),
+                _ => {}
+            }
+            json!({"id":id_of(line),"ok":true,"result":fake::find(&rows,&q)}).to_string()
+        });
+        let _e = BridgeEnv::set(s.addr());
+        let want = match mode {
+            "wrong_initial" => "Leo Saka",
+            "compound_surname" => "Bukayo de Saka",
+            "surname_only" => "Saka",
+            _ => "Bukayo Saka",
+        };
+        assert!(
+            engine::execute("game_trial_read", &json!({"player":want})).is_err(),
+            "{mode}"
+        );
+    }
+}
