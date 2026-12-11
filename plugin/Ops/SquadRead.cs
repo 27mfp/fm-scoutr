@@ -64,6 +64,18 @@ internal static class SquadRead
             known.BoundAt.Add(string.IsNullOrEmpty(name) ? row.PersonKey : name);
         }
 
+        // Club selection bindings are unchanged. Some national rows exist only as controls:
+        // their rendered name button binds the person, not a row Record in the global tree.
+        var national = NationalPeople.Read(filter, (id, source) =>
+        {
+            if (!people.TryGetValue(id, out var known))
+            {
+                if (people.Count >= MaxRows) { truncated = true; return; }
+                known = (new SortedDictionary<string, string>(StringComparer.Ordinal), new SortedSet<string>(StringComparer.Ordinal));
+                people.Add(id, known);
+            }
+            known.BoundAt.Add(source);
+        });
         var list = new List<Dictionary<string, object>>();
         foreach (var (person, (entries, boundAt)) in people)
         {
@@ -83,8 +95,12 @@ internal static class SquadRead
         {
             ["people"] = list,
             ["visited"] = visited,
-            ["complete"] = pending.Count == 0 && !truncated,
-            ["note"] = list.Count == 0
+            ["complete"] = pending.Count == 0 && !truncated && national.Complete,
+            ["national_name_cells"] = national.Observed,
+            ["national_unresolved"] = national.Unresolved,
+            ["note"] = !national.Complete
+                ? "national player bindings are partial: the table or an unambiguous bound person reference is unavailable"
+                : list.Count == 0
                 ? "no bound record carried a person; open a squad or team selection screen"
                 : "selection_index is the record's Index: 0-10 the pitch slots, 11 and up the bench, as the team selection screen numbers them",
         };
