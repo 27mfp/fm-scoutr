@@ -1,6 +1,6 @@
 //! #277: the national deadline is a tool over PortalScreen, not a club registration card.
 //! Only use controls owned by the active national tool. Unknown layouts stay read-only.
-use super::{CAN_ASK_ASSISTANT, INTERNATIONAL, NAME_TEMPLATE, PLAYER_NAME, REGISTRATION};
+use super::{INTERNATIONAL, NAME_TEMPLATE, PLAYER_NAME, REGISTRATION};
 use crate::game::{bridge, labels, ui, visible_actions::*};
 use crate::reply::{ToolError, ToolResult};
 use serde_json::{Value, json};
@@ -23,17 +23,23 @@ fn screen() -> R<ui::Element> {
     )
 }
 fn buttons(root: &ui::Element, assistant: bool) -> R<Vec<ui::Element>> {
-    let q = if assistant {
-        json!({"type":"SIButton","under":root.path})
+    let name = if assistant {
+        "buttons-button-secondary-default"
     } else {
-        json!({"type":"SIButton","name":"buttons-button-primary-default","under":root.path})
+        "buttons-button-primary-default"
     };
+    let q = json!({"type":"SIButton","name":name,"under":root.path});
     Ok(visible(q)?
         .into_iter()
         .filter(|b| {
             root.contains(b)
                 && if assistant {
-                    b.under(CAN_ASK_ASSISTANT)
+                    // #283: the national footer has three secondary buttons (Pick, Clear
+                    // and Undo). AutoSelect inside AssistantEnabled identifies only Pick;
+                    // its translated label lives on a child SIText, not on this button.
+                    b.ancestors
+                        .windows(2)
+                        .any(|a| a[0] == "AutoSelect" && a[1] == "AssistantEnabled")
                 } else {
                     b.under("CloseToolOnConfirm") && b.under("Confirm")
                 }
@@ -44,7 +50,7 @@ fn button(root: &ui::Element, assistant: bool) -> R<ui::Element> {
     let b = unique(
         buttons(root, assistant)?,
         if assistant {
-            "national assistant selection control (need the live control tree if not exposed)"
+            "AutoSelect button inside AssistantEnabled on the national registration footer"
         } else {
             "national Confirm / CloseToolOnConfirm button"
         },
@@ -417,8 +423,8 @@ mod tests {
     };
     use std::sync::{Arc, Mutex};
 
-    // The issue supplies the screen/confirm identity. Row/assistant bindings here describe
-    // verifiable widget semantics, not claims about unrecorded parts of a particular save.
+    // Footer names/ancestry follow the EN live tree in #283. PT is a synthetic
+    // translation fixture; row widgets model the selection contract, not a live save.
     fn server(mode: &'static str, presses: Arc<Mutex<Vec<String>>>) -> ScriptedServer {
         let mut picked = false;
         let mut sent = false;
@@ -471,8 +477,8 @@ mod tests {
                             "0/card/control",
                             Some("buttons-button-primary-default"),
                             "SIButton",
-                            Some("Confirm"),
-                            &["CloseToolOnConfirm", "Confirm"],
+                            None,
+                            &["CloseToolOnConfirm", "Confirm", "Frame"],
                         ),
                         fake::element(
                             "0/card/other",
@@ -490,10 +496,10 @@ mod tests {
                         ),
                         fake::element(
                             "0/card/ask",
-                            Some("assistant"),
+                            Some("buttons-button-secondary-default"),
                             "SIButton",
-                            Some("Ask assistant"),
-                            &[CAN_ASK_ASSISTANT],
+                            None,
+                            &["AutoSelect", "AssistantEnabled", "Frame"],
                         ),
                         fake::element("0/card/row", Some("PlayerRow"), "VisualElement", None, &[]),
                         fake::element(
@@ -510,6 +516,56 @@ mod tests {
                     } else {
                         json!(picked.to_string())
                     };
+                    let (ask_label, confirm_label) = if mode.starts_with("PT flow") {
+                        ("Pedir ao adjunto", "Confirmar")
+                    } else {
+                        ("Ask Assistant to Pick", "Confirm")
+                    };
+                    xs.extend([
+                        fake::element(
+                            "0/card/ask/text",
+                            None,
+                            "SIText",
+                            Some(ask_label),
+                            &["AutoSelect", "AssistantEnabled", "Frame"],
+                        ),
+                        fake::element(
+                            "0/card/control/text",
+                            None,
+                            "SIText",
+                            Some(confirm_label),
+                            &["CloseToolOnConfirm", "Confirm", "Frame"],
+                        ),
+                        fake::element(
+                            "0/card/clear",
+                            Some("buttons-button-secondary-default"),
+                            "SIButton",
+                            None,
+                            &["Clear", "clear-all-enabled", "Frame"],
+                        ),
+                        fake::element(
+                            "0/card/undo",
+                            Some("buttons-button-secondary-default"),
+                            "SIButton",
+                            None,
+                            &["buttons-button-secondary-default", "undo-enabled", "Frame"],
+                        ),
+                        fake::element(
+                            "9/footer/ask",
+                            Some("buttons-button-secondary-default"),
+                            "SIButton",
+                            None,
+                            &["AutoSelect", "AssistantEnabled", "Frame"],
+                        ),
+                    ]);
+                    if mode == "duplicate assistant" {
+                        let mut twin = xs[4].clone();
+                        twin["path"] = json!("0/card/second-ask");
+                        xs.push(twin);
+                    }
+                    if mode == "wrong assistant container" {
+                        xs[4]["ancestors"] = json!(["AutoSelect", "Frame"]);
+                    }
                     if mode == "duplicate" {
                         xs.push(fake::element(
                             "0/card/row/name2",
@@ -539,10 +595,6 @@ mod tests {
                         // as in #283. An assistant request must never inspect a player widget.
                         assert_ne!(q["name"], PLAYER_NAME);
                         assert_ne!(q["type"], "SICheckBox");
-                        if mode.starts_with("PT flow") {
-                            xs[1]["text"] = json!("Confirmar");
-                            xs[4]["text"] = json!("Pedir ao adjunto");
-                        }
                     }
                     if mode == "disabled confirm" {
                         xs[1]["enabled"] = json!(false);
@@ -608,6 +660,8 @@ mod tests {
             ("duplicate", false),
             ("ambiguous confirm", false),
             ("no assistant", true),
+            ("duplicate assistant", true),
+            ("wrong assistant container", true),
             ("partial inbox", false),
             ("disabled confirm", true),
             ("already continue", true),
