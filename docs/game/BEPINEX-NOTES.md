@@ -86,7 +86,7 @@ on `IsDisabled`, `IsSimpleButton`, `IsPopupButton`, `IsExitButton`, `IsContinueM
 | unread | `SendEvent(138, newsItemRef, TypedValue.Create(false))` | `upstream/NewsCommands.cs:93-102` |
 | reply | `SendEvent(27, newsItemRef, MakeObjectTypedValue(record{respId, respValue}))` | `upstream/NewsCommands.cs:167-169,261-264` |
 | all read | `SendEvent(EventFmxMarkAllHumanMessagesAsRead, human, team)`; preview says `eventId=99` | `upstream/InboxManagement.cs:35,43-45` |
-| important | `POST /api/v1/internal/update?handle=…&apply=true`, JSON `true` | `mcp/inbox-flags-and-promises-tools.mjs:104-109` |
+| important | Update the *bound* `NewsItemIsImportant` leaf: `GameInteropSubsystem.UpdateChannelData(channel.Key, TypedValue.Create(true))`. The higher-level HTTP handle is the upstream wrapper, not a setter on the message reference. | [subscribe + update](https://github.com/MadDogFG/fm27-assistant-mcp/blob/f83950f60f2a221db9e0ea37c14453c3d3c0130e/mcp/inbox-flags-and-promises-tools.mjs#L81-L109), [native call](https://github.com/MadDogFG/fm27-assistant-mcp/blob/f83950f60f2a221db9e0ea37c14453c3d3c0130e/bepinex-plugin/FMAssistant/LiveTools.cs#L75-L81) |
 
 `upstream/NewsCommands.cs:12-14`: `NEWS_ITEM_UI_HANDLER::playerEvent(27)` consumes the two response
 fields; `NewsResponseActionEvent`/`SpeakToActionEvent` are avoided because they also navigate UI.

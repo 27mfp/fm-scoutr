@@ -1,0 +1,138 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using SI.Bindable;
+using SI.Core;
+
+// Compile the real MarkStep with only its game/channel boundaries faked. No game, save
+// or proprietary assemblies are loaded. In particular NewsItemReference has NO bool setter.
+FmAgent.Inbox.CheckImportant(false);
+FmAgent.Inbox.CheckImportant(true);
+Console.WriteLine("important: verified, echoed/stale read-back, reorder, no-op: PASS");
+
+namespace FmAgent
+{
+    internal static partial class Inbox
+    {
+        private enum Mode { Mark }
+        private enum Step { Mark, Cleanup }
+        private enum FieldKind { Value }
+        private sealed class Field { public string Key; public uint Id; public FieldKind Kind; }
+        private sealed class Channel
+        {
+            public bool Ready = true;
+            public Bindings.Key Key;
+            public Field Field;
+            public TypedValue Value;
+            public readonly List<TypedValue> Retired = new();
+        }
+        private sealed class Job
+        {
+            public int Budget = 8;
+            public MarkState Mark;
+            public readonly FM.UI.NewsItemReference Human = new("manager");
+            public FM.UI.NewsItemReference Team => null;
+            public readonly Channel ListChannel = new();
+            public readonly List<Channel> Sweep = new();
+            public readonly List<Channel> Flags = new();
+            public Step Step;
+            public object Reply;
+            public readonly TaskCompletionSource<object> Completion = new();
+        }
+        private static Job active;
+        private static Job BeginJob(Mode _, bool __, bool ___) => active = new();
+        private static FM.UI.NewsItemReference FindHuman() => active.Human;
+        private static TypedValue LiveListValue(Job j) => j.ListChannel.Value;
+        private static int CountOf(TypedValue list) => ((Array)list.Data).Length;
+        private static FM.UI.NewsItemReference ReferenceAtIndex(TypedValue list, int i) =>
+            ((FM.UI.NewsItemReference[])list.Data)[i];
+        private static uint PropertyId(string property) => property == "NewsItemIsImportant" ? 11U : 22U;
+        private static bool? ParseBool(TypedValue v) => v?.Data as bool?;
+        private static bool initiallyStarred;
+        private static Channel OpenChannel(Job job, FM.UI.NewsItemReference target, Field field,
+            FM.UI.NewsItemReference human, FM.UI.NewsItemReference team)
+        {
+            Check(target.GetPersistentIdentity() == "news:73" && field.Key == "NewsItemIsImportant",
+                "wrong property or target");
+            var channel = new Channel { Key = new(101 + job.Flags.Count), Field = field,
+                Value = TypedValue.Create(initiallyStarred) };
+            job.Flags.Add(channel);
+            return channel;
+        }
+        private static void Check(bool ok, string error) { if (!ok) throw new Exception(error); }
+        private static void TickUntil(Func<bool> done)
+        {
+            for (int i = 0; i < 32 && !done(); i++) MarkStep(active);
+            Check(done(), "state machine did not reach expected step");
+        }
+        internal static void CheckImportant(bool alreadyStarred)
+        {
+            initiallyStarred = alreadyStarred;
+            var writes = GameSubsystems.Interop.Writes;
+            writes.Clear();
+            _ = BeginMark("news:73", "important");
+            var rows = new FM.UI.NewsItemReference[] { new("news:72"), new("news:73") };
+            active.ListChannel.Value = new TypedValue(rows);
+            if (!alreadyStarred)
+            {
+                TickUntil(() => writes.Count > 0);
+                var write = active.Flags[0];
+                Check(writes[0] == (write.Key, true) && !active.Sweep.Contains(write),
+                    "write did not target or retain the live importance leaf");
+                write.Value = TypedValue.Create(true); // echo on the WRITE key is not proof
+                Array.Reverse(rows); // the same persistent ID is now at a different index
+                active.ListChannel.Retired.Add(active.ListChannel.Value);
+                TickUntil(() => active.Flags.Count == 2);
+                for (int i = 0; i < 3; i++) MarkStep(active);
+                Check(active.Reply == null && writes.Count == 1, "stale read confirmed or resent");
+                var readback = active.Flags[1];
+                Check(readback.Key != write.Key, "verification reused the write channel");
+                readback.Value = TypedValue.Create(true); // independent native callback
+            }
+            TickUntil(() => active.Step == Step.Cleanup);
+            var r = (Dictionary<string, object>)active.Reply;
+            Check((string)r["message_id"] == "news:73" && (bool)r["before"] == alreadyStarred &&
+                (bool)r["after"] && (bool)r["dispatched"] == !alreadyStarred &&
+                writes.Count == (alreadyStarred ? 0 : 1), "incorrect native receipt");
+        }
+    }
+}
+
+namespace SI.Bindable { public static class Bindings { public record struct Key(int Id); } }
+namespace SI.Core
+{
+    public sealed class TypedValue
+    {
+        public object Data { get; }
+        public bool IsNull => Data == null;
+        public TypedValue(object data) => Data = data;
+        public static TypedValue Create(bool value) => new(value);
+    }
+    public static class GameSubsystems
+    {
+        public static readonly FM.GamePlugin.GameInteropSubsystem Interop = new();
+        public static T Get<T>() where T : class => Interop as T;
+    }
+}
+namespace SI.Interop { public class InteropReference {} }
+namespace FM.UI
+{
+    public sealed class NewsItemReference : SI.Interop.InteropReference
+    {
+        private readonly string id;
+        public NewsItemReference(string id) => this.id = id;
+        public string GetPersistentIdentity() => id;
+        public bool AcceptsProperty(uint prop) => prop == 11;
+        public T TryCast<T>() where T : class => this as T;
+    }
+}
+namespace FM.GamePlugin
+{
+    public sealed class GameInteropSubsystem
+    {
+        public readonly List<(Bindings.Key, bool)> Writes = new();
+        public void UpdateChannelData(Bindings.Key key, TypedValue value) => Writes.Add((key, (bool)value.Data));
+        public void SendEvent(int unused, FM.UI.NewsItemReference target, TypedValue value) =>
+            throw new Exception("important must not dispatch a read/unread event");
+    }
+}
