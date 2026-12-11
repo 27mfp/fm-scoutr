@@ -6,5 +6,6 @@
   <ItemGroup>
     <Compile Include="../../Ops/NationalNameScope.cs" />
     <Compile Include="../../Ops/NationalPeople.cs" />
+    <Compile Include="../../Ops/SquadRead.cs" />
   </ItemGroup>
 </Project>
