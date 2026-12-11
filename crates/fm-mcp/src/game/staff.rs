@@ -43,21 +43,51 @@ const NATION_STAFF_LABELS: &[&str] = &[
     "Nation Staff",
     "Equipa técnica da seleção",
     "Equipa técnica da selecção",
+    "Equipa técnica",
+    "Equipa técnica nacional",
+    "Equipa técnica da seleção nacional",
+    "Equipa técnica da selecção nacional",
+    "Staff da seleção",
+    "Staff da selecção",
 ];
 
 fn national_directory(screen: &str) -> Result<Element, ToolError> {
     secondary_tabs::bring_to_front(screen)?;
-    let tab = wait_for(screen, "one visible Nation Staff navigation tab", || {
-        unique(
+    // Avoid drawing 200 unrelated text elements before even reaching the navigation.
+    // On older bridges where only the labels are exposed, retain the ancestor check.
+    let mut captions = Vec::new();
+    let tab = crate::game::ui::poll_for(crate::game::ui::WAIT_TRIES, || {
+        let nav = unique(shown(json!({"name":"SecondaryTabsList"}))?, screen)?;
+        let labels = if let Some(nav) = &nav {
+            shown(json!({"type":"SIText","under":nav.path,"limit":100}))?
+        } else {
             shown(json!({"type":"SIText","limit":200}))?
-                .into_iter()
-                .filter(|t| {
-                    t.enabled
-                        && t.under("SecondaryTabsList")
-                        && plain(t).is_some_and(|s| labels::is_label(&s, NATION_STAFF_LABELS))
-                })
-                .collect(),
+        };
+        let mut matches = Vec::new();
+        captions.clear();
+        for el in labels {
+            if !el.enabled
+                || !nav
+                    .as_ref()
+                    .map_or_else(|| el.under("SecondaryTabsList"), |n| n.contains(&el))
+            {
+                continue;
+            }
+            if let Some(label) = plain(&el) {
+                if captions.len() < 12 {
+                    captions.push(label.chars().take(60).collect::<String>());
+                }
+                if labels::is_label(&label, NATION_STAFF_LABELS) {
+                    matches.push(el);
+                }
+            }
+        }
+        unique(matches, screen)
+    })?
+    .ok_or_else(|| {
+        not_confirmed(
             screen,
+            format!("no visible Nation Staff navigation tab; visible secondary tabs: {captions:?}"),
         )
     })?;
     let former_club_card = panel_open(ALL)?;
@@ -516,12 +546,25 @@ mod tests {
     fn national_staff_opens_its_secondary_tab_and_ignores_outside_staff_tables() {
         use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
         use crate::game::ui::fake::{element, find};
-        for label in ["Nation Staff", "Equipa técnica da seleção"] {
+        for label in [
+            "Nation Staff",
+            "Equipa técnica da seleção",
+            "Equipa Técnica",
+            "Equipa Técnica Nacional",
+        ] {
             let mut active = false;
             let server = ScriptedServer::start(move |line| {
                 let r: Value = serde_json::from_str(line).unwrap();
                 let mut els = vec![
                     element("0/n", Some("NationScreen"), "VisualElement", None, &[]),
+                    element(
+                        "0/nav",
+                        Some("SecondaryTabsList"),
+                        "VisualElement",
+                        None,
+                        &[],
+                    ),
+                    element("0/foreign/text", Some("text"), "SIText", Some(label), &[]),
                     element(
                         "0/nav/staff",
                         Some("text"),
