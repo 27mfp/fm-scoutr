@@ -331,14 +331,17 @@ fn caption(button: &ui::Element, labels: &[&str]) -> R<bool> {
     ss.extend(ui::plain(button));
     Ok(!ss.is_empty() && ss.iter().all(|s| ui::matches_any(s, labels)))
 }
+// FM names both the VisualElement wrapper and its child SIButton after the
+// template. Count actual buttons below this dialog, never the wrappers.
+fn modal_buttons(root: &ui::Element, name: &str) -> R<Vec<ui::Element>> {
+    visible(json!({"under":root.path, "type":"SIButton", "name":name}))
+}
 // Only the primary *button in this modal's visible primary branch* can save.
 // A reusable primary template and other Save labels also exist in the sheet.
 fn modal_save(root: &ui::Element) -> R<Option<ui::Element>> {
     let containers = named(root, &["si-visible-primary"])?;
     let mut matches = Vec::new();
-    for b in visible(
-        json!({"under":root.path, "type":"SIButton", "name":"buttons-button-primary-default"}),
-    )? {
+    for b in modal_buttons(root, "buttons-button-primary-default")? {
         if b.enabled && containers.iter().any(|c| c.contains(&b)) && caption(&b, SAVE)? {
             matches.push(b);
         }
@@ -466,8 +469,8 @@ pub(super) fn preset_from_sheet(
         let primary =
             modal_save(&r)?.ok_or_else(|| unavailable("no enabled primary Save in this form"))?;
         let cancel = unique(
-            named(&r, &["buttons-button-secondary-default"])?,
-            "Cancel on the Save Team Selection modal",
+            modal_buttons(&r, "buttons-button-secondary-default")?,
+            "Cancel button on the Save Team Selection modal",
         )?;
         let binding = bridge::ui_bindings(std::slice::from_ref(&primary.path), false)?;
         if binding

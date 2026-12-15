@@ -67,6 +67,14 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
             "Cancelar",
             "missing branch",
         ),
+        (
+            "Gerir formação inicial da equipa",
+            "Guardar seleção de equipa",
+            "Gerir seleção",
+            "Guardar",
+            "Cancelar",
+            "two cancel buttons",
+        ),
     ] {
         let mut phase = 0;
         let mut saved = false;
@@ -140,6 +148,13 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
                             // this dialog; neither is *this form's* Save action.
                             el("0/2/9", "buttons-button-primary-default", "SIButton", None),
                             el("0/2/9/0", "text", "SIText", Some(save_button)),
+                            el(
+                                "0/2/8",
+                                "buttons-button-secondary-default",
+                                "SIButton",
+                                None,
+                            ),
+                            el("0/2/8/0", "text", "SIText", Some(cancel)),
                             el("0/14/3", "buttons-button-primary-default", "SIButton", None),
                             el("0/14/3/0", "text", "SIText", Some(save_button)),
                             el(
@@ -152,13 +167,21 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
                                 "VisualElement",
                                 None,
                             ),
+                            // Captured Arsenal modal: each wrapper has the
+                            // very same name as the actual button inside it.
                             el(
                                 "0/14/5/0",
+                                "buttons-button-primary-default",
+                                "VisualElement",
+                                None,
+                            ),
+                            el(
+                                "0/14/5/0/0",
                                 "buttons-button-primary-default",
                                 "SIButton",
                                 None,
                             ),
-                            el("0/14/5/0/0", "text", "SIText", Some(save_button)),
+                            el("0/14/5/0/0/0", "text", "SIText", Some(save_button)),
                             el(
                                 "0/14/5/1",
                                 "buttons-button-primary-default",
@@ -168,11 +191,26 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
                             el(
                                 "0/14/4",
                                 "buttons-button-secondary-default",
+                                "VisualElement",
+                                None,
+                            ),
+                            el(
+                                "0/14/4/0",
+                                "buttons-button-secondary-default",
                                 "SIButton",
                                 None,
                             ),
-                            el("0/14/4/0", "text", "SIText", Some(cancel)),
+                            el("0/14/4/0/0", "text", "SIText", Some(cancel)),
                         ]);
+                        if failure == "two cancel buttons" {
+                            xs.push(el(
+                                "0/14/4/1",
+                                "buttons-button-secondary-default",
+                                "SIButton",
+                                None,
+                            ));
+                            xs.push(el("0/14/4/1/0", "text", "SIText", Some(cancel)));
+                        }
                         if failure == "ambiguous" {
                             xs.push(el(
                                 "0/14/5/2",
@@ -198,7 +236,7 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
                     json!({})
                 }
                 "ui_bindings" if failure == "overwrite" => {
-                    json!({"items":[{"path":"0/14/5/0","events":[{"event_name":"EventFmxSaveTeamSelectionConfirm"},{"event_name":"EventFmxSaveTeamSelectionConfirmOverwrite"}]}]})
+                    json!({"items":[{"path":"0/14/5/0/0","events":[{"event_name":"EventFmxSaveTeamSelectionConfirm"},{"event_name":"EventFmxSaveTeamSelectionConfirmOverwrite"}]}]})
                 }
                 "ui_bindings" => json!({"items":[]}),
                 "ui_press" => {
@@ -209,7 +247,7 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
                         (1, "0/22/0/4/1") if line.starts_with("Gerir") => phase = 2,
                         (2, "0/22/1/0/0") => phase = 3,
                         (2, "0/2/0") if saved => phase = 0,
-                        (3, "0/14/5/0") => {
+                        (3, "0/14/5/0/0") => {
                             assert_eq!(q["under_named"], "si-visible-primary");
                             assert_eq!(q["expect_type"], "SIButton");
                             assert!(failure.is_empty() && !saved && field == "My XI");
@@ -239,11 +277,18 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
             &json!({"action":"save","name":"My XI","apply":true}),
         );
         if !failure.is_empty() {
-            assert!(res.is_err());
+            let err = res.unwrap_err();
+            if failure == "two cancel buttons" {
+                assert_eq!(err.code, crate::reply::Code::PreconditionFailed);
+                assert!(
+                    err.message
+                        .contains("Cancel button on the Save Team Selection modal; found 2")
+                );
+            }
             assert!(
                 srv.requests()
                     .iter()
-                    .all(|q| q["op"] != "ui_press" || q["path"] != "0/14/5/0")
+                    .all(|q| q["op"] != "ui_press" || q["path"] != "0/14/5/0/0")
             );
             if failure == "wrong modal" {
                 assert!(srv.requests().iter().all(|q| q["op"] != "ui_set_value"));
