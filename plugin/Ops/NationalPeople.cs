@@ -29,9 +29,6 @@ internal static class NationalPeople
         foreach (var layout in NationalNameScope.Layouts)
         {
             if (!open.Contains(layout.Panel)) continue;
-            var source = layout.Panel + "." + layout.Anchor + "." + layout.Table + "." + layout.Template;
-            if (!string.IsNullOrEmpty(filter) && source.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0)
-                continue;
             var tables = new List<string>();
             var tableScan = UiControl.VisitMatches(null, layout.Table, "StreamedTable", null, 128, (table, path) =>
             {
@@ -39,20 +36,50 @@ internal static class NationalPeople
                 // belong to the national owner before its player bindings are evidence.
                 if (UiControl.Shown(table) && Under(table, layout.Anchor)) tables.Add(path);
             });
-            if (!tableScan.Complete || tables.Count != 1) { complete = false; continue; }
-            var previous = observed;
-            var scan = UiControl.VisitMatches(null, "primary-text", "SIText", tables[0], 1024, (cell, path) =>
+            if (!tableScan.Complete || tables.Count > 1) { complete = false; continue; }
+            string list = tables.Count == 1 ? tables[0] : null;
+            var owner = layout.Anchor;
+            var kind = layout.Table;
+            if (layout.Panel == "NationalPoolScreen")
+            {
+                var shortlist = Shortlist();
+                if (!shortlist.Complete) { complete = false; continue; }
+                if (shortlist.Path != null)
+                {
+                    // A second independent surface is not the active list.
+                    if (list != null && list != shortlist.Path
+                        && !shortlist.Path.StartsWith(list + "/", StringComparison.Ordinal))
+                    { complete = false; continue; }
+                    list = shortlist.Path;
+                    owner = "NationalShortlistTool";
+                    kind = shortlist.Kind;
+                }
+            }
+            if (list == null) { complete = false; continue; }
+            var matched = false;
+            var scan = UiControl.VisitMatches(null, "primary-text", "SIText", list, 1024, (cell, path) =>
             {
                 if (!UiControl.Shown(cell)) return;
                 var chain = new List<VisualElement>();
                 for (var v = cell; v != null && chain.Count < 64; v = v.hierarchy.parent)
                 {
-                    if (v.name == layout.Table) break;
+                    if (v.name == owner || (owner == layout.Anchor && v.name == layout.Table)) break;
                     chain.Add(v);
                 }
                 var names = chain.ConvertAll(v => v.name);
-                var scope = layout.CellScope(names);
+                var cellLayout = layout;
+                // #289/#299: only the national shortlist may reuse the squad name template.
+                if (owner == "NationalShortlistTool" && names.Contains("player-name-button-template"))
+                {
+                    if (names.Contains(layout.Template)) { complete = false; return; }
+                    cellLayout = layout with { Template = "player-name-button-template" };
+                }
+                var scope = cellLayout.CellScope(names);
                 if (scope < 0 || names.Contains("ClubLink")) return;
+                matched = true;
+                var source = layout.Panel + "." + owner + "." + kind + "." + cellLayout.Template;
+                if (!string.IsNullOrEmpty(filter) && source.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0)
+                    return;
                 observed++;
                 var candidates = new NationalNameScope.Identity();
                 try
@@ -62,15 +89,48 @@ internal static class NationalPeople
                     for (var k = 0; k <= scope; k++) CollectControl(chain[k], candidates);
                     // The title and its ShowPerson binding can be sibling children of the
                     // same player template. Never leave that template to inspect a neighbour.
-                    CollectShowPerson(chain[names.IndexOf(layout.Template)], candidates);
+                    CollectShowPerson(chain[names.IndexOf(cellLayout.Template)], candidates);
                 }
                 catch { candidates.Incomplete = true; }
                 if (candidates.Value is { } id) add(id, source);
                 else { unresolved++; complete = false; unresolvedPath?.Invoke(path); }
             });
-            complete &= scan.Complete && observed != previous;
+            complete &= scan.Complete && matched;
         }
         return (complete, observed, unresolved);
+    }
+
+    // Mirror the ownership rule of game_national_pool_read: the current screen
+    // alone does not authorise a generic ListView or another report's players.
+    private static (bool Complete, string Path, string Kind) Shortlist()
+    {
+        const string owner = "NationalShortlistTool";
+        var roots = new List<string>();
+        var scan = UiControl.VisitMatches(null, owner, null, null, 8, (node, path) =>
+        {
+            if (UiControl.Shown(node)) roots.Add(path);
+        });
+        if (!scan.Complete || roots.Count > 1) return (false, null, null);
+        if (roots.Count == 0) return (true, null, null);
+
+        var lists = new List<(string Path, string Kind)>();
+        foreach (var kind in new[] { "ListView", "MultiColumnListView", "StreamedTable" })
+        {
+            var found = UiControl.VisitMatches(null, null, kind, roots[0], 32, (table, path) =>
+            {
+                if (UiControl.Shown(table) && Under(table, owner)) lists.Add((path, kind));
+            });
+            if (!found.Complete) return (false, null, null);
+        }
+        // A StreamedTable may wrap its own ListView. An independent sibling
+        // is ambiguous: do not merge two lists, even if they share a player.
+        if (lists.Count == 0) return (false, null, null);
+        lists.Sort((a, b) => b.Path.Length.CompareTo(a.Path.Length));
+        var active = lists[0];
+        foreach (var item in lists)
+            if (item.Path != active.Path && !active.Path.StartsWith(item.Path + "/", StringComparison.Ordinal))
+                return (false, null, null);
+        return (true, active.Path, active.Kind);
     }
 
     private static bool Under(VisualElement el, string anchor)
