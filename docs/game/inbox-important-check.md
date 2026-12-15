@@ -18,7 +18,7 @@ read/unread dispatch are unchanged.
 On FM 27.2.1 the [reported probe](https://github.com/27mfp/fm-scoutr/issues/285#issuecomment-7745906674)
 saw three independent leaves, last callback false, last live node false.
 That run did not demonstrate excess subscriptions. The budget fix is **not**
-a claim to have resolved the absent star. The subsequent PT observation
+a claim to have resolved the absent star. The subsequent [PT observation](https://github.com/27mfp/fm-scoutr/issues/285#issuecomment-7748758699)
 found a read message with important=false, no star on hover or in context,
 and only bulk marking and next-priority options in PortalMessagesTool.
 None is evidence of a per-message toggle. No native action was recorded.
@@ -44,3 +44,27 @@ scan or no actionable candidate leaves #285 open. Keep raw records, text,
 names, source paths with identities and saves private. A future verified
 implementation must prove one intended target and independent fresh
 read-back of that same ID, plus no write on an already-starred message.
+
+## What would establish support
+
+As of `0e6c13f` (#326 and #337), **per-message importance editing is
+unverified**. The FM 27.2.1+2536568 dispatch and the PT inspection above
+were separate observations. The latter did not send a write. Three leaves
+and two *latest* values are not three complete histories. Neither a false
+flag nor a missing star proves the property is universally read-only.
+
+Until a supported control or native contract is identified, leave this part
+of #285 blocked or explicitly scope it out. Do not treat #263 (national
+player bindings), success on read/unread, or a passing fake as proof.
+
+For a future, separately authorised validation on a disposable offline
+copy, record the game build, plugin revision, language and view separately:
+
+1. Establish one editable action for one uniquely resolved message owned
+   by the current manager. Ambiguity must cause **zero** writes.
+2. Demonstrate a real false-to-true transition after a single dispatch,
+   confirmed independently on a fresh native read of the same manager and
+   persistent message ID. A local echo or dispatch receipt is insufficient.
+3. Check that the already-true case is a no-op, other messages and the read
+   flag are unchanged, and an unverified result never triggers an automatic
+   retry. Keep identifiers, contents and saves private.
