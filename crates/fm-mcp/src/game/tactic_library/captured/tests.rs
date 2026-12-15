@@ -52,6 +52,22 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
             "overwrite",
         ),
         (
+            "Gerir formação inicial da equipa",
+            "Guardar seleção de equipa",
+            "Gerir seleção",
+            "Guardar",
+            "Cancelar",
+            "mixed events",
+        ),
+        (
+            "Manage Team Line-up",
+            "Save Team Selection",
+            "Manage Selection",
+            "Save",
+            "Cancel",
+            "binding changed",
+        ),
+        (
             "Manage Team Line-up",
             "Save Team Selection",
             "Manage Selection",
@@ -78,6 +94,7 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
     ] {
         let mut phase = 0;
         let mut saved = false;
+        let mut binding_reads = 0;
         let mut field = String::new();
         let srv = ScriptedServer::start(move |s| {
             let q: Value = serde_json::from_str(s).unwrap();
@@ -238,7 +255,18 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
                 "ui_bindings" if failure == "overwrite" => {
                     json!({"items":[{"path":"0/14/5/0/0","events":[{"event_name":"EventFmxSaveTeamSelectionConfirm"},{"event_name":"EventFmxSaveTeamSelectionConfirmOverwrite"}]}]})
                 }
-                "ui_bindings" => json!({"items":[]}),
+                "ui_bindings" => {
+                    assert_eq!(q["paths"], json!(["0/14/5/0/0"]));
+                    binding_reads += 1;
+                    let save_event = json!({"event_name":"EventFmxSaveTeamSelectionConfirm"});
+                    let events = match failure {
+                        "mixed events" => json!([save_event, {"event_name":"EventFmxQuickPick"}]),
+                        "binding changed" if binding_reads > 1 => json!([]),
+                        "" if line.starts_with("Gerir") => json!([]),
+                        _ => json!([save_event]),
+                    };
+                    json!({"items":[{"path":"0/14/5/0/0","events":events}]})
+                }
                 "ui_press" => {
                     let p = q["path"].as_str().unwrap();
                     match (phase, p) {
@@ -278,6 +306,10 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
         );
         if !failure.is_empty() {
             let err = res.unwrap_err();
+            if failure == "mixed events" || failure == "binding changed" {
+                assert_eq!(err.code, crate::reply::Code::PreconditionFailed);
+                assert!(err.message.contains("binding"), "{err:?}");
+            }
             if failure == "two cancel buttons" {
                 assert_eq!(err.code, crate::reply::Code::PreconditionFailed);
                 assert!(
