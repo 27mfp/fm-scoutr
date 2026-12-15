@@ -54,6 +54,9 @@ Game and tools:
                                   fog of war, which save tools that reveal ability need;
                                   game_* tools need the game and its bridge plugin, and
                                   desktop_* tools click on this desktop
+  fm newgen_<operation> --arg snapshot=N [--arg KEY=VALUE ...] [--apply] [--yes]
+                                  alias for fm tool save_newgen_<operation>. See docs/newgen.md
+                                  for the operator-controlled pack and verified roster.
   fm advance [--days N] [--apply] [--yes] [--json | --text]
                                   preview by default; --days limits Continue presses
                                   (1–50), not guaranteed calendar days
