@@ -10,7 +10,7 @@ pub(super) enum Pick {
 }
 
 impl FmScoutr {
-    fn ng(&self, en: &'static str, pt: &'static str) -> &'static str {
+    pub(super) fn ng(&self, en: &'static str, pt: &'static str) -> &'static str {
         match self.display_preferences.language {
             Language::English => en,
             Language::Portuguese => pt,
@@ -54,7 +54,22 @@ impl FmScoutr {
             .child(h_flex().flex_wrap().gap_2()
                 .child(button("newgen-manifest", tr("Load verified manifest", "Carregar manifesto verificado"), Btn::Outline, Pick::Manifest))
                 .child(button("newgen-pack", tr("Choose NewGen pack", "Escolher pack de NewGens"), Btn::Outline, Pick::Pack))
+                .child(ui::btn("newgen-discover", tr("Find local NewGen pack", "Encontrar pack local de NewGens"), Btn::Primary,
+                    cx.listener(|this, _, _, cx| this.discover_newgen(cx))).disabled(busy))
                 .child(open));
+        if let Some(pack) = &ng.discovered {
+            setup = setup.child(ui::muted_xs(
+                format!(
+                    "{} · {} PNG",
+                    tr(
+                        "Found a local pack; review before importing",
+                        "Pack local encontrado; revê antes de importar"
+                    ),
+                    pack.images
+                ),
+                cx,
+            ));
+        }
         for (label, selected) in [
             (tr("Manifest", "Manifesto"), &ng.manifest),
             (tr("Pack folder", "Pasta do pack"), &ng.pack),
@@ -118,9 +133,7 @@ impl FmScoutr {
                     "newgen-import",
                     tr("Review pack import", "Rever importação do pack"),
                     Btn::Outline,
-                    cx.listener(|this, _, _, cx| {
-                        this.start_newgen(Job::Plan(Mutation::Import), false, cx)
-                    }),
+                    cx.listener(|this, _, _, cx| this.review_newgen_import(cx)),
                 )
                 .disabled(disabled),
             )
@@ -221,7 +234,9 @@ impl FmScoutr {
     fn newgen_plan_card(&self, plan: &Plan, disabled: bool, cx: &mut Cx<'_>) -> Div {
         let tr = |en, pt| self.ng(en, pt);
         let title = match &plan.mutation {
-            Mutation::Import => tr("Index this facepack", "Indexar este pack"),
+            Mutation::Import | Mutation::ImportDiscovered => {
+                tr("Index this facepack", "Indexar este pack")
+            }
             Mutation::Stage => tr(
                 "Stage automatic assignments",
                 "Preparar atribuições automáticas",
@@ -297,6 +312,11 @@ impl FmScoutr {
                     tr(
                         "This replaces the active career in this NewGen folder only. The previous XML is backed up.",
                         "Isto substitui a carreira ativa apenas nesta pasta de NewGens. O XML anterior fica em cópia de segurança.",
+                    )
+                } else if plan.result["disk"]["adopt_empty_template"].as_bool() == Some(true) {
+                    tr(
+                        "This replaces the empty config.xml and saves an exact backup.",
+                        "Isto substitui o config.xml vazio e guarda uma cópia exata.",
                     )
                 } else if plan.result["disk"]["would_change"].as_bool() == Some(false) {
                     tr(

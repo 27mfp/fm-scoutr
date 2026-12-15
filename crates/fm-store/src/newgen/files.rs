@@ -6,7 +6,7 @@ use std::io::{BufReader, Read, Write};
 use std::path::PathBuf;
 
 pub(super) fn root(path: &Path) -> Result<PathBuf> {
-    if !path.is_absolute() || !path.symlink_metadata()?.file_type().is_dir() {
+    if !super::discovery::no_link_path(path)? {
         return Err("select an absolute, non-symlink dedicated NewGen folder".into());
     }
     let path = path.canonicalize()?;
@@ -248,7 +248,13 @@ pub(super) fn publish(
         .optional()?;
     let current = existing(&dest)?;
     let current_hash = current.as_deref().map(hash);
-    if active.as_ref().map(|(_, digest, _)| digest) != current_hash.as_ref() {
+    let adopt_empty = active.is_none()
+        && matches!(action, Action::Sync { .. } | Action::Preview)
+        && current
+            .as_deref()
+            .is_some_and(super::discovery::empty_template)
+        && super::discovery::adoptable(root)?;
+    if !adopt_empty && active.as_ref().map(|(_, digest, _)| digest) != current_hash.as_ref() {
         return Err("config.xml is unmanaged, missing or externally edited; preserved".into());
     }
     let switch = active.as_ref().is_some_and(|(o, _, _)| o != owner);
@@ -270,7 +276,9 @@ pub(super) fn publish(
         if hash(&bytes) != wanted {
             return Err("backup changed".into());
         }
-        validate_restore(&bytes, root, players)?;
+        if !super::discovery::empty_template(&bytes) {
+            validate_restore(&bytes, root, players)?;
+        }
         bytes
     } else {
         document(root, records, players)?
@@ -293,7 +301,10 @@ pub(super) fn publish(
         }
         atomic(root, &dest, &next, current.is_none())?;
     }
-    Ok(json!({"would_change":changed,"switch_career":switch,"sha256":digest,"backup":current_hash}))
+    Ok(
+        json!({"would_change":changed,"switch_career":switch,"sha256":digest,
+        "backup":current_hash,"adopt_empty_template":adopt_empty}),
+    )
 }
 
 /// Optional one-time import from an offline copy, never directly from the

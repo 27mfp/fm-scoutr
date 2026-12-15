@@ -282,7 +282,7 @@ fn image_path_cached(dir: &Path, src: &str, files: Option<&HashSet<OsString>>) -
         .map(|e| stem.with_extension(e))
         .find(|c| c.is_file())
 }
-fn roots(configured: Option<&Path>) -> Vec<PathBuf> {
+pub(crate) fn roots(configured: Option<&Path>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(p) = fm_core::paths::env_override("FM_SCOUTR_GRAPHICS", "FM_SCOUT_GRAPHICS") {
         out.extend(env::split_paths(&p));
