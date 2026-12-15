@@ -953,7 +953,7 @@ fn full_truth_tools_enforce_fog_of_war_in_every_mode() {
 
     let args_for = |tool_name: &str| {
         if tool_name == "save_transfers_search" {
-            json!({ "name": "___fm_scoutr_fog_test_nonexistent___", "limit": 1 })
+            json!({ "name": "___fm_scoutr_fog_test_nonexistent___", "limit": 1, "contract_expiry_months": 6 })
         } else {
             json!({ "save": "/nonexistent/fm-scoutr-fog-test.fm" })
         }
