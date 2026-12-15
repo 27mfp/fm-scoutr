@@ -423,10 +423,11 @@ fn report_subject(report: &Element) -> R<Element> {
     }
     titles.sort_by(|a, b| a.path.cmp(&b.path));
     titles.dedup_by(|a, b| a.path == b.path);
-    unique(
-        titles,
-        "report-owned player heading (need the visible full name in this header)",
-    )
+    if titles.is_empty() {
+        return Err(unavailable("the active PlayerReport does not show a unique full player identity")
+            .next("Capture the active PlayerReport identity with game_ui_find and the actual Follow and Unfollow controls with game_ui_find and their event IDs with game_event_log. A short name in OverviewTitleBar and the BookmarkButton do not prove this action."));
+    }
+    unique(titles, "report-owned player heading")
 }
 
 fn profile_actions(name: &str) -> R<Element> {
