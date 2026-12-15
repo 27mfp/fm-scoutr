@@ -1147,7 +1147,7 @@ pub(crate) fn read_from(
         &joins,
         // The reference fills `referee_id` only where the calendar layout is the build's own;
         // a borrowed layout is read for its dates and ids, not for a referee it cannot vouch for.
-        info.known_build || info.measured_2721_game_db(),
+        info.known_build || info.measured_272_read_game_db(),
     );
     let build_ms = started.elapsed().as_secs_f64() * 1000.0;
 

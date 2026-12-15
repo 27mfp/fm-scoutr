@@ -143,7 +143,7 @@ pub fn official_layouts(major: u16) -> Option<OfficialLayouts> {
 /// the save's build. The reference asks the same question by demanding an exact layout match for
 /// the build, and raises where this returns None.
 pub fn supported_layouts(info: &SaveInfo) -> Option<OfficialLayouts> {
-    if !info.known_build && !info.measured_2721_game_db() {
+    if !info.known_build && !info.measured_272_read_game_db() {
         return None;
     }
     info.game

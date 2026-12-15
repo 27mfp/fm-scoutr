@@ -136,7 +136,12 @@ pub struct PlannerLayouts {
 /// save's build. The reference registers a planner layout for FM27's own build and for nothing
 /// else, and raises where this returns None.
 pub fn supported_layouts(info: &SaveInfo) -> Option<PlannerLayouts> {
-    let measured = info.measured_2721_game_db() && info.measured_2721("humans", 24);
+    // This read was verified on a 27.2.1 club save. A 27.2.0 nation-only
+    // save has no recognised planner footer; leave that build on the
+    // explicit unsupported path, not an import-stopping partial walk.
+    let measured = info.build == "27.2.1+2536568"
+        && info.measured_272_read_game_db()
+        && info.measured_272_read("humans", 24);
     if !(info.known_build || measured) || info.game != "FM27" {
         return None;
     }

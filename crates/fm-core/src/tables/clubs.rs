@@ -389,9 +389,9 @@ pub fn club_layouts_for(info: &SaveInfo) -> Result<ClubLayouts> {
 /// walked with 27.0.0's numbers the row lands five bytes short of its footer, which the counted
 /// table reports as framing that does not fit. Everything else in the row, and every other
 /// registration of that build, is 27.0.0's.
-/// The same walk closes all 32,628 counted rows on 27.2.1.
+/// The same walk closes all 22,362 counted rows on 27.2.0 and all 32,628 on 27.2.1.
 fn club_table_of_build(info: &SaveInfo) -> Option<&'static ClubTableLayout> {
-    (info.game == "FM27" && (info.build == "27.1.1+2511875" || info.measured_2721_game_db()))
+    (info.game == "FM27" && (info.build == "27.1.1+2511875" || info.measured_272_read_game_db()))
         .then_some(&fm27::CLUB_TABLE_27_1_1)
 }
 
@@ -1712,6 +1712,24 @@ mod tests {
         );
         bytes.pop();
         assert!(walk_club_table(&bytes, header as i64, measured.table).is_none());
+    }
+
+    #[test]
+    fn the_2720_club_walk_uses_the_measured_finance_width_only_for_the_exact_build() {
+        let (bytes, header) = counted_table_fixture(true);
+        let mut info = crate::info::fixture_2721();
+        info.build = "27.2.0+2531741".into();
+        info.build_number = 2531741;
+        let measured = club_layouts_for(&info).unwrap();
+        assert_eq!(
+            walk_club_table(&bytes, header as i64, measured.table)
+                .unwrap()
+                .len(),
+            2
+        );
+        info.section_schemas[0].1 += 1;
+        let borrowed = club_layouts_for(&info).unwrap();
+        assert!(walk_club_table(&bytes, header as i64, borrowed.table).is_none());
     }
 
     #[test]

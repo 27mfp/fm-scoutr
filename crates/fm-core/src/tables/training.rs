@@ -72,8 +72,8 @@ pub fn training_layout(major: u16) -> Option<&'static TrainingLayout> {
 
 /// The training layout of the save's game, or the error `fm` reports when it carries none.
 pub fn training_layout_for(info: &SaveInfo) -> Result<&'static TrainingLayout> {
-    if info.measured_2721(TRAINING_SECTION, 32) {
-        return Ok(&fm27::TRAINING_27_2_1);
+    if info.measured_272_read(TRAINING_SECTION, 32) {
+        return Ok(&fm27::TRAINING_27_2);
     }
     info.game
         .strip_prefix("FM")
