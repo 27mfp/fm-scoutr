@@ -276,6 +276,7 @@ impl FmScoutr {
                 "claude" => self.tr("Subscription or API key"),
                 "codex" => "codex login",
                 "gemini" => "agy acp --sandbox",
+                "pi" => "Pi RPC · v1.10.0",
                 _ => self.tr("ACP command"),
             };
             let card = h_flex()

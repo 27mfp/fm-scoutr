@@ -155,7 +155,12 @@ impl Settings {
         if preset.id == super::CUSTOM.id {
             return super::custom_launch(&self.chat.custom_command);
         }
-        Ok(self.with_claude_login(preset, preset.launch(own)))
+        let mut launch = preset.launch(own);
+        if preset.fence == super::Fence::Pi {
+            launch.program = self.exe.to_string_lossy().into_owned();
+            launch.args = vec![super::pi::COMMAND.to_owned()];
+        }
+        Ok(self.with_claude_login(preset, launch))
     }
 
     /// How to start the agent without listing external servers, for unit tests.
