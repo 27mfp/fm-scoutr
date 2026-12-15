@@ -94,3 +94,29 @@ reusing one person UID. Reload graphics and compare what FM draws before,
 after, and after restore. The tests exercise SQLite and actual synthetic
 PNGs/XML; they do not prove FM 27.2.1 renders the result. No redistribution
 of any third-party graphics is implied.
+
+## Find a local facepack first
+
+In the desktop NewGens tab, choose **Find local NewGen pack**. It searches
+the same directories as the app's local FM graphics (including configured
+roots and standard Proton/native locations), and offers to review one
+unambiguous candidate. It does not import, assign or write a config until
+you confirm the corresponding action. A verified roster/pack sex is still
+required for import. Multiple matches, incomplete scans and unsupported
+layouts require using the explicit trusted folder picker.
+
+Discovery is intentionally narrow: a NewGen/NewGAN/regens-labeled folder
+under a graphics root within six directory levels, a flat pool of lowercase
+aNNN.png portraits, and no other payload except a missing or empty FM
+config.xml. It rejects DF11, known real-player/photo folders, mixed files,
+foreign mappings, and symlinks in the scanned path. A candidate is not
+proof that the images are synthetic or freely licensed; review its source
+and pool yourself. Import validates complete PNGs and duplicate pictures
+and rechecks the discovered folder on apply. Different naming/nested pools
+need the explicit trusted folder workflow.
+
+A first confirmed sync can adopt the empty template in an eligible flat
+folder. It preserves those exact bytes as the first backup, and restore
+can return to that empty template. A nonempty user or third-party mapping
+is never taken over. The operation edits only the confirmed NewGen
+directory and SQLite catalog, not .fm saves or other packs.

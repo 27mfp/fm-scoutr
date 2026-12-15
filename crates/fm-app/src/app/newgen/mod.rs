@@ -23,6 +23,7 @@ pub(super) struct Scope {
 #[derive(Clone, Debug)]
 enum Mutation {
     Import,
+    ImportDiscovered,
     Stage,
     Assign {
         id: u32,
@@ -37,6 +38,7 @@ impl Mutation {
     fn action(&self, activate: bool) -> Action<'_> {
         match self {
             Self::Import => Action::Import,
+            Self::ImportDiscovered => Action::ImportDiscovered,
             Self::Stage => Action::AssignAll,
             Self::Assign { id, face, replace } => Action::Assign {
                 unique_id: *id,
@@ -158,6 +160,7 @@ impl AutoPreview {
 pub(super) struct NewGens {
     manifest: Option<PathBuf>,
     pack: Option<PathBuf>,
+    discovered: Option<newgen::DiscoveredPack>,
     running: bool,
     picking: bool,
     picker_error: Option<String>,
@@ -558,6 +561,60 @@ impl FmScoutr {
         }
     }
 
+    fn review_newgen_import(&mut self, cx: &mut Cx<'_>) {
+        let discovery_selected = self
+            .newgens
+            .discovered
+            .as_ref()
+            .is_some_and(|p| self.newgens.pack.as_ref() == Some(&p.path));
+        let plan = if discovery_selected {
+            Mutation::ImportDiscovered
+        } else {
+            Mutation::Import
+        };
+        self.start_newgen(Job::Plan(plan), false, cx);
+    }
+
+    fn discover_newgen(&mut self, cx: &mut Cx<'_>) {
+        if self.newgens.running || self.newgens.picking || self.import_running() {
+            return;
+        }
+        let configured = self.graphics_folder.clone();
+        let original = self.selected_snapshot_id();
+        self.newgens.running = true;
+        self.newgens.picker_error = None;
+        cx.spawn(async move |entity, cx| {
+            let result = cx.background_executor().spawn(async move {
+                newgen::discover(&crate::graphics::roots(configured.as_deref()))
+                    .map_err(|e| e.to_string())
+            }).await;
+            let _ = entity.update(cx, |this, cx| {
+                this.newgens.running = false;
+                match result {
+                    Ok(Some(pack)) => {
+                        this.newgens.pack = Some(pack.path.clone());
+                        this.newgens.discovered = Some(pack);
+                        this.newgens.proposed = None;
+                        this.newgens.report = None;
+                        this.newgens.teams = None;
+                        this.newgens.auto_preview = None;
+                        this.newgens.club_page = 0;
+                        if this.selected_snapshot_id() == original {
+                            this.review_newgen_import(cx);
+                        }
+                    }
+                    Ok(None) => this.newgens.picker_error = Some(this.ng(
+                        "No eligible local pack. Choose a trusted pack folder manually.",
+                        "Não foi encontrado um pack local elegível. Escolhe uma pasta de confiança manualmente.",
+                    ).into()),
+                    Err(error) => this.newgens.picker_error = Some(error),
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
     fn confirm_newgen(&mut self, cx: &mut Cx<'_>) {
         if self.newgens.running || self.import_running() {
             return;
@@ -602,6 +659,7 @@ impl FmScoutr {
                         view::Pick::Manifest | view::Pick::Pack => {
                             if directories {
                                 this.newgens.pack = Some(path);
+                                this.newgens.discovered = None;
                             } else {
                                 this.newgens.manifest = Some(path);
                             }
