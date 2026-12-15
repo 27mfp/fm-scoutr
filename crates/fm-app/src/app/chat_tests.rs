@@ -50,6 +50,11 @@ fn ctrl_j_docks_the_chat_beside_the_view_and_hides_it(cx: &mut TestAppContext) {
     let width = f32::from(panel.size.width);
     assert!((lo..=hi).contains(&width), "panel width {width}");
     assert!(f32::from(panel.size.height) > 200.0);
+    assert!(cx.debug_bounds("chat-toggle-shortcut").is_some());
+    cx.update(|w, app| {
+        let input = view.read(app).chat_input.read(app);
+        assert!(gpui::Focusable::focus_handle(input, app).is_focused(w));
+    });
     // The panel sits at the window's right edge, beside the view, not over it.
     let window = cx.update(|w, _| w.viewport_size());
     assert!((f32::from(panel.right()) - f32::from(window.width)).abs() < 2.0);
@@ -64,6 +69,9 @@ fn ctrl_j_docks_the_chat_beside_the_view_and_hides_it(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-j");
     cx.run_until_parked();
     assert!(!chat_open(&view, cx));
+    cx.simulate_keystrokes("ctrl-j");
+    cx.run_until_parked();
+    assert!(chat_open(&view, cx));
     let _ = std::fs::remove_file(&catalog);
 }
 

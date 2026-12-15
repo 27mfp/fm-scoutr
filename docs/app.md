@@ -560,13 +560,28 @@ button, like Players.
 
 The **Chat** is a panel docked to the right of any view, in which the user asks questions about
 the open career. The window runs no model: it starts the agent the user already has (Claude,
-Codex, or Gemini through `agy acp --sandbox`, or a custom ACP command), and the agent reads the
+Codex, Gemini through `agy acp --sandbox`, Pi, or a custom ACP command), and the agent reads the
 save and the game only through Scoutr's tools ([ADR 0015](adr/0015-chat-through-the-users-own-agent-over-acp.md);
 the boundary is in the [architecture](architecture.md#the-chats-boundary)). Login stays with the
 agent's own CLI. The transport, fence, proposals, conversation model and the window's session are
 in `crates/fm-app/src/chat`; the panel is `app/chat.rs` and `app/render/chat.rs`.
 
-**Panel and states.** `Ctrl+J` shows or hides the panel in any view. It is resizable, and its width
+**Pi.** Install the `pi` v1.10.0 executable (`@earendil-works/pi-coding-agent`) on PATH, then
+choose **Pi** in the Chat selector or Settings. Scoutr adapts Pi's
+[JSONL RPC](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/rpc.md);
+it does not run the terminal UI or install/update Pi. Set a provider credential (for example
+`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`) in the environment from which Scoutr is started,
+following [Pi's authentication guide](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/cli.md).
+Scoutr does not read or persist these keys. A fresh private profile and work directory ignore
+existing Pi settings, extensions, project instructions, MCP servers and stored login. Only the
+built-in MCP extension loads. It connects to the one Scoutr process with read-only tools, window
+fog policy and optional proposals. The model cannot invoke Pi's shell, editor, code-mode or other
+tools. Pi streams text and supports model/thinking choices and cancellation. The current thread
+stays available in Scoutr's history, but Pi does not resume a previous process or offer Pi's own
+slash commands, speed control, or terminal login popups.
+
+**Panel and states.** `Ctrl+J` shows or hides the panel in any view, including the focused Chat
+composer; it is shown in the header and Command Palette. It is resizable, and its width
 and whether it is open are kept in the preferences. The panel is in one of five states:
 *starting* (the agent is launching), *ready*, *answering* (a turn is running and can be
 cancelled), *no login* and *failed*. In *no login*, which the agent reports as `AuthRequired`
