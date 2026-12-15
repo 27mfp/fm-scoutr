@@ -8,10 +8,12 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::{Duration, Instant};
 
+pub(crate) mod local;
+
 pub(super) const COMMAND: &str = "pi-chat";
 const SESSION: &str = "scoutr-pi";
 const TOOL_PREFIX: &str = "mcp__scoutr_chat__";
-const THINKING: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+pub(crate) const THINKING: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 enum Input {
     Host(Value),
@@ -70,7 +72,7 @@ fn update(out: &mut impl Write, value: Value) -> io::Result<()> {
     )
 }
 
-struct Temp(PathBuf);
+pub(super) struct Temp(pub(super) PathBuf);
 impl Drop for Temp {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -78,7 +80,7 @@ impl Drop for Temp {
 }
 
 impl Temp {
-    fn new() -> io::Result<Self> {
+    pub(super) fn new() -> io::Result<Self> {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -257,18 +259,29 @@ fn verify_version(program: &Path, agent: &Path, cwd: &Path) -> io::Result<()> {
     ))
 }
 
-fn start(server: &Server, tx: SyncSender<Input>, program: &Path) -> io::Result<Process> {
+fn start(
+    server: &Server,
+    tx: SyncSender<Input>,
+    program: &Path,
+    local: Option<&local::Selection>,
+) -> io::Result<Process> {
     let dir = Temp::new()?;
     let agent = dir.0.join("agent");
     let cwd = dir.0.join("cwd");
     std::fs::create_dir(&agent)?;
     std::fs::create_dir(&cwd)?;
-    verify_version(program, &agent, &cwd)?;
+    // Local mode accepts only the version-pinned npm bundle (not a shell
+    // shim), executed under the app-owned Node transport guard.
+    let mut command = if let Some(local) = local {
+        local.command(&agent)?
+    } else {
+        verify_version(program, &agent, &cwd)?;
+        Command::new(program)
+    };
     std::fs::write(agent.join("mcp.json"), serde_json::to_vec(&server.config)?)?;
     // The fixed, installed binary is executed directly. No npm download or shell.
     // On Windows a .cmd shim is intentionally not accepted; install pi.exe or use
     // an ACP provider instead of invoking cmd.exe to interpret arbitrary settings.
-    let mut command = Command::new(program);
     command
         .args(pi_args(&agent))
         .current_dir(cwd)
@@ -313,6 +326,7 @@ struct Pump {
     exe: PathBuf,
     program: PathBuf,
     child: Option<Process>,
+    local: Option<local::Selection>,
     server: Option<Server>,
     next_id: u64,
     models: Vec<Value>,
@@ -383,6 +397,11 @@ impl Pump {
     }
 
     fn config(&self) -> Vec<Value> {
+        // Preferences and approval for a local model are a single indivisible
+        // choice in Settings. ACP must not override it or replay isolated choices.
+        if self.local.is_some() {
+            return Vec::new();
+        }
         let mut options = vec![];
         if let Some(active) = model_key(&self.state["model"]) {
             let mut entries = BTreeMap::from([(active.clone(), active.clone())]);
@@ -404,6 +423,20 @@ impl Pump {
         options
     }
 
+    fn verify_local(&self) -> io::Result<()> {
+        if let Some(local) = &self.local {
+            local.recheck()?;
+            if !local.matches_state(&self.state)
+                || (local.model.reasoning && !self.levels.contains(&local.effort))
+            {
+                return Err(io::Error::other(
+                    "Pi did not confirm the approved provider, endpoint, model and reasoning. Nothing sent.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn handle_host(&mut self, v: Value, out: &mut impl Write) -> io::Result<()> {
         let id = &v["id"];
         let params = &v["params"];
@@ -416,9 +449,19 @@ impl Pump {
             Some("session/new") if self.child.is_none() => {
                 let setup = (|| -> io::Result<()> {
                     let server = Server::from_session(params, &self.exe)?;
-                    self.child = Some(start(&server, self.tx.clone(), &self.program)?);
+                    self.child = Some(start(
+                        &server,
+                        self.tx.clone(),
+                        &self.program,
+                        self.local.as_ref(),
+                    )?);
                     self.server = Some(server);
                     self.refresh_state()?;
+                    if self.local.is_some() {
+                        self.verify_local()?;
+                        self.models = vec![self.state["model"].clone()];
+                        return Ok(());
+                    }
                     self.models = serde_json::from_value(
                         self.query("get_available_models", json!({}))?["models"].clone(),
                     )
@@ -455,6 +498,12 @@ impl Pump {
                 else {
                     return fail(out, id, -32602, "Pi in Scoutr accepts text only.");
                 };
+                if self.local.is_some()
+                    && let Err(e) = self.refresh_state().and_then(|_| self.verify_local())
+                {
+                    fail(out, id, -32603, &e.to_string())?;
+                    return Err(e);
+                }
                 match self.rpc("prompt", json!({"message":text.join("\n\n")})) {
                     Ok(rpc_id) => {
                         self.turn = Some(Turn {
@@ -680,7 +729,13 @@ fn model_key(model: &Value) -> Option<String> {
         .then(|| format!("{provider}/{id}"))
 }
 
-pub(super) fn serve() -> io::Result<()> {
+pub(super) fn serve(local_mode: bool) -> io::Result<()> {
+    let local = local::Selection::restore()?;
+    if local.is_some() != local_mode {
+        return Err(io::Error::other(
+            "Missing or unexpected local Pi authorization.",
+        ));
+    }
     let (tx, rx) = mpsc::sync_channel(64);
     let host = tx.clone();
     std::thread::spawn(move || read_records(io::stdin().lock(), host, false));
@@ -691,6 +746,7 @@ pub(super) fn serve() -> io::Result<()> {
         exe,
         program: PathBuf::from(if cfg!(windows) { "pi.exe" } else { "pi" }),
         child: None,
+        local,
         server: None,
         next_id: 0,
         models: vec![],
@@ -735,6 +791,7 @@ mod tests {
             exe,
             program: PathBuf::new(),
             child: None,
+            local: None,
             server: Some(server),
             next_id: 1,
             models: vec![],
