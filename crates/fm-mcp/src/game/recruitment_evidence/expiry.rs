@@ -4,17 +4,20 @@ use super::*;
 use crate::game::profile::parse_date;
 type Date = (u32, u32, u32);
 fn iso(s: &str) -> Option<Date> {
-    (s.len() == 10 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-')
-        .then(|| parse_date(s))
-        .flatten()
-        .filter(|d| (1900..=9999).contains(&d.0))
+    let d = parse_date(s)?;
+    ((1900..=9999).contains(&d.0) && fmt(d) == s).then_some(d)
 }
 fn date(s: &str, order: Option<&str>) -> Option<Date> {
     if let Some(d) = iso(s) {
         return Some(d);
     }
     let parts: Vec<_> = s.split('/').collect();
-    if parts.len() != 3 || parts[2].len() != 4 {
+    if parts.len() != 3
+        || parts[2].len() != 4
+        || parts[..2]
+            .iter()
+            .any(|p| !(1..=2).contains(&p.len()) || !p.bytes().all(|b| b.is_ascii_digit()))
+    {
         return None;
     }
     let (a, b) = (parts[0].parse::<u32>().ok()?, parts[1].parse::<u32>().ok()?);
@@ -53,6 +56,14 @@ fn playertable_row(table: &Element, name: &Element) -> Option<Element> {
 pub(crate) fn run(v: &Value) -> ToolResult {
     let league = required(v, "league")?;
     let own = required(v, "managed_club")?;
+    // Only broaden the exclusion: never fuzzy-match a candidate or a league.
+    let own_key = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    let own_name = own_key(own);
     let from = iso(required(v, "as_of")?)
         .ok_or_else(|| unavailable("as_of requires an exact YYYY-MM-DD in-game date"))?;
     let months = v["months"].as_u64().unwrap_or(6);
@@ -83,20 +94,30 @@ pub(crate) fn run(v: &Value) -> ToolResult {
         )
     };
     let names = identities()?;
-    let ns = field_nodes(
-        &table,
-        &[
-            "ClubName",
-            "CurrentClubName",
-            "DivisionName",
-            "ClubDivision",
-            "CompetitionName",
-            "ContractEndDate",
-            "ContractExpiryDate",
-            "ContractExpiry",
-        ],
-    )?;
-    if names.is_empty() && named(&table, &["EmptyState", "NoResults"])?.is_empty() {
+    let fields = || {
+        field_nodes(
+            &table,
+            &[
+                "ClubName",
+                "CurrentClubName",
+                "DivisionName",
+                "ClubDivision",
+                "CompetitionName",
+                "ContractEndDate",
+                "ContractExpiryDate",
+                "ContractExpiry",
+            ],
+        )
+    };
+    let ns = fields()?;
+    let empty = || named(&table, &["EmptyState", "NoResults"]);
+    let markers = empty()?;
+    if !names.is_empty() && !markers.is_empty() {
+        return Err(unavailable(
+            "both player rows and an empty state are visible; wait for results to settle",
+        ));
+    }
+    if names.is_empty() && markers.is_empty() {
         return Err(unavailable(
             "search result rows not bound; open the player database and render club, division and contract end columns",
         ));
@@ -140,15 +161,16 @@ pub(crate) fn run(v: &Value) -> ToolResult {
             unclassified += 1;
             continue;
         };
-        if club != own && division == league && (from..=end).contains(&expiry) {
+        if own_key(&club) != own_name && division == league && (from..=end).contains(&expiry) {
             players.push(
                 json!({"player":player,"club":club,"league":division,"contract_end":fmt(expiry)}),
             )
         }
     }
     // Multiple narrow queries avoid a 200-cell traversal but rows can be recycled
-    // between them. Reject the entire page if any rendered player/name/path moved.
-    if identities()? != names {
+    // between them. Names can remain unchanged while club, division or expiry
+    // are still binding. Recheck the rendered evidence, not just the names.
+    if fields()? != ns || empty()? != markers || identities()? != names {
         return Err(unavailable(
             "player rows changed during scan; wait for the result page to settle and retry",
         ));
