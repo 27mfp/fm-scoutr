@@ -1173,8 +1173,13 @@ fn prop_bug_ffa43ce_graphics_crest_largest_area_order_independent() {
     // Verify independent of root ordering (pack_a before pack_b vs pack_b before pack_a).
     let g1 = Graphics::from_roots(&[a.clone(), b.clone()]);
     let g2 = Graphics::from_roots(&[b.clone(), a.clone()]);
-    assert_eq!(g1.club(42), Some(b.join("club.png").as_path()));
-    assert_eq!(g2.club(42), Some(b.join("club.png").as_path()));
+    for graphics in [&g1, &g2] {
+        assert_eq!(
+            graphics.club_by_database_id(42),
+            Some(b.join("club.png").as_path())
+        );
+        assert!(graphics.club(42).is_none());
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

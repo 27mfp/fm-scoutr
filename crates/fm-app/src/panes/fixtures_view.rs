@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FixtureRow {
     pub fixture_uid: Option<i64>,
+    pub opponent_uid: Option<i64>,
+    pub competition_id: Option<i64>,
     pub date: String,
     pub competition: String,
     pub opponent: String,
@@ -263,6 +265,13 @@ pub(crate) fn parse_club_fixture_rows<'a>(
             ft,
             FixtureRow {
                 fixture_uid: v["fixture_uid"].as_i64().or_else(|| v["uid"].as_i64()),
+                opponent_uid: v[if home {
+                    "away_club_uid"
+                } else {
+                    "home_club_uid"
+                }]
+                .as_i64(),
+                competition_id: v["competition_id"].as_i64(),
                 date,
                 competition: competition_label(&v, comps),
                 opponent,
@@ -461,6 +470,20 @@ impl FixturesView {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn fixtures_keep_opponent_and_competition_ids_but_do_not_substitute_names() {
+        for home in [true, false] {
+            let (hu, au) = if home { (7, 42) } else { (42, 7) };
+            let row = json!({"home_club_uid":hu,"away_club_uid":au,"competition_id":99,
+                "date":"2026-07-14","fixture_uid": 214})
+            .to_string();
+            let (upcoming, _) = parse_club_fixtures(&[row], 7, "Home", None);
+            assert_eq!(upcoming.len(), 1);
+            assert_eq!(upcoming[0].opponent_uid, Some(42));
+            assert_eq!(upcoming[0].competition_id, Some(99));
+        }
+    }
 
     #[test]
     fn fixture_club_matching_survives_json_encodings_and_unresolved_ids() {
@@ -752,6 +775,8 @@ mod tests {
 
         let upcoming = vec![FixtureRow {
             fixture_uid: Some(1),
+            opponent_uid: None,
+            competition_id: None,
             date: "2026-09-01".into(),
             competition: "Liga".into(),
             opponent: "Boavista".into(),
@@ -764,6 +789,8 @@ mod tests {
         }];
         let played = vec![FixtureRow {
             fixture_uid: Some(2),
+            opponent_uid: None,
+            competition_id: None,
             date: "2026-08-15".into(),
             competition: "Liga".into(),
             opponent: "Porto".into(),

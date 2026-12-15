@@ -110,6 +110,13 @@ fn run_tab_job(tx: Sender<Worker>, j: TabJob) {
             return fail(&msg, true);
         }
     };
+    if emit_club {
+        let ids = crate::graphics::ArtworkIds::for_save(
+            &read_all_table_rows(&opened, "clubs"),
+            &read_all_table_rows(&opened, "competitions"),
+        );
+        send(W::SaveArtwork(j.save.clone(), j.modified, ids));
+    }
     let club_res = match j.picked {
         Some(p) => Ok(Some(p)),
         None => {
@@ -253,7 +260,34 @@ impl FmScoutr {
             let t = Instant::now();
             let r = ro_cat(&path, |c| {
                 let rows = c.compare_rows(old, new, table, compare_view::KEY_LIMIT)?;
-                let lines = compare_view::key_lines(&rows, cols);
+                let mut lines = compare_view::key_lines(&rows, cols);
+                if cols == ["uid"] && matches!(table, "clubs" | "players" | "staff") {
+                    let ids = |snapshot| {
+                        if table == "clubs" {
+                            c.club_table(snapshot)
+                                .map(|t| t.rows.into_iter().map(|r| (r.uid, r.unique_id)).collect())
+                        } else {
+                            c.person_artwork_keys(snapshot, table == "staff")
+                        }
+                        .map(crate::graphics::IdIndex::new)
+                        .unwrap_or_default()
+                    };
+                    let (old_ids, new_ids) = (ids(old), ids(new));
+                    for (line, row) in lines.iter_mut().zip(rows.iter()) {
+                        let Some(id) = row.key.first().and_then(|uid| uid.parse().ok()) else {
+                            continue;
+                        };
+                        line.art =
+                            compare_view::diff_art_id(row.change, old_ids.get(id), new_ids.get(id))
+                                .map(|art| {
+                                    if table == "clubs" {
+                                        compare_view::DiffArtwork::Club(art)
+                                    } else {
+                                        compare_view::DiffArtwork::Person(art)
+                                    }
+                                });
+                    }
+                }
                 Ok((CompareRead::Keys { table, lines }, ms(t)))
             });
             W::Compared(old, new, Some(table), r)
@@ -490,6 +524,7 @@ impl FmScoutr {
         let upd = pair.is_some_and(|((a, _), (b, _))| a == b);
         (self.save_preload_source, self.managed_club_source) = (src.clone(), src);
         self.managed_club = None;
+        self.save_artwork = Default::default();
         (self.squad_injured_count, self.squad_loaned_out_count) = (0, 0);
         self.update_my_club_highlight(cx);
         let Some(e) = self.selected_entry() else {

@@ -106,6 +106,37 @@ impl FmScoutr {
         let root = root.flex_1().min_h(px(0.)).w_full().gap_3();
         root.child(hdr).child(body).into_any_element()
     }
+    pub(super) fn fixture_opponent_art(
+        &self,
+        row: &FixtureRow,
+        size: f32,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let t = cx.theme();
+        let image = row
+            .opponent_uid
+            .and_then(|uid| self.graphics.save_club(&self.save_artwork, uid));
+        crate::graphics::crest(image, &row.opponent, size, t.muted, t.muted_foreground)
+    }
+
+    pub(super) fn fixture_competition_art(
+        &self,
+        row: &FixtureRow,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let image = self
+            .graphics
+            .save_competition(&self.save_artwork, row.competition_id?)?;
+        let t = cx.theme();
+        Some(crate::graphics::crest(
+            Some(image),
+            &row.competition,
+            16.,
+            t.muted,
+            t.muted_foreground,
+        ))
+    }
+
     fn fixture_row(
         &self,
         i: usize,
@@ -144,9 +175,14 @@ impl FmScoutr {
         let vchip = fx(div(), 26.).py_0p5().rounded_sm().bg(vbg);
         let vchip = vchip.text_center().text_xs().font_weight(FW::BOLD);
         let comp = h_flex().gap_1().items_center().min_w(px(0.));
-        let comp = comp.child(comp_chip(&row.competition, cx));
-        let opp = fl1(v_flex().gap_0p5());
-        let opp = opp.children([ellipsis(title_sm(row.opponent.clone())), comp]);
+        let comp = comp
+            .children(self.fixture_competition_art(row, cx))
+            .child(comp_chip(&row.competition, cx));
+        let label =
+            fl1(v_flex().gap_0p5()).children([ellipsis(title_sm(row.opponent.clone())), comp]);
+        let opp = fl1(h_flex().gap_2().items_center().min_w(px(0.)))
+            .child(self.fixture_opponent_art(row, 26., cx))
+            .child(label);
         let d_el = fx(muted_xs(date, cx), 88.);
         let left = fl1(hc())
             .min_w(px(180.))
