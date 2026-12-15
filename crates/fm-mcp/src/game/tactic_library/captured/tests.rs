@@ -922,3 +922,137 @@ fn captured_manager_already_open_disallows_all_writes() {
             .all(|q| q["op"] != "ui_press" && q["op"] != "ui_set_value")
     );
 }
+
+#[test]
+fn an_owned_use_selection_row_blocks_same_name_save_without_new_writes() {
+    for case in [
+        "visible",
+        "case",
+        "late",
+        "duplicate rows",
+        "bare legacy name",
+        "partial",
+        "unrelated",
+        "near match",
+        "empty menu",
+    ] {
+        let mut phase = 0;
+        let mut submenu_reads = 0;
+        let srv = ScriptedServer::start(move |s| {
+            let q: Value = serde_json::from_str(s).unwrap();
+            let result = match q["op"].as_str().unwrap() {
+                "game_state" => json!({"is_live_match":false}),
+                "ui_find" => {
+                    let mut xs = vec![
+                        el("0/2", "FullScreenTeamSelection", "Panel", None),
+                        fake::element(
+                            "0/2/0",
+                            Some("dropdown-base-no-background"),
+                            "SIDropdown",
+                            None,
+                            &[
+                                "dropdown",
+                                "DropdownMode",
+                                "SpeakToActionsVisible-QuickPick",
+                            ],
+                        ),
+                        el("0/30/0", "text", "SIText", Some("Usar selecção B-PT-02")),
+                    ];
+                    if phase == 1 || phase == 2 {
+                        xs.push(el("0/22", "FloatingElement", "VisualElement", None));
+                        rows(&mut xs, 0, &["Gerir formação inicial da equipa"]);
+                    }
+                    if phase == 2 {
+                        if q["under"] == "0/22" && q["type"] == "DropdownRow" {
+                            submenu_reads += 1;
+                        }
+                        rows(&mut xs, 1, &["Gravar selecção da equipa", "Gerir selecção"]);
+                        let captions: &[&str] = match case {
+                            "visible" | "partial" => &["Usar selecção B-PT-02"],
+                            "case" => &["Usar selecção b-pt-02"],
+                            "duplicate rows" => &["Usar selecção B-PT-02", "Usar selecção B-PT-02"],
+                            "late" if submenu_reads >= 5 => &["Usar selecção B-PT-02"],
+                            "near match" => &["Usar selecção B-PT-021"],
+                            "bare legacy name" => &["B-PT-02"],
+                            _ => &[],
+                        };
+                        for (i, label) in captions.iter().enumerate() {
+                            let path = format!("0/22/1/2/1/0/0/0/0/{i}");
+                            xs.push(el(&path, "", "DropdownRow", None));
+                            xs.push(fake::element(
+                                &format!("{path}/1/0/0/0"),
+                                Some("text"),
+                                "SIText",
+                                Some(label),
+                                &[
+                                    "View",
+                                    "unity-content-container",
+                                    "unity-content-viewport",
+                                    "unity-content-and-vertical-scroll-container",
+                                    "floating-element-root",
+                                    "FloatingElement",
+                                ],
+                            ));
+                        }
+                    }
+                    let mut output = fake::find(&xs, &q);
+                    if case == "partial"
+                        && phase == 2
+                        && q["under"] == "0/22"
+                        && q["type"] == "DropdownRow"
+                    {
+                        output["complete"] = json!(false);
+                    }
+                    output
+                }
+                "ui_press" => {
+                    match (phase, q["path"].as_str().unwrap()) {
+                        (0, "0/2/0") => phase = 1,
+                        (1, "0/22/0/0/0") => phase = 2,
+                        (2, "0/22/1/0/0") => phase = 3,
+                        (_, path) => panic!("unexpected press {path}"),
+                    }
+                    json!({})
+                }
+                other => panic!("unexpected operation in this fixture: {other}"),
+            };
+            json!({"id":id_of(s),"ok":true,"result":result}).to_string()
+        });
+        let _guard = BridgeEnv::set(srv.addr());
+        let preview = engine::execute(
+            "game_team_selection_preset",
+            &json!({"action":"save","name":"B-PT-02"}),
+        )
+        .unwrap();
+        assert_eq!(preview["dry_run"], true);
+        assert!(srv.requests().is_empty(), "{case}: preview touched the UI");
+        let err = engine::execute(
+            "game_team_selection_preset",
+            &json!({"action":"save","name":"B-PT-02","apply":true}),
+        )
+        .unwrap_err();
+        let pressed_save = srv
+            .requests()
+            .iter()
+            .any(|q| q["op"] == "ui_press" && q["path"] == "0/22/1/0/0");
+        if matches!(case, "unrelated" | "near match" | "empty menu") {
+            assert!(
+                pressed_save,
+                "{case} incorrectly treated as a duplicate: {err:?}"
+            );
+        } else {
+            assert!(
+                !pressed_save,
+                "{case}: opened a Save editor without a safe visible name"
+            );
+        }
+        if case != "partial" && !pressed_save {
+            assert_eq!(
+                err.code,
+                crate::reply::Code::PreconditionFailed,
+                "{case}: {err:?}"
+            );
+            assert!(err.message.contains("overwrite refused"), "{case}: {err:?}");
+        }
+    }
+}

@@ -59,6 +59,7 @@ struct Row {
     label: String,
     row: ui::Element,
     child: Option<ui::Element>,
+    typed_row: bool,
 }
 fn level(menu: &ui::Element, depth: u8) -> R<Vec<Row>> {
     let prefix = format!("{}/{}/", menu.path, depth);
@@ -82,6 +83,7 @@ fn level(menu: &ui::Element, depth: u8) -> R<Vec<Row>> {
                     label,
                     row: cell,
                     child: None,
+                    typed_row: false,
                 })
             }
         }
@@ -109,6 +111,7 @@ fn level(menu: &ui::Element, depth: u8) -> R<Vec<Row>> {
                 label: ui::plain(&cell).unwrap(),
                 row: cell,
                 child: children.pop(),
+                typed_row: true,
             });
         }
     }
@@ -279,10 +282,36 @@ fn submenu(sheet: &ui::Element, opener: &ui::Element) -> R<ui::Element> {
     })?;
     Ok(menu)
 }
-fn choose(sheet: &ui::Element, menu: &ui::Element, labels: &[&str]) -> R<String> {
+// Observed PT caption in the Quick Pick -> Manage Team Line-up submenu.
+// Its suffix is game data, not a locator or evidence of an action binding.
+// Never infer that a name is unused: UI traversal covers rendered entries only.
+fn refuse_visible_duplicate(rows: &[Row], name: &str) -> R<()> {
+    let exists = rows.iter().any(|r| {
+        r.label.eq_ignore_ascii_case(name)
+            || (r.typed_row
+                && r.row.name.as_deref() == Some("text")
+                && r.label
+                    .strip_prefix("Usar selecção ")
+                    .is_some_and(|visible_name| visible_name.eq_ignore_ascii_case(name)))
+    });
+    if exists {
+        return Err(unavailable(
+            "that preset name is already in the menu; overwrite refused",
+        ));
+    }
+    Ok(())
+}
+
+fn choose(
+    sheet: &ui::Element,
+    menu: &ui::Element,
+    labels: &[&str],
+    check_rows: impl Fn(&[Row]) -> R<()>,
+) -> R<String> {
     let lookup = || -> R<(String, ui::Element)> {
         require_sheet(sheet)?;
         let rows = level(&current_menu(menu)?, 1)?;
+        check_rows(&rows)?;
         let r = one(&rows, labels)?.ok_or_else(|| unavailable("team-selection submenu changed"))?;
         Ok((r.label.clone(), r.child.as_ref().unwrap_or(&r.row).clone()))
     };
@@ -448,7 +477,7 @@ fn manager(
     sheet: &ui::Element,
     for_save_receipt: bool,
 ) -> R<(ui::Element, Option<String>)> {
-    let title = choose(sheet, menu, MANAGE_XI)?;
+    let title = choose(sheet, menu, MANAGE_XI, |_| Ok(()))?;
     verified("Manage Selection panel", || {
         require_sheet(sheet)?;
         if let Some(root) = captured_manager()? {
@@ -572,12 +601,10 @@ pub(super) fn preset_from_sheet(
         let (root, _) = manager(&menu, sheet, false)?;
         return named_preset(args, action, name, &root);
     }
-    if rows.iter().any(|r| r.label.eq_ignore_ascii_case(name)) {
-        return Err(unavailable(
-            "that preset name is already in the menu; overwrite refused",
-        ));
-    }
-    let title = choose(sheet, &menu, SAVE_XI)?;
+    refuse_visible_duplicate(&rows, name)?;
+    let title = choose(sheet, &menu, SAVE_XI, |latest| {
+        refuse_visible_duplicate(latest, name)
+    })?;
     let (root, field) = verified("Save Team Selection editor", || save_form(&title))?;
     bridge::ui_set_value(&field.path, json!(name))?;
     verified("bind the requested selection name and enable Save", || {
