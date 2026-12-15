@@ -18,8 +18,8 @@
 //!
 //! **Inside a block the calendar is the part worth being careful about.** Each weekly record is
 //! a lead byte, **the week's own start date**, seven day blocks of session codes, the schedule
-//! name, and fourteen further bytes, so the record's length is 73 plus the name's on FM26 and
-//! 80 plus the name's on FM27. Read four bytes short and a record ends inside the next one, so
+//! name and a trailer. The fixed part is 73 bytes on FM26, 80 on early FM27 and 81 on
+//! 27.2.1. Read four bytes short and a record ends inside the next one, so
 //! the walk falls apart rather than quietly pairing each name with the following week. The date
 //! comes **before** the name it belongs to: a manager's own Training screen showed the schedule
 //! this pairing gives a week and not the one the other pairing would.
@@ -72,6 +72,9 @@ pub fn training_layout(major: u16) -> Option<&'static TrainingLayout> {
 
 /// The training layout of the save's game, or the error `fm` reports when it carries none.
 pub fn training_layout_for(info: &SaveInfo) -> Result<&'static TrainingLayout> {
+    if info.measured_2721(TRAINING_SECTION, 32) {
+        return Ok(&fm27::TRAINING_27_2_1);
+    }
     info.game
         .strip_prefix("FM")
         .and_then(|major| major.parse::<u16>().ok())

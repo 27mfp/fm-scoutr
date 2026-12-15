@@ -233,6 +233,12 @@ def collect(obj, group: str, entry, mod_names: dict, constants: dict, seen: dict
         if not names:
             raise SystemExit(f"{path}: registered instance has no module-level name")
         name = pick_name(names)
+    # A measured module imported by a second build can be evaluated twice.
+    # Reuse an equal, identically named layout, not a second copy of its offsets.
+    if entry is not None and name in constants and constants[name].obj == obj:
+        constants[name].registrations.append(entry)
+        seen[id(obj)] = (group, name)
+        return
     if name in constants:
         if entry is None:
             raise SystemExit(f"{path}: name collision at {name}")
@@ -593,13 +599,9 @@ def generate_rust(constants, seen) -> str:
             lines.append(f"    {line}" if line else "")
     lines.append("}")
     lines.append("")
-    lines.append("/// Layouts for FM27 builds 27.0.0+2486695 and 27.1.1+2511875.")
-    lines.append("///")
-    lines.append("/// These registrations establish structural compatibility, not in-game")
-    lines.append("/// verification: the values that differ from FM26 were observed on these two")
-    lines.append("/// builds, and 27.1.1 shares every layout with 27.0.0 except the club table, whose")
-    lines.append("/// finance block moved five bytes. Unregistered layouts must not fall back to")
-    lines.append("/// another game edition.")
+    lines.append("/// FM27 read layouts: 27.0.0, 27.1.1 and 27.2.1. See the exact builds below.")
+    lines.append("/// Structural measurements do not certify in-game values or save edits.")
+    lines.append("/// Never borrow a layout from another game edition.")
     lines.append("pub mod fm27 {")
     lines.append("    use super::*;")
     for name in sorted(constants["fm27"]):
