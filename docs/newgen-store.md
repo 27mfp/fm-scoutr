@@ -1,0 +1,96 @@
+# NewGen packs in the SQLite catalog (part of #313)
+
+Apply after the evidence resolver. The additional library edges (png,
+roxmltree, tempfile) all use versions already in the workspace lockfile.
+Use `cargo test --locked -p fm-store newgen`.
+
+This phase automates **assignment**, not **classification**. The caller
+provides a trusted, complete, positively verified roster for one snapshot.
+A blank roster classifies nobody. It is unsafe to build one by filtering
+large IDs, missing pictures or clubs' sex. Read [the evidence notes](newgen-evidence.md).
+The host, not the model or a user-supplied tool argument, selects the
+catalog, dedicated isolated pack and roster paths.
+
+## Trusted manifest
+
+Example with fictitious observations (replace every value with verified facts):
+
+```json
+{
+  "profile":"career-1",
+  "career":"Synthetic",
+  "snapshot":1,
+  "build":"27.2.1+2536568",
+  "pack_sex":"male",
+  "players":[
+    {"unique_id":20,"name":"Test","birth_date":"2010-01-03","is_newgen":true,"is_person_female":false},
+    {"unique_id":21,"name":"Two","birth_date":"2010-01-03","is_newgen":true,"is_person_female":true}
+  ]
+}
+```
+
+* `career` is exactly the snapshot's save_name. Give each independent
+  playthrough a distinct stable profile, even if the name is the same.
+* `snapshot` and `build` must match that catalog import. Use genuine known
+  positive people only. The optional portrait_address must exactly equal
+  newgen_ followed by that person's UID, if given. Missing sex, ambiguity,
+  conflicting catalog name, birthday or ID fail the entire operation.
+  Re-confirm the roster on every subsequent snapshot. These observations
+  are operator attestations, not a proof emitted by the binary reader.
+* Index copies of permitted PNGs in a dedicated absolute path, **not**
+  graphics itself or any licensed/DF11 folder. Use a flat `a001.png`,
+  `a002.png` … pool (pack_sex male/female), or `male/` and `female/` trees,
+  which override the default. Do not mix other portraits in this folder.
+  Use lowercase .png, non-hidden paths, no XML special characters, no
+  symlinks, no nested config.xml. Up to 16 MiB and 2048 × 2048 per PNG;
+  animated files and duplicate RGBA pixel identities are refused.
+* For **one-time** manual migration, put a **copy** of the legacy XML
+  into this new folder as `manual-config.xml.txt`, not config.xml, and
+  add `"seed_manual_config":true` to the manifest for the first import
+  only. Every record must be from the same verified cohort and point to
+  one distinct indexed PNG in the correct pool. Only r- targets are allowed.
+  Remove the seed flag after import. A legacy XML is not origin evidence.
+  Never activate a second map for the same people while an old pack is
+  still active in the game. Do not remove the original before testing.
+
+## Behavior
+
+`fm_store::newgen::run` is the public entry point. All reads and previews
+use the read-only catalog. Only explicit apply creates additive SQLite
+tables. The catalog keeps a per-pack, per-profile, per-career index;
+an ID reused by a different name, date of birth or sex cannot inherit
+the old override. Historical assignments remain reserved. If the game
+recycles both the identifier and all those fields, an independent roster
+review is still needed. Only verified people currently in the manifest
+are published. Sync with a subset removes absent XML entries; use a
+complete roster. No gameplay file is written.
+
+Assignment is incremental and deterministic. Manual replacement requires
+explicit consent. A shortage is reported (unassigned/exhausted); no face is
+borrowed from another sex or an assigned player. Status is catalog data;
+preview revalidates the files before publishing. Re-import after adding
+images. A missing or altered assigned PNG blocks sync. No global
+auto-publication on save import: every switch is a deliberate operation.
+
+Only the selected folder's config.xml is published. Unmanaged files and
+external edits are refused. SQLite serializes cooperative writers for
+the same catalog. Publication uses a same-directory temporary file, fsync,
+a previous-content SHA-256 backup (`scoutr-<digest>.bak`) and atomic rename.
+A different career requires explicit activation. Restore checks the backup
+hash, matching person fingerprints, and PNG content, and republishes only
+that same career's previous **XML**. Staged SQLite overrides are unchanged:
+preview before re-syncing. No previous file means nothing to restore.
+On an interruption between filesystem rename and SQLite commit the next
+sync refuses an unmatched hash. Keep the pack and catalog together, stop
+other tools writing in that directory, and recover from copies rather than
+overriding mismatches. Built for a trusted local folder, not a hostile
+filesystem. Use one catalog for all profiles sharing a single pack.
+
+## Live checks still needed
+
+Use an isolated session and disposable graphics folder, first with a pair
+of known NewGens, both sexes, two real-player controls and a second career
+reusing one person UID. Reload graphics and compare what FM draws before,
+after, and after restore. The tests exercise SQLite and actual synthetic
+PNGs/XML; they do not prove FM 27.2.1 renders the result. No redistribution
+of any third-party graphics is implied.
