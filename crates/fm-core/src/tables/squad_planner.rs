@@ -136,7 +136,8 @@ pub struct PlannerLayouts {
 /// save's build. The reference registers a planner layout for FM27's own build and for nothing
 /// else, and raises where this returns None.
 pub fn supported_layouts(info: &SaveInfo) -> Option<PlannerLayouts> {
-    if !info.known_build || info.game != "FM27" {
+    let measured = info.measured_2721_game_db() && info.measured_2721("humans", 24);
+    if !(info.known_build || measured) || info.game != "FM27" {
         return None;
     }
     Some(PlannerLayouts {

@@ -686,3 +686,29 @@ fn both_registered_editions_carry_a_training_layout() {
 }
 
 mod bug_history;
+
+#[test]
+fn the_2721_weeks_leave_the_walk_at_the_next_mentoring_group_and_team() {
+    let measured = training_layout_for(&crate::info::fixture_2721()).unwrap();
+    assert_eq!(
+        (
+            measured.week_lead_byte,
+            measured.week_record_fixed_bytes,
+            measured.block_tail_bytes
+        ),
+        (12, 81, 33)
+    );
+    let weeks = [
+        week(measured, Some(date(2026, 7, 6)), "A", &codes_all(300)),
+        week(measured, Some(date(2026, 7, 13)), "B", &codes_all(301)),
+    ];
+    let groups = [group(measured, 1, "A", &[12, 34])];
+    let one = block(measured, 7, 0, &weeks, &groups);
+    let two = block(measured, 8, 0, &[], &[]);
+    let data = section(measured, &[one, two], &[]);
+    let (blocks, counts) = walk_blocks(&data, &teams(&[7, 8]), measured).unwrap();
+    assert_eq!(counts.seven_day_steps, 1);
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0].groups[0].2, [12, 34]);
+    assert!(walk_blocks(&data, &teams(&[7, 8]), layout()).is_err());
+}

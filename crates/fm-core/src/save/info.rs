@@ -71,7 +71,8 @@ impl GameInfoLayout {
 ///
 /// An FM27 build shares the 27.0.0 registrations unless a measurement says otherwise: 27.1.1's
 /// club table moved five bytes inside its finance block, and that one table is registered
-/// again. A save of any other build borrows these and says so.
+/// again. 27.2.1 has measured reader overrides but stays in compatibility mode;
+/// this full-build list also controls permission to edit saves.
 pub const FM27_REGISTERED_BUILDS: &[&str] = &["27.0.0+2486695", "27.1.1+2511875"];
 pub const FM26_REGISTERED_BUILDS: &[&str] = &["26.3.2+2329565"];
 
@@ -493,7 +494,63 @@ pub struct SaveInfo {
     pub section_schemas: Vec<(String, u16)>,
 }
 
+/// Synthetic metadata for the exact read-only registrations. No real save data.
+#[cfg(test)]
+pub(crate) fn fixture_2721() -> SaveInfo {
+    SaveInfo {
+        game: "FM27".into(),
+        build: "27.2.1+2536568".into(),
+        build_number: 2536568,
+        known_build: false,
+        db_version: "27.0.0+0".into(),
+        game_date: None,
+        time_slot: 0,
+        section_schemas: vec![
+            ("game_db".into(), 4000),
+            ("training_man".into(), 32),
+            ("humans".into(), 24),
+        ],
+    }
+}
+
+#[test]
+fn the_2721_read_measurements_never_promote_the_whole_build() {
+    let mut info = fixture_2721();
+    assert!(!FM27_REGISTERED_BUILDS.contains(&info.build.as_str()));
+    assert!(crate::officials::supported_layouts(&info).is_some());
+    assert!(crate::squad_planner::supported_layouts(&info).is_some());
+    info.section_schemas.pop();
+    assert!(crate::squad_planner::supported_layouts(&info).is_none());
+    info.section_schemas[0].1 += 1;
+    assert!(!info.measured_2721_game_db());
+    assert!(crate::officials::supported_layouts(&info).is_none());
+    for build in ["27.2.0+2531741", "27.2.2+9999999"] {
+        let other = SaveInfo {
+            build: build.into(),
+            ..fixture_2721()
+        };
+        assert!(!other.measured_2721_game_db());
+        assert!(crate::officials::supported_layouts(&other).is_none());
+        assert!(crate::squad_planner::supported_layouts(&other).is_none());
+    }
+}
+
 impl SaveInfo {
+    /// 27.2.1 changed layouts without bumping the section schemas. Require both
+    /// observations and never turn a read measurement into write permission.
+    pub(crate) fn measured_2721(&self, section: &str, schema: u16) -> bool {
+        self.game == "FM27"
+            && self.build == "27.2.1+2536568"
+            && self
+                .section_schemas
+                .iter()
+                .any(|(name, version)| name == section && *version == schema)
+    }
+
+    pub(crate) fn measured_2721_game_db(&self) -> bool {
+        self.measured_2721("game_db", 4000)
+    }
+
     /// Read the metadata sections of an open container.
     pub fn read(container: &Container) -> Result<Self> {
         check_metadata_size(container, "save_game_summary")?;

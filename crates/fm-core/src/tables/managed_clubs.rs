@@ -174,7 +174,8 @@ pub fn managed_club_layouts(major: u16) -> Option<ManagedClubLayouts> {
 
 /// The managed-club layouts of the save's game, or the error `fm` reports when it carries none.
 pub fn managed_club_layouts_for(info: &SaveInfo) -> Result<ManagedClubLayouts> {
-    info.game
+    let mut layouts = info
+        .game
         .strip_prefix("FM")
         .and_then(|major| major.parse::<u16>().ok())
         .and_then(managed_club_layouts)
@@ -183,7 +184,9 @@ pub fn managed_club_layouts_for(info: &SaveInfo) -> Result<ManagedClubLayouts> {
                 "{} is a game this reader carries no managed-club layouts for",
                 info.game
             ))
-        })
+        })?;
+    layouts.sponsors = crate::finances::sponsor_chain_layout_for(info)?;
+    Ok(layouts)
 }
 
 fn layout_mismatch(message: impl std::fmt::Display) -> Error {
