@@ -42,6 +42,7 @@ mod keys;
 mod manage;
 #[cfg(test)]
 mod manage_tests;
+mod newgen;
 pub(crate) mod player_profile_data;
 #[cfg(test)]
 mod players_tests;
@@ -288,6 +289,7 @@ pub struct FmScoutr {
     tables: TablesView,
     dashboard: dashboard_view::DashboardView,
     fixtures: fixtures_view::FixturesView,
+    newgens: newgen::NewGens,
     manage: manage_view::ManageView,
     manage_active_run_id: Option<u64>,
     manage_search_input: Entity<InputState>,
@@ -444,7 +446,7 @@ impl FmScoutr {
             manage_param_inputs, manage_struct_inputs, manage_raw_json_params, manage_param_subscriptions,
             edit_journals, journal_undo_running, journal_undo_outcome, notes_error, note_target,
             shortlist_sync_running, shortlist_sync_status, palette_open, palette_selected, palette_cache,
-            profile_json_cache, live_poll_ticks, show_ability_filters, show_more_filters,
+            profile_json_cache, live_poll_ticks, newgens, show_ability_filters, show_more_filters,
             my_club_filter, shortlist_error, shortlist_filter, saved_filters_error, show_saved_filters, filter,
             filter_error, search_error, name_search, name_request, export, table_fit, chat_ui
         );
