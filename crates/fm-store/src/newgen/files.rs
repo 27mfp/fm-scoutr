@@ -246,6 +246,17 @@ pub(super) fn publish(
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
+    // A hard-linked template could alias a disabled sidecar. Reject that
+    // case before reading the active file, not just at the later adoption check.
+    #[cfg(unix)]
+    if active.is_none()
+        && dest
+            .symlink_metadata()
+            .is_ok_and(|m| std::os::unix::fs::MetadataExt::nlink(&m) > 1)
+        && !super::discovery::extras_are_inert(root)?
+    {
+        return Err("linked NewGen pack extra; config.xml preserved".into());
+    }
     let current = existing(&dest)?;
     let current_hash = current.as_deref().map(hash);
     let adopt_empty = active.is_none()

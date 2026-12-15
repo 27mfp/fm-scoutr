@@ -725,3 +725,113 @@ fn a_saved_filter_count_does_not_read_as_an_active_one() {
         "More filters"
     );
 }
+
+// Inspect the asset requested by the mounted table; fetching it for the first
+// time here would mean the table never asked GPUI to draw it.
+fn table_image_loaded(cx: &mut VisualTestContext, path: &std::path::Path) -> bool {
+    use futures::FutureExt;
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        let (asset, first) = app.fetch_asset::<gpui::ImgResourceLoader>(&path.to_path_buf().into());
+        assert!(!first, "the table never requested this asset");
+        asset
+            .now_or_never()
+            .expect("the asset has not settled")
+            .is_ok()
+    })
+}
+
+#[gpui::test]
+fn rescan_retries_a_repaired_portrait_at_the_same_path(app: &mut TestAppContext) {
+    use super::Worker;
+    let dir = scratch_catalog("repaired-portrait");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("face.png");
+    std::fs::write(&path, b"broken").unwrap();
+    std::fs::write(
+        dir.join("config.xml"),
+        r#"<list><record from="face" to="graphics/pictures/person/5000/portrait"/></list>"#,
+    )
+    .unwrap();
+    let (view, cx) = open(app, scratch_catalog("repair-test"));
+    let mut player = row(7, "Example Player", (22, "Club 1"), 24);
+    player.unique_id = Some(5000);
+    load(&view, cx, vec![player]);
+    let rescan = |cx: &mut VisualTestContext| {
+        let gfx = crate::graphics::Graphics::from_roots(std::slice::from_ref(&dir));
+        cx.update(|_, app| {
+            view.update(app, |t, cx| {
+                t.graphics_scan += 1;
+                t.apply(vec![Worker::Graphics(t.graphics_scan, gfx)], cx)
+            })
+        });
+        table_image_loaded(cx, &path)
+    };
+    assert!(!rescan(cx));
+    image::RgbaImage::from_pixel(32, 32, image::Rgba([50, 145, 194, 255]))
+        .save(&path)
+        .unwrap();
+    assert!(rescan(cx));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn broken_small_crest_uses_only_its_own_public_logo_after_a_late_scan(app: &mut TestAppContext) {
+    use super::Worker;
+    use crate::graphics::Graphics;
+    let dir = scratch_catalog("icon-priority");
+    std::fs::create_dir_all(&dir).unwrap();
+    let logo = dir.join("logo.png");
+    image::RgbaImage::from_pixel(32, 32, image::Rgba([150, 50, 45, 255]))
+        .save(&logo)
+        .unwrap();
+    std::fs::write(dir.join("icon.png"), b"broken").unwrap();
+    std::fs::write(dir.join("unrelated.png"), b"wrong club").unwrap();
+    std::fs::write(
+        dir.join("config.xml"),
+        r#"<list>
+            <record from="icon" to="graphics/pictures/club/654/icon"/>
+            <record from="logo" to="graphics/pictures/club/654/logo"/>
+            <record from="unrelated" to="graphics/pictures/club/22/logo"/>
+        </list>"#,
+    )
+    .unwrap();
+    let (view, cx) = open(app, scratch_catalog("icon-test"));
+    load(
+        &view,
+        cx,
+        vec![row(7, "Example Player", (22, "Club 1"), 24)],
+    );
+    let clubs = Worker::CatalogRows(
+        fm_store::View::Clubs,
+        17,
+        fm_store::CatalogTable {
+            headers: &["Name", "Short name", "Nation id", "Reputation"],
+            rows: vec![fm_store::CatalogRow {
+                uid: 22,
+                unique_id: Some(654),
+                club_uid: Some(22),
+                cells: vec![Some("Club 1".into()), None, None, None],
+            }],
+        },
+        1.,
+    );
+    let pack = Graphics::from_roots(std::slice::from_ref(&dir));
+    cx.update(|_, app| {
+        view.update(app, |t, cx| {
+            t.graphics_scan += 1;
+            t.apply(vec![clubs, Worker::Graphics(t.graphics_scan, pack)], cx);
+            t.apply(
+                vec![Worker::Graphics(t.graphics_scan - 1, Graphics::default())],
+                cx,
+            );
+            assert!(t.graphics_ready);
+            assert_eq!(t.graphics.club(22), Some(logo.as_path()));
+        })
+    });
+    assert!(!table_image_loaded(cx, &dir.join("icon.png")));
+    // Let GPUI draw the frame that observes the asynchronous decode error.
+    cx.update(|_, app| view.update(app, |_, cx| cx.notify()));
+    assert!(table_image_loaded(cx, &logo));
+    std::fs::remove_dir_all(dir).unwrap();
+}

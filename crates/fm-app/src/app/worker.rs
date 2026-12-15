@@ -37,7 +37,7 @@ impl FmScoutr {
 }
 
 pub(super) enum Worker {
-    Graphics(Graphics),
+    Graphics(u64, Graphics),
     SaveArtwork(PathBuf, Option<SystemTime>, crate::graphics::ArtworkIds),
     Save(SaveEntry),
     SavesDone(usize, f64),
@@ -179,11 +179,17 @@ impl FmScoutr {
             };
         }
         match event {
-            W::Graphics(gfx) => {
+            W::Graphics(scan, gfx) => {
+                // Initial scan, folder picker and post-sync rescans can overlap.
+                ret!(scan != self.graphics_scan);
+                crate::graphics::release_drawn(cx);
                 log!("graphics ready: {}", gfx.summary());
                 (self.graphics, self.graphics_ready) =
                     (Rc::new(gfx.with_catalog(self.graphics.catalog())), true);
                 set_g!(self.table, self.graphics);
+                if matches!(self.clubs_catalog.state, LoadState::Ready) {
+                    self.graphics.audit_clubs();
+                }
                 set_g!(self.clubs_catalog.table, self.graphics);
                 set_g!(self.staff_catalog.table, self.graphics);
             }
@@ -382,6 +388,9 @@ impl FmScoutr {
                 if view == CatalogView::Clubs {
                     let ids = crate::graphics::ArtworkIds::for_catalog(&tbl.rows);
                     self.graphics = Rc::new(self.graphics.with_catalog(std::sync::Arc::new(ids)));
+                    if self.graphics_ready {
+                        self.graphics.audit_clubs();
+                    }
                     set_g!(self.table, self.graphics);
                     set_g!(self.staff_catalog.table, self.graphics);
                 }

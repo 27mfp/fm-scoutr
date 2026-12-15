@@ -350,7 +350,8 @@ impl TableDelegate for CatalogTableDelegate {
             if col == 0 {
                 let lbl = rec.cells.first().and_then(|s| s.as_deref()).unwrap_or("?");
                 let tok = if self.noun == "club" {
-                    graphics::crest(self.graphics.club_icon(rec.uid), lbl, ROW_ART, bg, fg)
+                    self.graphics
+                        .table_crest(Some(rec.uid), lbl, ROW_ART, bg, fg)
                 } else {
                     let uid = rec.unique_id.filter(|_| staff);
                     let face = uid.and_then(|id| self.graphics.face(id));
@@ -360,8 +361,9 @@ impl TableDelegate for CatalogTableDelegate {
             }
             if col == 1 && staff && !muted {
                 let club = rec.cells.get(1).and_then(|s| s.as_deref()).unwrap_or("");
-                let icon = rec.club_uid.and_then(|id| self.graphics.club_icon(id));
-                let tok = graphics::crest(icon, club, CREST_SZ, bg, fg);
+                let tok = self
+                    .graphics
+                    .table_crest(rec.club_uid, club, CREST_SZ, bg, fg);
                 return artwork_cell(tok, text, false, cx);
             }
         }
