@@ -14,8 +14,39 @@ const REMOVE_BUTTON: &[&str] = &["RemoveJobAdvertButton"];
 const TITLES: &[&str] = &["advert-title", "JobRoleName", "primary-text"];
 const COUNTERS: &[&str] = &["advert-count", "AdvertsCount"];
 
+/// A visited club's Job Centre may still be open. Gate the common root,
+/// including removal rechecks and read-back, before enumerating any adverts.
+/// A detached overlay is not evidence that the national manager owns it.
+fn guard_advert_owner(centre: &ui::Element) -> R<()> {
+    let nav = visible(json!({"name":"NationalPoolButton"}))?;
+    let mut national = nav.iter().filter(|e| {
+        e.name.as_deref() == Some("NationalPoolButton") && e.under("ManagingNationButtons")
+    });
+    let Some(button) = national.next() else {
+        return Ok(());
+    };
+    let panels = ui::open_panels()?;
+    if !button.enabled
+        || national.next().is_some()
+        || !panels.iter().any(|p| p == "NationalPoolScreen")
+        || !panels.iter().any(|p| p == "JobCentreCard")
+        || panels
+            .iter()
+            .any(|p| p == "RecruitmentScreen" || p == "ClubScreen")
+        || !centre.under("NationalPoolScreen")
+        || centre.under("RecruitmentScreen")
+        || centre.under("ClubScreen")
+    {
+        return Err(unavailable(
+            "Cannot verify JobCentreCard in the active national-team navigation; no club advert list was substituted.",
+        ));
+    }
+    Ok(())
+}
+
 /// Some skins nest a list inside its identically scoped wrapper. Sibling lists are ambiguous.
 fn list_root(centre: &ui::Element) -> R<Option<ui::Element>> {
+    guard_advert_owner(centre)?;
     let mut xs = named(centre, LIST)?;
     xs.sort_by_key(|e| e.path.len());
     let Some(last) = xs.pop() else {
@@ -326,6 +357,79 @@ mod tests {
 
     fn list_with(nodes: Vec<Value>, binding: Option<&'static str>) -> ToolResult {
         on_card(nodes, binding, json!({}))
+    }
+
+    #[test]
+    fn national_adverts_require_an_owned_job_centre_before_list_or_remove() {
+        for title in ["Treinador", "Coach"] {
+            for (owner, simultaneous, allow) in [
+                ("RecruitmentScreen", false, false),
+                ("ClubScreen", false, false),
+                ("Overlay", false, false),
+                ("NationalPoolScreen", true, false),
+                ("NationalPoolScreen", false, true),
+            ] {
+                let srv = ScriptedServer::start(move |line| {
+                    let req: Value = serde_json::from_str(line).unwrap();
+                    let elem =
+                        |path, name, kind, value| fake::element(path, Some(name), kind, value, &[]);
+                    let reply = match req["op"].as_str().unwrap() {
+                        "game_state" => {
+                            let mut panels = vec!["NationalPoolScreen", "JobCentreCard"];
+                            if simultaneous {
+                                panels.push("RecruitmentScreen");
+                            }
+                            json!({"is_live_match":false,"open_panels":panels})
+                        }
+                        "ui_find" => fake::find(
+                            &[
+                                fake::element(
+                                    "1",
+                                    Some("NationalPoolButton"),
+                                    "SIButton",
+                                    None,
+                                    &["ManagingNationButtons"],
+                                ),
+                                fake::element(
+                                    "0",
+                                    Some("JobCentreCard"),
+                                    "VisualElement",
+                                    None,
+                                    &[owner],
+                                ),
+                                elem("0/0", "CurrentAdvertsList", "VisualElement", None),
+                                elem("0/0/1", "ResultCount", "SIText", Some("1")),
+                                elem("0/0/2", "AdvertRow", "VisualElement", None),
+                                elem("0/0/2/1", "advert-title", "SIText", Some(title)),
+                                elem("0/0/2/2", "RemoveJobAdvertButton", "SIButton", None),
+                            ],
+                            &req,
+                        ),
+                        "ui_bindings" => json!({"items":[]}),
+                        "ui_press" => json!({}),
+                        op => panic!("unexpected dispatch: {op}"),
+                    };
+                    json!({"id":id_of(line),"ok":true,"result":reply}).to_string()
+                });
+                let _env = BridgeEnv::set(srv.addr());
+                let listed = engine::execute("game_staff_adverts_manage", &json!({}));
+                if allow {
+                    assert_eq!(listed.unwrap()["adverts"], json!([title]));
+                } else {
+                    let removed = engine::execute(
+                        "game_staff_adverts_manage",
+                        &json!({"action":"remove","advert":title,"apply":true}),
+                    );
+                    assert!(
+                        srv.requests().iter().all(|q| q["op"] != "ui_press"),
+                        "foreign advert dispatched: {owner}"
+                    );
+                    for result in [listed, removed] {
+                        assert!(result.unwrap_err().message.contains("national-team"));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
