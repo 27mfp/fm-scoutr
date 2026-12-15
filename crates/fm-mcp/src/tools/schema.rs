@@ -2149,6 +2149,10 @@ pub fn list() -> Vec<Value> {
                     "type": "boolean",
                     "description": "Only players with the nationality of the club's country (first or second nationality), who take no international roster slot."
                 },
+                "contract_expiry_months": {
+                    "type": "integer", "minimum": 1, "maximum": 24,
+                    "description": "Include only other clubs' current contracts with a verified expiry between the in-game save date and this many calendar months later (inclusive). Excludes loanees and unverified dates. This is offline scouting, not a fog-of-war-safe live result."
+                },
                 "limit": {
                     "type": "integer", "minimum": 1, "maximum": 100, "default": 20,
                     "description": "Maximum number of players to return."
