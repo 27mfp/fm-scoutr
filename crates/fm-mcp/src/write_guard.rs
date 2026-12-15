@@ -258,7 +258,12 @@ fn native_flag(name: &str, arguments: &Value) -> NativeFlag {
                 NativeFlag::GuardOnly
             }
         }
-        "game_advice_apply" => NativeFlag::ApplyDryRun,
+        "game_advice_apply"
+        | "save_newgen_facepack_import"
+        | "save_newgen_assign"
+        | "save_newgen_assign_all"
+        | "save_newgen_sync"
+        | "save_newgen_restore" => NativeFlag::ApplyDryRun,
         _ => NativeFlag::GuardOnly,
     }
 }

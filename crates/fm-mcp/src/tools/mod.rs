@@ -40,6 +40,7 @@ use crate::validate;
 
 mod bridge;
 mod game;
+mod newgen;
 mod offline;
 mod saves;
 mod schema;
@@ -1642,6 +1643,78 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: offline::patch_undo,
+    },
+    Tool {
+        name: "save_newgen_scan",
+        title: "Scan verified NewGens",
+        backend: Backend::SaveReader,
+        read_only: true,
+        destructive: false,
+        run: newgen::scan,
+    },
+    Tool {
+        name: "save_newgen_list",
+        title: "List verified NewGen portraits",
+        backend: Backend::SaveReader,
+        read_only: true,
+        destructive: false,
+        run: newgen::list,
+    },
+    Tool {
+        name: "save_newgen_facepack_import",
+        title: "Index a NewGen facepack",
+        backend: Backend::SaveReader,
+        read_only: false,
+        destructive: false,
+        run: newgen::facepack_import,
+    },
+    Tool {
+        name: "save_newgen_facepack_status",
+        title: "Inspect NewGen coverage",
+        backend: Backend::SaveReader,
+        read_only: true,
+        destructive: false,
+        run: newgen::facepack_status,
+    },
+    Tool {
+        name: "save_newgen_assign",
+        title: "Choose a NewGen portrait",
+        backend: Backend::SaveReader,
+        read_only: false,
+        destructive: true,
+        run: newgen::assign,
+    },
+    Tool {
+        name: "save_newgen_assign_all",
+        title: "Assign NewGen portraits",
+        backend: Backend::SaveReader,
+        read_only: false,
+        destructive: false,
+        run: newgen::assign_all,
+    },
+    Tool {
+        name: "save_newgen_sync",
+        title: "Publish NewGen graphics",
+        backend: Backend::SaveReader,
+        read_only: false,
+        destructive: true,
+        run: newgen::sync,
+    },
+    Tool {
+        name: "save_newgen_preview",
+        title: "Preview NewGen graphics",
+        backend: Backend::SaveReader,
+        read_only: true,
+        destructive: false,
+        run: newgen::preview,
+    },
+    Tool {
+        name: "save_newgen_restore",
+        title: "Restore NewGen graphics",
+        backend: Backend::SaveReader,
+        read_only: false,
+        destructive: true,
+        run: newgen::restore,
     },
     Tool {
         name: "desktop_window_list",
