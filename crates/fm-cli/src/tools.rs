@@ -20,6 +20,15 @@ use serde_json::{Map, Value, json};
 
 pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
     Some(match command {
+        command if command.starts_with("newgen_") => {
+            let name = format!("save_{command}");
+            if !engine::catalog().iter().any(|t| t.name == name) {
+                return None;
+            }
+            let mut forwarded = vec![name];
+            forwarded.extend_from_slice(args);
+            call(&forwarded)
+        }
         "tools" => list(args),
         "tool" => call(args),
         "live" => live(args),

@@ -305,6 +305,15 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "save_patch",
             "save_bulk",
             "save_undo",
+            "save_newgen_scan",
+            "save_newgen_list",
+            "save_newgen_facepack_import",
+            "save_newgen_facepack_status",
+            "save_newgen_assign",
+            "save_newgen_assign_all",
+            "save_newgen_sync",
+            "save_newgen_preview",
+            "save_newgen_restore",
             "desktop_window_list",
             "desktop_capture",
             "desktop_click",
@@ -408,6 +417,9 @@ fn every_tool_carries_a_title_and_read_only_hints() {
             "game_friendly_cancel",
             "save_backup_create",
             "save_backup_restore",
+            "save_newgen_assign",
+            "save_newgen_sync",
+            "save_newgen_restore",
         ]
         .contains(&name);
         assert_eq!(hints["destructiveHint"], json!(destructive), "{name}");

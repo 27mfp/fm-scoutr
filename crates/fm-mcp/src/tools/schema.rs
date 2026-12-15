@@ -3343,6 +3343,84 @@ pub fn list() -> Vec<Value> {
             }),
             json!(["journal", "output"]),
         ),
+        tool_requiring(
+            "save_newgen_scan",
+            "Check the operator-provided evidence roster against exactly one catalog snapshot. Never infer origin or sex from ID, age, club or absent photos.",
+            json!({
+                "snapshot": {"type":"integer","minimum":1,"maximum":9_007_199_254_740_991_i64,"description":"Catalog snapshot ID that exactly matches the local evidence manifest."}
+            }),
+            json!(["snapshot"]),
+        ),
+        tool_requiring(
+            "save_newgen_list",
+            "List the verified cohort with graphic person UIDs, pool and assigned image. No hidden game attributes.",
+            json!({
+                "snapshot": {"type":"integer","minimum":1,"maximum":9_007_199_254_740_991_i64,"description":"Catalog snapshot ID that exactly matches the local evidence manifest."},
+                "offset": {"type":"integer","minimum":0,"maximum":u32::MAX,"description":"Rows to skip."},
+                "limit": {"type":"integer","minimum":1,"maximum":500,"description":"Rows to return (default 50)."}
+            }),
+            json!(["snapshot"]),
+        ),
+        tool_requiring(
+            "save_newgen_facepack_import",
+            "Validate local PNGs by decoding them. Index only the host-configured dedicated pack, never write XML.",
+            json!({
+                "snapshot": {"type":"integer","minimum":1,"maximum":9_007_199_254_740_991_i64,"description":"Catalog snapshot ID that exactly matches the local evidence manifest."}
+            }),
+            json!(["snapshot"]),
+        ),
+        tool_requiring(
+            "save_newgen_facepack_status",
+            "Count the last imported pack and current assignments, including per-club coverage. Use preview for on-disk verification.",
+            json!({
+                "snapshot": {"type":"integer","minimum":1,"maximum":9_007_199_254_740_991_i64,"description":"Catalog snapshot ID that exactly matches the local evidence manifest."}
+            }),
+            json!(["snapshot"]),
+        ),
+        tool_requiring(
+            "save_newgen_assign",
+            "Assign a specific relative PNG from the indexed pool to one verified person. Saves a manual override; does not publish XML.",
+            json!({
+                "snapshot": {"type":"integer","minimum":1,"maximum":9_007_199_254_740_991_i64,"description":"Catalog snapshot ID that exactly matches the local evidence manifest."},
+                "unique_id": {"type":"integer","minimum":1,"maximum":4_294_967_294_u32,"description":"FM person UID, not player row uid."},
+                "face": {"type":"string","minLength":1,"description":"Exact indexed PNG path relative to the pack."},
+                "replace": {"type":"boolean","default":false,"description":"Allow replacing a prior assignment."}
+            }),
+            json!(["snapshot", "unique_id", "face"]),
+        ),
+        tool_requiring(
+            "save_newgen_assign_all",
+            "Fill only unassigned verified people from unused matching PNGs. Keep manual choices. Report shortage without reusing images.",
+            json!({
+                "snapshot": {"type":"integer","minimum":1,"maximum":9_007_199_254_740_991_i64,"description":"Catalog snapshot ID that exactly matches the local evidence manifest."}
+            }),
+            json!(["snapshot"]),
+        ),
+        tool_requiring(
+            "save_newgen_sync",
+            "Fill gaps and atomically publish the current verified roster into the configured pack. Back up managed XML before replacing it. Never write saves.",
+            json!({
+                "snapshot": {"type":"integer","minimum":1,"maximum":9_007_199_254_740_991_i64,"description":"Catalog snapshot ID that exactly matches the local evidence manifest."},
+                "activate": {"type":"boolean","default":false,"description":"Explicitly replace another active career configuration in this pack."}
+            }),
+            json!(["snapshot"]),
+        ),
+        tool_requiring(
+            "save_newgen_preview",
+            "Plan the sync without changes. Revalidate assigned PNGs, show exhaustion, expected XML digest and any career switch.",
+            json!({
+                "snapshot": {"type":"integer","minimum":1,"maximum":9_007_199_254_740_991_i64,"description":"Catalog snapshot ID that exactly matches the local evidence manifest."}
+            }),
+            json!(["snapshot"]),
+        ),
+        tool_requiring(
+            "save_newgen_restore",
+            "Restore the last same-career XML after digest, identity and PNG checks. SQLite assignments remain staged for next sync.",
+            json!({
+                "snapshot": {"type":"integer","minimum":1,"maximum":9_007_199_254_740_991_i64,"description":"Catalog snapshot ID that exactly matches the local evidence manifest."}
+            }),
+            json!(["snapshot"]),
+        ),
     ]
 }
 
@@ -3401,6 +3479,13 @@ pub fn output(name: &str) -> Value {
         }),
         "save_undo" => json!({
             "output": {"type": "string"}, "bytes": {"type": "integer"}, "restored": {"type": "array"}
+        }),
+        name if name.starts_with("save_newgen_") => json!({
+            "snapshot":{"type":"integer"},"total_players":{"type":"integer"},"verified":{"type":"integer"},
+            "unknown":{"type":"integer"},"images":{"type":"integer"},"assigned":{"type":"integer"},
+            "manual":{"type":"integer"},"changed":{"type":"integer"},"unassigned":{"type":"integer"},
+            "exhausted":{"type":"boolean"},"applied":{"type":"boolean"},"rows":{"type":"array"},
+            "disk":{"type":["object","null"]},"clubs_assigned_total":{"type":"object"}
         }),
         "server_status" => json!({
             "version": {"type": "string"},
