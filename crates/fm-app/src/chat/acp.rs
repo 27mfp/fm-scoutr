@@ -972,6 +972,8 @@ impl Launch {
 
 /// A running chat agent and its one session.
 pub struct Connection {
+    /// Pi's internal adapter closes its owned RPC child on stdin EOF.
+    drain_on_close: bool,
     shared: Arc<Shared>,
     /// `None` once [`Connection::close`] has reaped it, so the group is signalled only once.
     child: Mutex<Option<Child>>,
@@ -1019,6 +1021,7 @@ impl Connection {
         spawn_reader(stdout, Arc::clone(&shared));
         shared.initialize()?;
         Ok(Self {
+            drain_on_close: launch.args == [super::pi::COMMAND],
             shared,
             child: Mutex::new(Some(child)),
         })
@@ -1036,6 +1039,7 @@ impl Connection {
         spawn_reader(reader, Arc::clone(&shared));
         shared.initialize()?;
         Ok(Self {
+            drain_on_close: false,
             shared,
             child: Mutex::new(None),
         })
@@ -1124,27 +1128,45 @@ impl Connection {
         let Some(mut child) = lock(&self.child).take() else {
             return;
         };
-        #[cfg(unix)]
-        if let Ok(pid) = i32::try_from(child.id()) {
-            // SAFETY: `kill` has no memory effects; a negative pid names the group `start` made.
-            unsafe {
-                libc::kill(-pid, libc::SIGTERM);
-            }
+        if self.drain_on_close {
+            // Let Pi close its MCP server and private profile without blocking the window.
+            std::thread::spawn(move || {
+                for _ in 0..100 {
+                    match child.try_wait() {
+                        Ok(Some(_)) => return,
+                        Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                        Err(_) => break,
+                    }
+                }
+                finish_child(&mut child);
+            });
+        } else {
+            finish_child(&mut child);
         }
-        #[cfg(windows)]
-        {
-            let mut taskkill = Command::new("taskkill");
-            taskkill
-                .args(["/T", "/F", "/PID", &child.id().to_string()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            std::os::windows::process::CommandExt::creation_flags(&mut taskkill, CREATE_NO_WINDOW);
-            let _ = taskkill.status();
-        }
-        let _ = child.kill();
-        let _ = child.wait();
     }
+}
+
+fn finish_child(child: &mut Child) {
+    #[cfg(unix)]
+    if let Ok(pid) = i32::try_from(child.id()) {
+        // SAFETY: `kill` has no memory effects; a negative pid names the group `start` made.
+        unsafe {
+            libc::kill(-pid, libc::SIGTERM);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let mut taskkill = Command::new("taskkill");
+        taskkill
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        std::os::windows::process::CommandExt::creation_flags(&mut taskkill, CREATE_NO_WINDOW);
+        let _ = taskkill.status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[cfg(windows)]
@@ -1554,6 +1576,7 @@ mod tests {
             .unwrap()
             .insert(RequestId::Number(9));
         let connection = Connection {
+            drain_on_close: false,
             shared: Arc::new(shared),
             child: Mutex::new(None),
         };
@@ -1821,6 +1844,7 @@ mod tests {
             .unwrap()
             .insert(RequestId::Str("p".into()));
         let connection = Connection {
+            drain_on_close: false,
             shared: Arc::new(shared),
             child: Mutex::new(None),
         };
@@ -1928,6 +1952,7 @@ mod tests {
         ]);
         let (shared, events, sent) = ready_session("default", config);
         let connection = Connection {
+            drain_on_close: false,
             shared: Arc::new(shared),
             child: Mutex::new(None),
         };
