@@ -595,6 +595,54 @@ tools. Pi streams text and supports model/thinking choices and cancellation. The
 stays available in Scoutr's history, but Pi does not resume a previous process or offer Pi's own
 slash commands, speed control, or terminal login popups.
 
+**Settings → Chat → Pi → Use local Pi models** (off by default). This is a model
+selector, not permission to load the user's agent. On Unix, enabling it reads only
+`~/.pi/agent/models.json` and optional `settings.json` (regular files, no links, no
+group/world write, at most 1 MiB each). Scoutr never opens the personal `auth.json`,
+extension or session directories. Opening Settings or Chat, choosing a model, reloading
+the list and granting permission do not start a helper, Pi or a model request.
+
+* The selector lists configured models, **not** a live availability probe. Scoutr's
+  explicit local choice wins. Otherwise the first `enabledModels` entry (exact bare
+  ID or `cliproxyapi/ID`) supplies the startup choice. If the list is empty, the
+  matching `defaultProvider/defaultModel` is used. Missing or unsupported choices
+  require manual selection; Scoutr never auto-selects a different enabled model.
+  Reasoning comes from the explicit selection, `modelThinkingLevels` or
+  `defaultThinkingLevel`, then medium. Non-reasoning models are off. Extended levels
+  require the selected model's `thinkingLevelMap`. Models are validated independently:
+  an unsupported transport (including Anthropic Messages), per-model destination
+  override, ambiguous ID or malformed entry is listed with an exclusion reason, not
+  imported. Compatible entries remain available in the same profile. An excluded
+  default or saved choice blocks sending until you choose a compatible model. No
+  silent model substitution or reinterpretation of an endpoint.
+* Only the trusted npm installation of `@earendil-works/pi-coding-agent@1.10.0`
+  (the `pi` path resolves to `dist/bundle/cli.js`) and compatible `node` on PATH
+  are supported. Only `cliproxyapi` using `openai-responses`, a literal
+  `http://127.0.0.1:PORT/v1` base (canonical port excluding 0 and 80), and an
+  argument-free `!/absolute/path/to/trusted-helper` are accepted. Use only a
+  **trusted executable** that works with just `PATH=/usr/bin:/bin` and no HOME,
+  prints the key only to stdout and doesn't log it. Raw keys, shell syntax,
+  arguments, custom headers, model endpoint overrides, alternate URLs, shims and
+  malformed profiles are blocked. No automatic fallback to isolated login.
+* Check the exact helper, provider, model, reasoning and POST destination. Select
+  **Authorize this helper and destination for this session** only if you trust both.
+  This permits that program to run as your OS user on Pi requests, including tool
+  follow-ups. The loopback service receives a credential, your prompt and save
+  context; it can forward data and bill you. Scoutr keeps only selection preferences;
+  approval is in memory. New conversations, reload, revoke and selection changes
+  invalidate it. Each send rechecks both profile files, the executable's identity,
+  and the Pi runtime model and level before forwarding a prompt.
+* A fresh private agent gets a **single** sanitized model, a fixed authentication
+  recipe resolved by Pi, and only the existing policy-pinned Scoutr MCP server.
+  Personal settings, shell tools, sessions, plug-ins, proxy credentials and trace
+  logs do not transfer. The app-owned Node preload pins the Responses route/model
+  and refuses redirects. This is **not** OS sandboxing or binary attestation: the
+  user must trust the installed Node, npm Pi, local proxy and helper and keep them
+  unchanged during a turn. In-flight requests can't be retracted.
+* Offline regression checks: `cargo test --locked -p fm-app` and
+  `node --test crates/fm-app/src/chat/pi/transport.test.cjs` (Node 22.19+).
+  Synthetic fixtures only, no Pi credentials or provider traffic required.
+
 **Panel and states.** `Ctrl+J` shows or hides the panel in any view, including the focused Chat
 composer; it is shown in the header and Command Palette. It is resizable, and its width
 and whether it is open are kept in the preferences. The panel is in one of five states:
@@ -674,7 +722,7 @@ Command Palette (`Ctrl+K`), starting with `?` turns the text into a question to 
 `Enter` or by clicking its row. A player's
 profile has **Ask the Chat**, which opens the Chat with the player named as an `@` mention.
 
-**Settings → Chat.** The agent (Claude, Codex, Gemini or custom, each a card with its logo), the command it runs, the Claude
+**Settings → Chat.** The agent (Claude, Codex, Gemini, Pi or custom, each a card with its logo), the command it runs, the Claude
 account (subscription or API key), and whether write proposals are on. With an API key, Claude reads
 `ANTHROPIC_API_KEY` from the environment Scoutr starts from; Scoutr never stores the key, and the
 setting only says whether it is set. With the subscription, Scoutr removes `ANTHROPIC_API_KEY` from

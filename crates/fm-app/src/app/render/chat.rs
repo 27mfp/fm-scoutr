@@ -409,6 +409,12 @@ impl FmScoutr {
             .flex_wrap()
             .items_center()
             .child(chip);
+        if let Some(local) = c.pi_selected() {
+            row = row.child(muted_xs(
+                format!("{} · {}", local.model.id, local.effort),
+                cx,
+            ));
+        }
         for (i, option) in c.choices().into_iter().enumerate() {
             debug_assert!(user_may_set(option));
             let values = session::values(option);
