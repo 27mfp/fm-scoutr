@@ -18,7 +18,8 @@ internal static partial class Inbox
         public bool? Before;
         public bool Dispatched;
         public long NextProbeAt;
-        public int ProbeCount;
+        public int ProbeCount, ReadBackLeaves;
+        public bool? LastReadBackCallback, LastReadBackNode;
         public bool Want => Action != "unread";
         public string Property => Action == "important" ? "NewsItemIsImportant" : "NewsItemHasBeenRead";
     }
@@ -97,6 +98,12 @@ internal static partial class Inbox
             if (!mark.Target.AcceptsProperty(field.Id))
                 throw new InvalidOperationException(mark.Property + " is not available on the target");
             mark.Flag = OpenChannel(job, mark.Target, field, job.Human, job.Team);
+            if (mark.Dispatched && mark.Action == "important")
+            {
+                mark.ReadBackLeaves++;
+                mark.LastReadBackCallback = null;
+                mark.LastReadBackNode = null;
+            }
             return true;
         }
         var verifyingImportance = mark.Dispatched && mark.Action == "important";
@@ -105,12 +112,17 @@ internal static partial class Inbox
         var observed = mark.Flag.Ready ? ParseBool(mark.Flag.Value) : null;
         if (verifyingImportance)
         {
+            // Report the channels separately if the watchdog expires. Differentiate a
+            // missing observation from a flag that is still false; neither is a receipt.
+            mark.LastReadBackCallback = observed;
+            mark.LastReadBackNode = null;
             // This is a separate, post-dispatch read leaf, never the write channel. The
             // callback snapshot may remain stale even when the live leaf has refreshed.
             try
             {
                 var key = mark.Flag.Key;
                 var valueNow = ParseBool(BindingsInstance().GetNode(ref key)?.Value);
+                mark.LastReadBackNode = valueNow;
                 if (valueNow.HasValue) observed = valueNow;
             }
             catch { /* The independent callback remains usable if the node is not ready. */ }
@@ -163,6 +175,23 @@ internal static partial class Inbox
         ResetMarkScan(job, mark, keepWriteChannel: mark.Action == "important");
         return true;
     }
+
+    private static TimeoutException MarkTimeout(MarkState mark)
+    {
+        if (!mark.Dispatched)
+            return new TimeoutException("could not resolve a unique inbox message and flag before timeout; no write sent");
+        const string unverified = "inbox flag was sent once but was not verified; inspect before retrying";
+        if (mark.Action != "important") return new TimeoutException(unverified);
+        // Diagnostics contain no message/manager contents or identifiers. A sample is
+        // meaningful only on a fresh leaf after re-resolving the same manager and message.
+        return new TimeoutException(unverified + "; important read-back: " +
+            $"independent_leaves={mark.ReadBackLeaves}, " +
+            $"latest_callback={DescribeMarkFlag(mark.LastReadBackCallback)}, " +
+            $"latest_live_node={DescribeMarkFlag(mark.LastReadBackNode)}");
+    }
+
+    private static string DescribeMarkFlag(bool? value) =>
+        value == true ? "true" : value == false ? "false" : "unavailable";
 
     private static FM.UI.NewsItemReference NewsAt(TypedValue list, int index) =>
         ReferenceAtIndex(list, index)?.TryCast<FM.UI.NewsItemReference>();

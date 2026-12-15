@@ -647,9 +647,7 @@ internal static partial class Inbox
         if (InboxWatchdog.Expired(job.Step == Step.Build, Environment.TickCount64, job.Deadline))
         {
             // A paged read may finish partial; a mark never treats a timeout as success.
-            Abort(job, job.Mark == null ? null : new TimeoutException(job.Mark.Dispatched
-                ? "inbox flag was sent once but was not verified; inspect before retrying"
-                : "could not resolve a unique inbox message and flag before timeout; no write sent"));
+            Abort(job, job.Mark == null ? null : MarkTimeout(job.Mark));
             return;
         }
 
