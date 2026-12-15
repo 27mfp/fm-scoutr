@@ -207,6 +207,56 @@ pub(crate) fn list() -> ToolResult {
     };
     Ok(json!({"adverts":ads,"total":count,"scope":"visible_rows"}))
 }
+/// Removing an advert is destructive. A matching event somewhere among several
+/// events is not a unique binding. Re-read the event, not just the button path.
+fn removal_control(row: &ui::Element) -> R<(ui::Element, Option<Value>)> {
+    let bad = || unavailable("ambiguous or conflicting remove-advert binding");
+    let mut candidates = vec![];
+    let buttons = visible(json!({"under":row.path,"type":"SIButton"}))?;
+    if buttons.iter().any(|b| !row.contains(b)) {
+        return Err(bad());
+    }
+    for chunk in buttons.chunks(64) {
+        let paths: Vec<_> = chunk.iter().map(|n| n.path.clone()).collect();
+        let reply = super::bridge::ui_bindings(&paths, false)?;
+        let items = match &reply {
+            Some(data) => data["items"].as_array().ok_or_else(bad)?.as_slice(),
+            None => &[],
+        };
+        if items
+            .iter()
+            .any(|it| !paths.iter().any(|p| it["path"] == *p))
+        {
+            return Err(bad());
+        }
+        for n in chunk.iter().filter(|n| n.enabled) {
+            let named = n
+                .name
+                .as_deref()
+                .is_some_and(|id| REMOVE_BUTTON.contains(&id));
+            let mut matching = items.iter().filter(|i| i["path"] == n.path);
+            let item = matching.next();
+            if matching.next().is_some() || (item.is_none() && !items.is_empty()) {
+                return Err(bad());
+            }
+            // With no binding data, retain only the exact SIButton name.
+            let events = match item {
+                Some(it) => it["events"].as_array().ok_or_else(bad)?.as_slice(),
+                None => &[],
+            };
+            let event = match events {
+                [] if named => None,
+                [event] if event["event_name"] == REMOVE_EVENT[0] => Some(event.clone()),
+                _ if named || item.is_some_and(|it| matches_event(it, REMOVE_EVENT)) => {
+                    return Err(bad());
+                }
+                _ => continue,
+            };
+            candidates.push((n.clone(), event));
+        }
+    }
+    unique(candidates, "enabled removal for the target advert")
+}
 pub(crate) fn run(v: &Value) -> ToolResult {
     if v["action"].as_str().unwrap_or("list") == "list" {
         return list();
@@ -218,13 +268,21 @@ pub(crate) fn run(v: &Value) -> ToolResult {
             "removal needs a complete counted advert list and one exact advert",
         ));
     }
-    checked_click(|| {
+    let resolve = || {
         let root = root()?;
         if snapshot(&root)? != (before.clone(), count) {
             return Err(unavailable("advert list changed; removal refused"));
         }
-        button(&target(&root, title)?, REMOVE_EVENT, REMOVE_BUTTON)
-    })?;
+        removal_control(&target(&root, title)?)
+    };
+    let first = resolve()?;
+    let second = resolve()?;
+    if first != second {
+        return Err(unavailable(
+            "advert removal binding changed before dispatch",
+        ));
+    }
+    click(&second.0)?;
     verified("remove staff advert", || {
         let Some((after, total)) = read_snapshot(&panel(&["JobCentreCard"])?)? else {
             return Ok(None);
@@ -567,5 +625,104 @@ mod tests {
         assert!(list_with(unrelated.clone(), None).is_err());
         unrelated.push(field("0/1/2", "ResultCount", "0"));
         assert!(list_with(unrelated, None).is_err());
+    }
+    #[test]
+    fn ambiguous_removal_binding_never_dispatches_and_one_removal_proves_zero() {
+        for role in ["Preparador", "Coach"] {
+            for mode in ["mixed", "duplicate", "changed", "outside", "sole"] {
+                let mut reads = 0;
+                let mut sent = false;
+                let srv = ScriptedServer::start(move |line| {
+                    let req: Value = serde_json::from_str(line).unwrap();
+                    let reply = match req["op"].as_str().unwrap() {
+                        "game_state" => {
+                            json!({"is_live_match":false,"open_panels":["JobCentreCard"]})
+                        }
+                        "ui_find" => {
+                            let mut nodes = vec![
+                                fake::element(
+                                    "0",
+                                    Some("JobCentreCard"),
+                                    "VisualElement",
+                                    None,
+                                    &[],
+                                ),
+                                fake::element(
+                                    "0/1",
+                                    Some("CurrentAdvertsList"),
+                                    "VisualElement",
+                                    None,
+                                    &[],
+                                ),
+                                field("0/1/0", "AdvertsCount", if sent { "0" } else { "1" }),
+                            ];
+                            if !sent {
+                                nodes.extend([
+                                    fake::element(
+                                        "0/1/1",
+                                        Some("AdvertRow"),
+                                        "VisualElement",
+                                        None,
+                                        &[],
+                                    ),
+                                    field("0/1/1/1", "advert-title", role),
+                                    fake::element(
+                                        "0/1/1/2",
+                                        Some("RemoveJobAdvertButton"),
+                                        "SIButton",
+                                        None,
+                                        &[],
+                                    ),
+                                ]);
+                            }
+                            let mut result = fake::find(&nodes, &req);
+                            if mode == "outside" && req["type"] == "SIButton" {
+                                result["matches"][0]["path"] = json!("0/1/10/2");
+                            }
+                            result
+                        }
+                        "ui_bindings" => {
+                            reads += 1;
+                            let event = json!({"event_name":"EventFmxRemoveJobAdvert","event_id":if mode == "changed" && reads > 1 { 2 } else { 1 }});
+                            let other = json!({"event_name":"OtherEvent"});
+                            let item = json!({"path":req["paths"][0],"events":[event]});
+                            match mode {
+                                "mixed" => {
+                                    json!({"items":[{"path":"0/1/1/2","events":[event,other]}]})
+                                }
+                                "duplicate" => {
+                                    json!({"items":[item,{"path":"0/1/1/2","events":[other]}]})
+                                }
+                                _ => json!({"items":[item]}),
+                            }
+                        }
+                        "ui_press" => {
+                            assert!(!sent);
+                            assert_eq!(req["path"], "0/1/1/2");
+                            sent = true;
+                            json!({})
+                        }
+                        op => panic!("unexpected dispatch: {op}"),
+                    };
+                    json!({"id":id_of(line),"ok":true,"result":reply}).to_string()
+                });
+                let _env = BridgeEnv::set(srv.addr());
+                let result = engine::execute(
+                    "game_staff_adverts_manage",
+                    &json!({"action":"remove","advert":role,"apply":true}),
+                );
+                let presses = srv
+                    .requests()
+                    .iter()
+                    .filter(|q| q["op"] == "ui_press")
+                    .count();
+                assert_eq!(presses, usize::from(mode == "sole"), "{role}: {mode}");
+                if mode == "sole" {
+                    assert_eq!(result.unwrap()["verified"], true);
+                } else {
+                    assert!(result.is_err());
+                }
+            }
+        }
     }
 }
