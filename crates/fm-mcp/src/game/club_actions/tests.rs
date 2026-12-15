@@ -703,6 +703,54 @@ fn initials_or_another_players_row_are_not_a_report_identity() {
 }
 
 #[test]
+fn captured_short_overview_name_and_bookmark_cannot_follow_or_unfollow() {
+    for (name, short) in [("Diogo Costa", "D. Costa"), ("Daniel Costa", "D. Costa")] {
+        let (s, hits) = fx(
+            move |_| {
+                vec![
+                    node("0/7/0", "PlayerReport", None),
+                    node("0/3/0", "OverviewTitleBar", None),
+                    fake::element(
+                        "0/3/0/0/0/0/2/0",
+                        Some("PlayerName"),
+                        "SIText",
+                        Some(short),
+                        &["Player", "ViewedEntityTypeSwitch", "PhoneSwitch"],
+                    ),
+                    btn("0/3/0/0/0/0/2/1", "BookmarkButton"),
+                    node(
+                        "0/7/0/2/0",
+                        "title",
+                        Some(if name == "Diogo Costa" {
+                            "Posições"
+                        } else {
+                            "Positions"
+                        }),
+                    ),
+                ]
+            },
+            vec![],
+        );
+        let _env = BridgeEnv::set(s.addr());
+        for action in ["follow", "unfollow"] {
+            let err = call(
+                "game_player_follow",
+                json!({
+                    "player":name,"action":action,"apply":true
+                }),
+            )
+            .unwrap_err();
+            assert!(
+                err.message
+                    .contains("does not show a unique full player identity")
+            );
+            assert!(err.next_step.contains("BookmarkButton"));
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
 fn report_switched_after_click_is_not_a_follow_receipt() {
     let (s, hits) = fx(
         |step| {
