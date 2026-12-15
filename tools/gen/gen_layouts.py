@@ -599,7 +599,7 @@ def generate_rust(constants, seen) -> str:
             lines.append(f"    {line}" if line else "")
     lines.append("}")
     lines.append("")
-    lines.append("/// FM27 read layouts: 27.0.0, 27.1.1 and 27.2.1. See the exact builds below.")
+    lines.append("/// FM27 read layouts: 27.0.0, 27.1.1, 27.2.0 and 27.2.1. See the exact builds below.")
     lines.append("/// Structural measurements do not certify in-game values or save edits.")
     lines.append("/// Never borrow a layout from another game edition.")
     lines.append("pub mod fm27 {")
