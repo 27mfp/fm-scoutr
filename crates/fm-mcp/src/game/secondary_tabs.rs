@@ -137,13 +137,26 @@ const ROWS: [SecondaryTab; 42] = [
 /// Match the navigation FM is actually showing, not the career name, locale, a loaded
 /// PanelID, or a national side visited from a club career.
 pub(super) fn national_primary(screen: &str) -> Result<Option<&'static str>, ToolError> {
+    national_primary_with_scope(screen, false)
+}
+
+fn national_primary_with_scope(
+    screen: &str,
+    require_complete: bool,
+) -> Result<Option<&'static str>, ToolError> {
     let (national, button) = match screen {
         "SquadScreen" => ("InternationalSquadScreen", "NationSquadButton"),
         "RecruitmentScreen" => ("NationalPoolScreen", "NationalPoolButton"),
         "ClubScreen" => ("NationScreen", "NationButton"),
         _ => return Ok(None),
     };
-    let controls = crate::game::ui::shown(serde_json::json!({"name":button,"limit":12}))?;
+    let controls = if require_complete {
+        // A partial traversal cannot authorize reusing an existing foreign club card.
+        super::visible_actions::visible(serde_json::json!({"name":button}))?
+    } else {
+        // Keep the existing event-to-label fallback working on older bridges.
+        crate::game::ui::shown(serde_json::json!({"name":button,"limit":12}))?
+    };
     let mut matched = controls
         .iter()
         .filter(|e| e.name.as_deref() == Some(button) && e.under("ManagingNationButtons"));
@@ -178,6 +191,13 @@ pub(super) fn bring_to_front(screen: &str) -> Result<(), ToolError> {
 /// unique row for it, or the event was sent and the panel never opened. The caller then falls back
 /// to its own navigation.
 pub(crate) fn open_by_event(screen: &str, panel: &str) -> Result<bool, ToolError> {
+    let club_only =
+        screen == "ClubScreen" && matches!(panel, "ClubVisionCard" | "ClubSupportersCard");
+    // open_panels can still contain a card for a club the manager was viewing.
+    // Prove the current navigation supports these managed-club tools before reusing such a card.
+    if club_only && let Some(national) = national_primary_with_scope(screen, true)? {
+        return Err(route_unavailable(national, panel));
+    }
     if panel_open(panel)? {
         return Ok(true);
     }
@@ -187,12 +207,7 @@ pub(crate) fn open_by_event(screen: &str, panel: &str) -> Result<bool, ToolError
     // Always bring the screen to the front: the tab list the plugin reads the bound object from
     // belongs to the screen on show, and a player report over it keeps it in open_panels while
     // showing its own tabs.
-    if let Some(national) = national_primary(screen)? {
-        // These are club-specific by definition; a club viewed in another panel is
-        // not the team the manager is controlling.
-        if matches!(panel, "ClubVisionCard" | "ClubSupportersCard") {
-            return Err(route_unavailable(national, panel));
-        }
+    if !club_only && let Some(national) = national_primary(screen)? {
         bring_to_front(national)?;
         // ObjectIdOf in the bridge accepts only a unique enabled entry from the
         // CURRENT secondary navigation. Never use a club fallback on a national tab.
@@ -399,6 +414,57 @@ mod tests {
                 assert_eq!(route.unwrap(), None)
             } else {
                 assert!(route.is_err())
+            }
+        }
+    }
+
+    #[test]
+    fn club_only_readers_never_reuse_open_foreign_club_cards_in_national_context() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use crate::game::ui::fake::{element, find};
+        use serde_json::{Value, json};
+        for (locale, title) in [("PT", "Portugal"), ("EN", "England")] {
+            for (tool, panel) in [
+                ("game_club_vision_read", "ClubVisionCard"),
+                ("game_supporters_read", "ClubSupportersCard"),
+            ] {
+                for complete in [true, false] {
+                    let nav = [element(
+                        "0/1/0",
+                        Some("NationButton"),
+                        "TemplateContainer",
+                        Some(title),
+                        &["ManagingNationButtons"],
+                    )];
+                    let server = ScriptedServer::start(move |line| {
+                        let q: Value = serde_json::from_str(line).unwrap();
+                        let result = match q["op"].as_str().unwrap() {
+                            "game_state" => {
+                                json!({"open_panels":["NationScreen",panel],"is_live_match":false})
+                            }
+                            "ui_find" if q["name"] == "NationButton" => {
+                                let mut snapshot = find(&nav, &q);
+                                if !complete {
+                                    snapshot["complete"] = json!(false);
+                                    snapshot["matches"] = json!([]);
+                                }
+                                snapshot
+                            }
+                            op => panic!("{locale}/{tool}: unexpected {op} for {}", q["name"]),
+                        };
+                        json!({"id":id_of(line),"ok":true,"result":result}).to_string()
+                    });
+                    let _env = BridgeEnv::set(server.addr());
+                    let err = crate::engine::execute(tool, &json!({})).unwrap_err();
+                    if complete {
+                        assert!(
+                            err.message.contains("active national-team navigation"),
+                            "{err:?}"
+                        );
+                    } else {
+                        assert!(err.message.contains("UI traversal incomplete"), "{err:?}");
+                    }
+                }
             }
         }
     }
