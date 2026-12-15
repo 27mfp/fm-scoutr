@@ -369,7 +369,164 @@ impl FmScoutr {
             .gap_4()
             .child(agent)
             .child(command);
-        card.children(login).child(proposals).into_any_element()
+        let pi = (c.agent == "pi").then(|| self.pi_local_settings(&c, cx));
+        card.children(login)
+            .children(pi)
+            .child(proposals)
+            .into_any_element()
+    }
+    fn pi_local_settings(&self, c: &ChatPreferences, cx: &mut Context<Self>) -> Div {
+        use crate::chat::pi::local;
+        use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+        let off = act!(cx;"pi-isolated";self.tr("Isolated");Btn::toggle(!c.pi_local);|t,cx|t.set_chat_preferences(cx,|c|c.pi_local=false));
+        let on = act!(cx;"pi-local";self.tr("Use local Pi models");Btn::toggle(c.pi_local);|t,cx|t.set_chat_preferences(cx,|c|c.pi_local=true));
+        let mut row = hw().child(off).child(on);
+        if !c.pi_local {
+            return blk!("Pi";row);
+        }
+        row=row.child(act!(cx;"pi-refresh";self.tr("Reload Pi models");Outline;|t,cx|t.chat.update(cx,|c,cx|c.reload_pi(cx))));
+        let mut section = v_flex().gap_2().child(row);
+        let chat = self.chat.read(cx);
+        let Some(profile) = &chat.pi_profile else {
+            return section.child(danger_xs(self.tr("Unsupported Pi profile. Use cliproxyapi on 127.0.0.1 and an absolute helper path. No fallback."),cx));
+        };
+        let approved = chat.pi_approved();
+        let failed = chat.pi_failed;
+        let selection = chat.pi_selected();
+        let current_model = profile.current_model(c);
+        let mut selectors = hw();
+        let choices = [
+            (
+                "model",
+                current_model.map(|m| m.id.clone()),
+                profile
+                    .models
+                    .iter()
+                    .map(|m| m.id.clone())
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                "effort",
+                selection.as_ref().map(|s| s.effort.clone()),
+                current_model
+                    .map(|m| m.levels().into_iter().map(str::to_owned).collect())
+                    .unwrap_or_default(),
+            ),
+        ];
+        for (key, current, values) in choices {
+            if values.is_empty() {
+                continue;
+            }
+            let this = cx.entity().downgrade();
+            let text = current
+                .clone()
+                .unwrap_or_else(|| self.tr("Choose…").to_owned());
+            let selector = Button::new(if key == "model" {
+                "pi-local-model"
+            } else {
+                "pi-local-effort"
+            })
+            .small()
+            .outline()
+            .label(text)
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.scrollable(values.len() > 8);
+                for value in &values {
+                    let this = this.clone();
+                    let selected = value.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(value.clone())
+                            .checked(current.as_ref() == Some(value))
+                            .on_click(move |_, _, cx| {
+                                let _ = this.update(cx, |t, cx| {
+                                    t.set_chat_preferences(cx, |c| {
+                                        let choices =
+                                            c.choices.entry(local::CHOICES.into()).or_default();
+                                        if key == "model" {
+                                            choices.remove("effort");
+                                        }
+                                        choices.insert(key.into(), selected.clone());
+                                    })
+                                });
+                            }),
+                    );
+                }
+                menu
+            });
+            selectors = selectors
+                .child(muted_xs(
+                    self.tr(if key == "model" { "Model" } else { "Reasoning" }),
+                    cx,
+                ))
+                .child(selector);
+        }
+        section = section.child(selectors);
+        if current_model.is_none() {
+            section = section.child(danger_xs(
+                self.tr(if profile.models.is_empty() {
+                    "This profile has no compatible local model."
+                } else {
+                    "Choose a compatible local model. No fallback."
+                }),
+                cx,
+            ));
+        }
+        if !profile.excluded.is_empty() {
+            section = section
+                .child(muted_xs(
+                    format!(
+                        "{} ({})",
+                        self.tr("Excluded models"),
+                        profile.excluded.len()
+                    ),
+                    cx,
+                ))
+                .child(
+                    v_flex()
+                        .id("pi-excluded-models")
+                        .max_h(px(180.))
+                        .overflow_y_scroll()
+                        .gap_1()
+                        .children(profile.excluded.iter().map(|model| {
+                            let name = match &model.id {
+                                Some(id) => format!("#{} · {id}", model.position),
+                                None => format!("#{}", model.position),
+                            };
+                            muted_xs(format!("{name}: {}", self.tr(model.reason.label())), cx)
+                        })),
+                );
+        }
+        let mut info = v_flex()
+            .gap_1()
+            .text_xs()
+            .font_family(cx.theme().mono_font_family.clone())
+            .child(local::PROVIDER);
+        // Keep the entire approved target visible, even in narrow windows.
+        for value in [
+            format!("{}/responses", profile.base_url),
+            profile.command.clone(),
+        ] {
+            let mut field = v_flex();
+            for chunk in value.as_bytes().chunks(34) {
+                field = field.child(String::from_utf8_lossy(chunk).into_owned());
+            }
+            info = info.child(field);
+        }
+        section=section.child(info)
+            .child(muted_xs(self.tr("On send, Pi can run this program for each request and send its output as a key, along with your question and save context, to this endpoint. It may forward data and bill you. Trust both first."),cx));
+        if failed {
+            section = section.child(danger_xs(
+                self.tr("Profile changed or helper unavailable. Review and reload."),
+                cx,
+            ));
+        }
+        if approved {
+            section=section.child(hw().child(act!(cx;"pi-revoke";self.tr("Revoke authorization");Outline;|t,cx|t.chat.update(cx,|c,cx|c.reload_pi(cx)))));
+        } else if let Some(reviewed) = selection {
+            section=section.child(hw().child(act!(cx;"pi-approve";self.tr("Authorize this helper and destination for this session");Outline;|t,cx|t.chat.update(cx,|c,cx|c.approve_pi(&reviewed,cx)))));
+        }
+        section
     }
     pub(crate) fn render_live_bridge_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let (dp, m, t) = (&self.display_preferences, &self.manage, cx.theme());
