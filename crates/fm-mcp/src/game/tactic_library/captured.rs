@@ -356,6 +356,28 @@ fn modal_save(root: &ui::Element) -> R<Option<ui::Element>> {
         .map(Some)
     }
 }
+// A single request for one SIButton must describe that button only. A
+// supported bridge can return zero events (the scoped form is then the
+// locator); an opaque, extra or mixed event is NOT absence of a binding.
+fn save_binding(primary: &ui::Element) -> R<Option<Value>> {
+    let Some(reply) = bridge::ui_bindings(std::slice::from_ref(&primary.path), false)? else {
+        return Ok(None); // Older bridge; retain the exact typed form checks.
+    };
+    let invalid = || unavailable("ambiguous or unexpected Save binding; nothing confirmed");
+    let [item] = reply["items"].as_array().ok_or_else(invalid)?.as_slice() else {
+        return Err(invalid());
+    };
+    if item["path"] != primary.path {
+        return Err(invalid());
+    }
+    let events = &item["events"];
+    match events.as_array().ok_or_else(invalid)?.as_slice() {
+        [] => {}
+        [event] if event["event_name"] == "EventFmxSaveTeamSelectionConfirm" => {}
+        _ => return Err(invalid()),
+    }
+    Ok(Some(events.clone()))
+}
 fn manager(menu: &ui::Element, sheet: &ui::Element) -> R<ui::Element> {
     let title = choose(sheet, menu, MANAGE_XI)?;
     verified("Manage Selection panel", || {
@@ -472,39 +494,21 @@ pub(super) fn preset_from_sheet(
             modal_buttons(&r, "buttons-button-secondary-default")?,
             "Cancel button on the Save Team Selection modal",
         )?;
-        let binding = bridge::ui_bindings(std::slice::from_ref(&primary.path), false)?;
-        if binding
-            .as_ref()
-            .and_then(|b| b["items"].as_array())
-            .into_iter()
-            .flatten()
-            .any(|it| {
-                let events = it["events"].as_array();
-                it["path"] == primary.path
-                    && (matches_event(it, &["EventFmxSaveTeamSelectionConfirmOverwrite"])
-                        || (events.is_some_and(|es| {
-                            es.iter()
-                                .any(|e| e["event_name"].is_string() || e["event_id"].is_number())
-                        }) && !matches_event(it, &["EventFmxSaveTeamSelectionConfirm"])))
-            })
-        {
-            return Err(unavailable(
-                "the primary button has an overwrite or unexpected binding; nothing confirmed",
-            ));
-        }
+        let binding = save_binding(&primary)?;
         if !caption(&cancel, CANCEL)? {
             return Err(unavailable(
                 "not the Save/Cancel form; no overwrite or generic confirm allowed",
             ));
         }
-        Ok(primary)
+        Ok((primary, binding))
     };
-    let primary = resolve_save()?;
-    if resolve_save()? != primary {
+    let resolved = resolve_save()?;
+    if resolve_save()? != resolved {
         return Err(unavailable(
-            "the primary Save button changed; nothing confirmed",
+            "the primary Save button or binding changed; nothing confirmed",
         ));
     }
+    let (primary, _) = resolved;
     let guard = json!({"path":primary.path, "expect":"buttons-button-primary-default", "expect_type":"SIButton", "under_named":"si-visible-primary"});
     bridge::request("ui_press", guard.as_object().unwrap().clone())?;
     verified(

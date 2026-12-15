@@ -44,36 +44,60 @@ fn removed(before: &[String], after: &[String], role: &str) -> bool {
     let mut b = counts(before);
     b.remove(role) == Some(1) && b == counts(after)
 }
-fn snapshot(root: &ui::Element) -> R<(Vec<String>, Option<usize>)> {
+fn advertised_count(nodes: &[ui::Element]) -> R<Option<usize>> {
+    match nodes {
+        [] => Ok(None),
+        [n] => ui::plain(n)
+            .and_then(|v| v.parse().ok())
+            .map(Some)
+            .ok_or_else(|| unavailable("unreadable current-advert count")),
+        _ => Err(unavailable("ambiguous current-advert count")),
+    }
+}
+
+fn snapshot(root: &ui::Element) -> R<Snapshot> {
     let rows = named(root, TITLES)?;
     let mut names = vec![];
+    let mut seen = std::collections::BTreeSet::new();
     for e in rows {
-        if !e.under("column-headers") {
-            row_for(root, &e)?;
-            if let Some(v) = ui::plain(&e) {
-                names.push(v)
-            }
+        if e.under("column-headers") || e.under("NationLink") {
+            continue;
         }
-    }
-    let total = named(root, &["advert-count", "ResultCount", "AdvertsCount"])?;
-    let count = if total.len() == 1 {
-        ui::plain(&total[0]).and_then(|s| s.parse().ok())
-    } else {
-        None
-    };
-    if count.is_some_and(|n: usize| n < names.len()) {
-        return Err(unavailable("visible advert rows exceed their counter"));
-    }
-    if names.is_empty() && count != Some(0) {
-        if count.is_some() || named(root, &["EmptyState", "NoResults"])?.is_empty() {
-            return Err(unavailable(
-                "no rendered adverts or identifiable empty state",
-            ));
+        let row = row_for(root, &e)?;
+        if !seen.insert(row.path) {
+            return Err(unavailable("ambiguous titles in a current advert row"));
         }
-        // The empty marker belongs to this specifically identified advert list.
+        names.push(ui::plain(&e).ok_or_else(|| unavailable("unbound current advert title"))?);
+    }
+    let counters = named(root, &["advert-count", "ResultCount", "AdvertsCount"])?;
+    let count = advertised_count(&counters)?;
+    let exact_zero = count == Some(0)
+        && matches!(counters.as_slice(), [counter] if counter.name.as_deref() != Some("ResultCount"));
+    let marker = !named(root, &["EmptyState", "NoResults"])?.is_empty();
+    let messages = texts(root)?;
+    let explicit = messages
+        .iter()
+        .filter_map(ui::plain)
+        .any(|s| says_no_adverts(&s));
+    // A named wrapper does not make conflicting signals reliable. Never turn
+    // an unreadable/duplicate count into an absent count, especially on removal.
+    if count.is_some_and(|n| n < names.len())
+        || ((marker || explicit) && (!names.is_empty() || count.is_some_and(|n| n != 0)))
+        || vacancy_board(&messages)
+    {
+        return Err(unavailable(
+            "inconsistent evidence in the active staff adverts list",
+        ));
+    }
+    if !names.is_empty() {
+        return Ok((names, count));
+    }
+    if exact_zero || (marker && explicit) {
         return Ok((names, Some(0)));
     }
-    Ok((names, count))
+    Err(unavailable(
+        "no rendered adverts or identifiable empty state",
+    ))
 }
 /// Outside a named list, a generic result counter or "No results" might belong
 /// to the vacancy search or applicants. Accept only the club's own advert counter
@@ -135,16 +159,7 @@ fn read_snapshot(centre: &ui::Element) -> R<Option<Snapshot>> {
             names.push(unique(titles, "title in a current advert row")?);
         }
     }
-    let counters = named(centre, COUNTERS)?;
-    let total: Option<usize> = match counters.as_slice() {
-        [] => None,
-        [n] => Some(
-            ui::plain(n)
-                .and_then(|v| v.parse().ok())
-                .ok_or_else(|| unavailable("unreadable current-advert count"))?,
-        ),
-        _ => return Err(unavailable("ambiguous current-advert count")),
-    };
+    let total = advertised_count(&named(centre, COUNTERS)?)?;
     let messages = texts(centre)?;
     let empty = messages
         .iter()
@@ -229,7 +244,7 @@ mod tests {
         },
     };
 
-    fn list_with(nodes: Vec<Value>, binding: Option<&'static str>) -> ToolResult {
+    fn on_card(nodes: Vec<Value>, binding: Option<&'static str>, args: Value) -> ToolResult {
         let centre = fake::element("0", Some("JobCentreCard"), "VisualElement", None, &[]);
         let mut elements = vec![centre];
         elements.extend(nodes);
@@ -241,12 +256,18 @@ mod tests {
                 "ui_bindings" => json!({"items": binding.into_iter().map(|p|
                     json!({"path":p,"events":[{"event_name":"EventFmxRemoveJobAdvert"}]})
                 ).collect::<Vec<_>>()}),
-                op => panic!("read-only list attempted {op}"),
+                op => panic!("unexpected dispatch: {op}"),
             };
             json!({"id":id_of(line),"ok":true,"result":reply}).to_string()
         });
         let _env = BridgeEnv::set(srv.addr());
-        engine::execute("game_staff_adverts_manage", &json!({}))
+        let got = engine::execute("game_staff_adverts_manage", &args);
+        assert!(srv.requests().iter().all(|q| q["op"] != "ui_press"));
+        got
+    }
+
+    fn list_with(nodes: Vec<Value>, binding: Option<&'static str>) -> ToolResult {
+        on_card(nodes, binding, json!({}))
     }
 
     #[test]
@@ -454,5 +475,97 @@ mod tests {
                 _ => assert_eq!(got.unwrap()["adverts"], json!(["Preparador"])),
             }
         }
+    }
+
+    fn field(path: &str, name: &str, text: &str) -> Value {
+        fake::element(path, Some(name), "SIText", Some(text), &[])
+    }
+
+    #[test]
+    fn named_list_never_authorizes_a_mutation_from_contradictory_evidence() {
+        for (role, empty) in [
+            ("Preparador", "Não existem anúncios ativos."),
+            ("Coach", "No active job adverts."),
+        ] {
+            for conflict in ["empty", "marker", "two_titles", "unreadable", "two_counts"] {
+                let mut nodes = vec![
+                    fake::element(
+                        "0/1",
+                        Some("CurrentAdvertsList"),
+                        "VisualElement",
+                        None,
+                        &[],
+                    ),
+                    fake::element("0/1/1", Some("AdvertRow"), "VisualElement", None, &[]),
+                    field("0/1/1/1", "advert-title", role),
+                    fake::element(
+                        "0/1/1/2",
+                        Some("RemoveJobAdvertButton"),
+                        "SIButton",
+                        None,
+                        &[],
+                    ),
+                ];
+                let count = match conflict {
+                    "two_titles" => "2",
+                    "unreadable" => "…",
+                    _ => "1",
+                };
+                nodes.push(field("0/1/0", "AdvertsCount", count));
+                nodes.push(match conflict {
+                    "two_titles" => field("0/1/1/3", "primary-text", "Other"),
+                    "two_counts" => field("0/1/2", "ResultCount", "0"),
+                    "marker" => {
+                        fake::element("0/1/2", Some("EmptyState"), "VisualElement", None, &[])
+                    }
+                    "empty" => field("0/1/2", "message", empty),
+                    _ => field("0/1/2", "Header", "…"),
+                });
+                for args in [
+                    json!({}),
+                    json!({"action":"remove","advert":role,"apply":true}),
+                ] {
+                    let err = on_card(nodes.clone(), None, args).expect_err(conflict);
+                    assert_eq!(err.code, crate::reply::Code::PreconditionFailed);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn named_list_requires_consistent_advert_specific_empty_evidence() {
+        for msg in ["No active job adverts.", "Não existem anúncios ativos."] {
+            let nodes = vec![
+                fake::element(
+                    "0/1",
+                    Some("CurrentAdvertsList"),
+                    "VisualElement",
+                    None,
+                    &[],
+                ),
+                field("0/1/1", "EmptyState", msg),
+            ];
+            assert_eq!(list_with(nodes, None).unwrap()["total"], 0);
+        }
+        let nodes = vec![
+            fake::element(
+                "0/1",
+                Some("CurrentAdvertsList"),
+                "VisualElement",
+                None,
+                &[],
+            ),
+            field("0/1/1", "AdvertsCount", "1"),
+            field("0/1/2", "ResultCount", "0"),
+            fake::element("0/1/3", Some("NoResults"), "VisualElement", None, &[]),
+        ];
+        assert!(list_with(nodes, None).is_err());
+        let mut unrelated = vec![
+            fake::element("0/1", Some("JobAdvertsTable"), "VisualElement", None, &[]),
+            field("0/1/1", "NoResults", "No applicants"),
+        ];
+        assert!(list_with(unrelated.clone(), None).is_err());
+        unrelated.push(field("0/1/2", "ResultCount", "0"));
+        assert!(list_with(unrelated, None).is_err());
     }
 }
