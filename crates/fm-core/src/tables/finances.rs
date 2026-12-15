@@ -78,6 +78,9 @@ pub fn sponsor_chain_layout(major: u16) -> Option<&'static SponsorChainLayout> {
 
 /// The sponsor chain layout of the save's game, or the error `fm` reports when it carries none.
 pub fn sponsor_chain_layout_for(info: &SaveInfo) -> Result<&'static SponsorChainLayout> {
+    if info.measured_2721_game_db() {
+        return Ok(&fm27::SPONSOR_CHAINS_27_2_1);
+    }
     info.game
         .strip_prefix("FM")
         .and_then(|major| major.parse::<u16>().ok())

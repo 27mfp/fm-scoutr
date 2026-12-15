@@ -706,4 +706,23 @@ mod tests {
              \"unknown\":{\"flag10\":1,\"u15\":6094,\"b17\":0,\"enum18\":0,\"b19\":0}}"
         );
     }
+    #[test]
+    fn the_2721_managed_balance_and_sponsorships_share_the_shifted_suffix() {
+        let info = crate::info::fixture_2721();
+        let measured = crate::finances::sponsor_chain_layout_for(&info).unwrap();
+        let managed = crate::managed_clubs::managed_club_layouts_for(&info).unwrap();
+        assert!(std::ptr::eq(measured, managed.sponsors));
+        assert_eq!(managed.sponsors.balance_offset, Some(27));
+        let mut buf = sponsor_buffer(0);
+        let suffix = (SEARCH_START + layout().prefix_count_offset + 1) as usize;
+        buf.splice(suffix + 22..suffix + 22, [0x77; 5]);
+        buf[suffix + 27..suffix + 31].copy_from_slice(&1234i32.to_le_bytes());
+        buf[suffix + 72] = 1;
+        write_row(&mut buf, (suffix + 73) as i64, measured.tag as u8, 365);
+        let found = inspect_sponsor_chain(&buf, SEARCH_START, RECORD_END, measured).unwrap();
+        assert!(found.valid);
+        assert_eq!(found.row_count, 1);
+        assert_eq!(found.first_row, (suffix + 73) as i64);
+        assert!(list(&buf).is_none());
+    }
 }
