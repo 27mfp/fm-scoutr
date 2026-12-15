@@ -341,6 +341,40 @@ fn unique_label(xs: &[String], name: &str) -> bool {
 const TEAM_SHEET: &[&str] = &["FullScreenTeamSelection", "TacticalPlannerTool"];
 const NO_PRESETS: &str = "no bound team-selection preset list is visible; the tactics pitch or its Quick Pick button is not proof of a preset manager. Open the saved team selections and inspect their list and action bindings; no preset was changed";
 
+// A single enabled button can carry several actions (e.g. select AND quick
+// pick). Matching one of them does not authorize dispatch of the others.
+// Keep the typed-panel fallback only for an unbound, explicitly named button.
+fn preset_action(root: &ui::Element, event: &str, ids: &[&str]) -> R<ui::Element> {
+    let buttons = visible(json!({"under":root.path,"type":"SIButton"}))?;
+    let mut candidates = Vec::new();
+    for chunk in buttons.chunks(64) {
+        let paths: Vec<_> = chunk.iter().map(|b| b.path.clone()).collect();
+        let data = super::bridge::ui_bindings(&paths, false)?;
+        for b in chunk.iter().filter(|b| b.enabled && root.contains(b)) {
+            let named = b.name.as_deref().is_some_and(|id| ids.contains(&id));
+            if let Some(data) = &data {
+                let invalid = || unavailable("ambiguous or incomplete preset bindings");
+                let items = data["items"].as_array().ok_or_else(invalid)?;
+                let mut matching = items.iter().filter(|item| item["path"] == b.path);
+                let item = matching.next().ok_or_else(invalid)?;
+                if matching.next().is_some() {
+                    return Err(invalid());
+                }
+                match item["events"].as_array().ok_or_else(invalid)?.as_slice() {
+                    [e] if e["event_name"] == event => {}
+                    [] if named => {}
+                    _ if named || matches_event(item, &[event]) => return Err(invalid()),
+                    _ => continue,
+                }
+            } else if !named {
+                continue;
+            }
+            candidates.push(b.clone());
+        }
+    }
+    unique(candidates, "unambiguous preset action")
+}
+
 /// If controls are rendered inline instead of in a named manager, a matching
 /// caption is *not* enough to write. Do not assume a particular skin has them.
 /// Only load when the exact, unique row exposes the documented select event
@@ -365,7 +399,7 @@ fn inline_load(name: &str) -> ToolResult {
             .collect();
         let cell = unique(cells, "exact rendered preset row label")?;
         let row = row_for(&sheet, &cell)?;
-        let pick = button(&row, &["EventFmxSelectTeamSelection"], &[])?;
+        let pick = preset_action(&row, "EventFmxSelectTeamSelection", &[])?;
         Ok((sheet.path, pick, current))
     };
     let (owner, first, before) = get()?;
@@ -430,7 +464,7 @@ fn named_preset(v: &Value, action: &str, name: &str, root: &ui::Element) -> Tool
         "save" | "load" | "rename" => {}
         _ => return Err(unavailable("unknown preset action")),
     }
-    if action == "load" && title.is_some() {
+    if action == "load" {
         let cur = selected_name(root)?.filter(|s| !s.is_empty()).ok_or_else(|| {
             unavailable("Manage Selection has no bound current selection for read-back; capture its visible rows and actions")
         })?;
@@ -438,14 +472,11 @@ fn named_preset(v: &Value, action: &str, name: &str, root: &ui::Element) -> Tool
             return Ok(json!({"action":action,"name":name,"verified":true,"changed":false}));
         }
     }
-    let (ev, ids): (&[&str], &[&str]) = match action {
-        "save" => (&["EventFmxSaveTeamSelection"], &["SaveTeamSelectionButton"]),
-        "load" => (
-            &["EventFmxSelectTeamSelection"],
-            &["LoadTeamSelectionButton"],
-        ),
+    let (ev, ids): (&str, &[&str]) = match action {
+        "save" => ("EventFmxSaveTeamSelection", &["SaveTeamSelectionButton"]),
+        "load" => ("EventFmxSelectTeamSelection", &["LoadTeamSelectionButton"]),
         _ => (
-            &["EventFmxRenameTeamSelection"],
+            "EventFmxRenameTeamSelection",
             &["RenameTeamSelectionButton"],
         ),
     };
@@ -455,9 +486,9 @@ fn named_preset(v: &Value, action: &str, name: &str, root: &ui::Element) -> Tool
             return Err(unavailable("preset list changed before dispatch"));
         }
         if action == "save" {
-            button(&root, ev, ids)
+            preset_action(&root, ev, ids)
         } else {
-            button(
+            preset_action(
                 &target(&root, name)?,
                 ev,
                 if title.is_some() { &[] } else { ids },
@@ -479,20 +510,24 @@ fn named_preset(v: &Value, action: &str, name: &str, root: &ui::Element) -> Tool
         let dlg = wait_panel(dialogs)?;
         fill(&dlg, new_name, confirms, &["ConfirmButton"])?;
     }
+    // Compare the entire visible multiset. The right count and target name
+    // alone cannot rule out replacement of a different preset during refresh.
+    let mut expected = before;
+    if action == "rename" {
+        expected.retain(|n| n != name); // exact, unique source checked above
+    }
+    if action != "load" {
+        expected.push(new_name.to_owned());
+    }
+    expected.sort_unstable();
     verified("team selection preset", || {
         let Some(root) = owner()? else {
             return Ok(None);
         };
-        let xs = captured::manager_names(&root)?;
-        let success = match action {
-            "save" => xs.len() == before.len() + 1 && unique_label(&xs, name),
-            "rename" => {
-                xs.len() == before.len()
-                    && unique_label(&xs, new_name)
-                    && !xs.iter().any(|s| s == name)
-            }
-            _ => selected_name(&root)?.as_deref() == Some(name),
-        };
+        let mut xs = captured::manager_names(&root)?;
+        xs.sort_unstable();
+        let success =
+            xs == expected && (action != "load" || selected_name(&root)?.as_deref() == Some(name));
         Ok(success.then_some(()))
     })?;
     Ok(json!({"action":action,"name":new_name,"verified":true}))
@@ -617,10 +652,11 @@ mod live_binding_regressions {
 
     #[test]
     fn inline_load_requires_the_row_bound_select_event_and_reads_the_new_active_name() {
-        for (label, allowed) in [
-            ("Onze titular", true),
-            ("First eleven", true),
-            ("First eleven", false),
+        for (label, allowed, mixed) in [
+            ("Onze titular", true, false),
+            ("First eleven", true, false),
+            ("First eleven", false, false),
+            ("Onze titular", false, true),
         ] {
             let mut selected = false;
             let srv = ScriptedServer::start(move |line| {
@@ -642,10 +678,16 @@ mod live_binding_regressions {
                         ],
                         &q,
                     ),
-                    "ui_bindings" => json!({"items":[{"path":"0/4/1","events":[{"event_name":
-                        if allowed {"EventFmxSelectTeamSelection"} else {"EventFmxQuickPick"}}]}]}),
+                    "ui_bindings" => {
+                        let mut events = vec![json!({"event_name":
+                            if allowed || mixed {"EventFmxSelectTeamSelection"} else {"EventFmxQuickPick"}})];
+                        if mixed {
+                            events.push(json!({"event_name":"EventFmxQuickPick"}));
+                        }
+                        json!({"items":[{"path":"0/4/1","events":events}]})
+                    }
                     "ui_press" => {
-                        assert!(allowed && !selected);
+                        assert!(!selected);
                         assert_eq!(q["path"], "0/4/1");
                         selected = true;
                         json!({})
@@ -663,7 +705,7 @@ mod live_binding_regressions {
                     false
                 );
             } else {
-                assert!(output.is_err());
+                assert!(output.is_err(), "unexpected load: {output:?}");
             }
             assert_eq!(
                 srv.requests()
