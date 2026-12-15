@@ -251,6 +251,7 @@ fn submenu(sheet: &ui::Element, opener: &ui::Element) -> R<ui::Element> {
         require_sheet(sheet)?;
         if floating_menu()?.is_some()
             || maybe_panel(&["GenericModalDialog"])?.is_some()
+            || captured_manager()?.is_some()
             || quick_pick(sheet)?.as_ref() != Some(opener)
         {
             return Err(unavailable(
@@ -378,11 +379,88 @@ fn save_binding(primary: &ui::Element) -> R<Option<Value>> {
     }
     Ok(Some(events.clone()))
 }
-fn manager(menu: &ui::Element, sheet: &ui::Element) -> R<ui::Element> {
+const CAPTURED_MANAGER: &str = "TacticsManageTeamSelection";
+const MANAGER_SCROLL: &[&str] = &[
+    "unity-content-container",
+    "unity-content-viewport",
+    "unity-content-and-vertical-scroll-container",
+];
+
+pub(super) fn captured_manager() -> R<Option<ui::Element>> {
+    let found = visible(json!({"name":CAPTURED_MANAGER}))?;
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let root = unique(found, "TacticsManageTeamSelection panel")?;
+    if maybe_panel(PRESETS)?.is_some()
+        || maybe_panel(&["GenericModalDialog"])?
+            .is_some_and(|other| !other.contains(&root) && other.path != root.path)
+    {
+        return Err(unavailable("another preset panel or dialog is visible"));
+    }
+    Ok(Some(root))
+}
+
+fn captured_view(root: &ui::Element) -> R<Option<ui::Element>> {
+    let candidates = named(root, &["View"])?
+        .into_iter()
+        .filter(|node| {
+            node.ancestors
+                .iter()
+                .map(String::as_str)
+                .take(MANAGER_SCROLL.len())
+                .eq(MANAGER_SCROLL.iter().copied())
+        })
+        .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        Ok(None)
+    } else {
+        unique(candidates, "TacticsManageTeamSelection preset list").map(Some)
+    }
+}
+
+fn captured_header(root: &ui::Element) -> R<Option<String>> {
+    if !visible(json!({"under":root.path, "type":"TextField"}))?.is_empty() {
+        return Err(unavailable(
+            "a selection editor is open in TacticsManageTeamSelection",
+        ));
+    }
+    let titles = texts(root)?
+        .iter()
+        .filter(|n| {
+            root.contains(n)
+                && !n.under("View")
+                && !n.under("TooltipLabel")
+                && n.name.as_deref() != Some("TooltipLabel")
+        })
+        .filter_map(ui::plain)
+        .filter(|s| matches!(s.as_str(), "Gerir selecção da equipa" | "Manage Selection"))
+        .collect::<Vec<_>>();
+    if titles.is_empty() {
+        Ok(None)
+    } else {
+        unique(titles, "TacticsManageTeamSelection heading").map(Some)
+    }
+}
+
+fn manager(
+    menu: &ui::Element,
+    sheet: &ui::Element,
+    for_save_receipt: bool,
+) -> R<(ui::Element, Option<String>)> {
     let title = choose(sheet, menu, MANAGE_XI)?;
     verified("Manage Selection panel", || {
+        require_sheet(sheet)?;
+        if let Some(root) = captured_manager()? {
+            if !for_save_receipt {
+                return Err(unavailable(
+                    "TacticsManageTeamSelection only has a proven save read-back; load and rename are not bound here",
+                ));
+            }
+            return Ok(captured_header(&root)?.map(|title| (root, Some(title))));
+        }
         if let Some(root) = maybe_panel(PRESETS)? {
-            return Ok(Some(root));
+            return Ok(Some((root, None)));
         }
         let Some(root) = maybe_panel(&["GenericModalDialog"])? else {
             return Ok(None);
@@ -390,12 +468,30 @@ fn manager(menu: &ui::Element, sheet: &ui::Element) -> R<ui::Element> {
         if !titled(&root, &title)? {
             return Err(unavailable("unexpected dialog after Manage Selection"));
         }
-        Ok(Some(root))
+        Ok(Some((root, Some(title.clone()))))
     })
 }
-/// A visible label is a manager row only if that row carries the game's
-/// selection event; titles, current-preset text and stale form fields do not count.
+/// Read names from the captured list after Save, or from the already-supported
+/// managers. In GenericModalDialog only a row bound to Select is a preset.
 pub(super) fn manager_names(root: &ui::Element) -> R<Vec<String>> {
+    if root.name.as_deref() == Some(CAPTURED_MANAGER) {
+        let Some(view) = captured_view(root)? else {
+            return Ok(Vec::new());
+        };
+        return Ok(texts(root)?
+            .iter()
+            .filter(|n| {
+                view.contains(n)
+                    && n.ancestors
+                        .iter()
+                        .map(String::as_str)
+                        .take(MANAGER_SCROLL.len() + 1)
+                        .eq(std::iter::once("View").chain(MANAGER_SCROLL.iter().copied()))
+                    && n.name.as_deref() != Some("TooltipLabel")
+            })
+            .filter_map(ui::plain)
+            .collect());
+    }
     let names = named_presets(root)?;
     if !names.is_empty() || root.name.as_deref() != Some("GenericModalDialog") {
         return Ok(names);
@@ -424,6 +520,17 @@ pub(super) fn manager_title(root: &ui::Element) -> R<Option<String>> {
         .ok_or_else(|| unavailable("dialog is not Manage Selection"))
 }
 pub(super) fn current_manager(root: &ui::Element, title: Option<&str>) -> R<Option<ui::Element>> {
+    if root.name.as_deref() == Some(CAPTURED_MANAGER) {
+        let Some(now) = captured_manager()? else {
+            return Ok(None);
+        };
+        if now.path != root.path {
+            return Err(unavailable(
+                "TacticsManageTeamSelection changed before read-back",
+            ));
+        }
+        return Ok((captured_header(&now)?.as_deref() == title).then_some(now));
+    }
     let Some(now) = maybe_panel(&[root
         .name
         .as_deref()
@@ -462,7 +569,7 @@ pub(super) fn preset_from_sheet(
     let menu = submenu(sheet, opener)?;
     let rows = level(&menu, 1)?;
     if action != "save" {
-        let root = manager(&menu, sheet)?;
+        let (root, _) = manager(&menu, sheet, false)?;
         return named_preset(args, action, name, &root);
     }
     if rows.iter().any(|r| r.label.eq_ignore_ascii_case(name)) {
@@ -484,6 +591,11 @@ pub(super) fn preset_from_sheet(
     })?;
     let resolve_save = || {
         require_sheet(sheet)?;
+        if captured_manager()?.is_some() {
+            return Err(unavailable(
+                "another preset manager is open; nothing confirmed",
+            ));
+        }
         let (r, f) = save_form(&title)?.ok_or_else(|| unavailable("save editor closed"))?;
         if r.path != root.path || f.path != field.path || f.value.as_deref() != Some(name) {
             return Err(unavailable("saved name not bound to the same editor"));
@@ -508,9 +620,13 @@ pub(super) fn preset_from_sheet(
             "the primary Save button or binding changed; nothing confirmed",
         ));
     }
+    let saved_once = |mut err: crate::reply::ToolError| {
+        err.retryable = false;
+        err.next("Do not send Save again. Inspect the visible Manage Selection list for the requested name.")
+    };
     let (primary, _) = resolved;
     let guard = json!({"path":primary.path, "expect":"buttons-button-primary-default", "expect_type":"SIButton", "under_named":"si-visible-primary"});
-    bridge::request("ui_press", guard.as_object().unwrap().clone())?;
+    bridge::request("ui_press", guard.as_object().unwrap().clone()).map_err(saved_once)?;
     verified(
         "close save form (never confirm an overwrite)",
         || match maybe_panel(&["GenericModalDialog"])? {
@@ -520,22 +636,23 @@ pub(super) fn preset_from_sheet(
                 "another confirmation is open; no overwrite was authorized",
             )),
         },
-    )?;
-    let receipt_menu = submenu(sheet, opener)?;
-    let entries = level(&receipt_menu, 1)?;
+    )
+    .map_err(saved_once)?;
+    let receipt_menu = submenu(sheet, opener).map_err(saved_once)?;
+    let entries = level(&receipt_menu, 1).map_err(saved_once)?;
     if !unique_label(
         &entries.iter().map(|r| r.label.clone()).collect::<Vec<_>>(),
         name,
     ) {
-        let r = manager(&receipt_menu, sheet)?;
-        let owner_title = manager_title(&r)?;
+        let (r, owner_title) = manager(&receipt_menu, sheet, true).map_err(saved_once)?;
         verified("saved name in Manage Selection", || {
             require_sheet(sheet)?;
             let Some(current) = current_manager(&r, owner_title.as_deref())? else {
                 return Ok(None);
             };
             Ok(unique_label(&manager_names(&current)?, name).then_some(()))
-        })?;
+        })
+        .map_err(saved_once)?;
         return Ok(
             json!({"action":"save","name":name,"verified":true,"changed":true,"left_open":"Manage Selection"}),
         );
