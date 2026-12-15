@@ -30,6 +30,20 @@ pub fn search(arguments: &Value) -> ToolResult {
         .get("domestic_only")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let contract_expiry_months = arguments
+        .get("contract_expiry_months")
+        .map(|raw| {
+            raw.as_u64()
+                .filter(|value| (1..=24).contains(value))
+                .map(|value| value as u32)
+                .ok_or_else(|| {
+                    crate::reply::ToolError::invalid(
+                        "contract_expiry_months must be an integer from 1 to 24",
+                        "Pass a value between 1 and 24 or omit it.",
+                    )
+                })
+        })
+        .transpose()?;
     transfers::search_json(
         &path,
         &transfers::Search {
@@ -39,6 +53,7 @@ pub fn search(arguments: &Value) -> ToolResult {
             max_fee,
             min_ability,
             domestic_only,
+            contract_expiry_months,
             limit,
         },
     )
