@@ -355,7 +355,12 @@ fn slot_actions_execute_once_and_only_succeed_after_the_picker_changes() {
         (false, true, false, false),
         (true, false, false, false),
         (true, false, true, true),
+        (false, false, false, false), // unchanged: never report success
+        (false, false, false, true),  // one redraw is not a receipt
+        (false, true, true, false),   // delayed, typed confirmation (PT)
     ] {
+        let delayed = !duplicate && keep_source;
+        let mut dialog_queries = 0;
         let mut phase = 0;
         let mut snapshots = 0;
         let srv = ScriptedServer::start(move |s| {
@@ -363,11 +368,15 @@ fn slot_actions_execute_once_and_only_succeed_after_the_picker_changes() {
             let result = match q["op"].as_str().unwrap() {
                 "game_state" => json!({"is_live_match":false}),
                 "ui_find" => {
-                    if phase == 2 && q["under"] == "0/2" && q["type"] == "SIText" {
+                    if phase >= 2 && q["under"] == "0/2" && q["type"] == "SIText" {
                         snapshots += 1;
                     }
-                    let done = phase == 2 && (changed || transient && snapshots == 1);
-                    let current = if !done || keep_source {
+                    let done = if delayed {
+                        phase == 3
+                    } else {
+                        phase == 2 && (changed || transient && snapshots == 1)
+                    };
+                    let current = if !done || (duplicate && keep_source) {
                         "2"
                     } else if duplicate {
                         "3"
@@ -387,7 +396,7 @@ fn slot_actions_execute_once_and_only_succeed_after_the_picker_changes() {
                             "0/2/1",
                             Some("text"),
                             "SIText",
-                            Some(if !done || keep_source {
+                            Some(if !done || (duplicate && keep_source) {
                                 "4-4-2"
                             } else if duplicate {
                                 "4-4-2 (2)"
@@ -434,6 +443,16 @@ fn slot_actions_execute_once_and_only_succeed_after_the_picker_changes() {
                             &["tactics-picker"],
                         ));
                     }
+                    if delayed && phase == 2 {
+                        if q["name"] == "DeleteTacticDialog" {
+                            dialog_queries += 1;
+                        }
+                        if dialog_queries >= 2 {
+                            xs.push(el("0/8", "DeleteTacticDialog", "VisualElement", None));
+                            xs.push(el("0/8/0", "text", "SIText", Some("4-4-2")));
+                            xs.push(el("0/8/1", "ConfirmButton", "SIButton", None));
+                        }
+                    }
                     if phase == 1 {
                         xs.push(el("0/22", "FloatingElement", "VisualElement", None));
                         if duplicate {
@@ -446,6 +465,8 @@ fn slot_actions_execute_once_and_only_succeed_after_the_picker_changes() {
                                     &["Create New Tactic", "Load Tactic", "Copy Tactic"]
                                 },
                             )
+                        } else if delayed {
+                            rows(&mut xs, 0, &["Guardar", "Carregar...", "Limpar espaço"])
                         } else {
                             rows(
                                 &mut xs,
@@ -464,13 +485,17 @@ fn slot_actions_execute_once_and_only_succeed_after_the_picker_changes() {
                 }
                 "ui_bindings" => json!({"items":[]}),
                 "ui_press" => {
-                    assert!(phase < 2);
-                    if phase == 0 {
+                    if delayed && phase == 2 {
+                        assert_eq!(q["path"], "0/8/1");
+                        assert!(dialog_queries >= 2);
+                    } else if phase == 0 {
                         assert_eq!(q["path"], if duplicate { "0/2/4" } else { "0/2/3" })
                     } else {
                         assert_eq!(
                             q["exact_text"],
-                            if keep_source {
+                            if delayed {
+                                "Limpar espaço"
+                            } else if keep_source {
                                 "Copiar Táctica"
                             } else if duplicate {
                                 "Copy Tactic"
@@ -511,11 +536,19 @@ fn slot_actions_execute_once_and_only_succeed_after_the_picker_changes() {
         } else {
             let error = res.unwrap_err();
             assert_eq!(error.code, crate::reply::Code::NotConfirmed, "{error:?}");
-            assert!(error.next_step.starts_with("Do not repeat Copy Tactic"));
+            assert!(error.next_step.starts_with(if duplicate {
+                "Do not repeat Copy Tactic"
+            } else {
+                "Do not repeat Clear Slot"
+            }));
             let details = error.details.unwrap();
             assert_eq!(
                 details["step"],
-                "Copy Tactic: one stable new destination slot"
+                if duplicate {
+                    "Copy Tactic: one stable new destination slot"
+                } else {
+                    "Clear Slot: stable removal of the requested slot"
+                }
             );
             assert_eq!(details["last_observed"]["slots"], json!([1, 2]));
             assert_eq!(details["verified"], false);
@@ -525,7 +558,7 @@ fn slot_actions_execute_once_and_only_succeed_after_the_picker_changes() {
                 .iter()
                 .filter(|q| q["op"] == "ui_press")
                 .count(),
-            2
+            if delayed { 3 } else { 2 }
         );
     }
 }
