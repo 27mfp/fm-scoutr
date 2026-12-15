@@ -11,6 +11,7 @@ mod compare;
 pub mod custom_presets;
 pub mod filters;
 mod ingest;
+pub mod newgen;
 pub mod notes;
 mod players;
 mod prune;
