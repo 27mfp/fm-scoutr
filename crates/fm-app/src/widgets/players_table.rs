@@ -551,9 +551,8 @@ impl TableDelegate for PlayerTable {
                 Some(graphics::picture(face, &p.name, ART_SZ, bg, fg))
             }
             Some(C::Club) if p.club_uid.is_some() && p.club.is_some() => {
-                let icon = p.club_uid.and_then(|u| self.graphics.club_icon(u));
                 let cn = p.club.as_deref().unwrap_or("");
-                Some(graphics::crest(icon, cn, ART_SZ, bg, fg))
+                Some(self.graphics.table_crest(p.club_uid, cn, ART_SZ, bg, fg))
             }
             _ => None,
         };

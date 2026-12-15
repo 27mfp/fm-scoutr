@@ -364,6 +364,40 @@ fn discovery_import_and_sync_of_200_faces_remain_distinct() {
 }
 
 #[test]
+fn discovery_counts_unrelated_logos_separately_but_never_returns_a_partial_match() {
+    use super::discovery::discover_with_limits;
+
+    let root = tempdir().unwrap();
+    let graphics = root.path().join("graphics");
+    let pack = graphics.join("faces/NewGen AI Faces");
+    let logos = graphics.join("logos/TCM27");
+    fs::create_dir_all(&pack).unwrap();
+    fs::create_dir_all(&logos).unwrap();
+    image(&pack.join("a001.png"), 1);
+    fs::write(pack.join("config.xml"), b"").unwrap();
+    // Scale down both limits to avoid creating 71,329 unrelated logos in CI.
+    for i in 0..32 {
+        fs::write(logos.join(format!("{i}.png")), b"not a portrait").unwrap();
+    }
+    let roots = [graphics];
+    let found = discover_with_limits(&roots, 16, 32).unwrap().unwrap();
+    assert_eq!(found.path, pack.canonicalize().unwrap());
+    assert_eq!(found.images, 1);
+    assert!(discover_with_limits(&roots, 16, 31).is_err());
+    assert!(discover_with_limits(&roots, 4, 32).is_err());
+
+    let other = roots[0].join("NewGAN faces");
+    fs::create_dir_all(&other).unwrap();
+    image(&other.join("a001.png"), 2);
+    assert!(
+        discover_with_limits(&roots, 16, 32)
+            .unwrap_err()
+            .to_string()
+            .contains("multiple")
+    );
+}
+
+#[test]
 fn discovery_ignores_foreign_mixed_and_df11_folders_and_never_chooses_between_two() {
     let root = tempdir().unwrap();
     let graphics = root.path().join("graphics");
@@ -497,4 +531,131 @@ fn discovery_preview_identifies_a_changed_pack_even_when_counts_match() {
     let changed = f.call(Action::ImportDiscovered, false).unwrap();
     assert_eq!(planned["images"], changed["images"]);
     assert_ne!(planned["pack_fingerprint"], changed["pack_fingerprint"]);
+}
+
+const EXTRAS: [&str; 3] = [
+    "NEWGEN FACEPACK INSTRUCTIONS.txt",
+    "COMO-ATIVAR.txt",
+    "config.xml.disabled",
+];
+
+fn flat_pack() -> Fixture {
+    let mut f = Fixture::new();
+    f.pack = f.root.path().join("graphics/faces/NewGen AI Faces");
+    fs::create_dir_all(&f.pack).unwrap();
+    image(&f.pack.join("a001.png"), 1);
+    fs::write(f.xml(), b"").unwrap();
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn discovery_ignores_only_inert_pack_extras_through_first_sync() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = flat_pack();
+    discovery_fixture(&f.pack);
+    let template = br#"<record><boolean id="preload" value="false"/><boolean id="amap" value="false"/><list id="maps"/></record>"#;
+    fs::write(f.xml(), template).unwrap();
+    let before = fs::read(&f.db).unwrap();
+    let plain = f.call(Action::ImportDiscovered, false).unwrap();
+    for name in EXTRAS {
+        // The disabled XML is not a seed, backup or source of identity.
+        let path = f.pack.join(name);
+        fs::write(&path, b"\xffnot XML").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let found = discover(&[f.root.path().join("graphics")])
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.path, f.pack.canonicalize().unwrap());
+    assert_eq!(found.images, 200);
+    assert_eq!(f.call(Action::ImportDiscovered, false).unwrap(), plain);
+    assert_eq!(fs::read(&f.db).unwrap(), before);
+    assert_eq!(
+        f.call(Action::ImportDiscovered, true).unwrap()["images"],
+        200
+    );
+    let planned = f.call(Action::Preview, false).unwrap();
+    assert_eq!(planned["disk"]["adopt_empty_template"], true);
+    assert_eq!(fs::read(f.xml()).unwrap(), template);
+    assert_eq!(
+        f.sync().unwrap()["disk"]["sha256"],
+        planned["disk"]["sha256"]
+    );
+    f.call(Action::Restore, true).unwrap();
+    assert_eq!(fs::read(f.xml()).unwrap(), template);
+    for name in EXTRAS {
+        let path = f.pack.join(name);
+        assert_eq!(
+            path.symlink_metadata().unwrap().permissions().mode() & 0o777,
+            0
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"\xffnot XML");
+    }
+}
+
+fn rejected_after_import(f: &Fixture) {
+    let db = fs::read(&f.db).unwrap();
+    assert!(discover(std::slice::from_ref(&f.pack)).unwrap().is_none());
+    assert!(f.call(Action::ImportDiscovered, false).is_err());
+    assert!(f.call(Action::ImportDiscovered, true).is_err());
+    assert!(f.call(Action::Preview, false).is_err());
+    assert!(f.sync().is_err());
+    assert_eq!(fs::read(&f.db).unwrap(), db);
+}
+
+#[test]
+fn discovery_rejects_near_misses_extra_files_and_populated_active_xml() {
+    let f = flat_pack();
+    f.call(Action::ImportDiscovered, true).unwrap();
+    for name in [
+        "Newgen Facepack Instructions.txt",
+        "COMO-ATIVAR.TXT",
+        "config.XML.disabled",
+        "config.xml.disabled.bak",
+        "README.txt",
+        "extra.xml",
+    ] {
+        let path = f.pack.join(name);
+        fs::write(&path, b"").unwrap();
+        rejected_after_import(&f);
+        fs::remove_file(path).unwrap();
+    }
+    for name in EXTRAS {
+        let path = f.pack.join(name);
+        fs::create_dir(&path).unwrap();
+        rejected_after_import(&f);
+        fs::remove_dir(path).unwrap();
+    }
+    for name in EXTRAS {
+        fs::write(f.pack.join(name), b"").unwrap();
+    }
+    let foreign = br#"<record><list id="maps"><record from="a001" to="graphics/pictures/person/r-20/portrait"/></list></record>"#;
+    fs::write(f.xml(), foreign).unwrap();
+    rejected_after_import(&f);
+    assert_eq!(fs::read(f.xml()).unwrap(), foreign);
+}
+
+#[cfg(unix)]
+#[test]
+fn discovery_rejects_linked_pack_extras() {
+    use std::os::unix::fs::symlink;
+
+    let f = flat_pack();
+    f.call(Action::ImportDiscovered, true).unwrap();
+    let external = f.root.path().join("outside");
+    fs::write(&external, b"unrelated").unwrap();
+    for name in EXTRAS {
+        let path = f.pack.join(name);
+        symlink(f.xml(), &path).unwrap();
+        rejected_after_import(&f);
+        fs::remove_file(&path).unwrap();
+        for source in [external.clone(), f.xml(), f.pack.join("a001.png")] {
+            fs::hard_link(source, &path).unwrap();
+            rejected_after_import(&f);
+            fs::remove_file(&path).unwrap();
+        }
+    }
 }

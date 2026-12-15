@@ -106,10 +106,55 @@ pub struct Graphics {
     catalog: Arc<ArtworkIds>,
 }
 
+// Only the app's own name-matched legacy exports are a fallback. An explicit
+// portrait may supersede them, but two equal-authority sources stay ambiguous.
+// Never let an r- mapping supersede a real-person claim with the same digits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Extracted,
+    Explicit,
+    Generated,
+}
+
+#[derive(Debug)]
+struct Portrait {
+    source: Source,
+    path: Option<PathBuf>,
+}
+
+impl Portrait {
+    fn merge(&mut self, source: Source, path: PathBuf) {
+        use Source::*;
+        match (self.source, source) {
+            (Extracted, Explicit) => {
+                *self = Self {
+                    source,
+                    path: Some(path),
+                }
+            }
+            (Explicit, Extracted) => (),
+            (Generated, Extracted | Explicit) | (Extracted | Explicit, Generated) => {
+                self.source = Generated;
+                self.path = None;
+            }
+            _ => {
+                if let Some(known) = &self.path
+                    && known != &path
+                    && fs::canonicalize(known)
+                        .ok()
+                        .zip(fs::canonicalize(path).ok())
+                        .is_none_or(|(a, b)| a != b)
+                {
+                    self.path = None;
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Pack {
-    // None marks an ambiguous portrait; no traversal-order-dependent first hit.
-    faces: HashMap<i64, Option<PathBuf>>,
+    faces: HashMap<i64, Portrait>,
     clubs: HashMap<i64, (Option<u64>, PathBuf)>,
     club_icons: HashMap<i64, PathBuf>,
     competitions: HashMap<i64, (Option<u64>, PathBuf)>,
@@ -130,7 +175,7 @@ impl Graphics {
     }
 
     pub fn face(&self, person_public_id: i64) -> Option<&Path> {
-        self.pack.faces.get(&person_public_id)?.as_deref()
+        self.pack.faces.get(&person_public_id)?.path.as_deref()
     }
 
     pub fn player_portrait(&self, player: &PlayerRow) -> Option<&Path> {
@@ -158,6 +203,23 @@ impl Graphics {
             .or_else(|| self.club_by_database_id(id))
     }
 
+    /// Prefer the small icon, but if GPUI cannot decode it, try only the
+    /// same public club's full-size logo. Never guess from the raw row UID.
+    pub(crate) fn table_crest(
+        &self,
+        uid: Option<i64>,
+        name: &str,
+        sz: f32,
+        bg: Hsla,
+        fg: Hsla,
+    ) -> AnyElement {
+        let icon = uid.and_then(|id| self.club_icon(id));
+        let logo = uid
+            .and_then(|id| self.club(id))
+            .filter(|&p| Some(p) != icon);
+        artwork(icon, name, sz, bg, fg, logo, false)
+    }
+
     pub(crate) fn save_club(&self, ids: &ArtworkIds, club_uid: i64) -> Option<&Path> {
         self.club_by_database_id(ids.clubs.get(club_uid)?)
     }
@@ -177,6 +239,25 @@ impl Graphics {
             .map(PathBuf::as_path)
     }
 
+    /// An opt-in probe for an exact snapshot join; never log people or paths.
+    pub(crate) fn audit_clubs(&self) {
+        let Ok(input) = env::var("FM_SCOUTR_GRAPHICS_AUDIT") else {
+            return;
+        };
+        for uid in input
+            .split(',')
+            .filter_map(|s| s.trim().parse::<u32>().ok())
+            .take(10)
+        {
+            let id = self.catalog.clubs.get(i64::from(uid));
+            let icon = id.is_some_and(|id| self.pack.club_icons.contains_key(&id));
+            let logo = id.is_some_and(|id| self.pack.clubs.contains_key(&id));
+            println!(
+                "fm-scoutr: graphics audit club uid={uid} public={id:?} icon={icon} logo={logo}"
+            );
+        }
+    }
+
     pub fn summary(&self) -> String {
         if self.pack.roots.is_empty() {
             return "No local graphics packs found".into();
@@ -194,7 +275,7 @@ impl Graphics {
             .pack
             .faces
             .values()
-            .filter(|path| path.is_some())
+            .filter(|face| face.path.is_some())
             .count();
         let icons_only = self
             .pack
@@ -218,11 +299,18 @@ impl Graphics {
         let generated_base = xdg_dir("XDG_DATA_HOME", ".local/share")
             .map(|dir| fm_core::paths::data_path(&dir, "base-graphics"))
             .and_then(|path| path.canonicalize().ok());
+        // Steam's two Linux roots commonly alias the same Proton prefix. A
+        // configured child plus an auto-discovered parent can also overlap.
+        let mut scanned = HashSet::new();
+        let mut configs = HashSet::new();
         for root in roots.iter().filter(|r| r.is_dir()) {
+            let root_real = root.canonicalize().ok();
+            if !scanned.insert(root_real.as_deref().unwrap_or(root).to_path_buf()) {
+                continue;
+            }
             gfx.roots.push(root.to_path_buf());
             // The old Scoutr extractor wrote club *row UIDs* into config.xml.
             // Those cannot be joined to a database ID, even when the integers agree.
-            let root_real = root.canonicalize().ok();
             let walk = walkdir::WalkDir::new(root)
                 .follow_links(false)
                 .sort_by_file_name()
@@ -230,6 +318,11 @@ impl Graphics {
             for e in walk.into_iter().flatten() {
                 if e.file_type().is_file()
                     && e.file_name().eq_ignore_ascii_case("config.xml")
+                    && configs.insert(
+                        e.path()
+                            .canonicalize()
+                            .unwrap_or_else(|_| e.path().to_path_buf()),
+                    )
                     && let Ok(xml) = fs::read_to_string(e.path())
                 {
                     let legacy_base = generated_base.as_ref().is_some_and(|base| {
@@ -270,22 +363,24 @@ impl Pack {
                 continue;
             }
             match k {
-                MappingKind::Person => match self.faces.entry(uid) {
-                    Entry::Vacant(slot) => {
-                        slot.insert(Some(img));
-                    }
-                    Entry::Occupied(mut slot) => {
-                        if slot.get().as_ref().is_some_and(|known| {
-                            known != &img
-                                && fs::canonicalize(known)
-                                    .ok()
-                                    .zip(fs::canonicalize(&img).ok())
-                                    .is_none_or(|(a, b)| a != b)
-                        }) {
-                            slot.insert(None);
+                MappingKind::Person | MappingKind::GeneratedPerson => {
+                    let source = if matches!(k, MappingKind::GeneratedPerson) {
+                        Source::Generated
+                    } else if legacy_base {
+                        Source::Extracted
+                    } else {
+                        Source::Explicit
+                    };
+                    match self.faces.entry(uid) {
+                        Entry::Vacant(slot) => {
+                            slot.insert(Portrait {
+                                source,
+                                path: Some(img),
+                            });
                         }
+                        Entry::Occupied(mut slot) => slot.get_mut().merge(source, img),
                     }
-                },
+                }
                 MappingKind::ClubIcon => {
                     self.club_icons.entry(uid).or_insert(img);
                 }
@@ -323,6 +418,7 @@ impl Pack {
 #[derive(Clone, Copy)]
 enum MappingKind {
     Person,
+    GeneratedPerson,
     Club,
     ClubIcon,
     Competition,
@@ -335,11 +431,6 @@ fn parse_record(
     files: Option<&HashSet<OsString>>,
 ) -> Option<(MappingKind, i64, PathBuf)> {
     let (k, u) = parse_destination(rec.attribute("to")?)?;
-    let u = if matches!(k, MappingKind::Person) {
-        u.strip_prefix("r-").unwrap_or(u)
-    } else {
-        u
-    };
     let uid = u.parse::<i64>().ok().filter(|&n| valid_art_id(n))?;
     let img = image_path_cached(dir, rec.attribute("from")?, files)?;
     Some((k, uid, img))
@@ -354,7 +445,10 @@ fn parse_destination(dst: &str) -> Option<(MappingKind, &str)> {
         return None;
     }
     match (kind, art) {
-        ("person", "portrait") => Some((MappingKind::Person, id)),
+        ("person", "portrait") => Some(match id.strip_prefix("r-") {
+            Some(person) => (MappingKind::GeneratedPerson, person),
+            None => (MappingKind::Person, id),
+        }),
         ("club", "logo") => Some((MappingKind::Club, id)),
         ("club", "icon") => Some((MappingKind::ClubIcon, id)),
         ("comp", "logo" | "icon") => Some((MappingKind::Competition, id)),
@@ -428,6 +522,7 @@ pub fn thumb_for(path: &Path, target_px: u32) -> PathBuf {
     let key: ThumbKey = (path.to_path_buf(), size, mtime, target_px);
     if let Ok(c) = THUMB_CACHE.get_or_init(Default::default).lock()
         && let Some(p) = c.get(&key)
+        && (p == path || p.is_file())
     {
         return p.clone();
     }
@@ -435,7 +530,9 @@ pub fn thumb_for(path: &Path, target_px: u32) -> PathBuf {
     let pid = std::process::id();
     let dir = thumb_cache_dir();
     let dst = dir.join(format!("{hash}.png"));
-    if dst.is_file() {
+    // A previous run or external cache cleanup may have truncated a file.
+    // Validate only on a cold lookup, not on every row redraw.
+    if dst.is_file() && open_img(&dst).is_some_and(|reader| reader.decode().is_ok()) {
         return cache_thumb(key, dst);
     }
     let min_src = if target_px == 160 {
@@ -543,11 +640,28 @@ pub fn save_folder(path: &Path) -> std::io::Result<()> {
     }
     fs::write(cfg, path.to_string_lossy().as_bytes())
 }
+// GPUI retains failed loads, too. Invalidate only the paths this UI actually
+// requested, not hundreds of thousands of pack entries, on a fresh scan.
+thread_local! {
+    static DRAWN: std::cell::RefCell<HashSet<PathBuf>> = Default::default();
+}
+
+pub(crate) fn release_drawn(cx: &mut gpui::App) {
+    for path in DRAWN.take() {
+        gpui::ImageSource::from(path).remove_asset(cx);
+    }
+    if let Some(cache) = THUMB_CACHE.get()
+        && let Ok(mut cache) = cache.lock()
+    {
+        cache.clear();
+    }
+}
+
 pub fn picture(path: Option<&Path>, name: &str, sz: f32, bg: Hsla, fg: Hsla) -> AnyElement {
-    artwork(path, name, sz, bg, fg, ObjectFit::Cover, true)
+    artwork(path, name, sz, bg, fg, None, true)
 }
 pub fn crest(path: Option<&Path>, name: &str, sz: f32, bg: Hsla, fg: Hsla) -> AnyElement {
-    artwork(path, name, sz, bg, fg, ObjectFit::Contain, false)
+    artwork(path, name, sz, bg, fg, None, false)
 }
 fn artwork(
     path: Option<&Path>,
@@ -555,7 +669,7 @@ fn artwork(
     sz: f32,
     bg: Hsla,
     fg: Hsla,
-    fit: ObjectFit,
+    alternate: Option<&Path>,
     round: bool,
 ) -> AnyElement {
     let lbl = initials(name);
@@ -568,11 +682,28 @@ fn artwork(
         s if s <= 96.0 => thumb_for(path, 160),
         _ => path.to_path_buf(),
     };
+    DRAWN.with_borrow_mut(|paths| {
+        if !paths.contains(&src) {
+            paths.insert(src.clone());
+        }
+    });
     let el = img(src).w(px(sz)).h(px(sz)).flex_shrink_0();
+    let fit = if round {
+        ObjectFit::Cover
+    } else {
+        ObjectFit::Contain
+    };
+    let alternate = alternate.map(Path::to_path_buf);
     let el = el.object_fit(fit).when(round, |e| e.rounded_md());
     let el = el.with_loading(move || placeholder(&l1, sz, bg, fg));
-    el.with_fallback(move || placeholder(&l2, sz, bg, fg))
-        .into_any_element()
+    el.with_fallback(move || {
+        if let Some(path) = alternate.as_deref() {
+            crest(Some(path), &l2, sz, bg, fg)
+        } else {
+            placeholder(&l2, sz, bg, fg)
+        }
+    })
+    .into_any_element()
 }
 fn placeholder(label: &str, sz: f32, bg: Hsla, fg: Hsla) -> AnyElement {
     let a = div().w(px(sz)).h(px(sz)).flex_shrink_0().rounded_md();
@@ -724,7 +855,7 @@ mod tests {
         let mut pack = Pack::default();
         pack.read_config(&dir, xml, true);
         assert!(pack.clubs.is_empty());
-        assert!(pack.faces[&17].is_some());
+        assert!(pack.faces[&17].path.is_some());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -805,6 +936,8 @@ mod tests {
             .save(&large)
             .unwrap();
         let replaced_thumb = thumb_for(&large, 72);
+        fs::remove_file(&replaced_thumb).unwrap();
+        assert!(thumb_for(&large, 72).is_file());
         assert_eq!(image_dimensions(&replaced_thumb), Some((36, 72)));
         fs::remove_file(&large).unwrap();
         assert_eq!(thumb_for(&large, 72), large);
@@ -825,6 +958,43 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(thumb_cache_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn aliased_steam_roots_are_scanned_once() {
+        let dir = env::temp_dir().join(format!("fm-scout-graphics-alias-{}", std::process::id()));
+        fs::create_dir_all(dir.join("real")).unwrap();
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("alias")).unwrap();
+        let g = Graphics::from_roots(&[dir.join("real"), dir.join("alias")]);
+        assert_eq!(g.pack.roots.len(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn explicit_portrait_beats_extracted_fallback_but_not_another_explicit_portrait() {
+        let dir =
+            env::temp_dir().join(format!("fm-scout-graphics-priority-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for path in ["legacy.png", "df11.png", "different.png"] {
+            fs::write(dir.join(path), b"mapping fixture").unwrap();
+        }
+        let xml = |from: &str| {
+            format!(
+                r#"<list><record from="{from}" to="graphics/pictures/person/17/portrait"/></list>"#
+            )
+        };
+        for first in [true, false] {
+            let mut pack = Pack::default();
+            for legacy in [first, !first] {
+                pack.read_config(&dir, &xml(if legacy { "legacy" } else { "df11" }), legacy);
+            }
+            assert_eq!(pack.faces[&17].path, Some(dir.join("df11.png")));
+            pack.read_config(&dir, &xml("different"), false);
+            pack.read_config(&dir, &xml("legacy"), true);
+            assert!(pack.faces[&17].path.is_none());
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

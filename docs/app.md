@@ -206,7 +206,10 @@ decoded database_id; a competition row ID is not a pack key. Home and Fixtures c
 opponent's club reference without a name-based image fallback. Snapshot Compare decorates only
 an unambiguous single-row identity, and a changed record needs the same public ID on both sides.
 Unresolved or conflicting identities render initials or no decoration rather than unknown artwork.
-Two different portrait files claiming the same public person ID are ambiguous and draw initials.
+Two different explicit portrait files claiming the same public person ID are ambiguous and draw
+initials. A regular user-pack mapping takes priority over a name-matched portrait produced by
+Scoutr's old base-graphics extractor. A collision between an `r-` and an unprefixed person
+destination still draws initials regardless of folder order.
 The table delegates resolve images only for
 visible rows via GPUI's image cache; loading, missing files and decode errors render a fixed-size
 initials badge so cell geometry remains stable. The badge takes two characters, digits included,
@@ -215,7 +218,16 @@ largest crest wins (read from the file header, never decoded at scan time), so i
 higher-resolution pack improves a badge even if a smaller pack is scanned first. Large raster
 artwork is downsampled and cached under `${XDG_CACHE_HOME:-$HOME/.cache}/fm-scoutr/thumbs/`.
 Crests preserve their aspect ratio. **Choose folder** stores a pack location in the XDG config
-directory, and **Rescan** refreshes graphics.
+directory, and **Rescan** reindexes packs and retries previously failed image loads. Steam
+aliases are scanned once. In tables a broken club icon can fall back to a logo for the same
+verified public ID, never a similarly named club.
+
+The pack summary is a count of mappings, not coverage of a specific snapshot. For a local
+diagnostic, launch `FM_SCOUTR_GRAPHICS_AUDIT=603,654,1487 fm-scoutr` with up to ten club row UIDs
+from the chosen snapshot. Wait for both the graphics scan and the Clubs rows to finish. Each
+`graphics audit` line shows the snapshot's public ID and which XML icon/logo mappings exist,
+not whether a file decoded successfully. No portrait names or file paths are included in these
+lines. Switching snapshots or rescanning repeats the probe.
 
 The legacy automatic base-graphics export directory may still supply its portraits, but its
 club mappings used internal row UIDs. The app deliberately skips those club records. Use a pack

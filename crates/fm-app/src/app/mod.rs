@@ -228,6 +228,7 @@ pub struct FmScoutr {
     graphics: Rc<Graphics>,
     save_artwork: crate::graphics::ArtworkIds,
     graphics_ready: bool,
+    graphics_scan: u64,
     graphics_folder: Option<PathBuf>,
     graphics_error: Option<String>,
     players: Rc<Vec<PlayerView>>,
@@ -436,7 +437,7 @@ impl FmScoutr {
             catalog_error, saves, save_folder_pending, save_folder_error, expanded_careers, expanded_save_lists,
             snapshots, selected, remove_pending, remove_running, remove_message, sidebar_collapsed, sidebar_scroll,
             sidebar_layout, sidebar_follow, sidebar_animation, show_settings, show_advanced_settings,
-            display_preferences_error, import, auto_import_attempt, graphics, save_artwork, graphics_ready, graphics_error,
+            display_preferences_error, import, auto_import_attempt, graphics, save_artwork, graphics_ready, graphics_scan, graphics_error,
             players, nations_map, person_uids, rescan_pending, visible, table, player_table_subscription,
             show_column_picker, player_profile, player_profile_all_fields, player_profile_section, player_history,
             player_progression, compare_candidate, player_comparison, compare_error, player_edit, edit_error,
@@ -460,9 +461,12 @@ impl FmScoutr {
         apply_appearance(&this.display_preferences, w, cx);
         this
     }
-    pub(super) fn start_graphics_scan(&self) {
+    pub(super) fn start_graphics_scan(&mut self) {
+        self.graphics_ready = false;
+        self.graphics_scan = self.graphics_scan.wrapping_add(1);
+        let scan = self.graphics_scan;
         let f = self.graphics_folder.clone();
-        self.spawn(move || Worker::Graphics(Graphics::scan(f.as_deref())));
+        self.spawn(move || Worker::Graphics(scan, Graphics::scan(f.as_deref())));
     }
     pub(super) fn choose_graphics_folder(&mut self, cx: &mut Cx<'_>) {
         self.pick_folder("Use this folder", cx, |t, res, _| match res {
