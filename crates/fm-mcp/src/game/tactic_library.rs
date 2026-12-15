@@ -426,6 +426,11 @@ fn inline_load(name: &str) -> ToolResult {
 pub(crate) fn preset(v: &Value) -> ToolResult {
     let action = required(v, "action")?;
     let name = required(v, "name")?;
+    if captured::captured_manager()?.is_some() {
+        return Err(unavailable(
+            "TacticsManageTeamSelection is already open; use its rows for inspection only",
+        ));
+    }
     let Some(root) = maybe_panel(PRESETS)? else {
         if let Some(sheet) = maybe_panel(TEAM_SHEET)?
             && let Some(dropdown) = captured::quick_pick(&sheet)?
