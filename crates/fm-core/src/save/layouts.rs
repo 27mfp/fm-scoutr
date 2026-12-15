@@ -2840,7 +2840,7 @@ pub mod fm26 {
     };
 }
 
-/// FM27 read layouts: 27.0.0, 27.1.1 and 27.2.1. See the exact builds below.
+/// FM27 read layouts: 27.0.0, 27.1.1, 27.2.0 and 27.2.1. See the exact builds below.
 /// Structural measurements do not certify in-game values or save edits.
 /// Never borrow a layout from another game edition.
 pub mod fm27 {
@@ -3069,6 +3069,7 @@ pub mod fm27 {
     };
 
     /// Registered for build `27.1.1+2511875`: region `game_db`, schema 4000.
+    /// Registered for build `27.2.0+2531741`: region `game_db`, schema 4000.
     /// Registered for build `27.2.1+2536568`: region `game_db`, schema 4000.
     pub const CLUB_TABLE_27_1_1: ClubTableLayout = ClubTableLayout {
         header_bytes: 5,
@@ -3299,6 +3300,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `unlisted_after_non_pl_hist_ls`, no schema.
     /// Registered for build `27.1.1+2511875`: region `unlisted_after_non_pl_hist_ls`, no schema.
+    /// Registered for build `27.2.0+2531741`: region `unlisted_after_non_pl_hist_ls`, no schema.
     /// Registered for build `27.2.1+2536568`: region `unlisted_after_non_pl_hist_ls`, no schema.
     pub const FIXTURE_CALENDAR: FixtureCalendarLayout = FixtureCalendarLayout {
         record_bytes: 66,
@@ -3359,6 +3361,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `game_info`, schema 47.
     /// Registered for build `27.1.1+2511875`: region `game_info`, schema 47.
+    /// Registered for build `27.2.0+2531741`: region `game_info`, schema 47.
     /// Registered for build `27.2.1+2536568`: region `game_info`, schema 47.
     pub const GAME_INFO: GameInfoLayout = GameInfoLayout {
         db_version_length_offset: 8,
@@ -3373,6 +3376,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `humans`, schema 24.
     /// Registered for build `27.1.1+2511875`: region `humans`, schema 24.
+    /// Registered for build `27.2.0+2531741`: region `humans`, schema 24.
     /// Registered for build `27.2.1+2536568`: region `humans`, schema 24.
     pub const HUMANS: HumansLayout = HumansLayout {
         human_count_offset: 8,
@@ -3403,6 +3407,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `unlisted_after_non_pl_hist_ls`, no schema.
     /// Registered for build `27.1.1+2511875`: region `unlisted_after_non_pl_hist_ls`, no schema.
+    /// Registered for build `27.2.0+2531741`: region `unlisted_after_non_pl_hist_ls`, no schema.
     /// Registered for build `27.2.1+2536568`: region `unlisted_after_non_pl_hist_ls`, no schema.
     pub const LEAGUE_TABLES: LeagueTableLayout = LeagueTableLayout {
         row_bytes: 17,
@@ -3490,6 +3495,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `game_db`, schema 4000.
     /// Registered for build `27.1.1+2511875`: region `game_db`, schema 4000.
+    /// Registered for build `27.2.0+2531741`: region `game_db`, schema 4000.
     /// Registered for build `27.2.1+2536568`: region `game_db`, schema 4000.
     pub const MATCH_RECORDS: MatchRecordLayout = MatchRecordLayout {
         lead_byte_offset: 0,
@@ -3544,6 +3550,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `game_db`, schema 4000.
     /// Registered for build `27.1.1+2511875`: region `game_db`, schema 4000.
+    /// Registered for build `27.2.0+2531741`: region `game_db`, schema 4000.
     /// Registered for build `27.2.1+2536568`: region `game_db`, schema 4000.
     /// The FM26 gate bounds with the floors this build's early-season careers
     /// were measured against.
@@ -3698,6 +3705,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `game_db`, schema 4000.
     /// Registered for build `27.1.1+2511875`: region `game_db`, schema 4000.
+    /// Registered for build `27.2.0+2531741`: region `game_db`, schema 4000.
     /// Registered for build `27.2.1+2536568`: region `game_db`, schema 4000.
     pub const PERSON_BLOCKS: PersonBlockLayout = PersonBlockLayout {
         window_start_offset: 100,
@@ -3739,6 +3747,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `unlisted_after_non_pl_hist_ls`, no schema.
     /// Registered for build `27.1.1+2511875`: region `unlisted_after_non_pl_hist_ls`, no schema.
+    /// Registered for build `27.2.0+2531741`: region `unlisted_after_non_pl_hist_ls`, no schema.
     /// Registered for build `27.2.1+2536568`: region `unlisted_after_non_pl_hist_ls`, no schema.
     pub const RULES_PREAMBLES: RulesPreambleLayout = RulesPreambleLayout {
         marker: b"\xff\xff\x00\x00\x01\xff\xff\xff\x00",
@@ -3771,6 +3780,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `save_game_summary`, schema 31.
     /// Registered for build `27.1.1+2511875`: region `save_game_summary`, schema 31.
+    /// Registered for build `27.2.0+2531741`: region `save_game_summary`, schema 31.
     /// Registered for build `27.2.1+2536568`: region `save_game_summary`, schema 31.
     pub const SAVE_SUMMARY: SaveSummaryLayout = SaveSummaryLayout {
         version_pattern: "([0-9]{1,3})\\.([0-9]{1,3})\\.([0-9]{1,4})\\+([0-9]{1,10})",
@@ -3785,6 +3795,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `unlisted_after_non_pl_hist_ls`, no schema.
     /// Registered for build `27.1.1+2511875`: region `unlisted_after_non_pl_hist_ls`, no schema.
+    /// Registered for build `27.2.0+2531741`: region `unlisted_after_non_pl_hist_ls`, no schema.
     /// Registered for build `27.2.1+2536568`: region `unlisted_after_non_pl_hist_ls`, no schema.
     pub const SEASON_HISTORY: SeasonHistoryLayout = SeasonHistoryLayout {
         archive_header: b"\x03\x01tmc.\x07\x00",
@@ -3803,6 +3814,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `unlisted_after_non_pl_hist_ls`, no schema.
     /// Registered for build `27.1.1+2511875`: region `unlisted_after_non_pl_hist_ls`, no schema.
+    /// Registered for build `27.2.0+2531741`: region `unlisted_after_non_pl_hist_ls`, no schema.
     /// Registered for build `27.2.1+2536568`: region `unlisted_after_non_pl_hist_ls`, no schema.
     pub const SEASON_STATS: SeasonStatsLayout = SeasonStatsLayout {
         section_schema: 15,
@@ -3950,8 +3962,9 @@ pub mod fm27 {
         balance_offset: Some(22),
     };
 
+    /// Registered for build `27.2.0+2531741`: region `game_db`, schema 4000.
     /// Registered for build `27.2.1+2536568`: region `game_db`, schema 4000.
-    pub const SPONSOR_CHAINS_27_2_1: SponsorChainLayout = SponsorChainLayout {
+    pub const SPONSOR_CHAINS_27_2: SponsorChainLayout = SponsorChainLayout {
         prefix_marker: b"\x01\x00l\x07",
         prefix_date_offsets: &[25, 29],
         prefix_count_offset: 71,
@@ -4012,8 +4025,9 @@ pub mod fm27 {
     /// Registered for build `27.0.0+2486695`: region `game_db`, schema 4000.
     pub const STADIUM_TABLE: StadiumTableLayout = super::fm26::STADIUM_TABLE;
 
+    /// Registered for build `27.2.0+2531741`: region `game_db`, schema 4000.
     /// Registered for build `27.2.1+2536568`: region `game_db`, schema 4000.
-    pub const STADIUM_TABLE_27_2_1: StadiumTableLayout = StadiumTableLayout {
+    pub const STADIUM_TABLE_27_2: StadiumTableLayout = StadiumTableLayout {
         row_bytes: 184,
         ordinal_offset: 0,
         uid_offset: 4,
@@ -4051,6 +4065,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `game_db`, schema 4000.
     /// Registered for build `27.1.1+2511875`: region `game_db`, schema 4000.
+    /// Registered for build `27.2.0+2531741`: region `game_db`, schema 4000.
     /// Registered for build `27.2.1+2536568`: region `game_db`, schema 4000.
     pub const STAFF: StaffLayout = StaffLayout {
         kind_offset: 12,
@@ -4153,6 +4168,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `save_game_summary`, schema 31.
     /// Registered for build `27.1.1+2511875`: region `save_game_summary`, schema 31.
+    /// Registered for build `27.2.0+2531741`: region `save_game_summary`, schema 31.
     /// Registered for build `27.2.1+2536568`: region `save_game_summary`, schema 31.
     pub const SUMMARY_STRINGS: SummaryStringsLayout = SummaryStringsLayout {
         strings_start_offset: 8,
@@ -4167,6 +4183,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `tactics_man`, schema 26.
     /// Registered for build `27.1.1+2511875`: region `tactics_man`, schema 26.
+    /// Registered for build `27.2.0+2531741`: region `tactics_man`, schema 27.
     /// Registered for build `27.2.1+2536568`: region `tactics_man`, schema 27.
     pub const TACTICS: TacticsLayout = TacticsLayout {
         header_marker_offset: 10,
@@ -4272,8 +4289,9 @@ pub mod fm27 {
         session_labels_supported: true,
     };
 
+    /// Registered for build `27.2.0+2531741`: region `training_man`, schema 32.
     /// Registered for build `27.2.1+2536568`: region `training_man`, schema 32.
-    pub const TRAINING_27_2_1: TrainingLayout = TrainingLayout {
+    pub const TRAINING_27_2: TrainingLayout = TrainingLayout {
         header_count_offset: 26,
         header_list_offset: 30,
         header_entry_bytes: 13,

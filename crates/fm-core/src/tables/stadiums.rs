@@ -101,8 +101,8 @@ pub fn stadium_layouts(major: u16) -> Option<&'static StadiumTableLayout> {
 
 /// The stadium layout of the save's game, or the error `fm` reports when it carries none.
 pub fn stadium_layouts_for(info: &SaveInfo) -> Result<&'static StadiumTableLayout> {
-    if info.measured_2721_game_db() {
-        return Ok(&fm27::STADIUM_TABLE_27_2_1);
+    if info.measured_272_read_game_db() {
+        return Ok(&fm27::STADIUM_TABLE_27_2);
     }
     info.game
         .strip_prefix("FM")

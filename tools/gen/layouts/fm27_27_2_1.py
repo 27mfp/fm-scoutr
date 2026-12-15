@@ -17,7 +17,7 @@ BUILD = "27.2.1+2536568"
 # separately gates writes on its full-build registry, not these read registrations.
 KNOWN_BUILDS = (BUILD,)
 
-STADIUM_TABLE = replace(
+STADIUM_TABLE_27_2 = replace(
     base.STADIUM_TABLE,
     row_bytes=184,
     pitch_min_length_offset=70,
@@ -28,13 +28,13 @@ STADIUM_TABLE = replace(
     name_length_offset=161,
     name_offset=165,
 )
-TRAINING = replace(
+TRAINING_27_2 = replace(
     base.TRAINING,
     week_lead_byte=0x0C,
     week_record_fixed_bytes=81,
     block_tail_bytes=33,
 )
-SPONSOR_CHAINS = replace(
+SPONSOR_CHAINS_27_2 = replace(
     base.SPONSOR_CHAINS,
     prefix_suffix_bytes=73,
     prefix_suffix_fixed=((11, b"\0"), (15, b"\0"), (20, b"\xff\0"), (48, bytes(4))),
@@ -43,9 +43,9 @@ SPONSOR_CHAINS = replace(
 )
 _READS = {
     id(base.CLUB_TABLE): CLUB_TABLE_27_1_1,
-    id(base.STADIUM_TABLE): STADIUM_TABLE,
-    id(base.TRAINING): TRAINING,
-    id(base.SPONSOR_CHAINS): SPONSOR_CHAINS,
+    id(base.STADIUM_TABLE): STADIUM_TABLE_27_2,
+    id(base.TRAINING): TRAINING_27_2,
+    id(base.SPONSOR_CHAINS): SPONSOR_CHAINS_27_2,
 }
 LAYOUTS = tuple(
     LayoutEntry(entry.region, 27 if entry.region == "tactics_man" else entry.schema,

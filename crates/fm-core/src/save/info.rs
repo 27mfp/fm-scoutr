@@ -71,7 +71,7 @@ impl GameInfoLayout {
 ///
 /// An FM27 build shares the 27.0.0 registrations unless a measurement says otherwise: 27.1.1's
 /// club table moved five bytes inside its finance block, and that one table is registered
-/// again. 27.2.1 has measured reader overrides but stays in compatibility mode;
+/// again. 27.2.0 and 27.2.1 have measured reader overrides but stay in compatibility mode;
 /// this full-build list also controls permission to edit saves.
 pub const FM27_REGISTERED_BUILDS: &[&str] = &["27.0.0+2486695", "27.1.1+2511875"];
 pub const FM26_REGISTERED_BUILDS: &[&str] = &["26.3.2+2329565"];
@@ -522,33 +522,60 @@ fn the_2721_read_measurements_never_promote_the_whole_build() {
     info.section_schemas.pop();
     assert!(crate::squad_planner::supported_layouts(&info).is_none());
     info.section_schemas[0].1 += 1;
-    assert!(!info.measured_2721_game_db());
+    assert!(!info.measured_272_read_game_db());
     assert!(crate::officials::supported_layouts(&info).is_none());
-    for build in ["27.2.0+2531741", "27.2.2+9999999"] {
+    for build in ["27.2.0+9999999", "27.2.2+9999999"] {
         let other = SaveInfo {
             build: build.into(),
             ..fixture_2721()
         };
-        assert!(!other.measured_2721_game_db());
+        assert!(!other.measured_272_read_game_db());
         assert!(crate::officials::supported_layouts(&other).is_none());
         assert!(crate::squad_planner::supported_layouts(&other).is_none());
     }
 }
 
+#[test]
+fn the_2720_read_measurements_never_promote_the_whole_build_or_the_planner() {
+    let source = fixture_2721();
+    let mut info = SaveInfo {
+        build: "27.2.0+2531741".into(),
+        build_number: 2531741,
+        ..source.clone()
+    };
+    assert!(!FM27_REGISTERED_BUILDS.contains(&info.build.as_str()));
+    assert!(info.measured_272_read("training_man", 32));
+    assert!(crate::officials::supported_layouts(&info).is_some());
+    assert!(crate::squad_planner::supported_layouts(&info).is_none());
+    assert!(std::ptr::eq(
+        crate::stadiums::stadium_layouts_for(&info).unwrap(),
+        crate::stadiums::stadium_layouts_for(&source).unwrap(),
+    ));
+    assert!(std::ptr::eq(
+        crate::finances::sponsor_chain_layout_for(&info).unwrap(),
+        crate::finances::sponsor_chain_layout_for(&source).unwrap(),
+    ));
+    info.section_schemas[0].1 += 1;
+    assert!(!info.measured_272_read_game_db());
+    assert!(crate::officials::supported_layouts(&info).is_none());
+    info.game = "FM26".into();
+    assert!(!info.measured_272_read("training_man", 32));
+}
+
 impl SaveInfo {
-    /// 27.2.1 changed layouts without bumping the section schemas. Require both
-    /// observations and never turn a read measurement into write permission.
-    pub(crate) fn measured_2721(&self, section: &str, schema: u16) -> bool {
+    /// Exact 27.2 builds with shared reader layouts. Require matching section
+    /// schemas; never turn a read measurement into write permission.
+    pub(crate) fn measured_272_read(&self, section: &str, schema: u16) -> bool {
         self.game == "FM27"
-            && self.build == "27.2.1+2536568"
+            && matches!(self.build.as_str(), "27.2.0+2531741" | "27.2.1+2536568")
             && self
                 .section_schemas
                 .iter()
                 .any(|(name, version)| name == section && *version == schema)
     }
 
-    pub(crate) fn measured_2721_game_db(&self) -> bool {
-        self.measured_2721("game_db", 4000)
+    pub(crate) fn measured_272_read_game_db(&self) -> bool {
+        self.measured_272_read("game_db", 4000)
     }
 
     /// Read the metadata sections of an open container.
