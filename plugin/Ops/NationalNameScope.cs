@@ -34,12 +34,25 @@ internal sealed record NationalNameScope(string Panel, string Anchor, string Tab
     internal sealed class Identity
     {
         private string id;
+        // A small fixed vocabulary only: never copy payloads, names, ids or exception text.
+        private readonly SortedSet<string> steps;
+        internal Identity(bool diagnose = false)
+        {
+            if (diagnose) steps = new(StringComparer.Ordinal);
+        }
         internal bool Incomplete;
+        internal void Note(string code) => steps?.Add(code);
+        internal void Reject(string code)
+        {
+            Incomplete = true;
+            Note(code);
+        }
+        internal object Sample(string path) => new { path, steps };
         internal void Add(string value)
         {
-            if (string.IsNullOrWhiteSpace(value)) return;
+            if (string.IsNullOrWhiteSpace(value)) { Reject("blank_identity"); return; }
             if (id == null) id = value;
-            else if (!string.Equals(id, value, StringComparison.Ordinal)) Incomplete = true;
+            else if (!string.Equals(id, value, StringComparison.Ordinal)) Reject("identity_conflict");
         }
         internal string Value => Incomplete ? null : id;
     }
