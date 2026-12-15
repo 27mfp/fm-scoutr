@@ -366,3 +366,154 @@ fn opponent_analysis_waits_for_selected_pane_and_never_uses_sibling_content() {
         );
     }
 }
+
+fn read_card(tool: &str, nodes: Vec<Value>) -> crate::reply::ToolResult {
+    without_dispatch(tool, nodes, json!({}))
+}
+
+fn without_dispatch(tool: &str, nodes: Vec<Value>, args: Value) -> crate::reply::ToolResult {
+    let server = ScriptedServer::start(move |line| {
+        let q: Value = serde_json::from_str(line).unwrap();
+        let reply = match q["op"].as_str().unwrap() {
+            "game_state" => json!({"is_live_match":false}),
+            "ui_find" => fake::find(&nodes, &q),
+            op => panic!("a visible card must not dispatch {op}"),
+        };
+        json!({"id":id_of(line),"ok":true,"result":reply}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let result = engine::execute(tool, &args);
+    assert!(server.requests().iter().all(|q| q["op"] != "ui_press"));
+    result
+}
+
+#[test]
+fn nested_menu_text_is_not_opponent_or_finance_data() {
+    for (club, style, season) in [
+        ("Sporting", "Ofensivo", "16,33 M €"),
+        ("Arsenal", "Attacking", "£16.33M"),
+    ] {
+        let o = read_card(
+            "game_opponent_report_read",
+            vec![
+                item("0", "TeamReportSite", None, &[]),
+                item("0/2", "text", Some(club), &["TeamNameContent"]),
+                item("0/7", "TacticalStyle", Some(style), &["FloatingElement"]),
+            ],
+        )
+        .unwrap();
+        assert_eq!(o["scope"], "visible_opponent_overview");
+        assert_eq!(o["overview"]["next_match"]["opponent"], club);
+        let f = read_card(
+            "game_finances_projection_read",
+            vec![
+                item("0", "ClubFinancesCard", None, &[]),
+                item("0/1", "ProjectionsValue", Some(season), &["Projection"]),
+                item("0/7", "NetDebtValue", Some("999"), &["FloatingElement"]),
+            ],
+        )
+        .unwrap();
+        assert_eq!(f["season_projection"], season);
+        assert!(f["net_debt"].is_null());
+    }
+}
+
+#[test]
+fn a_year_in_a_heading_is_not_debt_and_currency_or_dates_are_not_forecast_seasons() {
+    for (season, heading, money) in [
+        ("Época 2027/28", "Dívida líquida (2027)", "2,4 M €"),
+        ("Season 2027/2028", "Net debt (2027)", "£2.4M"),
+    ] {
+        let mut nodes = vec![
+            item("0", "ClubFinancesCard", None, &[]),
+            item("0/5", "text", Some(heading), &["NetDebt"]),
+        ];
+        for (i, label) in [season, "€2028", "07/06/2029", "2030/38", "2031/xx"]
+            .iter()
+            .enumerate()
+        {
+            let path = format!("0/1/{i}");
+            let anc = &["ProjectionRow", "FinanceProjectionsTable"];
+            nodes.push(item(&path, "ProjectionRow", None, &[]));
+            nodes.push(item(&format!("{path}/0"), "Year", Some(label), anc));
+            nodes.push(item(
+                &format!("{path}/1"),
+                "ProjectedBalance",
+                Some(money),
+                anc,
+            ));
+        }
+        let f = read_card("game_finances_projection_read", nodes).unwrap();
+        assert_eq!(f["annual"].as_array().unwrap().len(), 1);
+        assert_eq!(f["annual"][0]["year"], season);
+        assert_eq!(f["annual"][0]["balance"], money);
+        assert_eq!(f["complete_five_years"], false);
+        assert!(f["net_debt"].is_null());
+    }
+}
+
+#[test]
+fn affiliate_buttons_under_inactive_sections_cannot_prove_active_links() {
+    for club in ["Clube Parceiro", "Partner FC"] {
+        for section in [
+            "PendingAffiliates",
+            "AffiliateCandidates",
+            "CancelledAffiliates",
+        ] {
+            let mut rows = vec![
+                item("0", "ClubAffiliatesCard", None, &[]),
+                item("0/1", section, None, &[]),
+                item("0/1/1", "button-affiliated-club", None, &[section]),
+                item("0/1/1/1", "primary-text", Some("Other"), &[section]),
+            ];
+            assert!(read_card("game_affiliates_manage", rows.clone()).is_err());
+            let mut nested = rows.clone();
+            nested.push(item("0/1/5", "AffiliatesList", None, &[section]));
+            nested.push(item("0/1/5/1", "ClubName", Some("Other"), &[section]));
+            assert!(read_card("game_affiliates_manage", nested).is_err());
+            rows.push(item("0/10", "button-affiliated-club", None, &[]));
+            rows.push(item("0/10/1", "primary-text", Some(club), &[]));
+            let err = without_dispatch(
+                "game_affiliates_manage",
+                rows.clone(),
+                json!({"action":"cancel","club":club,"confirm_cancel":true,"apply":true}),
+            )
+            .unwrap_err();
+            assert!(err.message.contains("mixed affiliate sections"));
+            let got = read_card("game_affiliates_manage", rows).unwrap();
+            assert_eq!(got["affiliates"], json!([club]));
+        }
+    }
+}
+
+#[test]
+fn amounts_accept_grouped_money_not_quarters_or_dates() {
+    for s in [
+        "€16.33M",
+        "−3,68M€",
+        "£0",
+        "0",
+        "1.234.567,89 €",
+        "(USD 12,300.55)",
+        "10 000 kr",
+        "1\u{a0}234,50 EUR",
+        "CHF 45'000",
+        "R$ 200",
+    ] {
+        assert!(super::looks_like_amount(s), "missing amount: {s}");
+    }
+    for s in [
+        "FY 2027",
+        "Q1",
+        "01.10.2027",
+        "ABC 42",
+        "1.2.3",
+        "12,34,567",
+        "1.234.56",
+        "£4,,50",
+        "200%",
+        "2027/28",
+    ] {
+        assert!(!super::looks_like_amount(s), "not an amount: {s}");
+    }
+}

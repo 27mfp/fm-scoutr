@@ -42,7 +42,7 @@ fn anchored(n: &Element, ids: &[&str]) -> bool {
         .any(|id| n.name.as_deref() == Some(*id) || n.under(id))
 }
 fn content(n: &Element) -> Option<String> {
-    (n.shown && !n.under("TabButtons") && !n.under("column-headers"))
+    (n.shown && !n.under("TabButtons") && !n.under("column-headers") && !n.under("FloatingElement"))
         .then(|| ui::plain(n))
         .flatten()
 }
@@ -262,14 +262,82 @@ fn one(ns: &[Element], ids: &[&str]) -> R<Option<String>> {
     Ok(vs.into_iter().next())
 }
 fn start_year(s: &str) -> Option<u16> {
-    // Works for 2027, 2027/28 and season labels in either language. A bare
-    // "Year 1", graph axis, currency amount or missing date is not an annual date.
-    let y = s
-        .split(|c: char| !c.is_ascii_digit())
-        .find(|t| t.len() == 4)?
-        .parse::<u16>()
-        .ok()?;
-    (1900..=9999).contains(&y).then_some(y)
+    // A season label, not a four-digit substring of a date, amount or annotation.
+    // These are displayed data, not locators. Preserve the original value in the reply.
+    let text = super::labels::norm(s);
+    let label = ["season ", "época ", "temporada "]
+        .iter()
+        .find_map(|prefix| text.strip_prefix(prefix))
+        .unwrap_or(&text)
+        .trim();
+    let (year, end) = label
+        .split_once(['/', '-', '–'])
+        .map_or((label, None), |(y, e)| (y.trim(), Some(e.trim())));
+    if year.len() != 4 || !year.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let y = year.parse::<u16>().ok().filter(|y| *y >= 1900)?;
+    if let Some(end) = end {
+        let expected = match end.len() {
+            2 => (y + 1) % 100,
+            4 => y + 1,
+            _ => return None,
+        };
+        if !end.bytes().all(|b| b.is_ascii_digit()) || end.parse::<u16>().ok()? != expected {
+            return None;
+        }
+    }
+    Some(y)
+}
+
+// Match a displayed amount, not a balance heading, a quarter or a calendar
+// date. Never interpret separators numerically or change the currency.
+fn looks_like_amount(s: &str) -> bool {
+    let digit = |c: char| c.is_ascii_digit();
+    let (Some(first), Some(last)) = (s.find(digit), s.rfind(digit)) else {
+        return false;
+    };
+    let affix = |part: &str, suffix: bool| {
+        let plain: String = part
+            .chars()
+            .filter(|c| !c.is_whitespace() && !matches!(c, '+' | '-' | '−' | '(' | ')'))
+            .collect();
+        let currency = |x: &str| {
+            [
+                "", "£", "€", "$", "¥", "₹", "₩", "kr", "R$", "US$", "A$", "C$", "NZ$", "EUR",
+                "GBP", "USD", "CHF", "JPY", "CAD", "AUD", "NZD", "BRL", "CNY", "INR", "KRW", "NOK",
+                "SEK", "DKK",
+            ]
+            .contains(&x)
+        };
+        currency(&plain)
+            || (suffix
+                && plain
+                    .strip_prefix(['M', 'm', 'k', 'K', 'B', 'b'])
+                    .is_some_and(currency))
+    };
+    if !affix(&s[..first], false) || !affix(&s[last + 1..], true) {
+        return false;
+    }
+    let body = s[first..=last].replace(char::is_whitespace, " ");
+    let whole = match body.rfind(['.', ',']) {
+        Some(i) if body[i + 1..].len() <= 2 => {
+            if body[..i].contains(body.as_bytes()[i] as char) || !body[i + 1..].chars().all(digit) {
+                return false;
+            }
+            &body[..i]
+        }
+        _ => body.as_str(),
+    };
+    let Some(sep) = whole.chars().find(|c| !digit(*c)) else {
+        return true;
+    };
+    if !matches!(sep, '.' | ',' | ' ' | '\'') {
+        return false;
+    }
+    let mut groups = whole.split(sep);
+    groups.next().is_some_and(|g| (1..=3).contains(&g.len()))
+        && groups.all(|g| g.len() == 3 && g.chars().all(digit))
 }
 fn amount(ns: &[Element], ids: &[&str]) -> R<Option<String>> {
     // Debt headings, dashes and "not available" are not amounts. A real zero is.
@@ -277,7 +345,7 @@ fn amount(ns: &[Element], ids: &[&str]) -> R<Option<String>> {
         .iter()
         .filter(|n| anchored(n, ids))
         .filter_map(content)
-        .filter(|v| v.chars().any(|c| c.is_numeric()))
+        .filter(|v| looks_like_amount(v))
         .collect();
     if candidates.len() > 1 {
         return Err(unavailable(format!(

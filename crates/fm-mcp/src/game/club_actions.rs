@@ -68,13 +68,50 @@ fn active() -> R<Element> {
     if lists.is_empty() && !named(&card, &["button-affiliated-club"])?.is_empty() {
         return Ok(card);
     }
-    unique(lists, "active affiliate list")
+    let list = unique(lists, "active affiliate list")?;
+    if inactive_sections(&card)?
+        .iter()
+        .any(|other| other.contains(&list) || list.contains(other))
+    {
+        return Err(unavailable(
+            "active and non-active affiliate sections overlap",
+        ));
+    }
+    Ok(list)
 }
-fn active_names() -> R<Vec<String>> {
+
+fn inactive_sections(card: &Element) -> R<Vec<Element>> {
+    let mut excluded = named(card, CANDIDATES)?;
+    excluded.extend(named(card, PENDING)?);
+    excluded.extend(named(card, &["CancelledAffiliates", "FloatingElement"])?);
+    Ok(excluded)
+}
+// A card can also show candidates, pending proposals and terminated links.
+// Use actual paths: the bridge truncates the named-ancestor list. Never
+// make a button from one of those sections eligible for cancellation.
+fn affiliate_buttons(card: &Element, allow_partial: bool) -> R<Vec<Element>> {
+    let excluded = inactive_sections(card)?;
+    let mut rows = named(card, &["button-affiliated-club"])?;
+    let n = rows.len();
+    rows.retain(|row| !excluded.iter().any(|x| x.contains(row)));
+    if !allow_partial && rows.len() != n {
+        return Err(unavailable(
+            "mixed affiliate sections; refusing cancellation",
+        ));
+    }
+    if rows.is_empty() {
+        return Err(unavailable(
+            "no rendered active affiliate row; non-active sections cannot prove an empty list",
+        ));
+    }
+    Ok(rows)
+}
+
+fn active_names(allow_partial: bool) -> R<Vec<String>> {
     let root = active()?;
     if root.name.as_deref() == Some("ClubAffiliatesCard") {
         let mut out = vec![];
-        for row in named(&root, &["button-affiliated-club"])? {
+        for row in affiliate_buttons(&root, allow_partial)? {
             let name = unique(named(&row, &["primary-text"])?, "affiliated club name")?;
             out.push(ui::plain(&name).ok_or_else(|| unavailable("empty affiliate name"))?);
         }
@@ -87,7 +124,7 @@ fn cancel_row(name: &str) -> R<Element> {
     let root = active()?;
     if root.name.as_deref() == Some("ClubAffiliatesCard") {
         let mut rows = vec![];
-        for r in named(&root, &["button-affiliated-club"])? {
+        for r in affiliate_buttons(&root, false)? {
             if named(&r, &["primary-text"])?
                 .iter()
                 .any(|n| ui::plain(n).as_deref() == Some(name))
@@ -114,7 +151,7 @@ fn open_affiliates() -> R<()> {
 }
 pub(crate) fn affiliates_list() -> ToolResult {
     open_affiliates()?;
-    Ok(json!({"affiliates":active_names()?,"scope":"visible_rows"}))
+    Ok(json!({"affiliates":active_names(true)?,"scope":"visible_rows"}))
 }
 pub(crate) fn affiliates(v: &Value) -> ToolResult {
     let club = required(v, "club")?;
@@ -143,7 +180,7 @@ pub(crate) fn affiliates(v: &Value) -> ToolResult {
                     "confirm_cancel:true is required in addition to apply:true",
                 ));
             }
-            let prior = active_names()?;
+            let prior = active_names(false)?;
             let complete_before = {
                 let r = active()?;
                 let cs = named(&r, &["AffiliateCount"])?;
@@ -177,7 +214,9 @@ pub(crate) fn affiliates(v: &Value) -> ToolResult {
                 if maybe_panel(ids)?.is_some() {
                     return Ok(None);
                 }
-                if !was_marked && cancelled_marker()? && !active_names()?.iter().any(|n| n == club)
+                if !was_marked
+                    && cancelled_marker()?
+                    && !active_names(false)?.iter().any(|n| n == club)
                 {
                     return Ok(Some(()));
                 }
@@ -192,7 +231,7 @@ pub(crate) fn affiliates(v: &Value) -> ToolResult {
                 else {
                     return Ok(None);
                 };
-                let mut after = active_names()?;
+                let mut after = active_names(false)?;
                 let mut expected = prior.clone();
                 expected.retain(|s| s != club);
                 after.sort();
