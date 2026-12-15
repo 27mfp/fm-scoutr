@@ -452,3 +452,88 @@ fn report_shell_rejects_mismatch_ambiguous_stale_or_non_player_headings() {
         );
     }
 }
+
+#[test]
+fn contracts_reject_rebound_fields_even_when_name_and_slot_stay_the_same() {
+    for (field, replacement) in [
+        ("ClubName", "Arsenal"),
+        ("DivisionName", "Other"),
+        ("ContractEndDate", "2030-01-01"),
+    ] {
+        let mut reads = 0;
+        let s = ScriptedServer::start(move |line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(q["op"], "ui_find");
+            let mut rows = table("Premier League", "Arsenal", "Forest", ["2027-02-01"; 5]);
+            if q["name"] == field {
+                reads += 1;
+                if reads > 1 {
+                    rows.iter_mut().find(|r| r["name"] == field).unwrap()["text"] =
+                        json!(replacement);
+                }
+            }
+            json!({"id":id_of(line),"ok":true,"result":fake::find(&rows,&q)}).to_string()
+        });
+        let _e = BridgeEnv::set(s.addr());
+        let err = engine::execute(
+            "game_expiring_contracts_read",
+            &json!({"league":"Premier League","managed_club":"Arsenal","as_of":"2027-01-01"}),
+        )
+        .unwrap_err();
+        assert!(err.message.contains("rows changed"));
+    }
+}
+
+#[test]
+fn contracts_treat_signs_as_unknown_and_exclude_same_club_despite_spacing_or_case() {
+    let (s, _) = fixture(
+        |_| {
+            table(
+                "Liga Portugal",
+                "SPORTING\u{a0}CP",
+                "Braga",
+                [
+                    "2027-02-01",
+                    "2027-+2-01",
+                    "+1/02/2027",
+                    "01/+2/2027",
+                    "2027-03-01",
+                ],
+            )
+        },
+        vec![],
+    );
+    let _e = BridgeEnv::set(s.addr());
+    let args = json!({"league":"Liga Portugal","managed_club":"Sporting CP","as_of":"2027-01-01","date_order":"dmy"});
+    let r = engine::execute("game_expiring_contracts_read", &args).unwrap();
+    assert_eq!(r["unclassified"], 4);
+    assert_eq!(r["players"].as_array().unwrap().len(), 1);
+    assert_eq!(r["players"][0]["player"], "Boundary");
+}
+
+#[test]
+fn contracts_empty_state_requires_no_visible_players() {
+    for populated in [false, true] {
+        let (s, _) = fixture(
+            move |_| {
+                let mut rows = table("Liga Portugal", "Benfica", "Braga", ["2027-02-01"; 5]);
+                if !populated {
+                    rows.truncate(2);
+                }
+                rows.push(el("0/1/9", "NoResults", None, &[]));
+                rows
+            },
+            vec![],
+        );
+        let _e = BridgeEnv::set(s.addr());
+        let r = engine::execute(
+            "game_expiring_contracts_read",
+            &json!({"league":"Liga Portugal","managed_club":"Benfica","as_of":"2027-01-01"}),
+        );
+        if populated {
+            assert!(r.is_err());
+        } else {
+            assert_eq!(r.unwrap()["observed"], 0);
+        }
+    }
+}
