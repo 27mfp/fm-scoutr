@@ -214,3 +214,84 @@ fn ambiguous_projections_tabs_are_not_pressed_and_blank_content_is_not_zero() {
         assert!(engine::execute("game_finances_projection_read", &json!({})).is_err());
     }
 }
+
+#[test]
+fn overview_uses_the_same_visible_tiles_as_finances_read_even_if_projection_binds_late() {
+    for (anchor, amount) in [("OveralValue", "-3,68M€"), ("IncomeValue", "£2.4M")] {
+        let mut reads = 0;
+        let s = ScriptedServer::start(move |line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            let v = match q["op"].as_str().unwrap() {
+                "game_state" => json!({"is_live_match":false}),
+                "ui_find" => {
+                    let mut nodes = vec![
+                        item("0", "ClubFinancesCard", None, &[]),
+                        item("0/1", anchor, Some("100"), &[]),
+                        item("0/2", "ProjectionsValue", Some("1999"), &["TabButtons"]),
+                        item(
+                            "0/3",
+                            "ProjectionsValue",
+                            Some("2000"),
+                            &["FinanceProjectionsTable"],
+                        ),
+                        item("1/1", "ProjectionsValue", Some("2025"), &[]),
+                    ];
+                    if q["type"] == "SIText" && q["under"] == "0" {
+                        reads += 1;
+                    }
+                    if reads >= 2 {
+                        nodes.push(item("0/4", "ProjectionsValue", Some(amount), &[]));
+                    }
+                    fake::find(&nodes, &q)
+                }
+                op => panic!("read-only snapshot attempted {op}"),
+            };
+            json!({"id":id_of(line),"ok":true,"result":v}).to_string()
+        });
+        let _e = BridgeEnv::set(s.addr());
+        let reply = engine::execute("game_finances_projection_read", &json!({})).unwrap();
+        assert_eq!(reply["season_projection"], amount);
+        assert_eq!(reply["scope"], "visible_finance_overview");
+        assert_eq!(reply["annual"], json!([]));
+        assert_eq!(reply["complete_five_years"], false);
+        assert!(reply["net_debt"].is_null() && reply["transfer_debt"].is_null());
+    }
+}
+
+#[test]
+fn unknown_or_conflicting_overviews_cannot_supply_a_season_total() {
+    for scenario in ["no anchor", "duplicate", "changed panel"] {
+        let mut reads = 0;
+        let s = ScriptedServer::start(move |line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            let v = match q["op"].as_str().unwrap() {
+                "game_state" => json!({"is_live_match":false}),
+                "ui_find" => {
+                    if q["name"] == "ClubFinancesCard" {
+                        reads += 1;
+                    }
+                    let mut nodes = vec![
+                        item("0", "ClubFinancesCard", None, &[]),
+                        item("0/1", "ProjectionsValue", Some("£42"), &[]),
+                    ];
+                    if scenario == "duplicate" {
+                        nodes.push(item("0/2", "OveralValue", Some("£200"), &[]));
+                        nodes.push(item("0/3", "ProjectionsValue", Some("£43"), &[]));
+                    }
+                    if scenario == "changed panel" && reads > 1 {
+                        nodes = vec![
+                            item("1", "ClubFinancesCard", None, &[]),
+                            item("1/1", "ProjectionsValue", Some("£99"), &["Projection"]),
+                        ];
+                    }
+                    fake::find(&nodes, &q)
+                }
+                op => panic!("unexpected {op}"),
+            };
+            json!({"id":id_of(line),"ok":true,"result":v}).to_string()
+        });
+        let _e = BridgeEnv::set(s.addr());
+        let err = engine::execute("game_finances_projection_read", &json!({})).unwrap_err();
+        assert_eq!(err.code, crate::reply::Code::PreconditionFailed);
+    }
+}

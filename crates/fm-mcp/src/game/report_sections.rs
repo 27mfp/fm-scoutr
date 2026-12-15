@@ -339,6 +339,42 @@ fn projection(ns: &[Element], rows: &[Element]) -> R<Option<Value>> {
         json!({"annual":years,"complete_five_years":full,"net_debt":net,"transfer_debt":transfers,"scope":"visible_finance_panel"}),
     ))
 }
+// #297: game_finances_read identifies the overview by OveralValue (FM spelling)
+// or IncomeValue and reads ProjectionsValue by name. Some layouts do not include
+// "Projection" among the bridge's limited named ancestors. Do not adopt a value
+// from a forecast row, a subcard or a tab heading as the season's projection.
+fn season_projection(root: &Element, ns: &[Element]) -> R<Option<String>> {
+    if root.name.as_deref() != Some("ClubFinancesCard") {
+        return Ok(None);
+    }
+    let overview = ns.iter().any(|n| {
+        root.contains(n)
+            && matches!(n.name.as_deref(), Some("OveralValue" | "IncomeValue"))
+            && content(n).is_some()
+    });
+    let summary: Vec<_> = ns
+        .iter()
+        .filter(|n| {
+            root.contains(n)
+                && n.name.as_deref() == Some("ProjectionsValue")
+                && (n.under("Projection") || overview)
+                && !n.under("FinanceProjectionsCard")
+                && !anchored(n, FORECAST)
+                && !n
+                    .ancestors
+                    .iter()
+                    .any(|id| id.ends_with("Row") || matches!(id.as_str(), "row" | "table-row"))
+        })
+        .cloned()
+        .collect();
+    amount(&summary, &["ProjectionsValue"])
+}
+
+fn overview_reply(season: &str) -> Value {
+    json!({"annual":[],"complete_five_years":false,
+       "net_debt":null,"transfer_debt":null,"season_projection":season,"scope":"visible_finance_overview"})
+}
+
 pub(crate) fn finances(_: &Value) -> ToolResult {
     let ids = &["ClubFinancesCard", "FinanceProjectionsCard"];
     let root = panel(ids)?;
@@ -349,16 +385,8 @@ pub(crate) fn finances(_: &Value) -> ToolResult {
     }
     // The verified Finances overview exposes the current season's projection
     // without an annual date. Never fabricate five years, a season or zero debt.
-    let summary: Vec<_> = ns
-        .iter()
-        .filter(|n| n.name.as_deref() == Some("ProjectionsValue") && n.under("Projection"))
-        .cloned()
-        .collect();
-    let season = amount(&summary, &["ProjectionsValue"])?;
-    let partial = || {
-        season.as_ref().map(|v| json!({"annual":[],"complete_five_years":false,
-       "net_debt":null,"transfer_debt":null,"season_projection":v,"scope":"visible_finance_overview"}))
-    };
+    let season = season_projection(&root, &ns)?;
+    let partial = || season.as_deref().map(overview_reply);
     if let Some(tab) = read_tab_target(&root, &["Projeções", "Projecções", "Projections"])? {
         return open_read_tab(ids, &root, &tab, read)?
             .or_else(|| {
@@ -375,9 +403,22 @@ pub(crate) fn finances(_: &Value) -> ToolResult {
     if let Some(v) = partial() {
         return Ok(v);
     }
-    Err(unavailable(
+    // The parent read can return when the balance has bound, before the
+    // projection tile itself. Retry only on the same panel and without presses.
+    ui::poll_for(ui::READ_BACK_TRIES, || {
+        let now = panel(ids)?;
+        if now.path != root.path || now.name != root.name {
+            return Err(unavailable("finance card changed before projection values bound"));
+        }
+        let fresh = texts(&now)?;
+        if let Some(v) = read(&now, &fresh)? {
+            return Ok(Some(v));
+        }
+        Ok(season_projection(&now, &fresh)?.as_deref().map(overview_reply))
+    })?
+    .ok_or_else(|| unavailable(
         "no projection/debt data or uniquely identifiable projections tab in the visible finances card",
-    ))
+    ).next("Capture visible ProjectionsValue, OveralValue, IncomeValue and TabButtons under the current ClubFinancesCard with game_ui_find. No debt or annual projection was inferred."))
 }
 
 #[cfg(test)]
