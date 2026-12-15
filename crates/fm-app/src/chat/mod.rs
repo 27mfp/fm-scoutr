@@ -13,7 +13,7 @@ pub mod commands;
 mod fake_agent;
 pub mod guard;
 pub mod hook;
-mod pi;
+pub(crate) mod pi;
 pub mod propose;
 pub mod session;
 pub mod thread;
@@ -496,8 +496,8 @@ pub fn serve_if_asked() -> Option<std::process::ExitCode> {
     }
     if first == pi::COMMAND {
         return Some(
-            match if rest.is_empty() {
-                pi::serve()
+            match if rest.is_empty() || rest == [pi::local::FLAG] {
+                pi::serve(!rest.is_empty())
             } else {
                 Err(std::io::Error::other("unexpected Pi adapter argument"))
             } {

@@ -1008,20 +1008,24 @@ impl Connection {
             child.stdin.take().map(|stdin| Box::new(stdin) as Writer),
             Box::new(sink),
         );
-        shared.trace = std::env::var_os(TRACE_ENV).and_then(|path| {
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .ok()
-                .map(Mutex::new)
-        });
+        // The local Pi adapter has no trace, even with global ACP debugging.
+        let pi = launch.args.first().is_some_and(|s| s == super::pi::COMMAND);
+        if !pi {
+            shared.trace = std::env::var_os(TRACE_ENV).and_then(|path| {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .ok()
+                    .map(Mutex::new)
+            });
+        }
         let shared = Arc::new(shared);
         spawn_stderr(stderr, Arc::clone(&shared));
         spawn_reader(stdout, Arc::clone(&shared));
         shared.initialize()?;
         Ok(Self {
-            drain_on_close: launch.args == [super::pi::COMMAND],
+            drain_on_close: pi,
             shared,
             child: Mutex::new(Some(child)),
         })

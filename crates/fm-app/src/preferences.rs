@@ -105,6 +105,8 @@ pub struct ChatPreferences {
     /// The agent may propose writes through `chat_propose`.
     pub proposals: bool,
     pub claude_login: ClaudeLogin,
+    /// Import validated Pi model metadata only. Approval is never persisted.
+    pub pi_local: bool,
     /// The last model, effort and speed chosen, per agent: agent id → option id → value id.
     pub choices: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
 }
@@ -118,6 +120,7 @@ impl Default for ChatPreferences {
             width: DEFAULT_CHAT_WIDTH,
             proposals: true,
             claude_login: ClaudeLogin::default(),
+            pi_local: false,
             choices: Default::default(),
         }
     }
@@ -386,6 +389,7 @@ mod tests {
                 width: 520.0,
                 proposals: false,
                 claude_login: ClaudeLogin::ApiKey,
+                pi_local: true,
                 choices: [(
                     String::from("codex"),
                     [(String::from("model"), String::from("gpt-5"))].into(),

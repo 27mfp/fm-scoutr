@@ -25,6 +25,7 @@ use super::acp::{
     SessionConfigOption, SessionConfigSelectOptions, SessionId, SessionUpdate,
 };
 use super::commands::{self, Match};
+use super::pi::local;
 use super::thread::{Entry, Splice, Thread};
 use super::{Context as AskContext, Preset, Rules};
 use crate::i18n::Language;
@@ -36,6 +37,8 @@ pub const CLAUDE_API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
 
 /// How long a conversation title is when it comes from the first question.
 const TITLE_CHARS: usize = 60;
+const PI_REVIEW: &str =
+    "Local Pi: review the provider, helper and destination in Settings → Chat before sending.";
 
 /// Where the agent is.
 #[derive(Clone, Debug, PartialEq)]
@@ -159,6 +162,7 @@ impl Settings {
         if preset.fence == super::Fence::Pi {
             launch.program = self.exe.to_string_lossy().into_owned();
             launch.args = vec![super::pi::COMMAND.to_owned()];
+            launch.unset.push(local::APPROVAL.to_owned());
         }
         Ok(self.with_claude_login(preset, launch))
     }
@@ -216,6 +220,11 @@ struct PersistSnapshot {
 
 /// The Chat's agent and conversation.
 pub struct ChatSession {
+    // In-memory only. Selecting a model is not permission to run its helper.
+    pub(crate) pi_profile: Option<local::Profile>,
+    pi_approval: Option<String>,
+    pub(crate) pi_failed: bool,
+
     settings: Settings,
     status: Status,
     connection: Option<Connection>,
@@ -268,7 +277,15 @@ impl EventEmitter<ChatEvent> for ChatSession {}
 
 impl ChatSession {
     pub fn new(settings: Settings) -> Self {
+        let local = settings.chat.agent == "pi" && settings.chat.pi_local;
         Self {
+            pi_profile: if local {
+                local::Profile::current().ok()
+            } else {
+                None
+            },
+            pi_approval: None,
+            pi_failed: false,
             settings,
             status: Status::Off,
             connection: None,
@@ -294,6 +311,47 @@ impl ChatSession {
             #[cfg(test)]
             last_launch: None,
         }
+    }
+
+    fn pi_local(&self) -> bool {
+        self.settings.chat.agent == "pi" && self.settings.chat.pi_local
+    }
+
+    pub(crate) fn pi_selected(&self) -> Option<local::Selection> {
+        self.pi_profile.as_ref()?.selected(&self.settings.chat)
+    }
+
+    pub(crate) fn pi_approved(&self) -> bool {
+        self.pi_approval.is_some()
+    }
+
+    pub(crate) fn reload_pi(&mut self, cx: &mut Context<Self>) {
+        self.stop();
+        self.pi_failed = false;
+        self.pi_profile = if self.pi_local() {
+            local::Profile::current().ok()
+        } else {
+            None
+        };
+        cx.notify();
+    }
+
+    pub(crate) fn approve_pi(&mut self, reviewed: &local::Selection, cx: &mut Context<Self>) {
+        // A stale frame must not authorize the newly loaded selection.
+        if self.pi_local() && self.pi_selected().as_ref() == Some(reviewed) {
+            self.pi_approval = reviewed.approval().ok();
+            self.pi_failed = self.pi_approval.is_none();
+            if !self.pi_failed {
+                self.notice = None;
+            }
+            cx.notify();
+        }
+    }
+
+    fn pi_permitted(&self) -> bool {
+        self.pi_approval.as_ref().is_some_and(|approval| {
+            self.pi_selected().and_then(|s| s.approval().ok()).as_ref() == Some(approval)
+        })
     }
 
     pub fn status(&self) -> &Status {
@@ -338,6 +396,9 @@ impl ChatSession {
             return;
         }
         let restart = settings.chat.agent != self.settings.chat.agent
+            || settings.chat.pi_local != self.settings.chat.pi_local
+            || settings.chat.choices.get(local::CHOICES)
+                != self.settings.chat.choices.get(local::CHOICES)
             || settings.chat.custom_command != self.settings.chat.custom_command
             || settings.chat.proposals != self.settings.chat.proposals
             || settings.chat.claude_login != self.settings.chat.claude_login
@@ -347,8 +408,7 @@ impl ChatSession {
             || settings.catalog != self.settings.catalog;
         self.settings = settings;
         if restart {
-            self.stop();
-            cx.notify();
+            self.reload_pi(cx);
         }
     }
 
@@ -357,6 +417,7 @@ impl ChatSession {
         let career = |s: &Option<Save>| s.as_ref().map(|s| s.career.clone());
         if career(&save) != career(&self.save) {
             self.save = save;
+            self.pi_approval = None;
             self.history = None;
             if self.has_conversation() || self.session_id.is_some() {
                 self.new_conversation(cx);
@@ -538,6 +599,11 @@ impl ChatSession {
         if text.is_empty() || matches!(self.status, Status::Answering) {
             return false;
         }
+        if self.pi_local() && !self.pi_permitted() {
+            self.reload_pi(cx);
+            self.notice = Some(PI_REVIEW.into());
+            return false;
+        }
         let question = self.expand(text);
         if self.unresumed {
             self.unresumed = false;
@@ -565,6 +631,10 @@ impl ChatSession {
                 self.queued.push((question, context));
                 self.stop_keeping_queue();
                 self.start(cx);
+                if self.pi_local() && matches!(self.status, Status::Failed(_)) {
+                    self.queued.clear();
+                    self.pi_approval = None;
+                }
             }
         }
         if !waiting_resume {
@@ -647,6 +717,14 @@ impl ChatSession {
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
+        if self.pi_local() && (self.queued.is_empty() || !self.pi_permitted()) {
+            // Opening the panel or retrying never starts Pi or an API-key command.
+            self.queued.clear();
+            self.status = Status::Off;
+            self.notice = (!self.pi_permitted()).then(|| PI_REVIEW.into());
+            cx.notify();
+            return;
+        }
         let Some(preset) = self.settings.preset() else {
             self.status = Status::Failed(match self.settings.language {
                 Language::English => format!("Unknown agent {:?}.", self.settings.chat.agent),
@@ -717,13 +795,20 @@ impl ChatSession {
             }));
             return;
         }
-        let launch = match self.settings.launch_with(preset, &[]) {
+        let mut launch = match self.settings.launch_with(preset, &[]) {
             Ok(launch) => launch,
             Err(e) => {
                 self.status = Status::Failed(e);
                 return;
             }
         };
+        if self.pi_local() {
+            let Some(token) = self.pi_approval.clone() else {
+                return;
+            };
+            launch.args.push(local::FLAG.to_owned());
+            launch.env.push((local::APPROVAL.to_owned(), token));
+        }
         if let Some(receiver) = self.connect(preset, launch) {
             self.reader = Some(cx.spawn(async move |this, cx| {
                 read_events(this, receiver, cx).await;
@@ -801,6 +886,7 @@ impl ChatSession {
     }
 
     fn stop(&mut self) {
+        self.pi_approval = None;
         self.queued.clear();
         self.stop_keeping_queue();
     }
@@ -817,6 +903,11 @@ impl ChatSession {
     }
 
     fn prompt(&mut self, question: String, context: AskContext) {
+        if self.pi_local() && !self.pi_permitted() {
+            self.stop();
+            self.notice = Some(PI_REVIEW.into());
+            return;
+        }
         let Some(connection) = &self.connection else {
             return;
         };
@@ -910,6 +1001,10 @@ impl ChatSession {
             }
             Event::Error(message) => {
                 if matches!(self.status, Status::Starting) {
+                    if self.pi_local() {
+                        self.pi_approval = None;
+                        self.queued.clear();
+                    }
                     self.status = Status::Failed(message);
                 } else {
                     let splice = self.thread.error(message);
@@ -923,6 +1018,10 @@ impl ChatSession {
                 }
             }
             Event::Exited(code) => {
+                if self.pi_local() {
+                    self.pi_approval = None;
+                    self.queued.clear();
+                }
                 self.connection = None;
                 if !matches!(self.status, Status::Off | Status::NoLogin { .. }) {
                     let last = self.log.last().cloned().unwrap_or_default();
@@ -1309,6 +1408,95 @@ mod tests {
             data_dir: PathBuf::from("/tmp"),
             exe: PathBuf::from("/bin/true"),
         }
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn local_pi_requires_review_before_each_new_session(cx: &mut gpui::TestAppContext) {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        // Isolate HOME without mutating process-global state in a parallel test.
+        if std::env::var_os("SCOUTR_PI_SESSION_FIXTURE").is_none() {
+            let home = super::super::pi::Temp::new().unwrap();
+            let root = &home.0;
+            let dir = root.join(".pi/agent");
+            fs::create_dir_all(&dir).unwrap();
+            let helper = root.join("unexecuted");
+            fs::write(&helper, b"not an executable program").unwrap();
+            fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+            let registry = dir.join("models.json");
+            fs::write(&registry,serde_json::json!({"providers":{"cliproxyapi":{
+                "baseUrl":"http://127.0.0.1:8123/v1","api":"openai-responses",
+                "apiKey":format!("!{}",helper.display()),"models":[{"id":"demo","reasoning":true}]
+            }}}).to_string()).unwrap();
+            fs::set_permissions(registry, fs::Permissions::from_mode(0o600)).unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .env_clear()
+                .env("HOME", root)
+                .env("SCOUTR_PI_SESSION_FIXTURE", "1");
+            if let Some(libs) = std::env::var_os("LD_LIBRARY_PATH") {
+                child.env("LD_LIBRARY_PATH", libs);
+            }
+            let run = child
+                .args([
+                    "--exact",
+                    "chat::session::tests::local_pi_requires_review_before_each_new_session",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                run.status.success() && String::from_utf8_lossy(&run.stdout).contains("1 passed"),
+                "{run:?}"
+            );
+            return;
+        }
+        let session = cx.new(|_| ChatSession::new(settings("pi")));
+        session.update(cx, |s, cx| {
+            assert!(!s.settings.chat.pi_local && s.pi_profile.is_none());
+            let mut options = settings("pi");
+            options.chat.pi_local = true;
+            options
+                .chat
+                .choices
+                .entry(local::CHOICES.into())
+                .or_default()
+                .insert("model".into(), "demo".into());
+            s.set_settings(options.clone(), cx);
+            s.warm_up(cx);
+            let question = "synthetic prompt";
+            assert!(!s.send(question, AskContext::default(), cx));
+            assert!(s.last_launch.is_none() && s.queued.is_empty() && !s.has_conversation());
+            let old = s.pi_selected().unwrap();
+            s.approve_pi(&old, cx);
+            assert!(s.pi_permitted());
+            s.warm_up(cx);
+            assert!(s.last_launch.is_none());
+            s.new_conversation(cx);
+            assert!(!s.pi_approved());
+            s.approve_pi(&old, cx);
+            options
+                .chat
+                .choices
+                .get_mut(local::CHOICES)
+                .unwrap()
+                .insert("effort".into(), "high".into());
+            s.set_settings(options, cx);
+            s.approve_pi(&old, cx); // stale rendered button
+            assert!(!s.pi_approved());
+            s.approve_pi(&s.pi_selected().unwrap(), cx);
+            s.own_servers = Some(Arc::new(|| panic!("must not list personal MCP servers")));
+            assert!(s.send(question, AskContext::default(), cx));
+            // connect() records the launch then deliberately fails in tests.
+            let launch = s.last_launch.as_ref().unwrap();
+            assert_eq!(launch.args, [super::super::pi::COMMAND, local::FLAG]);
+            let (_, grant) = launch
+                .env
+                .iter()
+                .find(|(k, _)| k == local::APPROVAL)
+                .unwrap();
+            assert!(!grant.contains("unexecuted"));
+            assert!(s.queued.is_empty() && !s.pi_approved());
+        });
     }
 
     #[test]
