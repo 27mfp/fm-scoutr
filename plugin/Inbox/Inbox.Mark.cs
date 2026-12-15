@@ -8,6 +8,9 @@ namespace FmAgent;
 
 internal static partial class Inbox
 {
+    private const int MaxImportantReadBackLeaves = 3;
+    private const string UnverifiedMark = "inbox flag was sent once but was not verified; inspect before retrying";
+
     // One instance per Inbox job. No game object, row index or channel survives that job.
     private sealed class MarkState
     {
@@ -18,7 +21,7 @@ internal static partial class Inbox
         public bool? Before;
         public bool Dispatched;
         public long NextProbeAt;
-        public int ProbeCount, ReadBackLeaves;
+        public int ReadBackLeaves;
         public bool? LastReadBackCallback, LastReadBackNode;
         public bool Want => Action != "unread";
         public string Property => Action == "important" ? "NewsItemIsImportant" : "NewsItemHasBeenRead";
@@ -92,13 +95,19 @@ internal static partial class Inbox
             NewsAt(value, mark.Index)?.GetPersistentIdentity() != mark.Id)
             throw new InvalidOperationException("active manager or inbox message changed during flag handling");
 
+        var verifyingImportance = mark.Dispatched && mark.Action == "important";
         if (mark.Flag == null)
         {
+            // A replacement snapshot also retires a read leaf. Never open a fourth
+            // subscription or certify this generation using a retired observation.
+            if (verifyingImportance && mark.ReadBackLeaves >= MaxImportantReadBackLeaves)
+                throw new InvalidOperationException(UnverifiedMark +
+                    $"; inbox changed after important read-back: independent_leaves={mark.ReadBackLeaves}");
             var field = new Field { Key = mark.Property, Id = PropertyId(mark.Property), Kind = FieldKind.Value };
             if (!mark.Target.AcceptsProperty(field.Id))
                 throw new InvalidOperationException(mark.Property + " is not available on the target");
             mark.Flag = OpenChannel(job, mark.Target, field, job.Human, job.Team);
-            if (mark.Dispatched && mark.Action == "important")
+            if (verifyingImportance)
             {
                 mark.ReadBackLeaves++;
                 mark.LastReadBackCallback = null;
@@ -106,7 +115,6 @@ internal static partial class Inbox
             }
             return true;
         }
-        var verifyingImportance = mark.Dispatched && mark.Action == "important";
         if (!mark.Flag.Ready && !verifyingImportance) return false;
         // An independent read leaf can be updated before (or without) its first callback.
         var observed = mark.Flag.Ready ? ParseBool(mark.Flag.Value) : null;
@@ -145,9 +153,9 @@ internal static partial class Inbox
             // A read opened immediately after an asynchronous write may cache the old flag
             // and not deliver another callback. Reopen only the independent read subscription,
             // at most twice, within the original watchdog. The mutation is never repeated.
-            if (mark.Action == "important" && mark.ProbeCount < 2 && Environment.TickCount64 >= mark.NextProbeAt)
+            if (verifyingImportance && mark.ReadBackLeaves < MaxImportantReadBackLeaves &&
+                Environment.TickCount64 >= mark.NextProbeAt)
             {
-                mark.ProbeCount++;
                 mark.NextProbeAt = Environment.TickCount64 + 750;
                 job.Sweep.Add(mark.Flag);
                 mark.Flag = null;
@@ -180,11 +188,10 @@ internal static partial class Inbox
     {
         if (!mark.Dispatched)
             return new TimeoutException("could not resolve a unique inbox message and flag before timeout; no write sent");
-        const string unverified = "inbox flag was sent once but was not verified; inspect before retrying";
-        if (mark.Action != "important") return new TimeoutException(unverified);
+        if (mark.Action != "important") return new TimeoutException(UnverifiedMark);
         // Diagnostics contain no message/manager contents or identifiers. A sample is
         // meaningful only on a fresh leaf after re-resolving the same manager and message.
-        return new TimeoutException(unverified + "; important read-back: " +
+        return new TimeoutException(UnverifiedMark + "; important read-back: " +
             $"independent_leaves={mark.ReadBackLeaves}, " +
             $"latest_callback={DescribeMarkFlag(mark.LastReadBackCallback)}, " +
             $"latest_live_node={DescribeMarkFlag(mark.LastReadBackNode)}");
@@ -200,6 +207,8 @@ internal static partial class Inbox
     {
         if (mark.Flag != null && !keepWriteChannel) job.Sweep.Add(mark.Flag);
         mark.Flag = null;
+        mark.LastReadBackCallback = null;
+        mark.LastReadBackNode = null;
         mark.Target = null;
         mark.Generation = -1;
         mark.Index = -1;

@@ -12,7 +12,10 @@ FmAgent.Inbox.CheckImportant(false, liveNode: true);
 FmAgent.Inbox.CheckImportant(false, reprobe: true, exhaust: true);
 FmAgent.Inbox.CheckImportant(true);
 FmAgent.Inbox.CheckImportantTimeoutDiagnostics();
-Console.WriteLine("important: verified, echoed/stale read-back, reorder, no-op, timeout evidence: PASS");
+FmAgent.Inbox.CheckReadBackLimit(timed: false, lastSucceeds: false);
+FmAgent.Inbox.CheckReadBackLimit(timed: true, lastSucceeds: false);
+FmAgent.Inbox.CheckReadBackLimit(timed: true, lastSucceeds: true);
+Console.WriteLine("important: verified, stale read-back, reorder budget, no-op, timeout evidence: PASS");
 
 namespace FmAgent
 {
@@ -71,6 +74,66 @@ namespace FmAgent
             for (int i = 0; i < 32 && !done(); i++) MarkStep(active);
             Check(done(), "state machine did not reach expected step");
         }
+        // A list callback can force a read leaf replacement without any timer firing.
+        // Reorders and timed probes must spend one shared post-dispatch budget.
+        internal static void CheckReadBackLimit(bool timed, bool lastSucceeds)
+        {
+            initiallyStarred = false;
+            render.Nodes.Clear();
+            var writes = GameSubsystems.Interop.Writes;
+            writes.Clear();
+            _ = BeginMark("news:73", "important");
+            var rows = new FM.UI.NewsItemReference[] { new("news:72"), new("news:73") };
+            active.ListChannel.Value = new TypedValue(rows);
+            TickUntil(() => writes.Count == 1);
+            active.Mark.NextProbeAt = long.MaxValue;
+            TickUntil(() => active.Flags.Count == 2);
+
+            void Reorder()
+            {
+                active.ListChannel.Retired.Add(active.ListChannel.Value);
+                rows = (FM.UI.NewsItemReference[])rows.Clone();
+                Array.Reverse(rows);
+                active.ListChannel.Value = new TypedValue(rows);
+            }
+
+            if (timed) active.Mark.NextProbeAt = 0;
+            else Reorder();
+            TickUntil(() => active.Flags.Count == 3);
+            active.Mark.NextProbeAt = long.MaxValue;
+            Reorder();
+            TickUntil(() => active.Flags.Count == 4);
+            var third = active.Flags[3];
+            if (lastSucceeds)
+            {
+                third.Value = TypedValue.Create(true);
+                TickUntil(() => active.Step == Step.Cleanup);
+                Check(active.Reply != null, "last allowed leaf was ignored");
+            }
+            else
+            {
+                active.Mark.NextProbeAt = 0;
+                MarkStep(active);
+                Check(!active.Sweep.Contains(third), "timer discarded the last allowed read");
+                third.Value = TypedValue.Create(true); // obsolete as soon as the list changes
+                Reorder();
+                try
+                {
+                    for (int i = 0; i < 10; i++) MarkStep(active);
+                    throw new Exception("inbox churn did not exhaust the independent read budget");
+                }
+                catch (InvalidOperationException ex)
+                {
+                    Check(ex.Message.Contains("sent once but was not verified") &&
+                        ex.Message.Contains("independent_leaves=3") && !ex.Message.Contains("news:73") &&
+                        !ex.Message.Contains("manager"), "inaccurate or sensitive budget error");
+                    Check(active.Reply == null, "stale leaf certified the write");
+                }
+            }
+            Check(active.Flags.Count == 4 && active.Mark.ReadBackLeaves == 3 && writes.Count == 1 &&
+                !active.Sweep.Contains(active.Flags[0]), "extra channel, repeated write or lost write leaf");
+        }
+
         internal static void CheckImportantTimeoutDiagnostics()
         {
             static void Match(MarkState mark, string evidence)
