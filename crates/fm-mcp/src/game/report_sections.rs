@@ -204,14 +204,11 @@ pub(crate) fn opponent(_: &Value) -> ToolResult {
             .take_while(|a| a.as_str() != "TabButtons")
             .find(|a| a.ends_with("GridCompositionSet"));
         let outcome = open_read_tab(ids, &root, &tab, |r, ns| {
-            if let Some(mut out) = report(ns, &row_nodes(r, ns)?) {
-                out["analysis_tab"] = json!(ui::plain(&tab));
-                return Ok(Some(out));
-            }
-            // Some builds render the analysis as generic SIText cells instead of
-            // named fields. Do not infer goals/assists/formation from text order.
             let Some(comp) = composition else {
-                return Ok(None);
+                // Older reports have no identifiable content owner for this tab.
+                // Any newly visible structure is still a valid report snapshot,
+                // but cannot be attributed to the selected analysis tab.
+                return Ok(report(ns, &row_nodes(r, ns)?));
             };
             let panes: Vec<_> = named(r, &[comp.as_str()])?
                 .into_iter()
@@ -221,11 +218,15 @@ pub(crate) fn opponent(_: &Value) -> ToolResult {
                 return Ok(None);
             }
             let pane = unique(panes, "active analysis content")?;
-            let observed: Vec<_> = ns
-                .iter()
-                .filter(|n| pane.contains(n))
-                .filter_map(content)
-                .collect();
+            let visible: Vec<_> = ns.iter().filter(|n| pane.contains(n)).cloned().collect();
+            // The outgoing pane can still supply canonical fields while the destination
+            // binds. Do not attribute those fields to the tab we just selected.
+            if let Some(mut out) = report(&visible, &row_nodes(&pane, &visible)?) {
+                out["analysis_tab"] = json!(ui::plain(&tab));
+                return Ok(Some(out));
+            }
+            // Generic analysis text may be useful without inferring which statistic it is.
+            let observed: Vec<_> = visible.iter().filter_map(content).collect();
             Ok((!observed.is_empty()).then(|| json!({"sections":{},"not_rendered":sections_missing(),
                 "analysis_tab":ui::plain(&tab),"analysis_texts":observed,"scope":"visible_analysis_tab"})))
         })?;
