@@ -517,6 +517,8 @@ internal static class Ops
             case "ui_set_value":
             case "ui_bindings":
                 return UiControl.Run(request.Op, request.Raw);
+            case "newgen_evidence":
+                return NewGenEvidence.Run(request.Raw);
             case "game_state":
                 return GameState.Capture();
             case "open_tab":
