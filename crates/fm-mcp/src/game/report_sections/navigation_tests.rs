@@ -295,3 +295,74 @@ fn unknown_or_conflicting_overviews_cannot_supply_a_season_total() {
         assert_eq!(err.code, crate::reply::Code::PreconditionFailed);
     }
 }
+
+#[test]
+fn opponent_analysis_waits_for_selected_pane_and_never_uses_sibling_content() {
+    for (label, opponent, old_style, new_style) in [
+        ("Análise da Formação", "Benfica", "Defensivo", "Ofensivo"),
+        ("Formation Analysis", "Chelsea", "Defensive", "Attacking"),
+    ] {
+        let mut selected = false;
+        let mut reads = 0;
+        let s = ScriptedServer::start(move |line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            let reply = match q["op"].as_str().unwrap() {
+                "game_state" => json!({"is_live_match":false}),
+                "ui_find" => {
+                    let mut nodes = vec![
+                        item("0", "TeamReportSite", None, &[]),
+                        item(
+                            "0/2",
+                            "navigation-tab-title-text",
+                            Some(label),
+                            &["TestTabGridCompositionSet", "TabButtons"],
+                        ),
+                        item("0/3", "text", Some(opponent), &["TeamNameContent"]),
+                    ];
+                    if selected {
+                        if q["type"] == "SIText" && q["under"] == "0" {
+                            reads += 1;
+                        }
+                        nodes.push(item("0/9/0", "ExpectedTacticalStyle", Some(old_style), &[]));
+                        if reads >= 2 {
+                            nodes.push(item(
+                                "0/8",
+                                "TestTabGridCompositionSet",
+                                None,
+                                &["TabsContent"],
+                            ));
+                            nodes.push(item(
+                                "0/8/0",
+                                "ExpectedTacticalStyle",
+                                Some(new_style),
+                                &["TestTabGridCompositionSet", "TabsContent"],
+                            ));
+                        }
+                    }
+                    fake::find(&nodes, &q)
+                }
+                "ui_press" => {
+                    assert_eq!(q["path"], "0/2");
+                    assert!(!selected);
+                    selected = true;
+                    json!({})
+                }
+                op => panic!("unexpected {op}"),
+            };
+            json!({"id":id_of(line),"ok":true,"result":reply}).to_string()
+        });
+        let _env = BridgeEnv::set(s.addr());
+        let reply = engine::execute("game_opponent_report_read", &json!({})).unwrap();
+        assert_eq!(reply["analysis_tab"], label);
+        let style = reply["sections"]["tactical_style"].as_array().unwrap();
+        assert_eq!(style.len(), 1);
+        assert_eq!(style[0]["cells"][0]["value"], new_style);
+        assert_eq!(
+            s.requests()
+                .iter()
+                .filter(|r| r["op"] == "ui_press")
+                .count(),
+            1
+        );
+    }
+}
