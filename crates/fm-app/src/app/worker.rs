@@ -290,6 +290,7 @@ impl FmScoutr {
                 let ent = self.selected_entry();
                 self.auto_import_attempt = ent.map(|e| (e.path.clone(), e.modified));
                 self.reload_snapshot_views(cx);
+                self.newgens_after_import(id, cx);
             }
             W::ImportFailed(e) => {
                 log!("import failed: {e}");

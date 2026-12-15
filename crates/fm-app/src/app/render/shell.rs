@@ -377,6 +377,8 @@ impl FmScoutr {
             self.render_manage(w, cx)
         } else if self.view == View::Home {
             self.render_home(w, cx)
+        } else if self.view == View::NewGens {
+            self.render_newgens(cx)
         } else if !self.scanning && self.saves.is_empty() {
             self.render_empty_saves(cx)
         } else {
@@ -476,6 +478,7 @@ impl FmScoutr {
             View::Manage => self.render_manage(w, cx),
             View::Home => self.render_home(w, cx),
             View::Fixtures => self.render_fixtures(w, cx),
+            View::NewGens => self.render_newgens(cx),
         };
         if matches!(self.view, View::Players | View::Catalog(_)) {
             let (view, vp) = (self.view, f32::from(w.viewport_size().height));
@@ -608,11 +611,11 @@ impl FmScoutr {
                 View::Catalog(Clubs),
                 View::Compare,
             ],
-            &[View::Manage, View::Tables, View::Saves],
+            &[View::Manage, View::Tables, View::Saves, View::NewGens],
         ];
         // Only draw group dividers when all tabs fit on a single row; otherwise a divider can sit
         // stranded at the right edge of a wrapped line.
-        let show_dividers = self.table_room(w, cx) >= 880.0;
+        let show_dividers = self.table_room(w, cx) >= 960.0;
         let t = cx.theme();
         let (fg, mf, bd) = (t.foreground, t.muted_foreground, t.border);
         let mut row = h_flex().gap_1().items_center().flex_wrap().pb_0();
@@ -637,6 +640,7 @@ impl FmScoutr {
                     View::Manage => Glyph::Shield,
                     View::Home => Glyph::House,
                     View::Fixtures => Glyph::CalendarClock,
+                    View::NewGens => Glyph::Person,
                 };
                 let c = yn(active, fg, mf);
                 let tab = h2().id(v.slug()).gap_1p5().px_2().py_1p5().mb(px(-1.));
