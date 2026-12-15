@@ -42,6 +42,9 @@ pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScoutr>) {
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
         KeyBinding::new("ctrl-k", ToggleCommandPalette, None),
         KeyBinding::new("ctrl-j", ToggleChat, None),
+        // Inputs can consume a keystroke before a window-wide binding sees it.
+        // Match their context as well, including the multiline Chat composer.
+        KeyBinding::new("ctrl-j", ToggleChat, Some("Input")),
         // The Chat's box sends on Enter; Shift+Enter is the multi-line input's own new line.
         KeyBinding::new(
             "shift-enter",

@@ -13,6 +13,7 @@ pub mod commands;
 mod fake_agent;
 pub mod guard;
 pub mod hook;
+mod pi;
 pub mod propose;
 pub mod session;
 pub mod thread;
@@ -64,6 +65,8 @@ pub enum Fence {
     /// A custom command: nothing at the start, only the client's refusal and its stop on a call
     /// that runs unasked. The panel says so.
     None,
+    /// A fixed Pi RPC adapter with its own tools disabled.
+    Pi,
 }
 
 /// The Claude mode that asks before every tool not already allowed.
@@ -216,6 +219,15 @@ pub const PRESETS: &[Preset] = &[
         login_hint: "Run `agy` once in a terminal and log in with Google.",
         fence: Fence::Antigravity,
     },
+    Preset {
+        id: "pi",
+        label: "Pi",
+        program: "pi",
+        args: &[],
+        env: &[],
+        login_hint: "Set an API key for your Pi model provider in the environment where Scoutr starts. Pi's personal settings and sign-ins are not loaded.",
+        fence: Fence::Pi,
+    },
 ];
 
 impl Preset {
@@ -290,7 +302,7 @@ impl Preset {
                 Some(CLAUDE_ASKING_MODE.to_owned()),
             ),
             Fence::Codex => (None, Some(CODEX_MODE.to_owned())),
-            Fence::Antigravity | Fence::None => (None, None),
+            Fence::Antigravity | Fence::None | Fence::Pi => (None, None),
         };
         acp::SessionSetup {
             cwd,
@@ -481,6 +493,21 @@ pub fn serve_if_asked() -> Option<std::process::ExitCode> {
                 std::process::ExitCode::FAILURE
             }
         });
+    }
+    if first == pi::COMMAND {
+        return Some(
+            match if rest.is_empty() {
+                pi::serve()
+            } else {
+                Err(std::io::Error::other("unexpected Pi adapter argument"))
+            } {
+                Ok(()) => std::process::ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("fm-scoutr Pi: {error}");
+                    std::process::ExitCode::FAILURE
+                }
+            },
+        );
     }
     if first != MCP_COMMAND {
         return None;

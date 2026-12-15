@@ -20,6 +20,8 @@ pub(crate) struct ChatUi {
     pub(crate) mentions: Vec<(String, String)>,
     /// A width the user dragged to, saved once the drag ends.
     pub(crate) resize: Option<Entity<gpui_component::resizable::ResizableState>>,
+    /// Put focus back where it was before opening the drawer, not on a removed input.
+    pub(crate) previous_focus: Option<gpui::FocusHandle>,
 }
 
 /// What the `@` menu offers for the text after the `@`.
@@ -182,6 +184,9 @@ impl FmScoutr {
     }
 
     pub(super) fn set_chat_open(&mut self, open: bool, w: &mut Win, cx: &mut Cx<'_>) {
+        if open && !self.display_preferences.chat.open {
+            self.chat_ui.previous_focus = w.focused(cx);
+        }
         self.display_preferences.chat.open = open;
         self.save_display_preferences();
         if open {
@@ -191,6 +196,9 @@ impl FmScoutr {
             self.chat_input.update(cx, |s, cx| s.focus(w, cx));
         } else {
             self.chat_ui.resize = None;
+            if let Some(previous) = self.chat_ui.previous_focus.take() {
+                previous.focus(w);
+            }
         }
         cx.notify();
     }

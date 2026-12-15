@@ -318,6 +318,7 @@ impl FmScoutr {
             icon("chat-new", Glyph::SquarePen, "New conversation").on_click(on!(cx, |t, cx| {
                 t.chat_ui = ChatUi {
                     resize: t.chat_ui.resize.take(),
+                    previous_focus: t.chat_ui.previous_focus.take(),
                     ..ChatUi::default()
                 };
                 t.chat.update(cx, |c, cx| {
@@ -346,6 +347,15 @@ impl FmScoutr {
                     .child(title),
             )
             .child(new)
+            .child(
+                div()
+                    .debug_selector(|| "chat-toggle-shortcut".to_owned())
+                    .px_1()
+                    .text_xs()
+                    .whitespace_nowrap()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Ctrl+J"),
+            )
             .child(close)
             .into_any_element()
     }
