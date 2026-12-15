@@ -11,6 +11,7 @@
 pub mod backup;
 pub mod edit;
 pub mod names;
+pub mod newgen;
 pub mod paths;
 pub mod save;
 pub mod saves;
