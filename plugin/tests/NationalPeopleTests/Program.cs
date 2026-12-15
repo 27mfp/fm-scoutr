@@ -120,3 +120,45 @@ foreach (var screen in NationalNameScope.Layouts)
     rows = (System.Collections.Generic.List<System.Collections.Generic.Dictionary<string,object>>)reply["people"];
     Check(rows.Count==1 && ((string)rows[0]["person"])=="task-only","outside national screens legacy binding traversal is unchanged");
 }
+
+// #263/#285: the active National Shortlist is a different owner from
+// VisualElement-NationalTeam. Exercise both #289 name templates, a renamed
+// list and nested wrappers. A club list alongside it must not leak a person.
+foreach (var templateName in new[] { pool.Template, squad.Template })
+{
+    UiControl.Elements.Clear();
+    GameState.Panels.Clear();
+    GameState.Panels.Add(pool.Panel);
+    var national = new UnityEngine.UIElements.VisualElement { name = pool.Anchor };
+    var root = new UnityEngine.UIElements.VisualElement { name = "NationalShortlistTool", parent = national };
+    var wrapper = new UnityEngine.UIElements.VisualElement {
+        name = templateName == squad.Template ? pool.Table : "renamed", type = "StreamedTable", parent = root };
+    var list = new UnityEngine.UIElements.VisualElement { name = "list", type = "ListView", parent = wrapper };
+    UiControl.Elements.Add("0/2", root);
+    UiControl.Elements.Add("0/2/0", wrapper);
+    UiControl.Elements.Add("0/2/0/1", list);
+    void Person(string path, UnityEngine.UIElements.VisualElement owner, string id)
+    {
+        var template = new SI.Bindable.BindingRoot { name = templateName, parent = owner };
+        template.m_core.ValueProperties.Add(new(new(new SI.Core.TypedValue(new FM.UI.PersonReference(id)))));
+        UiControl.Elements.Add(path, new UnityEngine.UIElements.VisualElement {
+            name = "primary-text", type = "SIText", parent = template });
+    }
+    Person("0/2/0/1/1", list, "national:1");
+    var other = new UnityEngine.UIElements.VisualElement { name = "list", type = "ListView" };
+    UiControl.Elements.Add("0/9", other);
+    Person("0/9/0", other, "club:1");
+    var seen = new System.Collections.Generic.List<string>();
+    var got = NationalPeople.Read(null, (id, path) => seen.Add(id + "@" + path));
+    Check(got == (true, 1, 0) && seen.Count == 1 &&
+        seen[0] == "national:1@NationalPoolScreen.NationalShortlistTool.ListView." + templateName,
+        "scoped shortlist reference, never a global task or foreign list");
+    root.visible = false;
+    Check(!NationalPeople.Read(null, (id, path) => seen.Add(id)).Complete && seen.Count == 1,
+        "hidden shortlist cannot supply a player");
+    root.visible = true;
+    UiControl.Elements.Add("0/2/01", new UnityEngine.UIElements.VisualElement {
+        name = "second-list", type = "ListView", parent = root });
+    Check(!NationalPeople.Read(null, (id, path) => seen.Add(id)).Complete && seen.Count == 1,
+        "independent shortlist lists cannot be combined");
+}
