@@ -198,11 +198,16 @@ another player or snapshot, or a second reply for the same one, is dropped; a fa
 tried again the next time the tab is shown.
 
 Images are optional and local. A graphics worker scans the user's configured FM `graphics`
-folders and parses each pack's `config.xml` mappings (rather than guessing filenames), indexing
-person portraits and normal club crests by FM UID. A portrait is resolved by the player's
-FM **person UID** (`unique_id`, read from the person object that closes the player record), not by
-the player row's own id: the two are different entities and a graphics pack is keyed by the person one.
-A row imported without a person UID draws initials instead of a stranger's face. The table delegates resolve images only for
+folders and parses each pack's typed config.xml destinations, rather than guessing filenames.
+A portrait uses the published person ID (unique_id), never the player/staff row UID. Club badges
+use the club record's unique_id (the editor database identity); relational club UIDs are joined
+to it only in the owning save or catalog snapshot. Competition badges use the competition's
+decoded database_id; a competition row ID is not a pack key. Home and Fixtures carry the
+opponent's club reference without a name-based image fallback. Snapshot Compare decorates only
+an unambiguous single-row identity, and a changed record needs the same public ID on both sides.
+Unresolved or conflicting identities render initials or no decoration rather than unknown artwork.
+Two different portrait files claiming the same public person ID are ambiguous and draw initials.
+The table delegates resolve images only for
 visible rows via GPUI's image cache; loading, missing files and decode errors render a fixed-size
 initials badge so cell geometry remains stable. The badge takes two characters, digits included,
 so `Schalke 04` reads `S0` and `1860 München` reads `1M` rather than one letter or `?`. When several sources map the same club, the
@@ -212,13 +217,11 @@ artwork is downsampled and cached under `${XDG_CACHE_HOME:-$HOME/.cache}/fm-scou
 Crests preserve their aspect ratio. **Choose folder** stores a pack location in the XDG config
 directory, and **Rescan** refreshes graphics.
 
-`~/.local/share/fm-scoutr/base-graphics/` is indexed before any downloaded pack, so artwork taken
-from the game itself wins where both exist. `tools/gen/import-base-graphics.py` fills it from the
-game's own Addressables bundles: the game stores licensed crests (512 px) and portraits (256 px)
-named after the club or person, and the tool resolves those names to FM UIDs through the catalog
-and writes a normal `config.xml` pack. It needs Python with UnityPy and never writes inside the
-game install. `--game` names the folder holding `fm_Data` when it cannot be auto-detected; the
-output is `club/<uid>.png` and `person/<uid>.png`, so no third-party pack is required.
+The legacy automatic base-graphics export directory may still supply its portraits, but its
+club mappings used internal row UIDs. The app deliberately skips those club records. Use a pack
+with verified club database IDs; never restore a row UID as a fallback or assume a legacy
+Scoutr-generated logo export is a database-ID pack. Nation flags are indexed under their
+database IDs, but views without a proven nation join do not use them as decoration.
 
 Every list can be sorted by clicking a column header — unsorted, ascending, descending, and back
 — with numbers compared as numbers, text with its accents folded, and a row with no value always

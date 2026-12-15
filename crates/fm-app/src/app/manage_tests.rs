@@ -674,6 +674,8 @@ fn home_dashboard_and_fixtures_render_with_blocker_banner_and_match_depth(cx: &m
 
     let upcoming_fixture = crate::fixtures_view::FixtureRow {
         fixture_uid: Some(9001),
+        opponent_uid: None,
+        competition_id: None,
         date: String::from("2026-09-01"),
         competition: String::from("Liga Portugal"),
         opponent: String::from("Sporting CP"),
@@ -686,6 +688,8 @@ fn home_dashboard_and_fixtures_render_with_blocker_banner_and_match_depth(cx: &m
     };
     let played_fixture = crate::fixtures_view::FixtureRow {
         fixture_uid: Some(9000),
+        opponent_uid: None,
+        competition_id: None,
         date: String::from("2026-08-22"),
         competition: String::from("Liga Portugal"),
         opponent: String::from("FC Porto"),

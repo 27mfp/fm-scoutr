@@ -92,15 +92,6 @@ impl Archive {
     }
 }
 
-/// A top-level string field of an archived row, `None` when the key is absent or not a string.
-fn text_field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
-    let pattern = format!("\"{key}\":\"");
-    let at = json.find(&pattern)?;
-    let rest = &json[at + pattern.len()..];
-    let end = rest.find('"')?;
-    Some(&rest[..end])
-}
-
 /// A top-level integer field of an archived row.
 fn number_field(json: &str, key: &str) -> Option<i64> {
     let pattern = format!("\"{key}\":");
@@ -169,19 +160,23 @@ impl Catalog {
         while let Some(row) = rows.next()? {
             let uid: i64 = row.get(0)?;
             let mut short_name: Option<String> = row.get(2)?;
-            if short_name.is_none() {
-                let compressed = row.get_ref(5)?.as_blob().map_err(rusqlite::Error::from)?;
-                let size: i64 = row.get(6)?;
-                let archive = match archive.as_mut() {
-                    Some(archive) => archive,
-                    None => archive.insert(Archive::open(self, save_id, "clubs")?),
-                };
-                short_name =
-                    text_field(archive.row(compressed, size)?, "short_name").map(String::from);
-            }
+            // Read the saved club's editor/graphics identity, not its relational uid.
+            // Older snapshots already contain this field in the compressed row when
+            // the decoder could prove it; no DB migration or source-save reopen.
+            let compressed = row.get_ref(5)?.as_blob().map_err(rusqlite::Error::from)?;
+            let archive = match archive.as_mut() {
+                Some(archive) => archive,
+                None => archive.insert(Archive::open(self, save_id, "clubs")?),
+            };
+            let json = archive.row(compressed, row.get(6)?)?;
+            let payload: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+            short_name = short_name.or_else(|| payload["short_name"].as_str().map(String::from));
+            let unique_id = payload["unique_id"]
+                .as_i64()
+                .filter(|id| (1..i64::from(u32::MAX)).contains(id));
             clubs.push(CatalogRow {
                 uid,
-                unique_id: None,
+                unique_id,
                 club_uid: Some(uid),
                 cells: vec![
                     row.get(1)?,
@@ -195,6 +190,29 @@ impl Catalog {
             headers: CLUB_HEADERS,
             rows: clubs,
         })
+    }
+
+    /// Only portrait identity projections; never decompress the full player/staff archive
+    /// merely to decorate the diff view. Legacy snapshots without the column stay text-only.
+    pub fn person_artwork_keys(
+        &self,
+        save_id: i64,
+        staff: bool,
+    ) -> Result<Vec<(i64, Option<i64>)>> {
+        self.require_snapshot(save_id)?;
+        let table = if staff { "staff" } else { "players" };
+        let present: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = 'unique_id')",
+            [table],
+            |row| row.get(0),
+        )?;
+        if !present {
+            return Ok(Vec::new());
+        }
+        let sql = format!("SELECT uid, unique_id FROM {table} WHERE save_id = ?1");
+        let mut stmt = self.connection.prepare(&sql)?;
+        let keys = stmt.query_map([save_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(keys.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Every staff member of one snapshot, in name order, with the club each is listed at.
@@ -244,7 +262,7 @@ impl Catalog {
             let mut age: Option<i64> = row.get(5)?;
             let mut current: Option<i64> = row.get(6)?;
             let mut potential: Option<i64> = row.get(7)?;
-            if age.is_none() || current.is_none() || potential.is_none() {
+            if unique_id.is_none() || age.is_none() || current.is_none() || potential.is_none() {
                 let compressed = row.get_ref(8)?.as_blob().map_err(rusqlite::Error::from)?;
                 let size: i64 = row.get(9)?;
                 let archive = match archive.as_mut() {
@@ -476,7 +494,7 @@ mod tests {
             .map(|_| transaction.last_insert_rowid())
             .unwrap();
         let clubs = [
-            r#"{"uid":7,"name":"Zeta FC","short_name":"Zeta","nation_id":3,"reputation":5000}"#,
+            r#"{"uid":7,"unique_id":1487,"name":"Zeta FC","short_name":"Zeta","nation_id":3,"reputation":5000}"#,
             r#"{"uid":2,"name":"alpha United","short_name":"alpha","nation_id":null}"#,
         ];
         insert_table(
@@ -512,11 +530,21 @@ mod tests {
         );
         assert_eq!(table.rows[0].unique_id, None);
         assert_eq!(table.rows[0].club_uid, Some(2));
-        assert_eq!(table.rows[1].unique_id, None);
+        assert_eq!(table.rows[1].unique_id, Some(1487));
         assert_eq!(table.rows[1].club_uid, Some(7));
         // A club whose reputation the save does not store has no cell, not a zero.
         assert_eq!(table.rows[0].cells[3], None);
         assert_eq!(table.rows[1].cells[3], Some(String::from("5000")));
+    }
+
+    #[test]
+    fn portrait_projection_is_scoped_to_the_requested_snapshot() {
+        let (catalog, save) = catalog();
+        let rows = catalog.person_artwork_keys(save, true).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.contains(&(11, Some(7711))));
+        assert!(rows.contains(&(12, None)));
+        assert!(catalog.person_artwork_keys(save + 100, true).is_err());
     }
 
     #[test]

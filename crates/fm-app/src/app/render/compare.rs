@@ -210,7 +210,36 @@ impl FmScoutr {
                     let ttl = medium_xs(line.title().to_owned());
                     let key = line.name.is_some().then(|| muted_xs(line.key.clone(), cx));
                     let rhs = h_flex().flex_1().min_w(px(0.)).flex_wrap();
-                    let rhs = rhs.gap_x_3().child(ttl).children(key);
+                    let t = cx.theme();
+                    let img = match line.art {
+                        Some(cv::DiffArtwork::Person(id)) => self.graphics.face(id).map(|p| {
+                            crate::graphics::picture(
+                                Some(p),
+                                line.title(),
+                                22.,
+                                t.muted,
+                                t.muted_foreground,
+                            )
+                        }),
+                        Some(cv::DiffArtwork::Club(id)) => {
+                            self.graphics.club_by_database_id(id).map(|p| {
+                                crate::graphics::crest(
+                                    Some(p),
+                                    line.title(),
+                                    22.,
+                                    t.muted,
+                                    t.muted_foreground,
+                                )
+                            })
+                        }
+                        None => None,
+                    };
+                    let rhs = rhs
+                        .gap_x_3()
+                        .items_center()
+                        .children(img)
+                        .child(ttl)
+                        .children(key);
                     let head = h_flex().gap_3().items_start().text_xs();
                     let head = head.children([tag.child(self.tr(line.change)), rhs]);
                     let fs = line.fields.iter().enumerate();
