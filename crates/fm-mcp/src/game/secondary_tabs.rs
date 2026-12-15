@@ -181,6 +181,29 @@ fn route_unavailable(screen: &str, panel: &str) -> ToolError {
     )
 }
 
+/// A report can already be in open_panels for a club the manager visited.
+/// Require an unambiguous managed national owner before collecting the texts.
+/// Detached overlays need binding evidence; the active primary alone is not proof.
+pub(super) fn guard_squad_report(panel: &str, path: &str) -> Result<(), ToolError> {
+    let Some(primary) = national_primary_with_scope("SquadScreen", true)? else {
+        return Ok(());
+    };
+    let panels = super::ui::open_panels()?;
+    let roots = super::visible_actions::visible(serde_json::json!({"name": panel}))?;
+    if !panels.iter().any(|p| p == primary)
+        || !panels.iter().any(|p| p == panel)
+        || panels.iter().any(|p| p == "SquadScreen")
+        || !matches!(roots.as_slice(), [root] if root.path == path
+            && root.name.as_deref() == Some(panel) && root.under(primary)
+            && !root.under("SquadScreen") && !root.under("ClubScreen"))
+    {
+        return Err(super::visible_actions::unavailable(format!(
+            "Cannot verify {panel} in the active national-team navigation ({primary}); no squad data read."
+        )));
+    }
+    Ok(())
+}
+
 /// Open the primary even if it is behind a player overlay.
 pub(super) fn bring_to_front(screen: &str) -> Result<(), ToolError> {
     bridge::open_tab(Some(screen))?;
@@ -463,6 +486,119 @@ mod tests {
                         );
                     } else {
                         assert!(err.message.contains("UI traversal incomplete"), "{err:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn managed_nation_does_not_inherit_reports_from_a_visited_club_squad() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use crate::game::ui::fake::{element, find};
+        use serde_json::{Value, json};
+
+        for (locale, title) in [("PT", "Portugal"), ("EN", "England")] {
+            for (tool, panel) in [
+                ("game_promises_read", "SquadPromisesCard"),
+                ("game_squad_dynamics_read", "SquadAtmosphereCard"),
+                ("game_medical_read", "MedicalCentreCurrentInjuriesReport"),
+            ] {
+                for (state, expected) in [
+                    ("visited-club", false),
+                    ("navigation-truncated", false),
+                    ("both-primaries", false),
+                    ("foreign-root", false),
+                    ("two-visible-roots", false),
+                    ("detached-overlay", false),
+                    ("visited-club-root", false),
+                    ("overlapping-roots", false),
+                    ("ordinary-club", true),
+                    ("managed-nation", true),
+                ] {
+                    let nav = if state == "ordinary-club" {
+                        "NationScreen"
+                    } else {
+                        "ManagingNationButtons"
+                    };
+                    let club = "SquadScreen";
+                    let nation = "InternationalSquadScreen";
+                    let owner = if matches!(
+                        state,
+                        "managed-nation"
+                            | "two-visible-roots"
+                            | "detached-overlay"
+                            | "visited-club-root"
+                            | "overlapping-roots"
+                    ) {
+                        nation
+                    } else {
+                        club
+                    };
+                    let panels = match state {
+                        "both-primaries" => vec![club, nation, panel],
+                        "foreign-root" => vec![nation, panel],
+                        _ => vec![owner, panel],
+                    };
+                    let ancestors = match state {
+                        "detached-overlay" => vec![],
+                        "visited-club-root" => vec!["ClubScreen"],
+                        "overlapping-roots" => vec!["ClubScreen", nation],
+                        _ => vec![owner],
+                    };
+                    let mut elements = vec![
+                        element(
+                            "0/1",
+                            Some("NationSquadButton"),
+                            "TemplateContainer",
+                            Some(title),
+                            &[nav],
+                        ),
+                        element("0/2", Some(panel), "TemplateContainer", None, &ancestors),
+                        element(
+                            "0/2/0",
+                            None,
+                            "SIText",
+                            Some("fixture row"),
+                            &[panel, owner],
+                        ),
+                    ];
+                    if state == "two-visible-roots" {
+                        elements.push(element(
+                            "0/3",
+                            Some(panel),
+                            "TemplateContainer",
+                            None,
+                            &[club],
+                        ));
+                    }
+                    let server = ScriptedServer::start(move |line| {
+                        let q: Value = serde_json::from_str(line).unwrap();
+                        let result = match q["op"].as_str().unwrap() {
+                            "game_state" => json!({"open_panels":panels,"is_live_match":false}),
+                            "ui_find" => {
+                                let mut snapshot = find(&elements, &q);
+                                if q["name"] == "NationSquadButton"
+                                    && state == "navigation-truncated"
+                                {
+                                    snapshot["complete"] = json!(false);
+                                    snapshot["matches"] = json!([]);
+                                }
+                                snapshot
+                            }
+                            op => panic!("{locale}/{tool}: unexpected dispatch {op}"),
+                        };
+                        json!({"id":id_of(line),"ok":true,"result":result}).to_string()
+                    });
+                    let _env = BridgeEnv::set(server.addr());
+                    let result = crate::engine::execute(tool, &json!({}));
+                    assert_eq!(
+                        result.is_ok(),
+                        expected,
+                        "{locale}/{tool} {state}: {result:?}"
+                    );
+                    if !expected {
+                        assert!(!server.requests().iter().any(|r| r["type"] == "SIText"));
                     }
                 }
             }
