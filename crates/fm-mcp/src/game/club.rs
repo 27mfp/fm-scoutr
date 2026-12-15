@@ -43,7 +43,7 @@ fn is_vision_label(label: &str) -> bool {
 /// Ensure `ClubVisionCard` is open, navigating via `ClubScreen` -> "Visão do Clube" ->
 /// "Visão do Clube" (`NavEntry`) when needed.
 fn open_club_vision() -> Result<String, ToolError> {
-    if !panel_open(CLUB_VISION_CARD)? && !open_by_event(CLUB_SCREEN, CLUB_VISION_CARD)? {
+    if !open_by_event(CLUB_SCREEN, CLUB_VISION_CARD)? {
         if !panel_open(CLUB_SCREEN)? {
             bridge::open_tab(Some(CLUB_SCREEN))?;
             wait_for_panel(CLUB_VISION_CARD, CLUB_SCREEN)?;
@@ -5449,7 +5449,7 @@ const HOLIDAY_LABELS: [&str; 2] = ["Ir de Férias", "Go on Holiday"];
 /// read supporter profile breakdown, influence, season tickets, social media followers, average
 /// attendance, performance feedback and supporter expectations.
 pub fn supporters_read(_arguments: &Value) -> ToolResult {
-    if !panel_open(SUPPORTERS_CARD)? && !open_by_event(CLUB_SCREEN, SUPPORTERS_CARD)? {
+    if !open_by_event(CLUB_SCREEN, SUPPORTERS_CARD)? {
         bridge::open_tab(Some(CLUB_SCREEN))?;
         wait_for_panel(CLUB_SCREEN, CLUB_SCREEN)?;
         let tab = wait_for(CLUB_SCREEN, "Adeptos tab on ClubScreen", || {
