@@ -86,7 +86,9 @@ namespace FmAgent
         }
         public static (int Visited,bool Complete) VisitMatches(string text,string name,string type,string under,int limit,Action<VisualElement,string> visit)
         {
-            var matches = Elements.Where(kv => kv.Value.name == name && kv.Value.type == type
+            // Match the optional name/type filters in Primitives/UiControl.cs.
+            var matches = Elements.Where(kv => (name == null || kv.Value.name == name)
+                && (type == null || kv.Value.type == type)
                 && (under == null || kv.Key.StartsWith(under + "/",StringComparison.Ordinal))).ToArray();
             foreach (var kv in matches.Take(limit)) visit(kv.Value,kv.Key);
             return (Elements.Count,matches.Length < limit);
