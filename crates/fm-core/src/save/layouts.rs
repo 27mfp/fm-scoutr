@@ -2840,13 +2840,9 @@ pub mod fm26 {
     };
 }
 
-/// Layouts for FM27 builds 27.0.0+2486695 and 27.1.1+2511875.
-///
-/// These registrations establish structural compatibility, not in-game
-/// verification: the values that differ from FM26 were observed on these two
-/// builds, and 27.1.1 shares every layout with 27.0.0 except the club table, whose
-/// finance block moved five bytes. Unregistered layouts must not fall back to
-/// another game edition.
+/// FM27 read layouts: 27.0.0, 27.1.1 and 27.2.1. See the exact builds below.
+/// Structural measurements do not certify in-game values or save edits.
+/// Never borrow a layout from another game edition.
 pub mod fm27 {
     use super::*;
     /// The same layout instance as [`super::fm26::AFFILIATE_GROUPS`],
@@ -3073,6 +3069,7 @@ pub mod fm27 {
     };
 
     /// Registered for build `27.1.1+2511875`: region `game_db`, schema 4000.
+    /// Registered for build `27.2.1+2536568`: region `game_db`, schema 4000.
     pub const CLUB_TABLE_27_1_1: ClubTableLayout = ClubTableLayout {
         header_bytes: 5,
         count_range: (1, 200000),
@@ -3302,6 +3299,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `unlisted_after_non_pl_hist_ls`, no schema.
     /// Registered for build `27.1.1+2511875`: region `unlisted_after_non_pl_hist_ls`, no schema.
+    /// Registered for build `27.2.1+2536568`: region `unlisted_after_non_pl_hist_ls`, no schema.
     pub const FIXTURE_CALENDAR: FixtureCalendarLayout = FixtureCalendarLayout {
         record_bytes: 66,
         marker_byte_offset: -12,
@@ -3361,6 +3359,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `game_info`, schema 47.
     /// Registered for build `27.1.1+2511875`: region `game_info`, schema 47.
+    /// Registered for build `27.2.1+2536568`: region `game_info`, schema 47.
     pub const GAME_INFO: GameInfoLayout = GameInfoLayout {
         db_version_length_offset: 8,
         max_db_version_bytes: 64,
@@ -3374,6 +3373,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `humans`, schema 24.
     /// Registered for build `27.1.1+2511875`: region `humans`, schema 24.
+    /// Registered for build `27.2.1+2536568`: region `humans`, schema 24.
     pub const HUMANS: HumansLayout = HumansLayout {
         human_count_offset: 8,
         first_selector_offset: 10,
@@ -3403,6 +3403,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `unlisted_after_non_pl_hist_ls`, no schema.
     /// Registered for build `27.1.1+2511875`: region `unlisted_after_non_pl_hist_ls`, no schema.
+    /// Registered for build `27.2.1+2536568`: region `unlisted_after_non_pl_hist_ls`, no schema.
     pub const LEAGUE_TABLES: LeagueTableLayout = LeagueTableLayout {
         row_bytes: 17,
         aggregate_count: 5,
@@ -3489,6 +3490,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `game_db`, schema 4000.
     /// Registered for build `27.1.1+2511875`: region `game_db`, schema 4000.
+    /// Registered for build `27.2.1+2536568`: region `game_db`, schema 4000.
     pub const MATCH_RECORDS: MatchRecordLayout = MatchRecordLayout {
         lead_byte_offset: 0,
         lead_byte_value: 1,
@@ -3542,6 +3544,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `game_db`, schema 4000.
     /// Registered for build `27.1.1+2511875`: region `game_db`, schema 4000.
+    /// Registered for build `27.2.1+2536568`: region `game_db`, schema 4000.
     /// The FM26 gate bounds with the floors this build's early-season careers
     /// were measured against.
     pub const NATION_BOUNDS: GateBounds = GateBounds {
@@ -3695,6 +3698,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `game_db`, schema 4000.
     /// Registered for build `27.1.1+2511875`: region `game_db`, schema 4000.
+    /// Registered for build `27.2.1+2536568`: region `game_db`, schema 4000.
     pub const PERSON_BLOCKS: PersonBlockLayout = PersonBlockLayout {
         window_start_offset: 100,
         personality_offset_from_birth: 22,
@@ -3735,6 +3739,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `unlisted_after_non_pl_hist_ls`, no schema.
     /// Registered for build `27.1.1+2511875`: region `unlisted_after_non_pl_hist_ls`, no schema.
+    /// Registered for build `27.2.1+2536568`: region `unlisted_after_non_pl_hist_ls`, no schema.
     pub const RULES_PREAMBLES: RulesPreambleLayout = RulesPreambleLayout {
         marker: b"\xff\xff\x00\x00\x01\xff\xff\xff\x00",
         promotion_quad_offset: -28,
@@ -3766,6 +3771,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `save_game_summary`, schema 31.
     /// Registered for build `27.1.1+2511875`: region `save_game_summary`, schema 31.
+    /// Registered for build `27.2.1+2536568`: region `save_game_summary`, schema 31.
     pub const SAVE_SUMMARY: SaveSummaryLayout = SaveSummaryLayout {
         version_pattern: "([0-9]{1,3})\\.([0-9]{1,3})\\.([0-9]{1,4})\\+([0-9]{1,10})",
         max_version_bytes: 32,
@@ -3779,6 +3785,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `unlisted_after_non_pl_hist_ls`, no schema.
     /// Registered for build `27.1.1+2511875`: region `unlisted_after_non_pl_hist_ls`, no schema.
+    /// Registered for build `27.2.1+2536568`: region `unlisted_after_non_pl_hist_ls`, no schema.
     pub const SEASON_HISTORY: SeasonHistoryLayout = SeasonHistoryLayout {
         archive_header: b"\x03\x01tmc.\x07\x00",
         index_header: b"\x03\x01tad.\x04\x00",
@@ -3796,6 +3803,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `unlisted_after_non_pl_hist_ls`, no schema.
     /// Registered for build `27.1.1+2511875`: region `unlisted_after_non_pl_hist_ls`, no schema.
+    /// Registered for build `27.2.1+2536568`: region `unlisted_after_non_pl_hist_ls`, no schema.
     pub const SEASON_STATS: SeasonStatsLayout = SeasonStatsLayout {
         section_schema: 15,
         header_bytes: 16,
@@ -3942,8 +3950,54 @@ pub mod fm27 {
         balance_offset: Some(22),
     };
 
+    /// Registered for build `27.2.1+2536568`: region `game_db`, schema 4000.
+    pub const SPONSOR_CHAINS_27_2_1: SponsorChainLayout = SponsorChainLayout {
+        prefix_marker: b"\x01\x00l\x07",
+        prefix_date_offsets: &[25, 29],
+        prefix_count_offset: 71,
+        prefix_entry_bytes: 19,
+        prefix_entry_reserved_offset: 8,
+        prefix_entry_reserved: b"\x00\x00\x00\x00\x00\x00\x00",
+        prefix_suffix_bytes: 73,
+        prefix_suffix_fixed: &[
+            (11, b"\x00"),
+            (15, b"\x00"),
+            (20, b"\xff\x00"),
+            (48, b"\x00\x00\x00\x00"),
+        ],
+        prefix_suffix_date_offsets: &[35, 39, 43],
+        row_bytes: 25,
+        tag: 2,
+        count_offset: -1,
+        type_offset: 1,
+        start_offset: 2,
+        end_offset: 6,
+        flag10_offset: 10,
+        flag10_maximum: 1,
+        total_offset: 11,
+        u15_offset: 15,
+        b17_offset: 17,
+        enum18_offset: 18,
+        b19_offset: 19,
+        annual_offset: 21,
+        value_maximum: 2000000000,
+        minimum_row_days: -1,
+        reject_invalid_lists: true,
+        kind_names: &[
+            (1, "MAIN_KIT"),
+            (3, "STADIUM"),
+            (4, "GENERAL"),
+            (8, "AWAY_KIT"),
+            (9, "ADDITIONAL_KIT_SPONSOR"),
+            (11, "BACK_OF_SHIRT"),
+            (23, "STADIUM"),
+        ],
+        balance_offset: Some(27),
+    };
+
     /// Registered for build `27.0.0+2486695`: region `humans`, schema 24.
     /// Registered for build `27.1.1+2511875`: region `humans`, schema 24.
+    /// Registered for build `27.2.1+2536568`: region `humans`, schema 24.
     pub const SQUAD_PLANNER: SquadPlannerLayout = SquadPlannerLayout {
         lead_marker: b"@\x00\x00\x02\x0f-\x07d",
         lead_date_marker: b"\x07\x1e",
@@ -3958,8 +4012,46 @@ pub mod fm27 {
     /// Registered for build `27.0.0+2486695`: region `game_db`, schema 4000.
     pub const STADIUM_TABLE: StadiumTableLayout = super::fm26::STADIUM_TABLE;
 
+    /// Registered for build `27.2.1+2536568`: region `game_db`, schema 4000.
+    pub const STADIUM_TABLE_27_2_1: StadiumTableLayout = StadiumTableLayout {
+        row_bytes: 184,
+        ordinal_offset: 0,
+        uid_offset: 4,
+        uid_copy_offset: 8,
+        zero_byte_offset: 12,
+        all_seater_offset: 13,
+        u17_offset: 17,
+        expansion_offset: 21,
+        u25_offset: 25,
+        owner_offset: 29,
+        b33_offset: 33,
+        capacity_offset: 34,
+        pitch_length_offset: 38,
+        pitch_width_offset: 40,
+        built_offset: 50,
+        rebuilt_offset: 54,
+        date_58_offset: 58,
+        pitch_min_length_offset: 70,
+        pitch_min_width_offset: 72,
+        pitch_max_length_offset: 74,
+        pitch_max_width_offset: 76,
+        flags_offset: 159,
+        inline_name_flag: 16,
+        name_length_offset: 161,
+        name_offset: 165,
+        named_row_extra_bytes: 4,
+        name_length_range: (1, 256),
+        locator_rows: 12,
+        pitch_length_range: (900, 1300),
+        home_ground_minimum_fixtures: 4,
+        closing_marker_offset: 12,
+        closing_marker: b"\x00\x00\x00\x00\x01",
+        closing_uid_offset: 17,
+    };
+
     /// Registered for build `27.0.0+2486695`: region `game_db`, schema 4000.
     /// Registered for build `27.1.1+2511875`: region `game_db`, schema 4000.
+    /// Registered for build `27.2.1+2536568`: region `game_db`, schema 4000.
     pub const STAFF: StaffLayout = StaffLayout {
         kind_offset: 12,
         staff_kind: 1,
@@ -4061,6 +4153,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `save_game_summary`, schema 31.
     /// Registered for build `27.1.1+2511875`: region `save_game_summary`, schema 31.
+    /// Registered for build `27.2.1+2536568`: region `save_game_summary`, schema 31.
     pub const SUMMARY_STRINGS: SummaryStringsLayout = SummaryStringsLayout {
         strings_start_offset: 8,
         string_length_range: (2, 120),
@@ -4074,6 +4167,7 @@ pub mod fm27 {
 
     /// Registered for build `27.0.0+2486695`: region `tactics_man`, schema 26.
     /// Registered for build `27.1.1+2511875`: region `tactics_man`, schema 26.
+    /// Registered for build `27.2.1+2536568`: region `tactics_man`, schema 27.
     pub const TACTICS: TacticsLayout = TacticsLayout {
         header_marker_offset: 10,
         header_marker: 13,
@@ -4156,6 +4250,49 @@ pub mod fm27 {
         day_block_lead_byte: 4,
         week_name_offset: 62,
         week_record_fixed_bytes: 80,
+        group_lead_byte: 2,
+        group_label_marker: None,
+        longest_name_bytes: 256,
+        most_members_per_group: 64,
+        seven_day_step: 7,
+        library_group_prefix: b"\x01\x01\x00\x00\x00\x01",
+        most_library_entries: 64,
+        library_entry_lead_byte: 5,
+        library_entry_word_offset: 1,
+        library_entry_word_value: 1,
+        library_entry_marker_offset: 5,
+        library_entry_marker_value: 1,
+        library_day_blocks_offset: 6,
+        library_folder_offset: 55,
+        day_sessions_offset: 1,
+        sessions_per_day: 3,
+        block_trailer_bytes: 4,
+        header_entries_supported: true,
+        mentoring_groups_supported: true,
+        session_labels_supported: true,
+    };
+
+    /// Registered for build `27.2.1+2536568`: region `training_man`, schema 32.
+    pub const TRAINING_27_2_1: TrainingLayout = TrainingLayout {
+        header_count_offset: 26,
+        header_list_offset: 30,
+        header_entry_bytes: 13,
+        header_gap_bytes: 3,
+        block_lead_byte: 2,
+        block_entry_bytes: 14,
+        block_entry_lead_byte: 5,
+        block_tail_bytes: 33,
+        block_terminator: 0,
+        week_lead_byte: 12,
+        week_date_offset: 1,
+        week_marker_offset: 5,
+        week_marker_value: 1,
+        day_blocks_offset: 6,
+        day_block_count: 7,
+        day_block_bytes: 8,
+        day_block_lead_byte: 4,
+        week_name_offset: 62,
+        week_record_fixed_bytes: 81,
         group_lead_byte: 2,
         group_label_marker: None,
         longest_name_bytes: 256,

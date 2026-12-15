@@ -377,7 +377,7 @@ pub fn club_layouts_for(info: &SaveInfo) -> Result<ClubLayouts> {
                 info.game
             ))
         })?;
-    if let Some(table) = club_table_of_build(&info.build) {
+    if let Some(table) = club_table_of_build(info) {
         layouts.table = table;
     }
     Ok(layouts)
@@ -389,11 +389,10 @@ pub fn club_layouts_for(info: &SaveInfo) -> Result<ClubLayouts> {
 /// walked with 27.0.0's numbers the row lands five bytes short of its footer, which the counted
 /// table reports as framing that does not fit. Everything else in the row, and every other
 /// registration of that build, is 27.0.0's.
-fn club_table_of_build(build: &str) -> Option<&'static ClubTableLayout> {
-    match build {
-        "27.1.1+2511875" => Some(&fm27::CLUB_TABLE_27_1_1),
-        _ => None,
-    }
+/// The same walk closes all 32,628 counted rows on 27.2.1.
+fn club_table_of_build(info: &SaveInfo) -> Option<&'static ClubTableLayout> {
+    (info.game == "FM27" && (info.build == "27.1.1+2511875" || info.measured_2721_game_db()))
+        .then_some(&fm27::CLUB_TABLE_27_1_1)
 }
 
 /// Build the club index of one decompressed `game_db`, timing each stage.
@@ -1650,8 +1649,7 @@ mod tests {
         assert!(err.to_string().contains("headers=1, walked=1, enclosing=0"));
     }
 
-    #[test]
-    fn counted_table_binds_scanned_club_and_rejects_truncated_count() {
+    fn counted_table_fixture(with_full_finance: bool) -> (Vec<u8>, usize) {
         let layouts = club_layouts(27).unwrap();
         let table = layouts.table;
         let mut bytes = vec![0xfe; 16]; // bytes from the preceding section
@@ -1666,8 +1664,20 @@ mod tests {
                 bytes.extend((name.len() as u32).to_le_bytes());
                 bytes.extend(name.as_bytes());
             }
+            let full = with_full_finance && ordinal == 1;
+            let tag = if full {
+                table.full_finance_tag
+            } else {
+                table.empty_finance_tag
+            };
+            let finance = if full {
+                fm27::CLUB_TABLE_27_1_1.full_finance
+            } else {
+                &[]
+            };
             for (steps, tag) in [
-                (table.after_names, Some(table.empty_finance_tag as u8)),
+                (table.after_names, Some(tag as u8)),
+                (finance, None),
                 (table.after_finance, None),
             ] {
                 for step in steps {
@@ -1685,6 +1695,29 @@ mod tests {
                 bytes.extend((200 + ordinal as u32).to_le_bytes());
             }
         }
+        (bytes, header)
+    }
+
+    #[test]
+    fn the_2721_club_walk_preserves_full_finance_and_still_requires_the_footer() {
+        let (mut bytes, header) = counted_table_fixture(true);
+        let info = crate::info::fixture_2721();
+        let measured = club_layouts_for(&info).unwrap();
+        let old = club_layouts(27).unwrap();
+        assert!(walk_club_table(&bytes, header as i64, old.table).is_none());
+        let (scanned, _) = scan_club_records(&bytes, measured.records);
+        assert_eq!(
+            bind_club_table(&bytes, scanned, &measured).unwrap().len(),
+            2
+        );
+        bytes.pop();
+        assert!(walk_club_table(&bytes, header as i64, measured.table).is_none());
+    }
+
+    #[test]
+    fn counted_table_binds_scanned_club_and_rejects_truncated_count() {
+        let (mut bytes, header) = counted_table_fixture(false);
+        let layouts = club_layouts(27).unwrap();
         let (scanned, _) = scan_club_records(&bytes, layouts.records);
         assert_eq!(scanned.len(), 1);
         assert_eq!((scanned[0].club_index, scanned[0].uid), (1, 201));
@@ -1781,7 +1814,7 @@ mod tests {
     #[test]
     fn the_2711_club_table_is_the_2711_save_s_own() {
         // 27.1.1 moved five bytes into the finance block that closes a full-finance club row;
-        // every other build of the edition still frames it with 27.0.0's numbers.
+        // older and unmeasured builds still use 27.0.0's numbers.
         let newest = layouts_for("FM27", "27.1.1+2511875").table;
         let previous = layouts_for("FM27", "27.0.0+2486695").table;
         assert_eq!(

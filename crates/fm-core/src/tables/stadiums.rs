@@ -1,7 +1,7 @@
 //! The `stadiums` table: every ground the save's database holds, the club that owns it, and the
 //! clubs that play their home matches there.
 //!
-//! Ported from `fmsave`'s `readers/stadiums.py`, quirks included. The table is a run of 181-byte
+//! Ported from `fmsave`'s `readers/stadiums.py`, quirks included. The table is a run of 181- or 184-byte
 //! rows whose first field is the row's own ordinal, counting from one, and that ordinal is what
 //! makes the table findable at all: nothing else in `game_db` says where it starts, the head sits
 //! at no fixed fraction of the section, and the uid words are ordinary small integers. A pattern
@@ -101,6 +101,9 @@ pub fn stadium_layouts(major: u16) -> Option<&'static StadiumTableLayout> {
 
 /// The stadium layout of the save's game, or the error `fm` reports when it carries none.
 pub fn stadium_layouts_for(info: &SaveInfo) -> Result<&'static StadiumTableLayout> {
+    if info.measured_2721_game_db() {
+        return Ok(&fm27::STADIUM_TABLE_27_2_1);
+    }
     info.game
         .strip_prefix("FM")
         .and_then(|major| major.parse::<u16>().ok())
@@ -1130,5 +1133,30 @@ mod tests {
              \"unknown\":{\"u17\":1323,\"u25\":0,\"b33\":15,\"date_58\":124518401,\
              \"flags_156\":0}}"
         );
+    }
+    #[test]
+    fn the_2721_grounds_reach_the_closing_marker_after_an_inline_name() {
+        let layout_2721 = stadium_layouts_for(&crate::info::fixture_2721()).unwrap();
+        let name = "Estádio";
+        let end = 14 * 184 + 4 + name.len();
+        let mut buf = vec![0u8; end + 184];
+        for i in 0..=13 {
+            write_plain_row(&mut buf, 184 * i64::from(i), i, 600 + i);
+        }
+        let row = &mut buf[13 * 184..end];
+        for (off, value) in [(70, 900u16), (72, 550), (74, 1100), (76, 700)] {
+            row[off..off + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        row[159] = 16;
+        row[161..165].copy_from_slice(&(name.len() as u32).to_le_bytes());
+        row[165..165 + name.len()].copy_from_slice(name.as_bytes());
+        write_closing_header(&mut buf, end as i64, 14, 614);
+        assert!(read_index(&buf, layout()).is_err());
+        let grounds = read_index(&buf, layout_2721).unwrap();
+        assert!(grounds.reached_table_end);
+        assert_eq!(grounds.rows.len(), 14);
+        assert_eq!(grounds.rows[13].name.as_deref(), Some(name));
+        assert_eq!(grounds.rows[13].pitch_min_length, 900);
+        assert_eq!(grounds.rows[13].pitch_max_width, 700);
     }
 }
