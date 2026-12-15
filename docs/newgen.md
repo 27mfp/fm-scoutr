@@ -44,6 +44,19 @@ restores the XML only, not the staged database assignment. The next sync
 will publish those assignments again. If exhausted, add eligible pictures
 and re-import the folder before syncing.
 
-The current phase stops short of automatic classification, live profile
-collection and dedicated desktop UI. No running game is needed for these
-commands, and no secret or save is sent to any external service.
+The desktop NewGens tab and these tools share the same catalog guards.
+NewGen classification and live profile collection still require separate
+evidence. No running game is needed, and no secret or save is sent to any
+external service.
+
+## Optional discovery preview on CLI and MCP
+
+With FM_SCOUTR_NEWGEN_PACK unset, an explicit FM_SCOUTR_GRAPHICS (or its
+legacy equivalent) lets **save_newgen_facepack_import** / **fm
+newgen_facepack_import** preview a single eligible pack under those
+host-configured roots, using the existing catalog and verified manifest.
+The response reports pack_discovered without exposing filesystem paths.
+No tool argument can supply scan roots. Discovery does not apply an
+import: to write, set FM_SCOUTR_NEWGEN_PACK to the intended folder and
+review the normal guarded apply. Synchronization still has its own
+preview/confirmation. See [the local discovery rules](newgen-store.md#find-a-local-facepack-first).

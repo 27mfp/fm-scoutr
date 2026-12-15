@@ -26,10 +26,41 @@ fn run(args: &Value, action: Action<'_>) -> ToolResult {
         .as_i64()
         .ok_or_else(|| invalid("snapshot out of range"))?;
     let apply = args["apply"].as_bool().unwrap_or(false);
+    let catalog = location("FM_SCOUTR_NEWGEN_CATALOG")?;
+    let roster = location("FM_SCOUTR_NEWGEN_ROSTER")?;
+    if action == Action::Import && !apply && std::env::var_os("FM_SCOUTR_NEWGEN_PACK").is_none() {
+        // Opt in from the host, never via a tool argument. Do not return absolute
+        // directory names over MCP and never resolve an implicit pack for a write.
+        let configured = fm_core::paths::env_override("FM_SCOUTR_GRAPHICS", "FM_SCOUT_GRAPHICS")
+            .ok_or_else(|| {
+                invalid(
+                    "Set FM_SCOUTR_NEWGEN_PACK, or set FM_SCOUTR_GRAPHICS for a discovery preview",
+                )
+            })?;
+        let roots: Vec<_> = std::env::split_paths(&configured).collect();
+        let pack = newgen::discover(&roots)
+            .map_err(|e| invalid(e.to_string()))?
+            .ok_or_else(|| {
+                invalid("No eligible unmapped NewGen pack in the configured graphics roots")
+            })?;
+        let mut result = newgen::run(
+            &catalog,
+            &pack.path,
+            &roster,
+            id,
+            Action::ImportDiscovered,
+            false,
+        )
+        .map_err(|e| invalid(e.to_string()))?;
+        result["pack_discovered"] = Value::Bool(true);
+        result["apply_requires"] =
+            Value::String("Set FM_SCOUTR_NEWGEN_PACK to the intended folder on the host".into());
+        return Ok(result);
+    }
     newgen::run(
-        &location("FM_SCOUTR_NEWGEN_CATALOG")?,
+        &catalog,
         &location("FM_SCOUTR_NEWGEN_PACK")?,
-        &location("FM_SCOUTR_NEWGEN_ROSTER")?,
+        &roster,
         id,
         action,
         apply,
