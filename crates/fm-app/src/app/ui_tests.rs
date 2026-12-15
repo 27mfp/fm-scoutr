@@ -1275,6 +1275,7 @@ fn every_tab_answers_its_key(cx: &mut TestAppContext) {
         ("alt-3", View::Catalog(fm_store::View::Staff)),
         ("alt-1", View::Players),
         ("alt-4", View::Compare),
+        ("alt-n", View::NewGens),
     ] {
         cx.simulate_keystrokes(keys);
         cx.run_until_parked();
@@ -1297,6 +1298,7 @@ fn every_tab_answers_its_key(cx: &mut TestAppContext) {
             "manage" => "tab-manage",
             "home" => "tab-home",
             "fixtures" => "tab-fixtures",
+            "newgens" => "tab-newgens",
             other => panic!("the {other} tab has no selector in this test"),
         };
         assert!(
