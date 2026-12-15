@@ -98,17 +98,34 @@ fn says_no_adverts(text: &str) -> bool {
         ],
     )
 }
-fn read_snapshot() -> R<(Vec<String>, Option<usize>)> {
-    let centre = panel(&["JobCentreCard"])?;
-    if let Some(list) = list_root(&centre)? {
-        return snapshot(&list);
+type Snapshot = (Vec<String>, Option<usize>);
+
+/// The default #296 Job Centre contains vacancies from other clubs, not a
+/// receipt that the managed club has zero ads. Recognise its rendered shape
+/// without interpreting the translated job names as adverts.
+fn vacancy_board(nodes: &[ui::Element]) -> bool {
+    let has = |name: &str, owner: &str| {
+        nodes
+            .iter()
+            .any(|e| e.name.as_deref() == Some(name) && e.under(owner) && ui::plain(e).is_some())
+    };
+    has("CellText", "OpenCardButton")
+        && has("text", "TIFO-TableHeaderTemplate")
+        && has("primary-text", "NationLink")
+        && has("Position", "PositionValid-Switch")
+}
+
+/// None is a bound vacancies board, not an empty or complete advert list.
+fn read_snapshot(centre: &ui::Element) -> R<Option<Snapshot>> {
+    if let Some(list) = list_root(centre)? {
+        return snapshot(&list).map(Some);
     }
     // A remove-advert event is evidence of a current advert regardless of the
     // table's template name. Do not equate every generic primary-text with an ad.
     let mut names = vec![];
     let mut row_paths = std::collections::BTreeSet::new();
-    for control in controls(&centre, REMOVE_EVENT, REMOVE_BUTTON)? {
-        let row = row_for(&centre, &control)?;
+    for control in controls(centre, REMOVE_EVENT, REMOVE_BUTTON)? {
+        let row = row_for(centre, &control)?;
         if row_paths.insert(row.path.clone()) {
             let titles = named(&row, TITLES)?
                 .into_iter()
@@ -118,7 +135,7 @@ fn read_snapshot() -> R<(Vec<String>, Option<usize>)> {
             names.push(unique(titles, "title in a current advert row")?);
         }
     }
-    let counters = named(&centre, COUNTERS)?;
+    let counters = named(centre, COUNTERS)?;
     let total: Option<usize> = match counters.as_slice() {
         [] => None,
         [n] => Some(
@@ -128,7 +145,7 @@ fn read_snapshot() -> R<(Vec<String>, Option<usize>)> {
         ),
         _ => return Err(unavailable("ambiguous current-advert count")),
     };
-    let messages = texts(&centre)?;
+    let messages = texts(centre)?;
     let empty = messages
         .iter()
         .filter_map(ui::plain)
@@ -141,17 +158,38 @@ fn read_snapshot() -> R<(Vec<String>, Option<usize>)> {
         ));
     }
     if names.is_empty() && !empty && total != Some(0) {
+        if total.is_none() && vacancy_board(&messages) {
+            return Ok(None);
+        }
         return Err(unavailable(
             "JobCentreCard is visible but has no identifiable current-advert rows, advert-specific zero count or explicit no-adverts message; inspect its visible subtree",
         ));
     }
-    Ok((names, total.or(empty.then_some(0))))
+    Ok(Some((names, total.or(empty.then_some(0)))))
 }
 pub(crate) fn list() -> ToolResult {
     if !ui::panel_open("JobCentreCard")? {
         secondary_tabs::open_by_event("RecruitmentScreen", "JobCentreCard")?;
     }
-    let (ads, count) = read_snapshot()?;
+    let centre = panel(&["JobCentreCard"])?;
+    let (ads, count) = match read_snapshot(&centre)? {
+        Some(known) => known,
+        None => {
+            // Vacancy rows can bind before the club's advert widget. Allow
+            // late evidence on that same card without opening or placing an ad.
+            ui::poll_for(3, || {
+                let fresh = panel(&["JobCentreCard"])?;
+                if fresh.path != centre.path {
+                    return Err(unavailable("Job Centre changed while waiting for adverts"));
+                }
+                read_snapshot(&fresh)
+            })?.ok_or_else(|| unavailable(
+                "Job Centre shows vacancies, not a verified list of the managed club's adverts; total unknown"
+            ).with_details(json!({"scope":"vacancy_board_only","panel":"JobCentreCard",
+                "total":null,"verified":false}))
+              .next("Inspect the club's active advert or explicit no-adverts text with game_ui_find. A vacancy list, even when empty, is not that evidence."))?
+        }
+    };
     Ok(json!({"adverts":ads,"total":count,"scope":"visible_rows"}))
 }
 pub(crate) fn run(v: &Value) -> ToolResult {
@@ -173,7 +211,9 @@ pub(crate) fn run(v: &Value) -> ToolResult {
         button(&target(&root, title)?, REMOVE_EVENT, REMOVE_BUTTON)
     })?;
     verified("remove staff advert", || {
-        let (after, total) = read_snapshot()?;
+        let Some((after, total)) = read_snapshot(&panel(&["JobCentreCard"])?)? else {
+            return Ok(None);
+        };
         Ok((total == Some(after.len()) && removed(&before, &after, title)).then_some(()))
     })?;
     Ok(json!({"removed":title,"verified":true}))
@@ -189,8 +229,6 @@ mod tests {
         },
     };
 
-    // Only the observed parent and navigation are known from #296. These shapes
-    // are regression fixtures, not a purported capture of Arsenal's Job Centre.
     fn list_with(nodes: Vec<Value>, binding: Option<&'static str>) -> ToolResult {
         let centre = fake::element("0", Some("JobCentreCard"), "VisualElement", None, &[]);
         let mut elements = vec![centre];
@@ -303,6 +341,118 @@ mod tests {
             assert!(removed(&a, &["X".into()], target));
             assert!(!removed(&a, &["Y".into()], target));
             assert!(!removed(&[target.into(), target.into()], &[], target));
+        }
+    }
+
+    #[test]
+    fn public_vacancies_are_not_our_adverts_and_do_not_prove_an_empty_list() {
+        for late in [None, Some("0"), Some("1")] {
+            let mut reads = 0;
+            let srv = ScriptedServer::start(move |line| {
+                let req: Value = serde_json::from_str(line).unwrap();
+                let reply = match req["op"].as_str().unwrap() {
+                    "game_state" => json!({"is_live_match":false,"open_panels":["JobCentreCard"]}),
+                    "ui_find" => {
+                        let mut nodes = vec![
+                            fake::element("0", Some("JobCentreCard"), "VisualElement", None, &[]),
+                            fake::element(
+                                "0/1",
+                                Some("CellText"),
+                                "SIText",
+                                Some("Managerial Vacancies"),
+                                &["OpenCardButton", "Header", "Content"],
+                            ),
+                            fake::element(
+                                "0/2",
+                                Some("text"),
+                                "SIText",
+                                Some("Vacancy"),
+                                &["TIFO-TableHeaderTemplate"],
+                            ),
+                            fake::element(
+                                "0/3",
+                                Some("primary-text"),
+                                "SIText",
+                                Some("Blackpool U18s"),
+                                &["View"],
+                            ),
+                            fake::element(
+                                "0/4",
+                                Some("primary-text"),
+                                "SIText",
+                                Some("ENG"),
+                                &["NationLink", "View"],
+                            ),
+                            fake::element(
+                                "0/5",
+                                Some("Position"),
+                                "SIText",
+                                Some("5th"),
+                                &["PositionValid-Switch", "View"],
+                            ),
+                            fake::element(
+                                "0/6",
+                                None,
+                                "SIText",
+                                Some("Goalkeeping Coach"),
+                                &["View"],
+                            ),
+                        ];
+                        if req["name"] == "JobCentreCard" {
+                            reads += 1;
+                        }
+                        if let Some(total) = late.filter(|_| reads >= 2) {
+                            nodes.push(fake::element(
+                                "0/7",
+                                Some("AdvertsCount"),
+                                "SIText",
+                                Some(total),
+                                &[],
+                            ));
+                            if total == "1" {
+                                nodes.push(fake::element(
+                                    "0/8",
+                                    Some("row"),
+                                    "VisualElement",
+                                    None,
+                                    &[],
+                                ));
+                                nodes.push(fake::element(
+                                    "0/8/1",
+                                    Some("JobRoleName"),
+                                    "SIText",
+                                    Some("Preparador"),
+                                    &[],
+                                ));
+                                nodes.push(fake::element(
+                                    "0/8/2",
+                                    Some("RemoveJobAdvertButton"),
+                                    "SIButton",
+                                    None,
+                                    &[],
+                                ));
+                            }
+                        }
+                        fake::find(&nodes, &req)
+                    }
+                    "ui_bindings" => json!({"items":[]}),
+                    op => panic!("read-only list attempted {op}"),
+                };
+                json!({"id":id_of(line),"ok":true,"result":reply}).to_string()
+            });
+            let _env = BridgeEnv::set(srv.addr());
+            let got = engine::execute("game_staff_adverts_manage", &json!({}));
+            match late {
+                None => {
+                    let err = got.unwrap_err();
+                    let d = err.details.unwrap();
+                    assert_eq!(d["scope"], "vacancy_board_only");
+                    assert_eq!(d["verified"], false);
+                    assert!(d["total"].is_null());
+                }
+                Some("0") => assert_eq!(got.unwrap()["total"], 0),
+                _ => assert_eq!(got.unwrap()["adverts"], json!(["Preparador"])),
+            }
         }
     }
 }
