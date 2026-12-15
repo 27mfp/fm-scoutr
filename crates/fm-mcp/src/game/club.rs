@@ -1260,6 +1260,7 @@ pub(crate) fn parse_squad_dynamics(texts: &[(Option<String>, String)]) -> Value 
 /// Visão Geral) and read player issues, unhappy summary, social groups and squad happiness.
 pub fn squad_dynamics_read(_arguments: &Value) -> ToolResult {
     let card = open_squad_dynamics()?;
+    super::secondary_tabs::guard_squad_report(SQUAD_ATMOSPHERE_CARD, &card)?;
     let raw = shown(json!({"type": "SIText", "under": card, "limit": 120}))?;
     let texts: Vec<(Option<String>, String)> = raw
         .into_iter()
@@ -4738,6 +4739,7 @@ pub fn captains_manage(arguments: &Value) -> ToolResult {
 /// players under monitoring, and season injury summary.
 pub fn medical_read(_arguments: &Value) -> ToolResult {
     let report_path = open_squad_first_team_entry(&MEDICAL_LABELS, MEDICAL_REPORT)?;
+    super::secondary_tabs::guard_squad_report(MEDICAL_REPORT, &report_path)?;
     let texts = shown(json!({ "type": "SIText", "under": report_path, "limit": 160 }))?;
 
     let mut injuries: Vec<Value> = Vec::new();
@@ -5578,6 +5580,7 @@ pub fn promises_read(_arguments: &Value) -> ToolResult {
             .into_iter()
             .find(|el| el.shown && el.name.as_deref() == Some(PROMISES_CARD)))
     })?;
+    super::secondary_tabs::guard_squad_report(PROMISES_CARD, &root.path)?;
     let texts: Vec<String> = shown(json!({ "type": "SIText", "under": root.path, "limit": 120 }))?
         .into_iter()
         .filter_map(|el| plain(&el))
