@@ -17,6 +17,7 @@ pub(super) enum View {
     Manage,
     Home,
     Fixtures,
+    NewGens,
 }
 
 impl View {
@@ -33,6 +34,7 @@ impl View {
             View::Manage => "Manage",
             View::Home => "Home",
             View::Fixtures => "Fixtures",
+            View::NewGens => "NewGens",
         }
     }
 
@@ -49,6 +51,7 @@ impl View {
             View::Manage => "actions",
             View::Home => "cards",
             View::Fixtures => "fixtures",
+            View::NewGens => "portraits",
         }
     }
 
@@ -65,6 +68,7 @@ impl View {
             View::Manage => "action",
             View::Home => "card",
             View::Fixtures => "fixture",
+            View::NewGens => "portrait",
         }
     }
 
@@ -81,6 +85,7 @@ impl View {
             View::Manage => "manage",
             View::Home => "home",
             View::Fixtures => "fixtures",
+            View::NewGens => "newgens",
         }
     }
 
@@ -97,11 +102,12 @@ impl View {
             View::Manage => "Alt+8",
             View::Home => "Alt+9",
             View::Fixtures => "Alt+0",
+            View::NewGens => "Alt+N",
         }
     }
 
     /// The views a reader can pick, in the order the switcher lists them.
-    pub(super) const ALL: [View; 10] = [
+    pub(super) const ALL: [View; 11] = [
         View::Players,
         View::Catalog(CatalogView::Clubs),
         View::Catalog(CatalogView::Staff),
@@ -112,6 +118,7 @@ impl View {
         View::Manage,
         View::Home,
         View::Fixtures,
+        View::NewGens,
     ];
 }
 

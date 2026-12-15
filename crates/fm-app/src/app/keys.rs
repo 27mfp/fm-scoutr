@@ -15,6 +15,7 @@ gpui::actions!(
         ShowManage,
         ShowHome,
         ShowFixtures,
+        ShowNewGens,
         ToggleSidebar,
         ToggleCommandPalette,
         ToggleChat,
@@ -37,6 +38,7 @@ pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScoutr>) {
         KeyBinding::new("alt-8", ShowManage, None),
         KeyBinding::new("alt-9", ShowHome, None),
         KeyBinding::new("alt-0", ShowFixtures, None),
+        KeyBinding::new("alt-n", ShowNewGens, None),
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
         KeyBinding::new("ctrl-k", ToggleCommandPalette, None),
         KeyBinding::new("ctrl-j", ToggleChat, None),
@@ -111,6 +113,7 @@ pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScoutr>) {
     let manage = view.clone();
     let home = view.clone();
     let fixtures = view.clone();
+    let newgens = view.clone();
     cx.on_action(move |_: &ShowSaves, cx| {
         let _ = view.update(cx, |this, cx| this.set_view(View::Saves, cx));
     });
@@ -125,6 +128,9 @@ pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScoutr>) {
     });
     cx.on_action(move |_: &ShowHome, cx| {
         let _ = home.update(cx, |this, cx| this.set_view(View::Home, cx));
+    });
+    cx.on_action(move |_: &ShowNewGens, cx| {
+        let _ = newgens.update(cx, |this, cx| this.set_view(View::NewGens, cx));
     });
     cx.on_action(move |_: &ShowFixtures, cx| {
         let _ = fixtures.update(cx, |this, cx| this.set_view(View::Fixtures, cx));
