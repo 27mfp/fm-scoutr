@@ -292,7 +292,11 @@ fn staff_adverts_are_listed_without_apply_and_removal_proves_the_other_rows_surv
 }
 #[test]
 fn saved_preset_requires_matching_active_name_after_loading() {
-    for name in ["Titulares", "Starting eleven"] {
+    for (name, other_changes) in [
+        ("Titulares", false),
+        ("Starting eleven", false),
+        ("Titulares", true),
+    ] {
         let n = Arc::new(AtomicUsize::new(0));
         let seen = n.clone();
         let srv = scripted(move |q| match q["op"].as_str().unwrap() {
@@ -304,6 +308,16 @@ fn saved_preset_requires_matching_active_name_after_loading() {
                     node("0/1/1", "preset-name", "SIText", Some(name)),
                     node("0/1/2", "LoadTeamSelectionButton", "SIButton", None),
                     node(
+                        "0/3/0",
+                        "preset-name",
+                        "SIText",
+                        Some(if other_changes && count(&seen) != 0 {
+                            "X"
+                        } else {
+                            "Y"
+                        }),
+                    ),
+                    node(
                         "0/2",
                         "CurrentPresetName",
                         "SIText",
@@ -312,7 +326,8 @@ fn saved_preset_requires_matching_active_name_after_loading() {
                 ],
                 q,
             ),
-            "ui_bindings" => json!({"items":[]}),
+            "ui_bindings" => json!({"items": q["paths"].as_array().unwrap().iter()
+                .map(|path| json!({"path":path,"events":[]})).collect::<Vec<_>>()}),
             "ui_press" => {
                 assert_eq!(q["path"], "0/1/2");
                 seen.fetch_add(1, Ordering::SeqCst);
@@ -324,9 +339,12 @@ fn saved_preset_requires_matching_active_name_after_loading() {
         let done = engine::execute(
             "game_team_selection_preset",
             &json!({"action":"load","name":name,"apply":true}),
-        )
-        .unwrap();
-        assert_eq!(done["verified"], true);
+        );
+        if other_changes {
+            assert_eq!(done.unwrap_err().code, crate::reply::Code::NotConfirmed);
+        } else {
+            assert_eq!(done.unwrap()["verified"], true);
+        }
         assert_eq!(count(&n), 1);
     }
 }
@@ -453,9 +471,11 @@ fn tactic_rename_confirms_the_field_then_the_same_slot_in_both_languages() {
 }
 #[test]
 fn save_and_rename_confirm_the_exact_text_and_report_the_resulting_preset_list() {
-    for (action, old, new) in [
-        ("save", "", "Onze principal"),
-        ("rename", "Starting XI", "Reserves"),
+    for (action, old, new, other_changes) in [
+        ("save", "", "Onze principal", false),
+        ("rename", "Starting XI", "Reserves", false),
+        ("save", "", "Starting XI", true),
+        ("rename", "Onze inicial", "Reservas", true),
     ] {
         let mut phase = 0;
         let mut field = String::new();
@@ -465,6 +485,16 @@ fn save_and_rename_confirm_the_exact_text_and_report_the_resulting_preset_list()
                 let mut xs = vec![
                     node("0", "TeamSelectionPresets", "VisualElement", None),
                     node("0/0", "SaveTeamSelectionButton", "SIButton", None),
+                    node(
+                        "0/3/0",
+                        "preset-name",
+                        "SIText",
+                        Some(if other_changes && phase == 2 {
+                            "X"
+                        } else {
+                            "Y"
+                        }),
+                    ),
                 ];
                 if !old.is_empty() || phase == 2 {
                     xs.extend([
@@ -498,7 +528,8 @@ fn save_and_rename_confirm_the_exact_text_and_report_the_resulting_preset_list()
                 }
                 fake::find(&xs, q)
             }
-            "ui_bindings" => json!({"items":[]}),
+            "ui_bindings" => json!({"items": q["paths"].as_array().unwrap().iter()
+                .map(|path| json!({"path":path,"events":[]})).collect::<Vec<_>>()}),
             "ui_set_value" => {
                 assert_eq!(q["path"], "1/1");
                 field = q["value"].as_str().unwrap().into();
@@ -525,8 +556,13 @@ fn save_and_rename_confirm_the_exact_text_and_report_the_resulting_preset_list()
         if action == "rename" {
             args["new_name"] = json!(new)
         }
-        let result = engine::execute("game_team_selection_preset", &args).unwrap();
-        assert_eq!(result["name"], new);
-        assert_eq!(result["verified"], true);
+        let result = engine::execute("game_team_selection_preset", &args);
+        if other_changes {
+            assert_eq!(result.unwrap_err().code, crate::reply::Code::NotConfirmed);
+        } else {
+            let result = result.unwrap();
+            assert_eq!(result["name"], new);
+            assert_eq!(result["verified"], true);
+        }
     }
 }
