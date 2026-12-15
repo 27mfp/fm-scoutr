@@ -49,3 +49,107 @@ holdout saves including women's football and earlier builds. Confirm one
 r- mapping in game after reload, and confirm the two real-player controls
 are unchanged. Until then use explicit confirmed inputs only. No live proof
 is claimed, and no save writer, build allowlist or compatibility rule changes.
+
+## Live read-only diagnostic: one visible profile
+
+Neither Scoutr's lineup `Index`/`PlayerIndex`, the local index in an
+SIText link, nor the text returned by `PersonReference.GetPersistentIdentity()`
+has been calibrated as the public numeric graphics ID. The last is an opaque
+**in-session identity**. RegenerateFM's
+[profile implementation](https://github.com/robdmac/RegenerateFM/blob/013ce2e3a3d1fcee126032eaeef6f58367344613/src/RegenerateFM.FM26/Profiles.cs)
+points to `ReportHeader.objectID` aliasing `Person.UniqueId` and to
+`Person.IsPersonFemale`; it also has an FM27 header-mapping path. That is a
+candidate lead, not Scoutr live evidence. Its
+[image code](https://github.com/robdmac/RegenerateFM/blob/013ce2e3a3d1fcee126032eaeef6f58367344613/src/RegenerateFM.FM26/Generation.cs)
+shows an FM26 convention for generated textures and silhouettes, not an
+explicit NewGen bit on FM27.
+
+The local bridge op `newgen_evidence` does **not** create a binding, traverse
+the game's people list, read a photo file, assign a portrait, or expose a
+marker through MCP/Chat. It accepts a single element path (`path`) inside the
+one visible, unobscured `PlayerReport` header. It must observe one typed
+`FM.UI.PersonReference` on that header's own ancestor chain. A path-only call
+returns at most that opaque identity. A second call requires an exact
+`person` match and reads only fixed candidate fields in already-bound values
+with that same typed subject (the record or root's own fields, not another
+row's fields). It returns:
+
+- `candidate_graphic_id`: a positive typed integer from a supported person-ID
+  or header-alias key. It is not necessarily the public graphics ID.
+- `is_newgen_binding` and `is_person_female_binding`: strict Boolean boxes and
+  their allowlisted binding names. An observed Boolean false is an output,
+  not a substitute for missing or unrecognised values.
+- `portrait_hint`: only the category of a matching address already in an
+  identity-bound visible record (`generated_texture`, `default_silhouette`,
+  or `other`); neither the address itself nor an origin judgment is output.
+
+Each observation is `observed`, `unavailable`, `wrong_type_or_value`, or
+`conflicting`. Only `observed` contains a value. The whole response can
+instead refuse the target, owner, identity or scan budget. In all cases
+`calibrated` and `eligible_for_manifest` are false; do not feed this payload
+to the manifest. The probe does not know if the NewGen Boolean exists on
+this build or is bound by this screen.
+
+### Reproduce safely in FM27
+
+1. From the tested Git checkout, run
+   `dotnet run --project plugin/tests/NewGenEvidenceTests`. This is a
+   synthetic binding/adapter test, not a check against FM's binaries.
+2. On the machine where the game is installed, build the plugin using
+   `FM_GAME_DIR=/path/to/Football-Manager-27 ./plugin/build.sh`. Load the
+   resulting DLL only in a separate test installation and disposable
+   career/save, following the [1920×1080 fullscreen isolated desktop rules](game/README.md#isolated-desktop-for-live-tests).
+   If a separate test installation is unavailable, stop before deploying.
+   Do not interrupt a personal game session or replace its plugin. Record the
+   save build and Steam build ID.
+3. In the isolated game, select a player from an independently labeled
+   control list, open their profile, and leave the profile visible without
+   a modal. Use the existing read-only `game_ui_find` for `PlayerReport`,
+   then for `ReportHeader` (or `OverviewTitleBar`) under the report path.
+   If necessary choose its `PlayerName` or `PersonImage` and pass that exact
+   path. Do not substitute a title from a background screen. Verify the
+   game actually displays the intended person. Set `NEWGEN_UI_PATH` to the
+   reported path. Against the loopback bridge of that same isolated game:
+
+   Substitute the actual isolated bridge port and numeric path:
+
+   ~~~sh
+   NEWGEN_UI_PATH='0/…' FM_BRIDGE_PORT=27127 python3 - <<'PY'
+   import json, os, socket
+
+   path = os.environ["NEWGEN_UI_PATH"]
+   port = int(os.environ.get("FM_BRIDGE_PORT", "27127"))
+
+   def probe(n, **fields):
+       request = dict(id=n, op="newgen_evidence", path=path, **fields)
+       with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+           conn.sendall((json.dumps(request) + "\n").encode())
+           with conn.makefile("rb") as stream:
+               return json.loads(stream.readline(8192))
+
+   first = probe(1)
+   subject = first.get("result") or {}
+   if subject.get("status") != "subject_only":
+       print(json.dumps(first, ensure_ascii=False))
+   else:
+       second = probe(2, person=subject["person"])
+       print(json.dumps(second, ensure_ascii=False))
+   PY
+   ~~~
+
+4. Compare the candidate numeric ID against a public ID independently
+   shown by the game (or a validated graphics mapping), not against a row
+   number. Confirm the same values for known NewGens and real-player
+   controls with and without a licensed photo, men and women, and free
+   agents. Repeat in two snapshots and one untouched holdout. Only send
+   sanitized examples: build, whether the report/header and typed link
+   resolved, observation status/type/value (mask IDs consistently), and
+   the independent control label. Don't send a save, full binding dump,
+   player names, local paths, or screenshots with other players.
+
+If the typed reference is missing, the follow-up needed is the **public
+shape only** of the active report's own header control, its already-bound
+person-reference type, and the same record's candidate keys and data types.
+If no named typed NewGen Boolean can be proven, a generated texture,
+silhouette, unknown ID, or empty response is not a classification. Keep
+the manually attested workflow and automatic assignments gated.
