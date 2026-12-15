@@ -74,6 +74,7 @@ internal static class SquadRead
         // Club selection bindings are unchanged. Some national rows exist only as controls:
         // their rendered name button binds the person, not a row Record in the global tree.
         var unresolvedPaths = new List<string>();
+        var samples = new List<object>();
         var national = NationalPeople.Read(filter, (id, source) =>
         {
             if (!people.TryGetValue(id, out var known))
@@ -83,7 +84,7 @@ internal static class SquadRead
                 people.Add(id, known);
             }
             known.BoundAt.Add(source);
-        }, open, path => { if (unresolvedPaths.Count < 3) unresolvedPaths.Add(path); });
+        }, open, path => { if (unresolvedPaths.Count < 3) unresolvedPaths.Add(path); }, samples);
         var list = new List<Dictionary<string, object>>();
         foreach (var (person, (entries, boundAt)) in people)
         {
@@ -107,6 +108,7 @@ internal static class SquadRead
             ["national_name_cells"] = national.Observed,
             ["national_unresolved"] = national.Unresolved,
             ["national_unresolved_paths"] = unresolvedPaths,
+            ["national_binding_samples"] = samples,
             ["note"] = !national.Complete
                 ? "national player bindings are partial: the table or an unambiguous bound person reference is unavailable"
                 : nationalOnly ? "only typed references from rendered national player rows; no global/task records or inferred selection indices"
