@@ -8,6 +8,8 @@ use crate::reply::ToolResult;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
+mod team_analysis;
+
 const SECTIONS: &[(&str, &[&str])] = &[
     (
         "expected_xi",
@@ -172,6 +174,9 @@ fn open_read_tab(
 pub(crate) fn opponent(_: &Value) -> ToolResult {
     let ids = &["TeamReportSite", "OpponentReportCard"];
     let root = panel(ids)?;
+    if let Some(radars) = team_analysis::read_if_active(&root, ids)? {
+        return Ok(radars);
+    }
     let ns = texts(&root)?;
     if let Some(v) = report(&ns, &row_nodes(&root, &ns)?) {
         return Ok(v);
