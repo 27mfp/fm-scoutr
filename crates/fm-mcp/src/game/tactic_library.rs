@@ -59,7 +59,7 @@ fn copy_destination(before: &Value, after: &Value) -> Option<u64> {
         .then_some(dest)
 }
 /// Passive picker read: tactic_choose can navigate when no picker is visible.
-fn copy_snapshot(owner: &ui::Element, before: &Value) -> R<Option<Value>> {
+fn picker_snapshot(owner: &ui::Element, before: &Value) -> R<Option<Value>> {
     let Some(p) = maybe_panel(&["tactics-picker"])? else {
         return Ok(None);
     };
@@ -88,7 +88,7 @@ fn copy_receipt(owner: &ui::Element, before: &Value) -> ToolResult {
     let mut last_observed = None;
     const STEP: &str = "Copy Tactic: one stable new destination slot";
     let (destination, after) = verified(STEP, || {
-        let now = copy_snapshot(owner, before)?;
+        let now = picker_snapshot(owner, before)?;
         if let Some(n) = &now { last_observed = Some(n.clone()); }
         let receipt = now.and_then(|n| copy_destination(before, &n).map(|d| (d,n)));
         let stable = receipt.is_some() && receipt == previous;
@@ -104,6 +104,67 @@ fn copy_receipt(owner: &ui::Element, before: &Value) -> ToolResult {
         "verification_scope":"one new rendered slot after Copy Tactic","tactic_contents_verified":false}),
     )
 }
+// #270: Clear Slot can finish without a confirmation or bind one after
+// the dropdown closes. Never re-open tactics while waiting for the receipt,
+// press an unrelated generic modal, or count one transient frame as deletion.
+fn clear_receipt(owner: &ui::Element, before: &Value) -> ToolResult {
+    const STEP: &str = "Clear Slot: stable removal of the requested slot";
+    let mut previous = None;
+    let mut last = None;
+    let mut confirmed = false;
+    let mut blocked_by = None;
+    let after = verified(STEP, || {
+        if maybe_panel(&["GenericModalDialog"])?.is_some() {
+            blocked_by = Some("GenericModalDialog");
+            return Err(unavailable("unknown confirmation left untouched"));
+        }
+        let dialogs = visible(json!({"name":"DeleteTacticDialog"}))?;
+        if !dialogs.is_empty() {
+            previous = None;
+            let dialog = unique(dialogs, "Clear Slot confirmation")?;
+            blocked_by = Some("DeleteTacticDialog");
+            if confirmed {
+                return Ok(None);
+            }
+            // Do not infer identity from a generic Confirm button alone.
+            checked_click(|| {
+                let current = unique(
+                    visible(json!({"name":"DeleteTacticDialog"}))?,
+                    "Clear Slot confirmation",
+                )?;
+                if current.path != dialog.path
+                    || picker_snapshot(owner, before)?.as_ref() != Some(before)
+                    || texts(&current)?.iter().filter(|n| {
+                        current.contains(n) && ui::plain(n).as_deref() == before["tactic"].as_str()
+                    }).count() != 1
+                {
+                    return Err(unavailable("cannot verify the tactic and picker in this delete dialog"));
+                }
+                button(&current, &["EventFmxDeleteTacticConfirm"], &["ConfirmButton"])
+            })?;
+            confirmed = true;
+            return Ok(None);
+        }
+        blocked_by = None;
+        let now = picker_snapshot(owner, before)?;
+        if let Some(v) = &now {
+            last = Some(v.clone());
+        }
+        let receipt = now.filter(|v| {
+            changed_slot(before, v, "delete", "")
+                && v["tactic"].as_str().is_some_and(|s| !s.trim().is_empty())
+        });
+        let stable = receipt.is_some() && receipt == previous;
+        previous = receipt;
+        Ok(if stable { previous.clone() } else { None })
+    })
+    .map_err(|e| e.next(
+        "Do not repeat Clear Slot. Inspect the active tactic, visible slot numbers and any remaining confirmation dialog with game_ui_find."
+    ).with_details(json!({"step":STEP,"before":before,"last_observed":last,"verified":false,
+       "confirmation_sent":confirmed,"blocking_dialog":blocked_by})))?;
+    Ok(json!({"before":before,"after":after,"changed":true,"verified":true}))
+}
+
 /// FM keeps idle FloatingElements around, and even active tooltips use this
 /// host (see internationals::open_menu). Only disregard an empty host or a
 /// branch consisting entirely of tooltip labels and their wrappers. Anything
@@ -162,12 +223,12 @@ pub(crate) fn slot(v: &Value) -> ToolResult {
     } else {
         ""
     };
-    if action == "duplicate"
+    if matches!(action, "duplicate" | "delete")
         && (old["tactic"].as_str().is_none_or(|s| s.trim().is_empty())
             || !slots(&old)?.contains(&wanted))
     {
         return Err(unavailable(
-            "Copy Tactic requires an identifiable source slot and visible tactic name",
+            "Copy Tactic and Clear Slot require an identifiable source slot and visible tactic name",
         ));
     }
     if (action == "duplicate" && slots(&old)?.len() >= 3)
@@ -181,7 +242,9 @@ pub(crate) fn slot(v: &Value) -> ToolResult {
         return Ok(json!({"slot":wanted,"verified":true,"changed":false}));
     }
     checked_click(|| {
-        if floating_menu()?.is_some() || maybe_panel(&["GenericModalDialog"])?.is_some() {
+        if floating_menu()?.is_some()
+            || maybe_panel(&["GenericModalDialog", "DeleteTacticDialog"])?.is_some()
+        {
             return Err(unavailable(
                 "close the existing floating menu before managing tactics",
             ));
@@ -243,26 +306,7 @@ pub(crate) fn slot(v: &Value) -> ToolResult {
         )?;
     }
     if action == "delete" {
-        let pop = visible(json!({"name":"DeleteTacticDialog"}))?;
-        if pop.len() == 1 {
-            let expected = old["tactic"].as_str().unwrap_or("");
-            if expected.is_empty()
-                || !texts(&pop[0])?
-                    .iter()
-                    .any(|n| ui::plain(n).as_deref() == Some(expected))
-            {
-                return Err(unavailable(
-                    "delete dialog does not identify the intended tactic; left open",
-                ));
-            }
-            checked_click(|| {
-                button(
-                    &pop[0],
-                    &["EventFmxDeleteTacticConfirm"],
-                    &["ConfirmButton"],
-                )
-            })?;
-        }
+        return clear_receipt(&picker, &old);
     }
     let result = verified("manage tactic slot", || {
         let now = slot_state()?;
