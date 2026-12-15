@@ -2061,10 +2061,13 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "fm-core",
+ "png 0.18.1",
+ "roxmltree",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "unicode-normalization",
  "zstd",
 ]
