@@ -510,7 +510,7 @@ impl FmScoutr {
             .unwrap_or_else(|| self.tr("Managed Club").to_owned());
         let crest = crate::graphics::crest(
             data.club_uid
-                .and_then(|id| self.graphics.club(i64::from(id))),
+                .and_then(|id| self.graphics.save_club(&self.save_artwork, i64::from(id))),
             &club,
             44.,
             cx.theme().muted,
@@ -683,6 +683,7 @@ impl FmScoutr {
                                 .text_color(cx.theme().foreground)
                                 .child(venue_short),
                         )
+                        .child(self.fixture_opponent_art(next, 32., cx))
                         .child(
                             div()
                                 .text_lg()
@@ -691,10 +692,16 @@ impl FmScoutr {
                         ),
                 )
                 .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("{} · {}", next.competition, date)),
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .children(self.fixture_competition_art(next, cx))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("{} · {}", next.competition, date)),
+                        ),
                 );
         } else {
             card = card.child(
@@ -852,8 +859,14 @@ impl FmScoutr {
                     ),
             )
             .child(
-                super::ui::ellipsis(div().text_xs().font_weight(gpui::FontWeight::MEDIUM))
-                    .child(format!("{venue} · {}", row.opponent)),
+                h_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(self.fixture_opponent_art(row, 18., cx))
+                    .child(
+                        super::ui::ellipsis(div().text_xs().font_weight(gpui::FontWeight::MEDIUM))
+                            .child(format!("{venue} · {}", row.opponent)),
+                    ),
             )
             .child(
                 div()

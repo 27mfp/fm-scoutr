@@ -48,7 +48,10 @@ impl FmScoutr {
         let cuid = cuid.or_else(|| self.managed_club.as_ref().map(|(u, _)| i64::from(*u)));
         let cname = club.clone().unwrap_or_else(|| self.tr("Squad").into());
         let crest = (club.is_some() || cuid.is_some()).then(|| {
-            let (img, t) = (cuid.and_then(|id| self.graphics.club(id)), cx.theme());
+            let (img, t) = (
+                cuid.and_then(|id| self.graphics.save_club(&self.save_artwork, id)),
+                cx.theme(),
+            );
             crate::graphics::crest(img, &cname, 40., t.muted, t.muted_foreground)
         });
         let ic = ui::small_icon(Gl::Squad, cx.theme().primary);
@@ -640,8 +643,12 @@ impl FmScoutr {
             let sel = opened == Some(row.uid);
             let cells = (0..ncols).map(|col| {
                 if col == 0 {
-                    let pid = self.person_uids.get(&(row.uid as i64));
-                    let face = pid.and_then(|u| self.graphics.face(*u));
+                    // The squad row is read from the save itself. Do not fetch a
+                    // person ID from an older catalog snapshot via its internal UID.
+                    let pid = serde_json::from_str::<serde_json::Value>(&row.json)
+                        .ok()
+                        .and_then(|v| v["unique_id"].as_i64());
+                    let face = pid.and_then(|u| self.graphics.face(u));
                     let pic = crate::graphics::picture(face, &row.name, 26., mu, mf);
                     let n = ui::ellipsis(div().min_w(px(0.)).flex_1()).text_sm();
                     let n = n.when(sel, |d| d.font_weight(FW::SEMIBOLD));

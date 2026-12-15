@@ -506,6 +506,8 @@ mod tests {
             venue: "Away".into(),
             competition: "Liga".into(),
             fixture_uid: None,
+            opponent_uid: None,
+            competition_id: None,
             date: String::new(),
             played: false,
             score: None,

@@ -68,10 +68,19 @@ impl FmScoutr {
         let job = p.job.clone().map(|j| {
             tinted_pill(i18n::tr(lang, &j).to_owned(), pri.opacity(0.14), jc).flex_shrink_0()
         });
-        let club = p
-            .club_name
-            .clone()
-            .map(|c| ic_row(G::Building, mf, ftrunc(div().text_sm().child(c))));
+        let club = p.club_name.clone().map(|c| {
+            h_flex()
+                .gap_1p5()
+                .items_center()
+                .child(crate::graphics::crest(
+                    p.club_uid.and_then(|uid| self.graphics.club_icon(uid)),
+                    &c,
+                    18.,
+                    m,
+                    mf,
+                ))
+                .child(ftrunc(div().text_sm().child(c)))
+        });
         let hrow = h_flex().gap_1p5().items_center();
         let hrow = hrow.child(ftrunc(title_lg(p.name.clone()))).children(job);
         let hinfo = v_flex().flex_1().min_w(px(0.)).gap_1().child(hrow);

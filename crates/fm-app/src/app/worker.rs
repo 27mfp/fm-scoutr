@@ -38,6 +38,7 @@ impl FmScoutr {
 
 pub(super) enum Worker {
     Graphics(Graphics),
+    SaveArtwork(PathBuf, Option<SystemTime>, crate::graphics::ArtworkIds),
     Save(SaveEntry),
     SavesDone(usize, f64),
     Snapshots(Vec<Snapshot>),
@@ -180,10 +181,20 @@ impl FmScoutr {
         match event {
             W::Graphics(gfx) => {
                 log!("graphics ready: {}", gfx.summary());
-                (self.graphics, self.graphics_ready) = (Rc::new(gfx), true);
+                (self.graphics, self.graphics_ready) =
+                    (Rc::new(gfx.with_catalog(self.graphics.catalog())), true);
                 set_g!(self.table, self.graphics);
                 set_g!(self.clubs_catalog.table, self.graphics);
                 set_g!(self.staff_catalog.table, self.graphics);
+            }
+            W::SaveArtwork(save, modified, ids) => {
+                if self.save_preload_source.as_ref() == Some(&(save.clone(), modified))
+                    && self
+                        .selected_entry()
+                        .is_some_and(|entry| entry.path == save)
+                {
+                    self.save_artwork = ids;
+                }
             }
             W::Save(e) if e.path.is_file() => {
                 if self.saves.is_empty() {
@@ -368,6 +379,12 @@ impl FmScoutr {
             W::CatalogRows(view, id, tbl, rms) if Some(id) == self.selected_snapshot_id() => {
                 let n = tbl.rows.len();
                 log!("{n} rows of {view} read from snapshot {id} in {rms:.0} ms");
+                if view == CatalogView::Clubs {
+                    let ids = crate::graphics::ArtworkIds::for_catalog(&tbl.rows);
+                    self.graphics = Rc::new(self.graphics.with_catalog(std::sync::Arc::new(ids)));
+                    set_g!(self.table, self.graphics);
+                    set_g!(self.staff_catalog.table, self.graphics);
+                }
                 let s = self.catalog_mut(view);
                 (s.loaded_for, s.headers) = (Some(id), tbl.headers);
                 (s.rows, s.visible) = (Rc::new(tbl.rows), Rc::new((0..n as u32).collect()));

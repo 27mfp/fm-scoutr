@@ -74,8 +74,15 @@ pub struct KeyLine {
     pub change: &'static str,
     pub name: Option<String>,
     pub key: String,
+    pub art: Option<DiffArtwork>,
     pub fields: Vec<FieldLine>,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffArtwork {
+    Person(i64),
+    Club(i64),
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct FieldLine {
     pub text: String,
@@ -447,10 +454,20 @@ pub fn key_lines(rows: &[RowDiff], cols: &[&str]) -> Vec<KeyLine> {
             change: change_label(r.change),
             name: r.name.clone().filter(|n| !n.trim().is_empty()),
             key: key_text(cols, r),
+            art: None,
             fields: field_lines(&r.fields),
         })
         .collect()
 }
+/// A changed record must carry the same verified graphics identity on both sides.
+pub fn diff_art_id(change: Change, old: Option<i64>, new: Option<i64>) -> Option<i64> {
+    match change {
+        Change::Added => new,
+        Change::Removed => old,
+        Change::Changed => old.filter(|id| Some(*id) == new),
+    }
+}
+
 pub fn key_text(cols: &[&str], row: &RowDiff) -> String {
     cols.iter()
         .zip(&row.key)
@@ -512,6 +529,15 @@ pub fn cut(value: &str, limit: usize) -> (String, bool) {
 mod tests {
     use super::*;
     use crate::preferences::{DateStyle, Zone};
+
+    #[test]
+    fn snapshot_artwork_never_uses_one_side_of_a_changed_identity() {
+        assert_eq!(diff_art_id(Change::Changed, Some(88), Some(88)), Some(88));
+        assert_eq!(diff_art_id(Change::Changed, Some(88), Some(99)), None);
+        assert_eq!(diff_art_id(Change::Changed, Some(88), None), None);
+        assert_eq!(diff_art_id(Change::Added, None, Some(99)), Some(99));
+        assert_eq!(diff_art_id(Change::Removed, Some(88), None), Some(88));
+    }
 
     fn iso_utc() -> Preferences {
         Preferences {
