@@ -149,3 +149,46 @@ Assert(Value(response, "portrait_hint").GetString() == "other" && !response.GetR
 
 for (var index = 0; index < 65; index++) Put(header, "unused", new TypedValue(index));
 Assert(GetStatus(Call()) == "binding_budget_exceeded", "capped binding enumeration never returns partial evidence");
+
+// #286: a sibling title is outside PlayerReport, even if it carries the expected person.
+(header, name) = Profile();
+var overview = Attach(new VisualElement("OverviewTitleBar"), UiControl.Elements["0"], "0/3");
+var external = new BindingRoot("PlayerName");
+Attach(external, overview, "0/3/0");
+external.panel = new Panel { Hit = external };
+Put(external, "Person", Person("person:first"));
+Put(external, "IsNewGen", Flag(true));
+foreach (var expected in new[] { null, "person:first" })
+{
+    response = Call(expected, "0/3/0");
+    Assert(GetStatus(response) == "target_not_report_header"
+        && response.GetProperty("person").ValueKind == JsonValueKind.Null
+        && Value(response, "is_newgen_binding").ValueKind == JsonValueKind.Null,
+        "an external overview title cannot attest the report subject");
+}
+
+foreach (var nested in new[] { true, false })
+{
+    (header, name) = Profile();
+    Put(header, "Person", Person("person:first"));
+    Put(header, "IsNewGen", Flag(true));
+    Put(name, "MissingCaption", new TypedValue(null, "System.String"));
+    Assert(GetStatus(Call()) == "subject_bound", "unrelated empty caption does not block the probe");
+    var unresolved = new TypedValue(null, "FM.UI.PersonReference");
+    if (nested)
+    {
+        var pending = new Record();
+        Inbox.Names[1] = "Person";
+        pending.Add(1, unresolved);
+        Put(name, "Pending", new TypedValue(pending));
+    }
+    else Put(name, "Person", unresolved);
+    foreach (var expected in new[] { null, "person:first" })
+    {
+        response = Call(expected);
+        Assert(GetStatus(response) == "person_binding_unavailable"
+            && response.GetProperty("person").ValueKind == JsonValueKind.Null
+            && Value(response, "is_newgen_binding").ValueKind == JsonValueKind.Null,
+            $"unresolved {(nested ? "record" : "direct")} person cannot inherit another scope's identity");
+    }
+}

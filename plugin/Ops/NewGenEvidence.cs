@@ -97,9 +97,9 @@ internal static class NewGenEvidence
                     if (i == MaxProperties) return Reply("binding_budget_exceeded");
                     var item = iterator.Current;
                     var value = item?.Value?.TypedValue;
-                    if (value == null || value.IsNull) continue;
+                    if (value == null) continue;
                     if (!direct.Add(item.Name, value)) return Reply("person_binding_unavailable");
-                    if (value.DataType?.FullName != "SI.Core.Record"
+                    if (value.IsNull || value.DataType?.FullName != "SI.Core.Record"
                         || Inbox.Raw(value)?.TryCast<Record>() is not { } record) continue;
 
                     // A direct, explicitly bound record is an independent identity scope.
@@ -110,7 +110,7 @@ internal static class NewGenEvidence
                     {
                         if (n == MaxProperties) return Reply("binding_budget_exceeded");
                         var key = keys.Current;
-                        if (!record.TryGetValue(key, out var cell) || cell == null || cell.IsNull) continue;
+                        if (!record.TryGetValue(key, out var cell) || cell == null) continue;
                         if (!fields.Add(Inbox.PropertyName(key), cell))
                             return Reply("person_binding_unavailable");
                     }
@@ -236,6 +236,9 @@ internal static class NewGenEvidence
 
         public bool Add(string name, TypedValue value)
         {
+            // A declared but unresolved person may be a different subject from the
+            // parent header. Do not silently inherit its identity while binding.
+            if (value.IsNull) return value.DataType?.FullName != "FM.UI.PersonReference";
             if (value.DataType?.FullName == "FM.UI.PersonReference")
             {
                 if (Inbox.Raw(value)?.TryCast<FM.UI.PersonReference>() is not { } reference) return false;

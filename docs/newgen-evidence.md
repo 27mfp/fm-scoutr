@@ -107,7 +107,12 @@ this build or is bound by this screen.
    a modal. Use the existing read-only `game_ui_find` for `PlayerReport`,
    then for `ReportHeader` (or `OverviewTitleBar`) under the report path.
    If necessary choose its `PlayerName` or `PersonImage` and pass that exact
-   path. Do not substitute a title from a background screen. Verify the
+   path. A sibling `OverviewTitleBar` is **not** inside the report (#286),
+   even when its abbreviated name looks right. If it is the only title,
+   stop: record the relative paths and control types, not an identity.
+   A declared null `PersonReference` on a direct binding or record also
+   blocks both probe calls: let the UI settle and recheck ownership rather
+   than substitute a parent identity. Verify the
    game actually displays the intended person. Set `NEWGEN_UI_PATH` to the
    reported path. Against the loopback bridge of that same isolated game:
 
@@ -130,10 +135,17 @@ this build or is bound by this screen.
    first = probe(1)
    subject = first.get("result") or {}
    if subject.get("status") != "subject_only":
-       print(json.dumps(first, ensure_ascii=False))
+       print(subject.get("status", "probe_failed"))
    else:
        second = probe(2, person=subject["person"])
-       print(json.dumps(second, ensure_ascii=False))
+       result = second.get("result") or {}
+       print(result.get("status", "probe_failed"))
+       if result.get("status") == "subject_bound":
+           # Compare the numeric ID locally. Do not share either identifier.
+           for key in ("candidate_graphic_id", "is_newgen_binding",
+                       "is_person_female_binding", "portrait_hint"):
+               cell = result[key]
+               print(key, cell["status"], cell["source"], cell["value"])
    PY
    ~~~
 
