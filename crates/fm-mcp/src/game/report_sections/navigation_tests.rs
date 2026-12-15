@@ -517,3 +517,220 @@ fn amounts_accept_grouped_money_not_quarters_or_dates() {
         assert!(!super::looks_like_amount(s), "not an amount: {s}");
     }
 }
+
+fn active_report_control(path: &str, owner: &str, active: bool) -> Value {
+    let mut button = item(
+        path,
+        "navigation-tab-default-default",
+        None,
+        &[owner, "TabButtons", "TeamReport"],
+    );
+    if active {
+        button["classes"] = if owner == "TeamAnalysis" {
+            json!(["navigation-tab-default-default--active-true"])
+        } else {
+            json!(["buttongroup__button--active"])
+        };
+    }
+    button
+}
+
+fn radar_fixture(title: &str, metric: &str, team_active: bool) -> Vec<Value> {
+    let mut nodes = vec![
+        item("0", "TeamReportSite", None, &[]),
+        active_report_control("0/1/0", "TeamAnalysis", team_active),
+        item(
+            "0/1/0/0",
+            "navigation-tab-title-text",
+            Some(title),
+            &[
+                "navigation-tab-default-default",
+                "TeamAnalysis",
+                "TabButtons",
+                "TeamReport",
+            ],
+        ),
+        active_report_control("0/1/1", "Overview", !team_active),
+        item("0/2", "text", Some("San Jose"), &["TeamNameContent"]),
+    ];
+    let card = [
+        "states-templates-tile-content",
+        "TileTemplateBindingExpect",
+        "TileBindingExpect",
+    ];
+    let owners = ["Frame", "tile-states-spider-graph-large", "radar-content"];
+    let leaves = [
+        "BindingRoot",
+        "Frame",
+        "tile-states-spider-graph-large",
+        "radar-content",
+    ];
+    for (r, bias) in [("0/4", 1), ("0/5", 90)] {
+        nodes.push(item(r, "radar-content", None, &card));
+        for n in 0..16 {
+            nodes.push(item(&format!("{r}/{n}"), "BindingRoot", None, &owners));
+        }
+        // Deliberately do not put cells next to each other in traversal order.
+        for n in (0..8).rev() {
+            nodes.push(item(
+                &format!("{r}/{n}/0"),
+                "Value",
+                Some(&format!("{}%", bias + n)),
+                &leaves,
+            ));
+        }
+        for n in 0..8 {
+            nodes.push(item(
+                &format!("{r}/{n}/1"),
+                "Label",
+                Some(&format!("{metric} {n}")),
+                &leaves,
+            ));
+        }
+        nodes.push(item(
+            &format!("{r}/20"),
+            "Label",
+            Some("Unbound verdict"),
+            &[
+                "HasPerformanceValue",
+                "tile-states-spider-graph-large",
+                "radar-content",
+            ],
+        ));
+    }
+    nodes.push(item(
+        "0/6",
+        "TacticalStyle",
+        Some("UNRELATED"),
+        &["ReportHeader"],
+    ));
+    nodes.push(item(
+        "0/7",
+        "radar-content",
+        None,
+        &[
+            "states-templates-tile-content",
+            "TileTemplateBindingExpect",
+            "TileBindingExpect",
+            "GenericModalDialog",
+        ],
+    ));
+    nodes
+}
+
+#[test]
+fn active_team_analysis_reads_only_exact_radar_pairs_in_both_languages() {
+    for (title, metric) in [
+        ("Análise de Equipa", "Desarmes"),
+        ("Team Analysis", "Tackles"),
+    ] {
+        let reply = read_card(
+            "game_opponent_report_read",
+            radar_fixture(title, metric, true),
+        )
+        .unwrap();
+        assert_eq!(reply["analysis_tab"], title);
+        assert_eq!(reply["scope"], "visible_team_analysis_radars");
+        assert_eq!(reply["sections"], json!({}));
+        assert_eq!(reply["not_rendered"].as_array().unwrap().len(), 8);
+        let radars = reply["analysis_radars"].as_array().unwrap();
+        assert_eq!(radars.len(), 2);
+        for (i, start) in [1, 90].into_iter().enumerate() {
+            let measures = radars[i]["metrics"].as_array().unwrap();
+            assert_eq!(measures.len(), 8);
+            for (n, actual) in measures.iter().enumerate() {
+                assert_eq!(
+                    actual,
+                    &json!({"label":format!("{metric} {n}"),"value":format!("{}%", start+n)}),
+                );
+            }
+        }
+        assert!(!reply.to_string().contains("Unbound verdict"));
+        assert!(!reply.to_string().contains("UNRELATED"));
+    }
+}
+
+#[test]
+fn overview_radars_are_not_team_analysis_and_conflicting_selection_fails_closed() {
+    let mut nodes = radar_fixture("Team Analysis", "Goals", false);
+    nodes.retain(|n| n["path"] != "0/6");
+    nodes.retain(|n| {
+        !n["path"]
+            .as_str()
+            .is_some_and(|p| p == "0/5" || p.starts_with("0/5/"))
+    });
+    let reply = read_card("game_opponent_report_read", nodes.clone()).unwrap();
+    assert_eq!(reply["scope"], "visible_opponent_overview");
+    assert!(reply["analysis_radars"].is_null());
+    nodes.retain(|n| n["path"] != "0/1/0");
+    nodes.push(active_report_control("0/1/0", "TeamAnalysis", true));
+    let err = read_card("game_opponent_report_read", nodes).unwrap_err();
+    assert!(err.message.contains("selected team report tab"));
+}
+
+#[test]
+fn half_bound_or_cross_radar_metrics_do_not_get_repaired_by_position() {
+    let mut nodes = radar_fixture("Análise de Equipa", "Golos", true);
+    let val = nodes.iter_mut().find(|n| n["path"] == "0/4/0/0").unwrap();
+    val["path"] = json!("0/5/1/9");
+    let err = read_card("game_opponent_report_read", nodes).unwrap_err();
+    assert!(err.message.contains("value in radar metric binding"));
+
+    let mut nodes = radar_fixture("Team Analysis", "Goals", true);
+    let repeat = nodes
+        .iter()
+        .find(|n| n["path"] == "0/4/0" && n["name"] == "BindingRoot")
+        .unwrap()
+        .clone();
+    nodes.push(repeat);
+    let err = read_card("game_opponent_report_read", nodes).unwrap_err();
+    assert!(err.message.contains("binding paths are ambiguous"));
+}
+
+#[test]
+fn team_analysis_layout_and_snapshot_must_stay_confirmed() {
+    let mut nodes = radar_fixture("Team Analysis", "Goals", true);
+    nodes.retain(|n| {
+        !n["path"]
+            .as_str()
+            .is_some_and(|p| p == "0/5" || p.starts_with("0/5/"))
+    });
+    let err = read_card("game_opponent_report_read", nodes).unwrap_err();
+    assert!(err.message.contains("team analysis radar layout"));
+
+    for change_tab in [false, true] {
+        let mut nodes = radar_fixture("Análise de Equipa", "Golos", true);
+        let mut reads = 0;
+        let s = ScriptedServer::start(move |line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            let reply = match q["op"].as_str().unwrap() {
+                "game_state" => json!({"is_live_match":false}),
+                "ui_find" => {
+                    if q["type"] == "SIText" && q["under"] == "0/4" {
+                        reads += 1;
+                        if reads == 2 && !change_tab {
+                            let cell = nodes.iter_mut().find(|n| n["path"] == "0/4/0/0").unwrap();
+                            cell["text"] = json!("82%");
+                        }
+                    }
+                    if change_tab && reads > 0 && q["name"] == "navigation-tab-default-default" {
+                        nodes.retain(|n| n["name"] != "navigation-tab-default-default");
+                        nodes.push(active_report_control("0/1/0", "TeamAnalysis", false));
+                        nodes.push(active_report_control("0/1/1", "Overview", true));
+                    }
+                    fake::find(&nodes, &q)
+                }
+                op => panic!("a selected team analysis tab must not dispatch {op}"),
+            };
+            json!({"id":id_of(line),"ok":true,"result":reply}).to_string()
+        });
+        let _env = BridgeEnv::set(s.addr());
+        let err = engine::execute("game_opponent_report_read", &json!({})).unwrap_err();
+        assert_eq!(err.code, crate::reply::Code::PreconditionFailed);
+        if change_tab {
+            assert!(err.message.contains("selected tab changed"));
+        } else {
+            assert!(err.message.contains("radar content changed"));
+        }
+    }
+}

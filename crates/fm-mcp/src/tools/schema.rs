@@ -2527,7 +2527,7 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "game_opponent_report_read",
-            "Read the open opponent report. If needed, select a visible analysis tab. Report overview or tab text separately from identified structured sections.",
+            "Read the open opponent report. If Team Analysis is already selected, read its visible radar metrics without changing tab. Otherwise select a visible analysis tab if needed. Report overview, radar metrics or tab text separately from identified structured sections.",
             json!({}),
             json!([]),
         ),
@@ -4317,7 +4317,7 @@ pub fn output(name: &str) -> Value {
             json!({"active":{"type":"string"},"previous":{"type":"string"},"selectable":{"type":"array","items":{"type":"string"}},"changed":{"type":"boolean"},"verified":{"type":"boolean"},"scope":{"type":"string"}})
         }
         "game_opponent_report_read" => {
-            json!({"sections":{"type":"object"},"overview":{"type":"object"},"analysis_tab":{"type":"string"},"analysis_status":{"type":"string"},"analysis_texts":{"type":"array","items":{"type":"string"}},"not_rendered":{"type":"array","items":{"type":"string"}},"scope":{"type":"string"}})
+            json!({"sections":{"type":"object"},"overview":{"type":"object"},"analysis_tab":{"type":"string"},"analysis_status":{"type":"string"},"analysis_texts":{"type":"array","items":{"type":"string"}},"analysis_radars":{"type":"array","items":{"type":"object","properties":{"metrics":{"type":"array","items":{"type":"object","properties":{"label":{"type":"string"},"value":{"type":"string"}}}}}}},"not_rendered":{"type":"array","items":{"type":"string"}},"scope":{"type":"string"}})
         }
         "game_finances_projection_read" => {
             json!({"annual":{"type":"array","items":{"type":"object"}},"season_projection":{"type":"string"},"projection_status":{"type":"string"},"complete_five_years":{"type":"boolean"},"net_debt":{"type":["string","null"]},"transfer_debt":{"type":["string","null"]},"scope":{"type":"string"}})
