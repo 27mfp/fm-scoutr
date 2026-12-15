@@ -18,7 +18,7 @@ fn rows(xs: &mut Vec<Value>, level: u8, labels: &[&str]) {
 }
 #[test]
 fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_receipt() {
-    for (line, save, manage, save_button, cancel, failure) in [
+    for (line, save, manage, save_button, cancel, failure, receipt) in [
         (
             "Manage Team Line-up",
             "Save Team Selection",
@@ -91,7 +91,51 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
             "Cancelar",
             "two cancel buttons",
         ),
-    ] {
+    ]
+    .into_iter()
+    .map(|(line, save, manage, save_button, cancel, failure)| {
+        (line, save, manage, save_button, cancel, failure, "submenu")
+    })
+    .chain(
+        [
+            "houston pt",
+            "houston en",
+            "wrong title",
+            "generic only",
+            "two managers",
+            "two views",
+            "duplicate name",
+            "outside view",
+            "outside manager",
+            "hidden name",
+            "concurrent dialog",
+            "concurrent editor",
+        ]
+        .into_iter()
+        .map(|receipt| {
+            if receipt == "houston en" {
+                (
+                    "Manage Team Line-up",
+                    "Save Team Selection",
+                    "Manage Selection",
+                    "Save",
+                    "Cancel",
+                    "",
+                    receipt,
+                )
+            } else {
+                (
+                    "Gerir formação inicial da equipa",
+                    "Guardar seleção de equipa",
+                    "Gerir selecção",
+                    "Guardar",
+                    "Cancelar",
+                    "",
+                    receipt,
+                )
+            }
+        }),
+    ) {
         let mut phase = 0;
         let mut saved = false;
         let mut binding_reads = 0;
@@ -140,10 +184,88 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
                         }
                         if phase == 2 {
                             let mut items = vec![save, manage];
-                            if saved {
+                            if saved && receipt == "submenu" {
                                 items.push("My XI")
                             }
                             rows(&mut xs, 1, &items);
+                        }
+                    }
+                    if phase == 4 {
+                        let manager = if receipt == "generic only" {
+                            "GenericModalDialog"
+                        } else {
+                            "TacticsManageTeamSelection"
+                        };
+                        let title = match receipt {
+                            "houston en" => "Manage Selection",
+                            "wrong title" => "Confirm overwrite",
+                            _ => "Gerir selecção da equipa",
+                        };
+                        let root = if receipt == "outside manager" {
+                            "0/45"
+                        } else {
+                            "0/14"
+                        };
+                        xs.extend([
+                            el("0/14", manager, "VisualElement", None),
+                            el("0/14/0", "title", "SIText", Some(title)),
+                            el("0/14/4", "buttons-button-primary-default", "SIButton", None),
+                        ]);
+                        let scroll_ancestors = [
+                            "unity-content-container",
+                            "unity-content-viewport",
+                            "unity-content-and-vertical-scroll-container",
+                        ];
+                        xs.push(fake::element(
+                            &format!("{root}/2/0/0/0"),
+                            Some("View"),
+                            "VisualElement",
+                            None,
+                            &scroll_ancestors,
+                        ));
+                        let row = |index: i32| {
+                            fake::element(
+                                &if receipt == "outside view" {
+                                    format!("{root}/9/{index}")
+                                } else {
+                                    format!("{root}/2/0/0/0/{index}")
+                                },
+                                None,
+                                "SIText",
+                                Some("My XI"),
+                                &[
+                                    "View",
+                                    "unity-content-container",
+                                    "unity-content-viewport",
+                                    "unity-content-and-vertical-scroll-container",
+                                ],
+                            )
+                        };
+                        let mut name = row(0);
+                        if receipt == "hidden name" {
+                            name["shown"] = json!(false);
+                        }
+                        xs.push(name);
+                        if receipt == "duplicate name" {
+                            xs.push(row(1));
+                        }
+                        if receipt == "two views" {
+                            xs.push(fake::element(
+                                "0/14/6/0/0/0",
+                                Some("View"),
+                                "VisualElement",
+                                None,
+                                &scroll_ancestors,
+                            ));
+                        }
+                        if receipt == "two managers" {
+                            xs.push(el("0/21", manager, "VisualElement", None));
+                        }
+                        if receipt == "concurrent editor" {
+                            xs.push(el("0/14/13", "name", "TextField", None));
+                        }
+                        if receipt == "concurrent dialog" {
+                            xs.push(el("0/21", "GenericModalDialog", "VisualElement", None));
                         }
                     }
                     if phase == 3 {
@@ -274,7 +396,8 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
                         (1, "0/22/0/4/0") if !line.starts_with("Gerir") => phase = 2,
                         (1, "0/22/0/4/1") if line.starts_with("Gerir") => phase = 2,
                         (2, "0/22/1/0/0") => phase = 3,
-                        (2, "0/2/0") if saved => phase = 0,
+                        (2, "0/2/0") if saved && receipt == "submenu" => phase = 0,
+                        (2, "0/22/1/1/0") if saved && receipt != "submenu" => phase = 4,
                         (3, "0/14/5/0/0") => {
                             assert_eq!(q["under_named"], "si-visible-primary");
                             assert_eq!(q["expect_type"], "SIButton");
@@ -326,7 +449,35 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
                 assert!(srv.requests().iter().all(|q| q["op"] != "ui_set_value"));
             }
         } else {
-            assert_eq!(res.unwrap()["verified"], true);
+            let requests = srv.requests();
+            for (p, qty) in [
+                ("0/14/5/0/0", 1),
+                ("0/22/1/1/0", usize::from(receipt != "submenu")),
+                ("0/14/4", 0),
+            ] {
+                assert_eq!(
+                    requests
+                        .iter()
+                        .filter(|q| q["op"] == "ui_press" && q["path"] == p)
+                        .count(),
+                    qty,
+                    "{receipt}: {p}",
+                );
+            }
+            assert_eq!(
+                requests
+                    .iter()
+                    .filter(|q| q["op"] == "ui_set_value")
+                    .count(),
+                1
+            );
+            if matches!(receipt, "submenu" | "houston pt" | "houston en") {
+                assert_eq!(res.unwrap()["verified"], true, "{receipt}");
+            } else {
+                let err = res.unwrap_err();
+                assert!(!err.retryable && err.next_step.contains("Do not send Save again"));
+                assert_eq!(err.code, crate::reply::Code::NotConfirmed, "{receipt}");
+            }
         }
     }
 }
@@ -736,4 +887,38 @@ fn a_copy_needs_one_new_destination_and_cannot_relabel_or_replace_the_source() {
             None
         );
     }
+}
+
+#[test]
+fn captured_manager_already_open_disallows_all_writes() {
+    let srv = ScriptedServer::start(move |s| {
+        let q: Value = serde_json::from_str(s).unwrap();
+        let result = match q["op"].as_str().unwrap() {
+            "game_state" => json!({"is_live_match":false}),
+            "ui_find" => fake::find(
+                &[
+                    el("1", "FullScreenTeamSelection", "Panel", None),
+                    el("2", "TacticsManageTeamSelection", "VisualElement", None),
+                ],
+                &q,
+            ),
+            other => panic!("read-only evidence does not justify {other}"),
+        };
+        json!({"id":id_of(s),"ok":true,"result":result}).to_string()
+    });
+    let _guard = BridgeEnv::set(srv.addr());
+    for action in ["save", "load", "rename"] {
+        let mut args = json!({"action":action,"name":"My XI","apply":true});
+        if action == "rename" {
+            args["new_name"] = json!("Only a test");
+        }
+        let err = engine::execute("game_team_selection_preset", &args).unwrap_err();
+        assert_eq!(err.code, crate::reply::Code::PreconditionFailed);
+        assert!(err.message.contains("already open"), "{err:?}");
+    }
+    assert!(
+        srv.requests()
+            .iter()
+            .all(|q| q["op"] != "ui_press" && q["op"] != "ui_set_value")
+    );
 }
