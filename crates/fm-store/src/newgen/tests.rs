@@ -308,3 +308,193 @@ fn two_hundred_image_flat_pack_indexes_and_does_not_assign_unknowns() {
     assert_eq!(response["unknown"], 1);
     assert!(f.rows()[1]["face"].is_null());
 }
+
+fn discovery_fixture(p: &Path) {
+    fs::create_dir_all(p).unwrap();
+    for index in 1..=200 {
+        image(&p.join(format!("a{index:03}.png")), index as u8);
+    }
+    fs::write(p.join("config.xml"), b"").unwrap();
+}
+
+#[test]
+fn discovery_import_and_sync_of_200_faces_remain_distinct() {
+    let mut f = Fixture::new();
+    let graphics = f.root.path().join("graphics");
+    f.pack = graphics.join("faces/NewGen AI Faces");
+    discovery_fixture(&f.pack);
+    let initial_catalog = fs::read(&f.db).unwrap();
+    let found = discover(std::slice::from_ref(&graphics)).unwrap().unwrap();
+    assert_eq!(found.path, f.pack.canonicalize().unwrap());
+    assert_eq!(found.images, 200);
+    assert_eq!(
+        f.call(Action::ImportDiscovered, false).unwrap()["images"],
+        200
+    );
+    assert_eq!(fs::read(&f.db).unwrap(), initial_catalog);
+    assert!(fs::read(f.xml()).unwrap().is_empty());
+
+    assert_eq!(
+        f.call(Action::ImportDiscovered, true).unwrap()["images"],
+        200
+    );
+    let preview = f.call(Action::Preview, false).unwrap();
+    assert_eq!(preview["disk"]["adopt_empty_template"], true);
+    assert!(fs::read(f.xml()).unwrap().is_empty());
+    assert!(f.rows()[0]["face"].is_null());
+    let applied = f.sync().unwrap();
+    assert_eq!(applied["disk"]["sha256"], preview["disk"]["sha256"]);
+    let xml = fs::read_to_string(f.xml()).unwrap();
+    assert!(xml.contains("r-20/portrait"));
+    assert!(!xml.contains("r-21/portrait") && !xml.contains("2002400001"));
+    let backup = applied["disk"]["backup"].as_str().unwrap();
+    assert!(
+        fs::read(f.pack.join(format!("scoutr-{backup}.bak")))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        f.call(Action::Restore, false).unwrap()["disk"]["would_change"],
+        true
+    );
+    assert_eq!(fs::read_to_string(f.xml()).unwrap(), xml);
+    f.call(Action::Restore, true).unwrap();
+    assert!(fs::read(f.xml()).unwrap().is_empty());
+    assert!(!f.root.path().join("no-source.fm").exists());
+}
+
+#[test]
+fn discovery_ignores_foreign_mixed_and_df11_folders_and_never_chooses_between_two() {
+    let root = tempdir().unwrap();
+    let graphics = root.path().join("graphics");
+    for name in [
+        "DF11 Classic/NewGen AI Faces",
+        "D_F-11 Women's/NewGen Faces",
+        "LicensedPhotos/NewGen",
+        "Regular portraits",
+        "NewGen Mixed",
+        "NewGen LicensedConfig",
+    ] {
+        let p = graphics.join(name);
+        fs::create_dir_all(&p).unwrap();
+        image(&p.join("a001.png"), 1);
+    }
+    image(&graphics.join("NewGen Mixed/2000000001.png"), 2);
+    fs::write(graphics.join("NewGen LicensedConfig/config.xml"),
+        br#"<record><list id="maps"><record from="a001" to="graphics/pictures/person/20/portrait"/></list></record>"#).unwrap();
+    assert!(discover(std::slice::from_ref(&graphics)).unwrap().is_none());
+    let one = graphics.join("faces/NewGen AI Faces");
+    fs::create_dir_all(&one).unwrap();
+    image(&one.join("a001.png"), 1);
+    assert_eq!(
+        discover(&[graphics.clone(), one.clone()])
+            .unwrap()
+            .unwrap()
+            .images,
+        1
+    );
+    let two = graphics.join("NewGAN faces");
+    fs::create_dir_all(&two).unwrap();
+    image(&two.join("a001.png"), 2);
+    assert!(
+        discover(&[graphics])
+            .unwrap_err()
+            .to_string()
+            .contains("multiple")
+    );
+}
+
+#[test]
+fn changed_discovered_folder_fails_before_catalog_or_foreign_config_is_touched() {
+    let mut f = Fixture::new();
+    f.pack = f.root.path().join("graphics/NewGen Verified");
+    fs::create_dir_all(&f.pack).unwrap();
+    image(&f.pack.join("a001.png"), 1);
+    let original = fs::read(&f.db).unwrap();
+    assert!(f.call(Action::ImportDiscovered, false).is_ok());
+    let foreign = br#"<record><list id="maps"><record from="a001" to="graphics/pictures/person/r-21/portrait"/></list></record>"#;
+    fs::write(f.xml(), foreign).unwrap();
+    assert!(f.call(Action::ImportDiscovered, true).is_err());
+    assert_eq!(fs::read(f.xml()).unwrap(), foreign);
+    assert_eq!(fs::read(&f.db).unwrap(), original);
+    f.call(Action::Import, true).unwrap();
+    assert!(f.call(Action::Preview, false).is_err());
+    assert!(f.sync().is_err());
+    assert_eq!(fs::read(f.xml()).unwrap(), foreign);
+}
+
+#[test]
+fn empty_template_parser_accepts_only_the_inert_stock_shape() {
+    for xml in [
+        "",
+        "  \r\n",
+        "\u{feff} ",
+        "<?xml version=\"1.0\"?><record><!--empty--><boolean id=\"preload\" value=\"false\"/><boolean id=\"amap\" value=\"false\"/><list id=\"maps\"/></record>",
+    ] {
+        assert!(super::discovery::empty_template(xml.as_bytes()), "{xml}");
+    }
+    for xml in [
+        "<record/>",
+        "<record>opaque</record>",
+        "<record target=\"data\"><list id=\"maps\"/></record>",
+        "<record><list id=\"maps\"><record from=\"../outside\" to=\"graphics/pictures/person/5/portrait\"/></list></record>",
+        "<!DOCTYPE record [<!ENTITY x \"unexpected\">]><record><list id=\"maps\"/>&x;</record>",
+        "<record xmlns=\"urn:x\"><list id=\"maps\"/></record>",
+        "<record><list id=\"maps\"/><list id=\"maps\"/></record>",
+        "<record><list id=\"maps\"/><boolean id=\"preload\" value=\"true\"/></record>",
+        "<record><list id=\"maps\"><?probe no?></list></record>",
+    ] {
+        assert!(!super::discovery::empty_template(xml.as_bytes()), "{xml}");
+    }
+    assert!(!super::discovery::empty_template(&vec![
+        b' ';
+        64 * 1024 + 1
+    ]));
+}
+
+#[cfg(unix)]
+#[test]
+fn discovery_and_manual_import_refuse_symlink_ancestors_and_files() {
+    use std::os::unix::fs::symlink;
+    let mut f = Fixture::new();
+    let outside = tempdir().unwrap();
+    let external = outside.path().join("NewGen AI Faces");
+    fs::create_dir(&external).unwrap();
+    image(&external.join("a001.png"), 1);
+    let base = f.root.path().join("graphics");
+    fs::create_dir(&base).unwrap();
+    let alias = base.join("faces");
+    symlink(outside.path(), &alias).unwrap();
+    f.pack = alias.join("NewGen AI Faces");
+    assert!(discover(std::slice::from_ref(&base)).unwrap().is_none());
+    assert!(discover(std::slice::from_ref(&f.pack)).unwrap().is_none());
+    assert!(f.call(Action::Import, true).is_err());
+    f.pack = base.join("NewGen Link File");
+    fs::create_dir(&f.pack).unwrap();
+    symlink(external.join("a001.png"), f.pack.join("a001.png")).unwrap();
+    assert!(discover(&[base]).unwrap().is_none());
+    assert!(f.call(Action::ImportDiscovered, true).is_err());
+}
+
+#[test]
+fn plausible_filenames_without_png_headers_do_not_make_a_candidate() {
+    let dir = tempdir().unwrap();
+    let pack = dir.path().join("graphics/NewGen Foreign");
+    fs::create_dir_all(&pack).unwrap();
+    fs::write(pack.join("a001.png"), [0; 64]).unwrap();
+    assert!(discover(&[dir.path().join("graphics")]).unwrap().is_none());
+}
+
+#[test]
+fn discovery_preview_identifies_a_changed_pack_even_when_counts_match() {
+    let mut f = Fixture::new();
+    f.pack = f.root.path().join("graphics/NewGen Replaced");
+    fs::create_dir_all(&f.pack).unwrap();
+    let path = f.pack.join("a001.png");
+    image(&path, 1);
+    let planned = f.call(Action::ImportDiscovered, false).unwrap();
+    image(&path, 2);
+    let changed = f.call(Action::ImportDiscovered, false).unwrap();
+    assert_eq!(planned["images"], changed["images"]);
+    assert_ne!(planned["pack_fingerprint"], changed["pack_fingerprint"]);
+}

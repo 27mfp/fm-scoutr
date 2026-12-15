@@ -1,6 +1,8 @@
 //! Locally attested NewGen portraits. Save files and general graphics packs are
 //! never write targets. No tool-supplied path or identity evidence is accepted.
+mod discovery;
 mod files;
+pub use discovery::{DiscoveredPack, discover};
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +24,7 @@ pub enum Action<'a> {
         limit: usize,
     },
     Import,
+    ImportDiscovered,
     Status,
     Assign {
         unique_id: u32,
@@ -342,8 +345,17 @@ pub fn run(
     };
     let mut changed = 0;
     let mut disk = json!(null);
-    if action == Action::Import {
+    let mut pack_fingerprint = None;
+    if matches!(action, Action::Import | Action::ImportDiscovered) {
+        if action == Action::ImportDiscovered && !discovery::adoptable(&root)? {
+            return Err("discovered pack is no longer an eligible unmapped flat NewGen pack; rediscover it or explicitly choose a trusted pack".into());
+        }
         state.images = files::inventory(&root, roster.pack_sex.as_deref())?;
+        if action == Action::ImportDiscovered {
+            // The desktop compares the fresh plan with the reviewed plan. Counts alone
+            // would miss a valid-but-changed set of images.
+            pack_fingerprint = Some(hash(&serde_json::to_vec(&state.images)?));
+        }
         if roster.seed_manual_config {
             if stored.is_some() {
                 return Err("manual seed is first-import only; remove seed_manual_config".into());
@@ -401,6 +413,9 @@ pub fn run(
         "images":state.images.len(),"assigned":assigned,"manual":manual,"changed":changed,
         "unassigned":exhausted,"exhausted":exhausted>0&&matches!(action,Action::Preview|Action::AssignAll|Action::Sync{..}),
         "applied":apply,"disk":disk});
+    if let Some(fingerprint) = pack_fingerprint {
+        answer["pack_fingerprint"] = json!(fingerprint);
+    }
     if let Action::List { offset, limit } = action {
         answer["rows"] = json!(
             rows.into_iter()
