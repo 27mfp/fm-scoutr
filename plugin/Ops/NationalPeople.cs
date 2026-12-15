@@ -17,7 +17,7 @@ internal static class NationalPeople
         Array.Exists(NationalNameScope.Layouts, layout => open.Contains(layout.Panel));
 
     internal static (bool Complete, int Observed, int Unresolved) Read(string filter, Action<string, string> add,
-        List<string> open = null, Action<string> unresolvedPath = null)
+        List<string> open = null, Action<string> unresolvedPath = null, List<object> samples = null)
     {
         var complete = true;
         var observed = 0;
@@ -81,7 +81,7 @@ internal static class NationalPeople
                 if (!string.IsNullOrEmpty(filter) && source.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0)
                     return;
                 observed++;
-                var candidates = new NationalNameScope.Identity();
+                var candidates = new NationalNameScope.Identity(samples != null && samples.Count < 3);
                 try
                 {
                     // Only this name control and its wrappers, never a row sibling, the
@@ -91,9 +91,15 @@ internal static class NationalPeople
                     // same player template. Never leave that template to inspect a neighbour.
                     CollectShowPerson(chain[names.IndexOf(cellLayout.Template)], candidates);
                 }
-                catch { candidates.Incomplete = true; }
+                catch { candidates.Reject("binding_read_failed"); }
                 if (candidates.Value is { } id) add(id, source);
-                else { unresolved++; complete = false; unresolvedPath?.Invoke(path); }
+                else
+                {
+                    unresolved++;
+                    complete = false;
+                    unresolvedPath?.Invoke(path);
+                    if (samples != null && samples.Count < 3) samples.Add(candidates.Sample(path));
+                }
             });
             complete &= scan.Complete && matched;
         }
@@ -149,13 +155,13 @@ internal static class NationalPeople
         var visited = 0;
         while (pending.Count > 0)
         {
-            if (++visited > maxNodes) { ids.Incomplete = true; return; }
+            if (++visited > maxNodes) { ids.Reject("budget_exceeded"); return; }
             var (el, inside) = pending.Pop();
             if (el.name is "NationLink" or "ClubLink" or "column-headers") continue;
             inside |= el.name == "ShowPerson";
             if (inside && UiControl.Shown(el)) CollectControl(el, ids);
             var hierarchy = el.hierarchy;
-            if (hierarchy.childCount > maxNodes - visited - pending.Count) { ids.Incomplete = true; return; }
+            if (hierarchy.childCount > maxNodes - visited - pending.Count) { ids.Reject("budget_exceeded"); return; }
             for (int i = hierarchy.childCount - 1; i >= 0; i--)
                 if (hierarchy.ElementAt(i) is { } child) pending.Push((child, inside));
         }
@@ -165,35 +171,52 @@ internal static class NationalPeople
     {
         // Both sources are part of the read-only UI binding interface already used by
         // ui_bindings. Only resolve typed person references, not other game properties.
+        var wrapper = el.name switch
+        {
+            "ShowPerson" => "show_person",
+            "BindingExpect" => "binding_expect",
+            _ => null
+        };
+        if (wrapper != null) ids.Note(wrapper);
         if (el.TryCast<BindingRoot>()?.m_core?.ValueProperties is { } props)
         {
+            ids.Note("binding_root");
+            if (wrapper != null) ids.Note(wrapper + "_root");
             var it = props.GetEnumerator();
             var n = 0;
             while (it.MoveNext())
             {
-                if (++n > 32) { ids.Incomplete = true; break; }
+                if (++n > 32) { ids.Reject("budget_exceeded"); break; }
+                ids.Note("value_property");
                 Collect(it.Current?.Value?.TypedValue, ids);
             }
         }
-        if (el.TryCast<SIButton>()?.Events is not { } events) return;
+        if (el.TryCast<SIButton>() is not { } button) return;
+        ids.Note("button");
+        if (wrapper != null) ids.Note(wrapper + "_button");
+        if (button.Events is not { } events) return;
         var bindings = Inbox.BindingsInstance();
-        if (bindings == null) { ids.Incomplete = true; return; }
-        if (events.Count > 16) { ids.Incomplete = true; return; }
+        if (bindings == null) { ids.Reject("bindings_unavailable"); return; }
+        if (events.Count > 16) { ids.Reject("budget_exceeded"); return; }
         for (var i = 0; i < events.Count; i++)
         {
             var ctx = events[i];
             if (ctx == null) continue;
+            ids.Note("event");
             var key = ctx.SourceKey;
             if (bindings.TryGetNode(ref key, out var src))
                 Collect(src?.TryCast<Bindings.Node>()?.Value, ids);
+            else ids.Note("missing_source");
             var data = ctx.m_bindingData;
             if (data == null) continue;
-            if (data.Count > 24) { ids.Incomplete = true; return; }
+            if (data.Count > 24) { ids.Reject("budget_exceeded"); return; }
             for (var j = 0; j < data.Count; j++)
             {
+                ids.Note("bound_key");
                 var boundKey = data[j].key;
                 if (bindings.TryGetNode(ref boundKey, out var value))
                     Collect(value?.TryCast<Bindings.Node>()?.Value, ids);
+                else ids.Note("missing_bound_node");
             }
         }
     }
@@ -206,19 +229,25 @@ internal static class NationalPeople
         // name control's bindings; scalar link indices or names are never person identities.
         void Read(TypedValue cell, int depth)
         {
-            if (cell == null || cell.IsNull) return;
+            if (cell == null || cell.IsNull) { ids.Note("null_value"); return; }
             var raw = Inbox.Raw(cell);
             if (raw?.TryCast<FM.UI.PersonReference>() is { } direct)
             {
+                ids.Note("typed_person");
                 ids.Add(direct.GetPersistentIdentity());
                 return;
             }
-            if (raw?.TryCast<Record>() is not { } record) return;
-            if (depth >= 3) { ids.Incomplete = true; return; }
+            if (raw?.TryCast<Record>() is not { } record)
+            {
+                ids.Note(raw == null ? "no_raw_value" : "other_value");
+                return;
+            }
+            ids.Note("record");
+            if (depth >= 3) { ids.Reject("budget_exceeded"); return; }
             var keys = record.Keys.GetEnumerator();
             while (keys.MoveNext())
             {
-                if (remaining-- <= 0) { ids.Incomplete = true; break; }
+                if (remaining-- <= 0) { ids.Reject("budget_exceeded"); break; }
                 if (record.TryGetValue(keys.Current, out var entry)) Read(entry, depth + 1);
             }
         }
