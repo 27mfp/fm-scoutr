@@ -8,6 +8,10 @@ use std::path::{Component, Path, PathBuf};
 
 const MAX_ROOTS: usize = 256;
 const MAX_ENTRIES: usize = 60_000;
+// TCM and other graphics packs can have more individual files than the
+// entire discovery budget. Bound those directory entries separately; never
+// open them or let their count widen the budget for directories or candidates.
+const MAX_UNRELATED_FILES: usize = 1_000_000;
 const MAX_DEPTH: usize = 6;
 const MAX_TEMPLATE: u64 = 64 * 1024;
 const MAX_PNG_BYTES: u64 = 16 * 1024 * 1024;
@@ -142,8 +146,37 @@ pub(super) fn empty_template(bytes: &[u8]) -> bool {
     seen.contains("maps")
 }
 
+// Only opt in where the link count can be checked without opening the file.
+#[cfg(unix)]
+const INERT_EXTRAS: [&str; 3] = [
+    "NEWGEN FACEPACK INSTRUCTIONS.txt",
+    "COMO-ATIVAR.txt",
+    "config.xml.disabled",
+];
+
+/// Check names before opening even the PNGs or active XML: in arbitrary
+/// read_dir order a hard link could otherwise be read through its other name.
+#[cfg(unix)]
+pub(super) fn extras_are_inert(root: &Path) -> Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    for name in INERT_EXTRAS {
+        match root.join(name).symlink_metadata() {
+            Ok(meta) if !meta.is_file() || meta.nlink() != 1 => return Ok(false),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
+        }
+    }
+    Ok(true)
+}
+
 fn candidate(path: &Path, budget: &mut usize) -> Result<Option<usize>> {
     if !clearly_named(path) || !no_link_path(path)? {
+        return Ok(None);
+    }
+    #[cfg(unix)]
+    if !extras_are_inert(path)? {
         return Ok(None);
     }
     let mut images = 0;
@@ -157,6 +190,10 @@ fn candidate(path: &Path, budget: &mut usize) -> Result<Option<usize>> {
         let ty = entry.file_type()?;
         if !ty.is_file() {
             return Ok(None);
+        }
+        #[cfg(unix)]
+        if INERT_EXTRAS.contains(&name) {
+            continue;
         }
         if name == "config.xml" {
             if !files::small_file(&entry.path(), MAX_TEMPLATE).is_ok_and(|b| empty_template(&b)) {
@@ -207,10 +244,17 @@ fn spend(budget: &mut usize) -> Result<()> {
 /// Search the host's configured graphics roots, without following links.
 /// No safe match is not an error. Ambiguity or an incomplete scan never picks a winner.
 pub fn discover(graphics_roots: &[PathBuf]) -> Result<Option<DiscoveredPack>> {
+    discover_with_limits(graphics_roots, MAX_ENTRIES, MAX_UNRELATED_FILES)
+}
+
+pub(super) fn discover_with_limits(
+    graphics_roots: &[PathBuf],
+    mut budget: usize,
+    mut unrelated: usize,
+) -> Result<Option<DiscoveredPack>> {
     if graphics_roots.len() > MAX_ROOTS {
         return Err("too many graphics roots; choose a dedicated pack explicitly".into());
     }
-    let mut budget = MAX_ENTRIES;
     let mut pending = VecDeque::new();
     let mut visited = BTreeSet::new();
     let mut found = None;
@@ -241,10 +285,14 @@ pub fn discover(graphics_roots: &[PathBuf]) -> Result<Option<DiscoveredPack>> {
             continue;
         }
         for entry in fs::read_dir(&path)? {
-            spend(&mut budget)?;
             let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                spend(&mut unrelated)?;
+                continue;
+            }
+            spend(&mut budget)?;
             let sub = entry.path();
-            if entry.file_type()?.is_dir() && !forbidden(&sub) && no_link_path(&sub)? {
+            if !forbidden(&sub) && no_link_path(&sub)? {
                 let sub = sub.canonicalize()?;
                 if sub.starts_with(&path) && sub != path {
                     pending.push_back((sub, depth + 1));

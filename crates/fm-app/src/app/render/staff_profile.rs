@@ -72,13 +72,7 @@ impl FmScoutr {
             h_flex()
                 .gap_1p5()
                 .items_center()
-                .child(crate::graphics::crest(
-                    p.club_uid.and_then(|uid| self.graphics.club_icon(uid)),
-                    &c,
-                    18.,
-                    m,
-                    mf,
-                ))
+                .child(self.graphics.table_crest(p.club_uid, &c, 18., m, mf))
                 .child(ftrunc(div().text_sm().child(c)))
         });
         let hrow = h_flex().gap_1p5().items_center();

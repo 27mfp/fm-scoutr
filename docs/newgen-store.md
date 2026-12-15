@@ -107,8 +107,13 @@ layouts require using the explicit trusted folder picker.
 
 Discovery is intentionally narrow: a NewGen/NewGAN/regens-labeled folder
 under a graphics root within six directory levels, a flat pool of lowercase
-aNNN.png portraits, and no other payload except a missing or empty FM
-config.xml. It rejects DF11, known real-player/photo folders, mixed files,
+aNNN.png portraits and a missing or empty FM config.xml. On Unix (including
+Linux/Proton), only three optional, regular, single-link files are also
+allowed: `NEWGEN FACEPACK INSTRUCTIONS.txt`, `COMO-ATIVAR.txt` and
+`config.xml.disabled`. Names must match exactly. Discovery checks their
+metadata only; it never opens them. Other platforms retain the stricter
+layout because a link count cannot be verified without opening a file.
+Discovery rejects DF11, known real-player/photo folders, mixed files,
 foreign mappings, and symlinks in the scanned path. A candidate is not
 proof that the images are synthetic or freely licensed; review its source
 and pool yourself. Import validates complete PNGs and duplicate pictures
