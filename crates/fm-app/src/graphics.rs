@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{
-    Mutex, OnceLock,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicU64, Ordering},
 };
 use std::{env, fs, time::UNIX_EPOCH};
@@ -19,64 +19,238 @@ const FM_GAMES: [&str; 3] = [
     "Football Manager 26",
 ];
 
+/// A save or snapshot's one-to-one join from its record IDs to public artwork IDs.
+/// The layers must never be swapped: another club can have the same number as this
+/// snapshot's record UID. Missing/conflicting forward and reverse claims stay blank.
+#[derive(Debug, Default)]
+pub(crate) struct ArtworkIds {
+    clubs: IdIndex,
+    competitions: IdIndex,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct IdIndex(HashMap<i64, i64>);
+
+impl IdIndex {
+    pub(crate) fn new(rows: impl IntoIterator<Item = (i64, Option<i64>)>) -> Self {
+        let mut forward = HashMap::new();
+        let mut reverse = HashMap::new();
+        let mut bad_uids = HashSet::new();
+        let mut bad_ids = HashSet::new();
+        for (uid, art) in rows {
+            if !(0..i64::from(u32::MAX)).contains(&uid) {
+                continue;
+            }
+            let Some(id) = art.filter(|&id| valid_art_id(id)) else {
+                // A missing second claim cannot turn a duplicated record into the same row.
+                if forward.contains_key(&uid) {
+                    bad_uids.insert(uid);
+                }
+                forward.entry(uid).or_insert(None);
+                continue;
+            };
+            if let Some(old) = forward.insert(uid, Some(id))
+                && old != Some(id)
+            {
+                bad_uids.insert(uid);
+            }
+            if reverse.insert(id, uid).is_some_and(|other| other != uid) {
+                bad_ids.insert(id);
+            }
+        }
+        Self(
+            forward
+                .into_iter()
+                .filter_map(|(uid, id)| {
+                    let id = id?;
+                    (!bad_uids.contains(&uid) && !bad_ids.contains(&id)).then_some((uid, id))
+                })
+                .collect(),
+        )
+    }
+
+    pub(crate) fn get(&self, uid: i64) -> Option<i64> {
+        self.0.get(&uid).copied()
+    }
+}
+
+fn valid_art_id(id: i64) -> bool {
+    (1..i64::from(u32::MAX)).contains(&id)
+}
+
+impl ArtworkIds {
+    pub(crate) fn for_catalog(rows: &[fm_store::CatalogRow]) -> Self {
+        Self {
+            clubs: IdIndex::new(rows.iter().map(|row| (row.uid, row.unique_id))),
+            competitions: IdIndex::default(),
+        }
+    }
+
+    pub(crate) fn for_save(clubs: &[String], competitions: &[String]) -> Self {
+        fn from_rows(rows: &[String], uid: &str, artwork_id: &str) -> IdIndex {
+            IdIndex::new(rows.iter().filter_map(|row| {
+                let v: serde_json::Value = serde_json::from_str(row).ok()?;
+                Some((v[uid].as_i64()?, v[artwork_id].as_i64()))
+            }))
+        }
+        Self {
+            clubs: from_rows(clubs, "uid", "unique_id"),
+            competitions: from_rows(competitions, "id", "database_id"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Graphics {
-    faces: HashMap<i64, PathBuf>,
+    pack: Arc<Pack>,
+    catalog: Arc<ArtworkIds>,
+}
+
+#[derive(Debug, Default)]
+struct Pack {
+    // None marks an ambiguous portrait; no traversal-order-dependent first hit.
+    faces: HashMap<i64, Option<PathBuf>>,
     clubs: HashMap<i64, (Option<u64>, PathBuf)>,
     club_icons: HashMap<i64, PathBuf>,
+    competitions: HashMap<i64, (Option<u64>, PathBuf)>,
+    flags: HashMap<i64, PathBuf>,
     roots: Vec<PathBuf>,
 }
 
 impl Graphics {
-    pub fn face(&self, uid: i64) -> Option<&Path> {
-        self.faces.get(&uid).map(PathBuf::as_path)
+    pub(super) fn with_catalog(&self, ids: Arc<ArtworkIds>) -> Self {
+        Self {
+            pack: self.pack.clone(),
+            catalog: ids,
+        }
     }
+
+    pub(super) fn catalog(&self) -> Arc<ArtworkIds> {
+        self.catalog.clone()
+    }
+
+    pub fn face(&self, person_public_id: i64) -> Option<&Path> {
+        self.pack.faces.get(&person_public_id)?.as_deref()
+    }
+
     pub fn player_portrait(&self, player: &PlayerRow) -> Option<&Path> {
         self.face(player.unique_id?)
     }
-    pub fn club(&self, uid: i64) -> Option<&Path> {
-        self.clubs.get(&uid).map(|(_, p)| p.as_path())
+
+    pub(crate) fn club_by_database_id(&self, database_id: i64) -> Option<&Path> {
+        self.pack
+            .clubs
+            .get(&database_id)
+            .map(|(_, p)| p.as_path())
+            .or_else(|| self.pack.club_icons.get(&database_id).map(PathBuf::as_path))
     }
-    #[allow(dead_code)]
-    pub fn club_icon(&self, uid: i64) -> Option<&Path> {
-        self.club_icons
-            .get(&uid)
+
+    pub fn club(&self, club_uid: i64) -> Option<&Path> {
+        self.save_club(&self.catalog, club_uid)
+    }
+
+    pub fn club_icon(&self, club_uid: i64) -> Option<&Path> {
+        let id = self.catalog.clubs.get(club_uid)?;
+        self.pack
+            .club_icons
+            .get(&id)
             .map(PathBuf::as_path)
-            .or_else(|| self.club(uid))
+            .or_else(|| self.club_by_database_id(id))
     }
+
+    pub(crate) fn save_club(&self, ids: &ArtworkIds, club_uid: i64) -> Option<&Path> {
+        self.club_by_database_id(ids.clubs.get(club_uid)?)
+    }
+
+    pub(crate) fn save_competition(&self, ids: &ArtworkIds, competition_id: i64) -> Option<&Path> {
+        self.pack
+            .competitions
+            .get(&ids.competitions.get(competition_id)?)
+            .map(|(_, p)| p.as_path())
+    }
+
+    #[cfg(test)]
+    fn nation_flag(&self, nation_database_id: i64) -> Option<&Path> {
+        self.pack
+            .flags
+            .get(&nation_database_id)
+            .map(PathBuf::as_path)
+    }
+
     pub fn summary(&self) -> String {
-        if self.roots.is_empty() {
+        if self.pack.roots.is_empty() {
             return "No local graphics packs found".into();
         }
-        if self.faces.is_empty() && self.clubs.is_empty() && self.club_icons.is_empty() {
+        if self.pack.faces.is_empty()
+            && self.pack.clubs.is_empty()
+            && self.pack.club_icons.is_empty()
+            && self.pack.competitions.is_empty()
+            && self.pack.flags.is_empty()
+        {
             return "No faces or club logos mapped in these folders".into();
         }
         let g = crate::preferences::group_thousands;
-        let (f, c) = (g(self.faces.len() as i64), g(self.clubs.len() as i64));
-        format!("{f} faces · {c} club logos")
+        let n_faces = self
+            .pack
+            .faces
+            .values()
+            .filter(|path| path.is_some())
+            .count();
+        let icons_only = self
+            .pack
+            .club_icons
+            .keys()
+            .filter(|id| !self.pack.clubs.contains_key(id))
+            .count();
+        let (f, c, comp, flags) = (
+            g(n_faces as i64),
+            g((self.pack.clubs.len() + icons_only) as i64),
+            g(self.pack.competitions.len() as i64),
+            g(self.pack.flags.len() as i64),
+        );
+        format!("{f} faces · {c} club logos · {comp} competition logos · {flags} flags")
     }
     pub fn scan(configured: Option<&Path>) -> Self {
         Self::from_roots(&roots(configured))
     }
     pub(crate) fn from_roots(roots: &[PathBuf]) -> Self {
-        let mut gfx = Self::default();
+        let mut gfx = Pack::default();
+        let generated_base = xdg_dir("XDG_DATA_HOME", ".local/share")
+            .map(|dir| fm_core::paths::data_path(&dir, "base-graphics"))
+            .and_then(|path| path.canonicalize().ok());
         for root in roots.iter().filter(|r| r.is_dir()) {
             gfx.roots.push(root.to_path_buf());
+            // The old Scoutr extractor wrote club *row UIDs* into config.xml.
+            // Those cannot be joined to a database ID, even when the integers agree.
+            let root_real = root.canonicalize().ok();
             let walk = walkdir::WalkDir::new(root)
                 .follow_links(false)
+                .sort_by_file_name()
                 .max_depth(16);
             for e in walk.into_iter().flatten() {
                 if e.file_type().is_file()
                     && e.file_name().eq_ignore_ascii_case("config.xml")
                     && let Ok(xml) = fs::read_to_string(e.path())
                 {
-                    gfx.read_config(e.path().parent().unwrap_or(root), &xml);
+                    let legacy_base = generated_base.as_ref().is_some_and(|base| {
+                        root_real
+                            .as_ref()
+                            .zip(e.path().strip_prefix(root).ok())
+                            .is_some_and(|(real, sub)| real.join(sub).starts_with(base))
+                    });
+                    gfx.read_config(e.path().parent().unwrap_or(root), &xml, legacy_base);
                 }
             }
         }
-        gfx
+        Self {
+            pack: Arc::new(gfx),
+            ..Self::default()
+        }
     }
-    fn read_config(&mut self, dir: &Path, xml: &str) {
+}
+
+impl Pack {
+    fn read_config(&mut self, dir: &Path, xml: &str, legacy_base: bool) {
         let Ok(doc) = roxmltree::Document::parse(xml) else {
             return;
         };
@@ -92,23 +266,55 @@ impl Graphics {
             let Some((k, uid, img)) = parse_record(dir, rec, files.as_ref()) else {
                 continue;
             };
+            if legacy_base && matches!(k, MappingKind::Club | MappingKind::ClubIcon) {
+                continue;
+            }
             match k {
-                MappingKind::Person => drop(self.faces.entry(uid).or_insert(img)),
-                MappingKind::ClubIcon => drop(self.club_icons.entry(uid).or_insert(img)),
-                MappingKind::Club => match self.clubs.entry(uid) {
-                    Entry::Vacant(s) => drop(s.insert((None, img))),
-                    Entry::Occupied(mut s) => {
-                        let known = s.get().0.unwrap_or_else(|| {
-                            let a = area(&s.get().1);
-                            s.get_mut().0 = Some(a);
-                            a
-                        });
-                        let a = area(&img);
-                        if a > known {
-                            s.insert((Some(a), img));
+                MappingKind::Person => match self.faces.entry(uid) {
+                    Entry::Vacant(slot) => {
+                        slot.insert(Some(img));
+                    }
+                    Entry::Occupied(mut slot) => {
+                        if slot.get().as_ref().is_some_and(|known| {
+                            known != &img
+                                && fs::canonicalize(known)
+                                    .ok()
+                                    .zip(fs::canonicalize(&img).ok())
+                                    .is_none_or(|(a, b)| a != b)
+                        }) {
+                            slot.insert(None);
                         }
                     }
                 },
+                MappingKind::ClubIcon => {
+                    self.club_icons.entry(uid).or_insert(img);
+                }
+                MappingKind::NationFlag => {
+                    self.flags.entry(uid).or_insert(img);
+                }
+                MappingKind::Club | MappingKind::Competition => {
+                    let logos = if matches!(k, MappingKind::Club) {
+                        &mut self.clubs
+                    } else {
+                        &mut self.competitions
+                    };
+                    match logos.entry(uid) {
+                        Entry::Vacant(s) => {
+                            s.insert((None, img));
+                        }
+                        Entry::Occupied(mut s) => {
+                            let known = s.get().0.unwrap_or_else(|| {
+                                let a = area(&s.get().1);
+                                s.get_mut().0 = Some(a);
+                                a
+                            });
+                            let a = area(&img);
+                            if a > known {
+                                s.insert((Some(a), img));
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -119,6 +325,8 @@ enum MappingKind {
     Person,
     Club,
     ClubIcon,
+    Competition,
+    NationFlag,
 }
 
 fn parse_record(
@@ -127,28 +335,34 @@ fn parse_record(
     files: Option<&HashSet<OsString>>,
 ) -> Option<(MappingKind, i64, PathBuf)> {
     let (k, u) = parse_destination(rec.attribute("to")?)?;
-    let u = u.strip_prefix("r-").unwrap_or(u);
-    let uid = u.parse::<i64>().ok().filter(|&n| n > 0)?;
+    let u = if matches!(k, MappingKind::Person) {
+        u.strip_prefix("r-").unwrap_or(u)
+    } else {
+        u
+    };
+    let uid = u.parse::<i64>().ok().filter(|&n| valid_art_id(n))?;
     let img = image_path_cached(dir, rec.attribute("from")?, files)?;
     Some((k, uid, img))
 }
 fn parse_destination(dst: &str) -> Option<(MappingKind, &str)> {
-    let mut parts = dst.split('/');
-    while let Some(seg) = parts.next() {
-        if seg == "person" {
-            let uid = parts.next()?;
-            return (parts.next() == Some("portrait")).then_some((MappingKind::Person, uid));
-        } else if seg == "club" {
-            let uid = parts.next()?;
-            return match parts.next() {
-                Some("logo") => Some((MappingKind::Club, uid)),
-                Some("icon") => Some((MappingKind::ClubIcon, uid)),
-                _ => None,
-            };
-        }
+    let path = dst
+        .trim_start_matches('/')
+        .strip_prefix("graphics/pictures/")?;
+    let mut parts = path.split('/');
+    let (kind, id, art) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
     }
-    None
+    match (kind, art) {
+        ("person", "portrait") => Some((MappingKind::Person, id)),
+        ("club", "logo") => Some((MappingKind::Club, id)),
+        ("club", "icon") => Some((MappingKind::ClubIcon, id)),
+        ("comp", "logo" | "icon") => Some((MappingKind::Competition, id)),
+        ("nation", "flag" | "icon") => Some((MappingKind::NationFlag, id)),
+        _ => None,
+    }
 }
+
 fn open_img(p: &Path) -> Option<image::ImageReader<std::io::BufReader<fs::File>>> {
     image::ImageReader::open(p).ok()?.with_guessed_format().ok()
 }
@@ -413,13 +627,105 @@ mod tests {
         .unwrap();
         let index = Graphics::from_roots(&[dir.clone()]);
         assert!(index.face(71101331).unwrap().ends_with("face_a.png"));
-        assert!(index.club(1487).unwrap().ends_with("crest.webp"));
-        assert!(index.club_icon(1487).unwrap().ends_with("crest.webp"));
+        assert!(
+            index
+                .club_by_database_id(1487)
+                .unwrap()
+                .ends_with("crest.webp")
+        );
+        assert!(index.club_icon(1487).is_none());
         assert!(index.face(99).is_none());
         assert!(index.club(5).is_none());
         assert!(index.club(7).is_none());
-        assert!(index.club_icon(7).unwrap().ends_with("small_icon.png"));
+        assert!(
+            index
+                .club_by_database_id(7)
+                .unwrap()
+                .ends_with("small_icon.png")
+        );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn resolves_only_exact_one_to_one_save_and_editor_ids() {
+        let clubs = [
+            r#"{"uid":40,"unique_id":400}"#.into(),
+            r#"{"uid":0,"unique_id":20}"#.into(),
+            r#"{"uid":4,"unique_id":null}"#.into(),
+            r#"{"uid":7,"unique_id":70}"#.into(),
+            r#"{"uid":8,"unique_id":70}"#.into(),
+            r#"{"uid":7,"unique_id":71}"#.into(),
+            r#"{"uid":9,"unique_id":4294967295}"#.into(),
+        ];
+        let comp = [r#"{"id":40,"database_id":140}"#.into()];
+        let ids = ArtworkIds::for_save(&clubs, &comp);
+        assert_eq!(ids.clubs.get(40), Some(400));
+        assert_eq!(ids.clubs.get(0), Some(20));
+        assert_eq!(ids.competitions.get(40), Some(140));
+        for id in [4, 7, 8, 9, 400] {
+            assert_eq!(ids.clubs.get(id), None);
+        }
+    }
+
+    #[test]
+    fn keeps_paths_separate_and_does_not_guess_a_crest_or_ambiguous_face() {
+        let dir = env::temp_dir().join(format!("fm-scout-identity-art-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for p in [
+            "placeholder.png",
+            "left.png",
+            "right.png",
+            "correct.png",
+            "cup.png",
+            "flag.png",
+        ] {
+            fs::write(dir.join(p), b"synthetic mapping fixture").unwrap();
+        }
+        fs::write(
+            dir.join("config.xml"),
+            r#"<list>
+            <record from="left" to="graphics/pictures/person/60/portrait"/>
+            <record from="right" to="graphics/pictures/person/r-60/portrait"/>
+            <record from="placeholder" to="graphics/pictures/club/40/logo"/>
+            <record from="correct" to="graphics/pictures/club/400/icon"/>
+            <record from="cup" to="graphics/pictures/comp/400/logo"/>
+            <record from="flag" to="graphics/pictures/nation/400/flag"/>
+        </list>"#,
+        )
+        .unwrap();
+        let index = Graphics::from_roots(std::slice::from_ref(&dir));
+        let ids = ArtworkIds::for_save(
+            &[r#"{"uid":40,"unique_id":400}"#.into()],
+            &[r#"{"id":40,"database_id":400}"#.into()],
+        );
+        let index = index.with_catalog(Arc::new(ids));
+        assert!(index.face(60).is_none());
+        assert!(index.club(40).unwrap().ends_with("correct.png"));
+        assert!(index.club(400).is_none());
+        assert!(
+            index
+                .save_competition(&index.catalog, 40)
+                .unwrap()
+                .ends_with("cup.png")
+        );
+        assert!(index.nation_flag(400).unwrap().ends_with("flag.png"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_builtin_exports_cannot_masquerade_row_uids_as_database_ids() {
+        let dir = env::temp_dir().join(format!("fm-scout-legacy-art-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("fixture.png"), b"synthetic mapping fixture").unwrap();
+        let xml = r#"<list>
+            <record from="fixture" to="graphics/pictures/club/7/logo"/>
+            <record from="fixture" to="graphics/pictures/person/17/portrait"/>
+        </list>"#;
+        let mut pack = Pack::default();
+        pack.read_config(&dir, xml, true);
+        assert!(pack.clubs.is_empty());
+        assert!(pack.faces[&17].is_some());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(unix)]
@@ -472,7 +778,10 @@ mod tests {
         }
         let index = Graphics::from_roots(&[dir.clone()]);
         assert!(
-            index.club(1487).unwrap().ends_with("large/crest.png"),
+            index
+                .club_by_database_id(1487)
+                .unwrap()
+                .ends_with("large/crest.png"),
             "the 32 px crest must beat the 8 px one, not the first folder read"
         );
         std::fs::remove_dir_all(dir).unwrap();

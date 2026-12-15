@@ -13,6 +13,7 @@ pub struct StaffProfile {
     pub unique_id: Option<i64>,
     pub job: Option<String>,
     pub club_name: Option<String>,
+    pub club_uid: Option<i64>,
     pub nation: Option<String>,
     pub wage: Option<String>,
     pub contract_end: Option<String>,
@@ -127,6 +128,7 @@ impl StaffProfile {
             self.unique_id = v["unique_id"].as_i64();
             self.job = v["job"].as_str().map(|r| format_coded("job", r));
             self.club_name = s("club_name").map(str::to_owned);
+            self.club_uid = v["club_uid"].as_i64();
             self.nation = resolve_nation(v.get("nation_id"));
             self.wage = v["wage"].as_i64().map(|a| prefs.wage(a));
             self.contract_end = s("contract_end").map(|d| prefs.game_date_text(d));

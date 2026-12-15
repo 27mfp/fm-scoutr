@@ -60,9 +60,13 @@ impl FmScoutr {
     pub(super) fn clear_catalog(&mut self) {
         self.clubs_catalog.clear();
         self.staff_catalog.clear();
+        self.graphics = Rc::new(self.graphics.with_catalog(Default::default()));
     }
     pub(super) fn load_catalog_rows(&mut self) {
         let save_id = some!(self.selected_snapshot_id() => self.clear_catalog());
+        if self.clubs_catalog.loaded_for != Some(save_id) {
+            self.graphics = Rc::new(self.graphics.with_catalog(Default::default()));
+        }
         let order = match self.view {
             View::Catalog(CatalogView::Staff) => [CatalogView::Staff, CatalogView::Clubs],
             _ => [CatalogView::Clubs, CatalogView::Staff],
