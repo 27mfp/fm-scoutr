@@ -11,7 +11,8 @@ FmAgent.Inbox.CheckImportant(false, reprobe: true);
 FmAgent.Inbox.CheckImportant(false, liveNode: true);
 FmAgent.Inbox.CheckImportant(false, reprobe: true, exhaust: true);
 FmAgent.Inbox.CheckImportant(true);
-Console.WriteLine("important: verified, echoed/stale read-back, reorder, no-op: PASS");
+FmAgent.Inbox.CheckImportantTimeoutDiagnostics();
+Console.WriteLine("important: verified, echoed/stale read-back, reorder, no-op, timeout evidence: PASS");
 
 namespace FmAgent
 {
@@ -70,6 +71,47 @@ namespace FmAgent
             for (int i = 0; i < 32 && !done(); i++) MarkStep(active);
             Check(done(), "state machine did not reach expected step");
         }
+        internal static void CheckImportantTimeoutDiagnostics()
+        {
+            static void Match(MarkState mark, string evidence)
+            {
+                var message = MarkTimeout(mark).Message;
+                Check(message.EndsWith(evidence, StringComparison.Ordinal), "missing precise timeout evidence: " + message);
+                Check(!message.Contains("news:73") && !message.Contains("manager"),
+                    "timeout evidence leaks identity");
+            }
+
+            // Before the write; legacy read/unread errors are unchanged.
+            Check(MarkTimeout(new MarkState { Action = "important" }).Message.EndsWith("no write sent"),
+                "incorrect pre-dispatch timeout");
+            foreach (var action in new[] { "read", "unread" })
+                Match(new MarkState { Action = action, Dispatched = true }, "inspect before retrying");
+
+            initiallyStarred = false;
+            render.Nodes.Clear();
+            var writes = GameSubsystems.Interop.Writes;
+            writes.Clear();
+            _ = BeginMark("news:73", "important");
+            active.ListChannel.Value = new TypedValue(new FM.UI.NewsItemReference[] { new("news:73") });
+            TickUntil(() => writes.Count == 1);
+            active.Mark.NextProbeAt = long.MaxValue;
+            Match(active.Mark, "independent_leaves=0, latest_callback=unavailable, latest_live_node=unavailable");
+            active.Flags[0].Value = TypedValue.Create(true); // the write-leaf echo is not evidence
+            TickUntil(() => active.Flags.Count == 2);
+            var leaf = active.Flags[1];
+            leaf.Ready = false;
+            MarkStep(active);
+            Match(active.Mark, "independent_leaves=1, latest_callback=unavailable, latest_live_node=unavailable");
+            render.Nodes[leaf.Key] = new() { Value = TypedValue.Create(false) };
+            MarkStep(active);
+            Match(active.Mark, "independent_leaves=1, latest_callback=unavailable, latest_live_node=false");
+            leaf.Ready = true;
+            leaf.Value = TypedValue.Create(true); // conflicting callback; existing live false wins
+            MarkStep(active);
+            Match(active.Mark, "independent_leaves=1, latest_callback=true, latest_live_node=false");
+            Check(writes.Count == 1 && active.Reply == null, "timeout diagnostics confirmed or repeated the write");
+        }
+
         internal static void CheckImportant(bool alreadyStarred, bool reprobe = false, bool liveNode = false, bool exhaust = false)
         {
             initiallyStarred = alreadyStarred;
