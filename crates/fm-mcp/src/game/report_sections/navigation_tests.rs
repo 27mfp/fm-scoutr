@@ -1365,38 +1365,40 @@ fn conflicting_goal_analysis_selection_refuses_even_explicit_sections() {
 }
 
 #[test]
-fn historical_formation_usage_refuses_when_expected_tactics_becomes_selected_during_read() {
+fn historical_formation_usage_refuses_when_expected_subtab_becomes_selected_during_read() {
     use std::sync::atomic::AtomicBool;
 
-    let old = captured_formation_tables();
-    let changed = AtomicBool::new(false);
-    let server = ScriptedServer::start(move |line| {
-        let q: Value = serde_json::from_str(line).unwrap();
-        let reply = match q["op"].as_str().unwrap() {
-            "game_state" => json!({"is_live_match":false}),
-            "ui_find" => {
-                if q["type"] == "StreamedTable" {
-                    changed.store(true, Ordering::SeqCst);
+    for owner in ["ExpectedTactic", "ExpectedTacticalStyle"] {
+        let old = captured_formation_tables();
+        let changed = AtomicBool::new(false);
+        let server = ScriptedServer::start(move |line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            let reply = match q["op"].as_str().unwrap() {
+                "game_state" => json!({"is_live_match":false}),
+                "ui_find" => {
+                    if q["type"] == "StreamedTable" {
+                        changed.store(true, Ordering::SeqCst);
+                    }
+                    let mut nodes = old.clone();
+                    if changed.load(Ordering::SeqCst) {
+                        let mut active = item(
+                            "0/1/3",
+                            owner,
+                            None,
+                            &["TabButtons", "TeamReportFormationAnalysis"],
+                        );
+                        active["classes"] = json!(["buttongroup__button--active"]);
+                        nodes.push(active);
+                    }
+                    fake::find(&nodes, &q)
                 }
-                let mut nodes = old.clone();
-                if changed.load(Ordering::SeqCst) {
-                    let mut active = item(
-                        "0/1/3",
-                        "ExpectedTactic",
-                        None,
-                        &["TabButtons", "TeamReportFormationAnalysis"],
-                    );
-                    active["classes"] = json!(["buttongroup__button--active"]);
-                    nodes.push(active);
-                }
-                fake::find(&nodes, &q)
-            }
-            op => panic!("late ExpectedTactic selection was navigated away: {op}"),
-        };
-        json!({"id":id_of(line),"ok":true,"result":reply}).to_string()
-    });
-    let _env = BridgeEnv::set(server.addr());
-    let error = engine::execute("game_opponent_report_read", &json!({})).unwrap_err();
-    assert_eq!(error.code, crate::reply::Code::PreconditionFailed);
-    assert!(error.message.contains("changed to ExpectedTactic"));
+                op => panic!("late ExpectedTactic selection was navigated away: {op}"),
+            };
+            json!({"id":id_of(line),"ok":true,"result":reply}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let error = engine::execute("game_opponent_report_read", &json!({})).unwrap_err();
+        assert_eq!(error.code, crate::reply::Code::PreconditionFailed);
+        assert!(error.message.contains(&format!("changed to {owner}")));
+    }
 }
