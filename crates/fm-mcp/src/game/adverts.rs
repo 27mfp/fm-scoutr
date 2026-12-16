@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 mod job_board;
 #[cfg(test)]
+mod list_lineage_tests;
+#[cfg(test)]
 mod list_modal_tests;
 #[cfg(test)]
 mod removal_tests;
@@ -276,9 +278,18 @@ fn require_current_unobscured_list() -> R<()> {
     require_unobscured_list(&ui::open_panels()?)
 }
 
+/// UI paths can be recycled under a different host. Match the visible
+/// container's lineage, not its contents or the club's identity.
+fn same_job_centre_lineage(a: &ui::Element, b: &ui::Element) -> bool {
+    a.path == b.path && a.name == b.name && a.ancestors == b.ancestors
+}
+
 fn read_unobscured_snapshot(centre: &ui::Element, vacancy_seen: bool) -> R<Option<Snapshot>> {
     require_current_unobscured_list()?;
     let snapshot = read_snapshot(centre, vacancy_seen)?;
+    if snapshot.is_some() && !same_job_centre_lineage(centre, &panel(&["JobCentreCard"])?) {
+        return Err(unavailable("Job Centre changed while reading adverts"));
+    }
     require_current_unobscured_list()?;
     Ok(snapshot)
 }
@@ -305,7 +316,7 @@ pub(crate) fn list() -> ToolResult {
             // late evidence on that same card without opening or placing an ad.
             ui::poll_for(3, || {
                 let fresh = panel(&["JobCentreCard"])?;
-                if fresh.path != centre.path {
+                if !same_job_centre_lineage(&centre, &fresh) {
                     return Err(unavailable("Job Centre changed while waiting for adverts"));
                 }
                 read_unobscured_snapshot(&fresh, true)
