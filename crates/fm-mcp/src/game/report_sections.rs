@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 mod assist_analysis;
+mod expected_tactics;
 mod formation_analysis;
 mod set_piece_analysis;
 mod team_analysis;
