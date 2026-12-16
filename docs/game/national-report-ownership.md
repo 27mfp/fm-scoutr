@@ -15,10 +15,19 @@ if the hierarchy is detached or the owner is beyond the bridge's 12 reported
 ancestors; do not broaden the lookup without evidence of the binding.
 Simply browsing a nation profile from a club is not national management.
 
+There is a second ownership check after the text query. In a simulated
+transition on `de7d572`, the once-verified national promises path was
+recycled for a club report during capture and the old reader returned the
+club text. A managed-nation read now rejects a changed context or report
+root, text outside that path, and text with club owners. A stable club or
+national report still reads normally. No navigation or live coverage is
+added by this guard.
+
 ## Regression and PT/EN retest
 
 ```sh
 cargo test --locked -p fm-mcp --lib managed_nation_does_not_inherit_reports
+cargo test --locked -p fm-mcp --lib managed_squad_report_readback
 cargo build --locked --bins -p fm-cli -p fm-mcp
 ```
 
