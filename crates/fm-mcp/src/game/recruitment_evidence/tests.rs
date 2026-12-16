@@ -537,3 +537,144 @@ fn contracts_empty_state_requires_no_visible_players() {
         }
     }
 }
+
+#[test]
+fn shortlists_recheck_the_active_name_bound_choices_and_owner() {
+    for case in [
+        "repaint",
+        "active",
+        "title",
+        "panel",
+        "button",
+        "caption",
+        "event",
+        "foreign button",
+        "foreign caption",
+    ] {
+        let mut scanned = false;
+        let mut events = 0;
+        let s = ScriptedServer::start(move |line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            let result = match q["op"].as_str().unwrap() {
+                "ui_find" => {
+                    let mut nodes = vec![
+                        el(
+                            "0",
+                            "RecruitmentShortlistTool",
+                            None,
+                            &["RecruitmentScreen"],
+                        ),
+                        el("0/0", "shortlist-name", Some("Formação"), &[]),
+                        b("0/1"),
+                        el("0/1/0", "caption", Some("First team"), &[]),
+                    ];
+                    if scanned {
+                        match case {
+                            "repaint" => {
+                                nodes[0]["children"] = json!(9);
+                                nodes[2]["classes"] = json!(["hover"]);
+                            }
+                            "active" => nodes[1]["text"] = json!("Another"),
+                            "title" => nodes[1]["path"] = json!("0/2"),
+                            "panel" => nodes[0]["ancestors"] = json!(["NationalPoolScreen"]),
+                            "button" => nodes[2]["ancestors"] = json!(["OtherSelector"]),
+                            "caption" => nodes[3]["path"] = json!("0/1/1"),
+                            _ => {}
+                        }
+                    }
+                    scanned |= q["type"] == "SIText";
+                    let mut result = fake::find(&nodes, &q);
+                    // Stale replies can violate the requested subtree on both reads.
+                    if case == "foreign button" && q["type"] == "SIButton" {
+                        result["matches"][0]["path"] = json!("2/1");
+                        result["matches"][0]["text"] = json!("First team");
+                    }
+                    if case == "foreign caption" && q["type"] == "SIText" {
+                        result["matches"][0]["path"] = json!("0/10/0");
+                    }
+                    result
+                }
+                "ui_bindings" => {
+                    events += 1;
+                    let binding = if case == "event" && events > 1 {
+                        "EventFmxRenameShortlist"
+                    } else {
+                        SELECT[0]
+                    };
+                    json!({"items":[{"path":q["paths"][0],"events":[{"event_name":binding}]}]})
+                }
+                op => panic!("a shortlist read must not dispatch {op}"),
+            };
+            json!({"id":id_of(line),"ok":true,"result":result}).to_string()
+        });
+        let _e = BridgeEnv::set(s.addr());
+        let reply = engine::execute("game_shortlists_list", &json!({}));
+        if case == "repaint" {
+            let data = reply.unwrap();
+            assert_eq!(data["active"], "Formação");
+            assert_eq!(data["selectable"], json!(["First team"]));
+        } else {
+            assert!(reply.is_err(), "accepted stale {case}");
+        }
+    }
+}
+
+#[test]
+fn shortlists_keep_a_stable_active_only_picker() {
+    let (s, hits) = fixture(
+        |_| {
+            vec![
+                el("0", "RecruitmentShortlistTool", None, &[]),
+                el("0/0", "shortlist-name", Some("Main"), &[]),
+            ]
+        },
+        vec![],
+    );
+    let _e = BridgeEnv::set(s.addr());
+    let data = engine::execute("game_shortlists_list", &json!({})).unwrap();
+    assert_eq!(
+        data,
+        json!({"active":"Main", "selectable":[], "scope":"currently_rendered_selectors"})
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn contracts_recheck_the_report_and_table_even_on_empty_pages() {
+    for empty in [true, false] {
+        for case in ["repaint", "report", "table", "missing", "ambiguous"] {
+            let mut scanned = false;
+            let s = ScriptedServer::start(move |line| {
+                let q: Value = serde_json::from_str(line).unwrap();
+                assert_eq!(q["op"], "ui_find");
+                let mut nodes = table("Liga", "Home", "Away", ["2027-02-01"; 5]);
+                if empty {
+                    nodes.truncate(2);
+                    nodes.push(el("0/1/9", "EmptyState", None, &[]));
+                }
+                if scanned {
+                    match case {
+                        "repaint" => nodes[1]["children"] = json!(7),
+                        "report" => nodes[0]["ancestors"] = json!(["AnotherScreen"]),
+                        "table" => nodes[1]["ancestors"] = json!(["AnotherView"]),
+                        "missing" => nodes[1]["name"] = json!("OtherTable"),
+                        "ambiguous" => nodes.push(el("7", "PlayerSearchReport", None, &[])),
+                        _ => unreachable!(),
+                    }
+                }
+                scanned |= q["name"] == "primary-text";
+                json!({"id":id_of(line),"ok":true,"result":fake::find(&nodes,&q)}).to_string()
+            });
+            let _e = BridgeEnv::set(s.addr());
+            let reply = engine::execute(
+                "game_expiring_contracts_read",
+                &json!({"league":"Liga","managed_club":"Home","as_of":"2027-01-01"}),
+            );
+            if case == "repaint" {
+                assert_eq!(reply.unwrap()["observed"], if empty { 0 } else { 7 });
+            } else {
+                assert!(reply.is_err(), "accepted stale {case}, empty={empty}");
+            }
+        }
+    }
+}
