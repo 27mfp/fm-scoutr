@@ -8,6 +8,7 @@ use crate::reply::ToolResult;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
+mod assist_analysis;
 mod formation_analysis;
 mod set_piece_analysis;
 mod team_analysis;
@@ -184,6 +185,10 @@ pub(crate) fn opponent(_: &Value) -> ToolResult {
     }
     if let Some(set_pieces) = set_piece_analysis::read_if_active(&root, ids)? {
         return Ok(set_pieces);
+    }
+    let goal_tab = team_analysis::active_tab(&root, "GoalAnalysis")?;
+    if let Some(assists) = assist_analysis::read_if_active(&root, ids, goal_tab.as_ref())? {
+        return Ok(assists);
     }
     let ns = texts(&root)?;
     let goal_active = team_analysis::active_tab(&root, "GoalAnalysis")?.is_some();
