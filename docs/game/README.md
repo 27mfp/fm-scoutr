@@ -1223,6 +1223,12 @@ or returning stale sections. Before fallback navigation, it checks again that no
 Goal Analysis content is visible or selected. A tab caption alone does not count
 as visible content. This boundary is covered by simulated-bridge tests.
 
+After one automatic press on Goal Analysis, the reader waits for the selected
+control and its own visible content to agree before reading it, then rechecks
+both before returning data. It does not retry the press or return Goal Analysis
+data as the result of a different fallback tab. A late or unconfirmed view does
+not supply counts. This post-press boundary is simulated-bridge tested.
+
 In **Formation Analysis → Tactical Data** (captured English `5-2-3 DM Wide`) or
 **Análise da Formação → Dados Tácticos** (captured Portuguese layout), keep the subtab
 selected. The reader checks the named pitch slots and their displayed position labels

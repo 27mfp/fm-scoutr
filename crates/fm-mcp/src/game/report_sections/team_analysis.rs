@@ -24,6 +24,16 @@ pub(super) struct ActiveTab {
     pub(super) title: String,
 }
 
+impl ActiveTab {
+    pub(super) fn selects(&self, label: &Element) -> bool {
+        label
+            .path
+            .strip_prefix(&self.path)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+            && ui::plain(label).as_deref() == Some(self.title.as_str())
+    }
+}
+
 pub(super) fn active_tab(root: &Element, owner: &str) -> R<Option<ActiveTab>> {
     if root.name.as_deref() != Some("TeamReportSite") {
         return Ok(None);

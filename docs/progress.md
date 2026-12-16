@@ -64,7 +64,7 @@ The later unemployment test does not change that result. For [#158](https://gith
 
 **Staff adverts ([#296](https://github.com/27mfp/fm-scoutr/issues/296), 2026-12-16):** PT/EN Job Board counters are live evidence for a summary only. The removal checks use a simulated bridge; the row remains partial.
 
-**Opponent report ([#297](https://github.com/27mfp/fm-scoutr/issues/297)):** Simulated-bridge tests prove the Goal Analysis selection guard refuses stale reads and fallback navigation. This does not add live goal/assist coverage or change the score.
+**Opponent report ([#297](https://github.com/27mfp/fm-scoutr/issues/297)):** Simulated-bridge tests prove the Goal Analysis selection guard refuses stale reads and fallback navigation. After a valid Goal Analysis fallback press, the selected control and its Goal Analysis pane must also agree before and after capture. Tests drive a late selection without pressing twice. This does not add live goal/assist coverage or change the score.
 
 **Core reads:** the maintainer reported 14/14 in PT and EN. The session summary identifies 13 by name: `game_finances_read`, `game_club_vision_read`, `game_club_facilities_read`, `game_squad_dynamics_read`, `game_medical_read`, `game_promises_read`, `game_transfer_activity_read`, `game_transfer_clauses_read`, `game_loans_read`, `game_shortlist_read`, `game_training_intensity_read`, `game_staff_responsibilities_read` and `game_team_instructions_read`. No additional capability or write is credited for the unnamed read.
 
