@@ -46,7 +46,7 @@ fn standings_preserve_stat_identity_across_column_and_traversal_permutations() {
                         ..el(None, stats[order[i]], &[])
                     });
                 }
-                let tables = parse_standings_tables(&tree);
+                let tables = parse_standings_tables(&tree, &[]);
                 assert_eq!(
                     tables[0].2,
                     [
