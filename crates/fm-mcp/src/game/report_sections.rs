@@ -182,8 +182,17 @@ pub(crate) fn opponent(_: &Value) -> ToolResult {
         return Ok(tables);
     }
     let ns = texts(&root)?;
+    let goal_active = team_analysis::active_tab(&root, "GoalAnalysis")?.is_some();
     if let Some(v) = report(&ns, &row_nodes(&root, &ns)?) {
         return Ok(v);
+    }
+    // The two visible GoalsTemplate charts share their timing labels. Their
+    // order cannot establish direction. With no identified section above, do
+    // not press Formation Analysis or substitute overview data for this tab.
+    if goal_active {
+        return Err(unavailable(
+            "Goal Analysis is selected but no supported report sections are bound; tab left unchanged",
+        ));
     }
     let sections_missing = || SECTIONS.iter().map(|(key, _)| *key).collect::<Vec<_>>();
     // Known default TeamReportSite layout. Its manager/next match and notable players

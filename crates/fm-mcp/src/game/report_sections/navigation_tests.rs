@@ -1216,3 +1216,150 @@ fn formation_usage_trailing_header_must_stay_stable_but_never_changes_body_slots
     assert_eq!(error.code, crate::reply::Code::PreconditionFailed);
     assert!(error.message.contains("table owner or content changed"));
 }
+
+fn goals_on_screen(title: &str, formation: &str) -> Vec<Value> {
+    let mut nodes = vec![
+        item("0", "TeamReportSite", None, &[]),
+        item(
+            "0/2",
+            "GoalsSection",
+            None,
+            &["TabsContent", "GoalAnalysis", "GoalAnalysis-Content"],
+        ),
+        item("0/3", "text", Some("San Jose"), &["TeamNameContent"]),
+    ];
+    for (path, tab, label, active) in [
+        ("0/1/0", "GoalAnalysis", title, true),
+        ("0/1/1", "FormationAnalysis", formation, false),
+    ] {
+        nodes.push(active_report_control(path, tab, active));
+        nodes.push(item(
+            &format!("{path}/0"),
+            "navigation-tab-title-text",
+            Some(label),
+            &[
+                "navigation-tab-default-default",
+                tab,
+                "TabButtons",
+                "TeamReport",
+            ],
+        ));
+    }
+    // Both visible timing charts share the same template. Neither order nor
+    // the presence of just one direction label identifies both series.
+    for i in 0..2 {
+        let path = format!("0/2/{i}/0/0");
+        nodes.push(item(
+            &path,
+            "Frame",
+            None,
+            &["GoalsSection", "TabsContent", "GoalAnalysis"],
+        ));
+        nodes.push(role_item(
+            &format!("{path}/0"),
+            "GoalsTemplate",
+            "TemplateContainer",
+            &[],
+            &["Frame", "GoalsSection", "TabsContent", "GoalAnalysis"],
+        ));
+        for (j, bin) in ["1-15", "16-30", "31-45", "46-60", "61-75", "76-90", "90+"]
+            .iter()
+            .enumerate()
+        {
+            let chain = [
+                "Frame",
+                "Frame",
+                "GoalTimes",
+                "GoalTimes",
+                "GoalsTemplate",
+                "Frame",
+                "GoalsSection",
+                "TabsContent",
+                "GoalAnalysis",
+            ];
+            nodes.push(item(
+                &format!("{path}/0/0/0/{j}/0/0"),
+                "RangeText",
+                Some(bin),
+                &chain,
+            ));
+            nodes.push(item(
+                &format!("{path}/0/0/0/{j}/1/0"),
+                "text",
+                Some("2"),
+                &chain,
+            ));
+        }
+    }
+    nodes
+}
+
+#[test]
+fn active_goal_analysis_does_not_navigate_away_or_infer_unverified_directions() {
+    for (title, formation) in [
+        ("Análise dos Golos", "Análise da Formação"),
+        ("Goal Analysis", "Formation Analysis"),
+    ] {
+        let mut nodes = goals_on_screen(title, formation);
+        if title == "Análise dos Golos" {
+            nodes.push(item(
+                "0/2/1/0/0/1",
+                "",
+                Some("Concedidos"),
+                &["Frame", "GoalsSection", "TabsContent", "GoalAnalysis"],
+            ));
+        }
+        let err = read_card("game_opponent_report_read", nodes).unwrap_err();
+        assert_eq!(err.code, crate::reply::Code::PreconditionFailed);
+        assert!(err.message.contains("Goal Analysis"));
+    }
+}
+
+#[test]
+fn active_goal_analysis_preserves_explicitly_owned_data() {
+    let mut nodes = goals_on_screen("Goal Analysis", "Formation Analysis");
+    nodes.push(item(
+        "0/2/5",
+        "text",
+        Some("3"),
+        &[
+            "GoalAnalysisConceding",
+            "GoalsSection",
+            "TabsContent",
+            "GoalAnalysis",
+        ],
+    ));
+    let reply = read_card("game_opponent_report_read", nodes).unwrap();
+    assert_eq!(reply["scope"], "visible_report_only");
+    assert_eq!(
+        reply["sections"]["goals_against"][0]["cells"][0]["value"],
+        "3"
+    );
+    assert!(reply["sections"].get("goals_for").is_none());
+    assert!(
+        reply["not_rendered"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("goals_for"))
+    );
+}
+
+#[test]
+fn conflicting_goal_analysis_selection_refuses_even_explicit_sections() {
+    let mut nodes = goals_on_screen("Goal Analysis", "Formation Analysis");
+    nodes.push(active_report_control("0/1/2", "Overview", true));
+    nodes.push(item(
+        "0/2/5",
+        "text",
+        Some("3"),
+        &[
+            "GoalAnalysisConceding",
+            "GoalsSection",
+            "TabsContent",
+            "GoalAnalysis",
+        ],
+    ));
+    let err = read_card("game_opponent_report_read", nodes).unwrap_err();
+    assert_eq!(err.code, crate::reply::Code::PreconditionFailed);
+    assert!(err.message.contains("selected team report tab"));
+}
