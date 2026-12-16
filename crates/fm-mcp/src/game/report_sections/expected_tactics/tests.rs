@@ -46,13 +46,20 @@ fn marked(node: &mut Value) {
     node["classes"] = json!([ACTIVE]);
 }
 fn fixture() -> Vec<Value> {
+    let mut nodes = report();
+    for (((slot, pos), person), idx) in PT_SLOTS.into_iter().zip(PLAYERS).zip(INDEXES) {
+        add_slot(&mut nodes, idx, slot, pos, person);
+    }
+    nodes
+}
+fn report() -> Vec<Value> {
     let outer_anc = [OUTER, "TabButtons", "TeamReport"];
     let mut outer = component("0/1/0", "navigation-tab-default-default", &outer_anc);
     marked(&mut outer);
     let nav_anc = ["TabButtons", CARD, OUTER_BODY];
     let mut selected = component(CONTROL, SUBTAB, &nav_anc);
     marked(&mut selected);
-    let mut nodes = vec![
+    vec![
         component("0", "TeamReportSite", &[]),
         outer,
         cell(
@@ -124,23 +131,20 @@ fn fixture() -> Vec<Value> {
             "Unrelated history 99",
             &["TeamReportExpectedFormation"],
         ),
-    ];
-    for (((slot, pos), person), idx) in SLOTS.into_iter().zip(PLAYERS).zip(INDEXES) {
-        let path = format!("{PITCH}/{idx}");
-        let stem = format!("{path}/0/0/0/0");
-        nodes.push(component(&path, slot, &[FIELD, PANE]));
-        let anc = ["Frame", "BindingRoot", slot, FIELD, "Frame", PANE];
-        nodes.push(cell(
-            &format!("{stem}/1/0"),
-            "text",
-            &format!(
-                "<color=\"#FFFFFF\"><link=\"0\"><style=\"Norml\">{person}</style></link></color>"
-            ),
-            &anc,
-        ));
-        nodes.push(cell(&format!("{stem}/2/0"), "text", pos, &anc));
-    }
-    nodes
+    ]
+}
+fn add_slot(nodes: &mut Vec<Value>, idx: usize, slot: &str, pos: &str, person: &str) {
+    let path = format!("{PITCH}/{idx}");
+    let stem = format!("{path}/0/0/0/0");
+    nodes.push(component(&path, slot, &[FIELD, PANE]));
+    let anc = ["Frame", "BindingRoot", slot, FIELD, "Frame", PANE];
+    nodes.push(cell(
+        &format!("{stem}/1/0"),
+        "text",
+        &format!("<color=\"#FFFFFF\"><link=\"0\"><style=\"Norml\">{person}</style></link></color>"),
+        &anc,
+    ));
+    nodes.push(cell(&format!("{stem}/2/0"), "text", pos, &anc));
 }
 fn element<'a>(nodes: &'a mut [Value], path: &str) -> &'a mut Value {
     nodes
@@ -220,7 +224,7 @@ fn captured_pt_expected_tactics_reads_eleven_named_slots_formation_and_note_with
     assert_eq!(result["analysis_subtab"], TAB_TITLE);
     assert_eq!(result["sections"], json!({}));
     let tactic = &result["analysis_expected_tactic"];
-    let expected: Vec<_> = SLOTS
+    let expected: Vec<_> = PT_SLOTS
         .into_iter()
         .zip(PLAYERS)
         .map(|((slot, pos), name)| {
@@ -302,6 +306,118 @@ fn expected_tactics_refuses_changed_truncated_or_reselected_snapshots() {
     for later in [Second::Truncated, Second::Changed, Second::Switched] {
         assert_eq!(
             run(fixture(), later).unwrap_err().code,
+            Code::PreconditionFailed
+        );
+    }
+}
+
+// EN capture: the actual, non-contiguous pitch indices are fixture data only.
+// This is a separate observed profile, not a translation of the Portuguese XI.
+const EN_XI: [(usize, &str, &str, &str); 11] = [
+    (1, "GK", "GK", "Lucas França"),
+    (3, "DCR", "D (C)", "Óscar Rivas"),
+    (4, "DC", "D (C)", "Henrique"),
+    (5, "DCL", "D (C)", "Emanuel Moreira"),
+    (7, "WBR", "WB (R)", "Ney Silva"),
+    (8, "DMR", "DM", "Djé Tavares"),
+    (10, "DML", "DM", "Pedro Ferreira"),
+    (11, "WBL", "WB (L)", "Pieragnolo"),
+    (17, "AMR", "AM (R)", "Brenner"),
+    (21, "AML", "AM (L)", "Vinicius"),
+    (23, "ST", "ST (C)", "Wendel S."),
+];
+const EN_NOTE: &str = "Tends to play with a more cautious mentality when playing away.";
+
+fn english() -> Vec<Value> {
+    let mut nodes = report();
+    element(&mut nodes, "0/1/0/0")["text"] = json!("Formation Analysis");
+    element(&mut nodes, "0/2/0/0/1/0")["text"] = json!("Tactical Data");
+    element(&mut nodes, &format!("{NOTE}/0"))["text"] = json!("5-2-3 DM Wide");
+    element(&mut nodes, &format!("{NOTE}/1"))["text"] = json!(EN_NOTE);
+    let strengths = element(&mut nodes, &format!("{NOTE}/2/0/0/1"));
+    strengths["path"] = json!(format!("{NOTE}/2/0/0/1/0/0/1"));
+    strengths["text"] = json!("Strengths");
+    nodes.push(cell(
+        &format!("{NOTE}/2/0/0/1/2/0/1"),
+        "text",
+        "Weaknesses",
+        &[DESCRIPTION, PANE],
+    ));
+    for (idx, slot, pos, person) in EN_XI {
+        add_slot(&mut nodes, idx, slot, pos, person);
+    }
+    nodes
+}
+
+#[test]
+fn captured_en_tactical_data_reads_the_displayed_xi_without_navigation_or_inferred_roles() {
+    let result = run(english(), Second::Stable).unwrap();
+    assert_eq!(result["scope"], "visible_expected_tactics");
+    assert_eq!(result["analysis_tab"], "Formation Analysis");
+    assert_eq!(result["analysis_subtab"], "Tactical Data");
+    assert_eq!(result["sections"], json!({}));
+    let lineup: Vec<_> = EN_XI
+        .iter()
+        .map(|(_, slot, position, name)| {
+            json!({
+                "slot":slot, "displayed_player":name, "displayed_position":position,
+            })
+        })
+        .collect();
+    assert_eq!(
+        result["analysis_expected_tactic"],
+        json!({
+            "formation":"5-2-3 DM Wide","tactical_note":EN_NOTE,"lineup":lineup,
+        })
+    );
+    assert!(result.get("analysis_expected_tactical_style").is_none());
+    assert!(result.get("analysis_formation_tables").is_none());
+}
+
+#[test]
+fn tactical_data_rejects_mixed_labels_unobserved_slots_and_extra_fields() {
+    for case in 0..11 {
+        let mut nodes = english();
+        match case {
+            0 => element(&mut nodes, "0/1/0/0")["text"] = json!("Análise da Formação"),
+            1 => element(&mut nodes, "0/2/0/0/1/0")["text"] = json!("Dados Tácticos"),
+            2 => element(&mut nodes, "0/2/0/0/1/0")["text"] = json!("Tactic Data"),
+            3 => element(&mut nodes, &field_path(8, 2))["text"] = json!("MD"),
+            4 => element(&mut nodes, &field_path(7, 2))["text"] = json!("WB (L)"),
+            5 => element(&mut nodes, &field_path(11, 1))["text"] = json!("PL (C)"),
+            6 => element(&mut nodes, &field_path(23, 1))["text"] = json!("ST (C)"),
+            7 => element(&mut nodes, &format!("{NOTE}/0"))["text"] = json!("4-3-3 DM Wide"),
+            8 => element(&mut nodes, &format!("{PITCH}/4"))["name"] = json!("DMC"),
+            9 => add_slot(&mut nodes, 24, "RWB", "WB (R)", "Extra"),
+            _ => {
+                nodes = fixture();
+                element(&mut nodes, "0/1/0/0")["text"] = json!("Formation Analysis");
+            }
+        }
+        assert_eq!(
+            run(nodes, Second::Stable).unwrap_err().code,
+            Code::PreconditionFailed,
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn tactical_data_rejects_changed_truncated_or_reselected_snapshots() {
+    for later in [Second::Truncated, Second::Changed, Second::Switched] {
+        assert_eq!(
+            run(english(), later).unwrap_err().code,
+            Code::PreconditionFailed
+        );
+    }
+}
+
+#[test]
+fn expected_tactics_refuses_missing_outer_selection_without_fallback_navigation() {
+    for mut nodes in [fixture(), english()] {
+        element(&mut nodes, "0/1/0")["classes"] = json!([]);
+        assert_eq!(
+            run(nodes, Second::Stable).unwrap_err().code,
             Code::PreconditionFailed
         );
     }

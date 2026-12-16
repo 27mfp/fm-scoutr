@@ -1,4 +1,4 @@
-//! Scoped PT ExpectedTactic view. Return displayed slot text, not resolved person identities.
+//! Scoped ExpectedTactic views. Return displayed slot text, not resolved person identities.
 use super::{
     Element, R, SECTIONS, Value, content, json, named, panel, team_analysis, texts, ui,
     unavailable, unique, visible,
@@ -9,6 +9,7 @@ const OUTER_BODY: &str = "FormationAnalysis-Content";
 const CARD: &str = "TeamReportFormationAnalysis";
 const SUBTAB: &str = "ExpectedTactic";
 const TAB_TITLE: &str = "Dados Tácticos";
+const EN_TITLE: &str = "Tactical Data";
 const PANE: &str = "TeamReportExpectedTactics";
 const STYLE_SUBTAB: &str = "ExpectedTacticalStyle";
 pub(super) const STYLE_PANE: &str = "TeamReportExpectedTacticalStyle";
@@ -16,7 +17,8 @@ const PANE_TYPE: &str = "BindableVariableSizedGridElement";
 const FIELD: &str = "Frame-panel";
 const DESCRIPTION: &str = "ExpectedTacticDescriptionView";
 const TABS: [&str; 3] = ["ExpectedFormation", SUBTAB, STYLE_SUBTAB];
-const SLOTS: [(&str, &str); 11] = [
+type Pitch = [(&'static str, &'static str); 11];
+const PT_SLOTS: Pitch = [
     ("GK", "GR"),
     ("DR", "D (D)"),
     ("DCR", "D (C)"),
@@ -29,6 +31,27 @@ const SLOTS: [(&str, &str); 11] = [
     ("AML", "MO (E)"),
     ("ST", "PL (C)"),
 ];
+
+// Captured independently of the Portuguese XI. Bind by the named pitch owner,
+// never by list order, player name, translated position or formation alone.
+const EN_SLOTS: Pitch = [
+    ("GK", "GK"),
+    ("DCR", "D (C)"),
+    ("DC", "D (C)"),
+    ("DCL", "D (C)"),
+    ("WBR", "WB (R)"),
+    ("DMR", "DM"),
+    ("DML", "DM"),
+    ("WBL", "WB (L)"),
+    ("AMR", "AM (R)"),
+    ("AML", "AM (L)"),
+    ("ST", "ST (C)"),
+];
+
+struct Profile {
+    slots: &'static Pitch,
+    exact_formation: Option<&'static str>,
+}
 
 fn clear(n: &Element) -> bool {
     !["FloatingElement", "GenericModalDialog", "ReportHeader"]
@@ -68,17 +91,17 @@ fn subtab_role(n: &Element) -> Option<&'static str> {
 pub(super) struct View {
     subtab: &'static str,
     pane: &'static str,
-    title: &'static str,
+    titles: &'static [&'static str],
 }
 const TACTICS_VIEW: View = View {
     subtab: SUBTAB,
     pane: PANE,
-    title: TAB_TITLE,
+    titles: &[TAB_TITLE, EN_TITLE],
 };
 pub(super) const STYLE_VIEW: View = View {
     subtab: STYLE_SUBTAB,
     pane: STYLE_PANE,
-    title: "Estilo Táctico Esperado",
+    titles: &["Estilo Táctico Esperado"],
 };
 
 #[derive(Debug)]
@@ -116,7 +139,7 @@ fn signals(root: &Element) -> R<Signals> {
     })
 }
 
-pub(super) fn guard_history(root: &Element) -> R<()> {
+pub(super) fn require_no_expected_view(root: &Element) -> R<()> {
     let Signals {
         tactics,
         style,
@@ -125,7 +148,7 @@ pub(super) fn guard_history(root: &Element) -> R<()> {
     for (view, bodies) in [(TACTICS_VIEW, tactics), (STYLE_VIEW, style)] {
         if !bodies.is_empty() || markers.iter().any(|n| subtab_role(n) == Some(view.subtab)) {
             return Err(unavailable(format!(
-                "formation analysis changed to {} while reading historical usage",
+                "formation analysis changed to {} or lost its active marker; tab left unchanged",
                 view.subtab
             )));
         }
@@ -197,7 +220,7 @@ pub(super) fn selection(root: &Element, view: View) -> R<Option<Selection>> {
             .collect(),
         "expected analysis subtab title",
     )?;
-    if title != view.title {
+    if !view.titles.contains(&title.as_str()) {
         return Err(unavailable(
             "selected expected analysis presentation is not captured; tab left unchanged",
         ));
@@ -279,8 +302,9 @@ fn read_slot(
         || displayed_player == "-"
         || displayed_player == "–"
         || displayed_player == "—"
-        || SLOTS
+        || PT_SLOTS
             .iter()
+            .chain(&EN_SLOTS)
             .any(|(_, position)| *position == displayed_player)
     {
         return Err(unavailable(
@@ -305,7 +329,7 @@ struct Capture {
     tactical_note: String,
 }
 
-fn read(pane: &Element) -> R<Capture> {
+fn read(pane: &Element, profile: &Profile) -> R<Capture> {
     let pitch = unique(content_nodes(pane, FIELD)?, "expected tactics pitch")?;
     let description = unique(
         content_nodes(pane, DESCRIPTION)?,
@@ -325,13 +349,15 @@ fn read(pane: &Element) -> R<Capture> {
         .iter()
         .filter(|n| pitch.contains(n) && field(n) && n.under("BindingRoot") && n.under(FIELD))
         .count();
-    if pitch_fields != 2 * SLOTS.len() {
+    if pitch_fields != 2 * profile.slots.len() {
         return Err(unavailable(
             "expected tactics pitch does not have exactly the captured 22 visible fields",
         ));
     }
-    let slots: Vec<_> = SLOTS
-        .into_iter()
+    let slots: Vec<_> = profile
+        .slots
+        .iter()
+        .copied()
         .map(|(slot, pos)| read_slot(&pitch, &all, slot, pos))
         .collect::<R<_>>()?;
     if slots.iter().enumerate().any(|(i, a)| {
@@ -363,13 +389,16 @@ fn read(pane: &Element) -> R<Capture> {
         .unwrap_or("")
         .split('-')
         .collect();
-    if shape.len() < 3
+    if profile
+        .exact_formation
+        .is_some_and(|expected| formation != expected)
+        || shape.len() < 3
         || !shape
             .iter()
             .all(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
     {
         return Err(unavailable(
-            "expected tactics formation text does not have a displayed formation shape",
+            "expected tactics formation does not match the captured pitch layout",
         ));
     }
     Ok(Capture {
@@ -389,6 +418,23 @@ pub(super) fn read_if_active(
     let Some(initial) = selection(root, TACTICS_VIEW)? else {
         return Ok(None);
     };
+    // Validate the language of the rendered presentation after proving the
+    // selected control and pane. These strings are not navigation targets.
+    let profile = match (tab.title.as_str(), initial.title.as_str()) {
+        ("Análise da Formação", TAB_TITLE) => Profile {
+            slots: &PT_SLOTS,
+            exact_formation: None,
+        },
+        ("Formation Analysis", EN_TITLE) => Profile {
+            slots: &EN_SLOTS,
+            exact_formation: Some("5-2-3 DM Wide"),
+        },
+        _ => {
+            return Err(unavailable(
+                "expected tactics tab and subtab do not match one captured presentation",
+            ));
+        }
+    };
     let confirm = || {
         let now = panel(ids)?;
         if now.path == root.path
@@ -407,11 +453,11 @@ pub(super) fn read_if_active(
             ))
         }
     };
-    let first = read(&initial.pane)?;
+    let first = read(&initial.pane, &profile)?;
     confirm()?;
     ui::pause();
     confirm()?;
-    let second = read(&initial.pane)?;
+    let second = read(&initial.pane, &profile)?;
     confirm()?;
     if first != second {
         return Err(unavailable(

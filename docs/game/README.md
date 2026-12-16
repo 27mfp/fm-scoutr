@@ -1217,6 +1217,13 @@ report readers can switch tabs inside the open report. They never substitute a d
 `game_opposition_report_read` opens the next opponent's report; open the report you
 actually want before calling `game_opponent_report_read`.
 
+In **Formation Analysis → Tactical Data** (captured English `5-2-3 DM Wide`) or
+**Análise da Formação → Dados Tácticos** (captured Portuguese layout), keep the subtab
+selected. The reader checks the named pitch slots and their displayed position labels
+twice. `visible_expected_tactics` returns the eleven displayed name/position pairs,
+formation and note under `analysis_expected_tactic`. It does not resolve player IDs,
+assign roles, read historical tables or switch tabs. Other layouts are not inferred.
+
 | Tool | Visible input / result |
 | --- | --- |
 | `game_opponent_report_read {}` | Identifies the open report's expected XI, tactical style, formations, goals for/against, assists for/against and set pieces by section. Only rendered cells are returned; `not_rendered` identifies the rest. On the already-selected Team Analysis tab, read only the observed layout (two radars with eight stable rendered label/value pairs each, verified in Portuguese and English), without changing tabs. Each pair must come from the same binding. In the already-selected Formation Analysis tab, read the captured Portuguese and English in-possession and out-of-possession formation-usage tables if their physical headers and cells align and the opportunity column is corroborated by the game's feedback class. Unconfirmed variants fail closed. These historical figures do not predict the upcoming formation or XI. They are separate from the structured sections. On an already-selected Goal Analysis tab with no identified sections, fail closed without selecting a different tab, as verified in the English Goals view. Two charts with the same time intervals are not evidence of which team scored. In other views, if needed, select an identifiable analysis tab. Text from an identified active tab or from the overview is never presented as a predicted XI. |
