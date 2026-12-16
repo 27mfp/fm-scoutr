@@ -403,6 +403,11 @@ fn read(root: &Element) -> R<(Vec<String>, Vec<ReportTable>)> {
 
 pub(super) fn read_if_active(root: &Element, report_ids: &[&str]) -> R<Option<Value>> {
     let Some(tab) = team_analysis::active_tab(root, TAB)? else {
+        // A visible expected pane can outlast the outer tab's active marker.
+        // Never let that ambiguous state fall through to automatic navigation.
+        if root.name.as_deref() == Some("TeamReportSite") {
+            super::expected_tactics::require_no_expected_view(root)?;
+        }
         return Ok(None);
     };
     if let Some(expected) = super::expected_tactics::read_if_active(root, report_ids, &tab)? {
@@ -417,7 +422,7 @@ pub(super) fn read_if_active(root: &Element, report_ids: &[&str]) -> R<Option<Va
             && now.name == root.name
             && team_analysis::active_tab(&now, TAB)?.as_ref() == Some(&tab)
         {
-            super::expected_tactics::guard_history(&now)
+            super::expected_tactics::require_no_expected_view(&now)
         } else {
             Err(unavailable(
                 "formation analysis report or selected tab changed while reading",
