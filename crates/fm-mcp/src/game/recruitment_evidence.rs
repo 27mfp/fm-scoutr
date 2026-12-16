@@ -209,35 +209,83 @@ pub(crate) fn trial(v: &Value) -> ToolResult {
 
 const SHORTLIST: &[&str] = &["RecruitmentShortlistTool"];
 const SELECT: &[&str] = &["EventFmxSetActiveShortlist"];
-fn active(r: &Element) -> R<String> {
+// A recycled UI path is not a stable owner. Ignore purely visual state (hover,
+// child counts), but compare the whole ordered ancestry reported by the bridge.
+fn same_source(a: &Element, b: &Element) -> bool {
+    a.path == b.path && a.name == b.name && a.ancestors == b.ancestors
+}
+
+fn active_title(r: &Element) -> R<(String, Element)> {
     let n = unique(
         named(r, &["shortlist-name"])?,
         "bound active shortlist name",
     )?;
-    known(&n).ok_or_else(|| unavailable("active shortlist name not bound"))
+    let name = known(&n).ok_or_else(|| unavailable("active shortlist name not bound"))?;
+    Ok((name, n))
 }
-fn options(r: &Element) -> R<Vec<(String, Element)>> {
+fn active(r: &Element) -> R<String> {
+    Ok(active_title(r)?.0)
+}
+
+struct Selector {
+    label: String,
+    button: Element,
+    caption: Element,
+}
+
+fn options(r: &Element) -> R<Vec<Selector>> {
     let mut found = vec![];
     // Resolve by exact event on an enabled button in the shortlist panel, never by an
     // arbitrary piece of text in a global floating menu or by its list index.
-    for b in controls(r, SELECT, &[])? {
-        let caption = if let Some(s) = known(&b) {
-            s
+    for button in controls(r, SELECT, &[])? {
+        if !r.contains(&button) {
+            return Err(unavailable("shortlist selector outside shortlist panel"));
+        }
+        let (label, caption) = if let Some(s) = known(&button) {
+            (s, button.clone())
         } else {
-            let values = texts(&b)?.iter().filter_map(known).collect::<Vec<_>>();
-            unique(values, "shortlist selector caption")?
+            let values = texts(&button)?
+                .into_iter()
+                .filter_map(|n| known(&n).map(|s| (s, n)))
+                .collect();
+            let (label, node) = unique(values, "shortlist selector caption")?;
+            if !button.contains(&node) {
+                return Err(unavailable("caption outside shortlist selector"));
+            }
+            (label, node)
         };
-        found.push((caption, b));
+        found.push(Selector {
+            label,
+            button,
+            caption,
+        });
     }
     Ok(found)
 }
 pub(crate) fn lists(_: &Value) -> ToolResult {
-    let r = panel(SHORTLIST)?;
-    let name = active(&r)?;
-    let options = options(&r)?;
-    Ok(
-        json!({"active":name,"selectable":options.iter().map(|(s,_)|s).collect::<Vec<_>>(),"scope":"currently_rendered_selectors"}),
-    )
+    let root = panel(SHORTLIST)?;
+    let (name, title) = active_title(&root)?;
+    let choices = options(&root)?;
+    // Buttons, bound events and labels are separate bridge reads. Re-resolve
+    // them all, then check the title and panel enclosing both reads.
+    let check = options(&root)?;
+    let (after, end_title) = active_title(&root)?;
+    if !same_source(&root, &panel(SHORTLIST)?)
+        || name != after
+        || !same_source(&title, &end_title)
+        || choices.len() != check.len()
+        || choices.iter().zip(&check).any(|(a, b)| {
+            a.label != b.label
+                || !same_source(&a.button, &b.button)
+                || !same_source(&a.caption, &b.caption)
+        })
+    {
+        return Err(unavailable(
+            "shortlist panel, active title or selectors changed during read",
+        ));
+    }
+    let selectable = choices.into_iter().map(|c| c.label).collect::<Vec<_>>();
+    Ok(json!({"active":name,"selectable":selectable,"scope":"currently_rendered_selectors"}))
 }
 pub(crate) fn select(v: &Value) -> ToolResult {
     let want = required(v, "name")?;
@@ -253,8 +301,8 @@ pub(crate) fn select(v: &Value) -> ToolResult {
         unique(
             options(&r)?
                 .into_iter()
-                .filter(|(s, _)| s == want)
-                .map(|(_, n)| n)
+                .filter(|choice| choice.label == want)
+                .map(|choice| choice.button)
                 .collect(),
             "uniquely named shortlist selector",
         )
