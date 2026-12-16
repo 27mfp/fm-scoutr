@@ -59,6 +59,22 @@ const RAW: [(&str, &str); 12] = [
     ),
 ];
 
+// Santa Clara, EN: the captured relative leaf paths and owners match RAW.
+const EN: [&str; 12] = [
+    "Control Possession",
+    "A tactic that focuses on retaining possession and pressing high to win the ball back. Looks to play out of defence and create chances through patient, short-passing build-up play.",
+    "IP - In Possession",
+    "Shorter Passing",
+    "Play Through Press",
+    "Work Ball Into Box",
+    "Standard",
+    "OOP - Out of Possession",
+    "Higher Defensive Line",
+    "High Press",
+    "Trigger Press More Often",
+    "Prevent Short GK Distribution",
+];
+
 fn node(path: &str, name: &str, anc: &[&str]) -> Value {
     fake::element(path, Some(name), "VisualElement", None, anc)
 }
@@ -138,6 +154,16 @@ fn fixture() -> Vec<Value> {
     }
     nodes
 }
+fn english() -> Vec<Value> {
+    let mut nodes = fixture();
+    element(&mut nodes, "0/1/0/0")["text"] = json!("Formation Analysis");
+    element(&mut nodes, &format!("{CONTROL}/0"))["text"] = json!("Expected Tactical Style");
+    for (i, text) in EN.into_iter().enumerate() {
+        element(&mut nodes, &path(i))["text"] = json!(text);
+    }
+    nodes
+}
+
 fn element<'a>(nodes: &'a mut [Value], path: &str) -> &'a mut Value {
     nodes
         .iter_mut()
@@ -303,4 +329,78 @@ fn expected_style_refuses_truncated_changed_or_reselected_snapshots() {
             Code::PreconditionFailed
         );
     }
+}
+
+#[test]
+fn captured_en_expected_style_preserves_exact_name_prose_and_independent_headed_lists() {
+    let result = run(english(), Second::Stable).unwrap();
+    assert_eq!(result["scope"], "visible_expected_tactical_style");
+    assert_eq!(result["analysis_tab"], "Formation Analysis");
+    assert_eq!(result["analysis_subtab"], "Expected Tactical Style");
+    assert_eq!(result["sections"], json!({}));
+    assert_eq!(
+        result["analysis_expected_tactical_style"],
+        json!({
+            "style":EN[0],
+            "description":EN[1],
+            "instruction_groups":[
+                {"heading":EN[2],"instructions":&EN[3..7]},
+                {"heading":EN[7],"instructions":&EN[8..12]},
+            ],
+        })
+    );
+    assert!(result["analysis_expected_tactic"].is_null());
+    assert!(result["analysis_formation_tables"].is_null());
+}
+
+#[test]
+fn expected_style_rejects_mixed_locale_ambiguous_or_unowned_rows() {
+    for case in 0..12 {
+        let mut nodes = english();
+        match case {
+            0 => element(&mut nodes, "0/1/0/0")["text"] = json!("Análise da Formação"),
+            1 => element(&mut nodes, &format!("{CONTROL}/0"))["text"] = json!(TITLE),
+            2 => element(&mut nodes, &path(2))["text"] = json!(RAW[2].1),
+            3 => element(&mut nodes, &path(7))["text"] = json!(RAW[7].1),
+            4 => element(&mut nodes, &path(5))["shown"] = json!(false),
+            5 => {
+                let dup = element(&mut nodes, &path(8)).clone();
+                nodes.push(dup);
+            }
+            6 => nodes.retain(|n| !(8..12).any(|i| n["path"] == path(i))),
+            7 => element(&mut nodes, &path(0))["text"] = json!(RAW[2].1),
+            8 => element(&mut nodes, &path(8))["text"] = json!(EN[2]),
+            9 => element(&mut nodes, &path(11))["shown"] = json!(false),
+            10 => {
+                let mut fifth = element(&mut nodes, &path(6)).clone();
+                fifth["path"] = json!(path(6).replacen("/3/1/0/0/0/3/", "/3/1/0/0/0/4/", 1));
+                nodes.push(fifth);
+            }
+            _ => {
+                element(&mut nodes, &path(3))["ancestors"] =
+                    json!(["Frame", expected_tactics::STYLE_PANE])
+            }
+        }
+        assert_eq!(
+            run(nodes, Second::Stable).unwrap_err().code,
+            Code::PreconditionFailed,
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn english_expected_style_refuses_incomplete_stale_or_reselected_snapshots() {
+    for later in [Second::Truncated, Second::Changed, Second::Reselected] {
+        assert_eq!(
+            run(english(), later).unwrap_err().code,
+            Code::PreconditionFailed
+        );
+    }
+    let mut nodes = english();
+    element(&mut nodes, "0/1/0")["classes"] = json!([]);
+    assert_eq!(
+        run(nodes, Second::Stable).unwrap_err().code,
+        Code::PreconditionFailed
+    );
 }
