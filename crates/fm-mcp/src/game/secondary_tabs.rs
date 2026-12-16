@@ -214,6 +214,16 @@ pub(super) fn bring_to_front(screen: &str) -> Result<(), ToolError> {
 /// unique row for it, or the event was sent and the panel never opened. The caller then falls back
 /// to its own navigation.
 pub(crate) fn open_by_event(screen: &str, panel: &str) -> Result<bool, ToolError> {
+    open_by_event_guarded(screen, panel, || Ok(()))
+}
+
+/// Opt-in gate for a caller whose scope must still be clear at each
+/// dispatch. There is a state read/wait between the two native events.
+pub(super) fn open_by_event_guarded(
+    screen: &str,
+    panel: &str,
+    before_dispatch: impl Fn() -> Result<(), ToolError>,
+) -> Result<bool, ToolError> {
     let club_only =
         screen == "ClubScreen" && matches!(panel, "ClubVisionCard" | "ClubSupportersCard");
     // open_panels can still contain a card for a club the manager was viewing.
@@ -230,17 +240,21 @@ pub(crate) fn open_by_event(screen: &str, panel: &str) -> Result<bool, ToolError
     // Always bring the screen to the front: the tab list the plugin reads the bound object from
     // belongs to the screen on show, and a player report over it keeps it in open_panels while
     // showing its own tabs.
-    if !club_only && let Some(national) = national_primary(screen)? {
-        bring_to_front(national)?;
-        // ObjectIdOf in the bridge accepts only a unique enabled entry from the
-        // CURRENT secondary navigation. Never use a club fallback on a national tab.
-        if dispatch_and_wait(tab)? {
-            return Ok(true);
-        }
+    let national = if club_only {
+        None
+    } else {
+        national_primary(screen)?
+    };
+    before_dispatch()?;
+    bring_to_front(national.unwrap_or(screen))?;
+    before_dispatch()?;
+    let opened = dispatch_and_wait(tab)?;
+    // ObjectIdOf in the bridge accepts only a unique enabled entry from the
+    // CURRENT secondary navigation. Never use a club fallback on a national tab.
+    if !opened && let Some(national) = national {
         return Err(route_unavailable(national, panel));
     }
-    bring_to_front(screen)?;
-    dispatch_and_wait(tab)
+    Ok(opened)
 }
 
 /// Open `panel` from the secondary tabs of the screen already in front, without calling

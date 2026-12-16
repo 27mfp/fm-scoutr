@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 mod job_board;
 #[cfg(test)]
+mod list_modal_tests;
+#[cfg(test)]
 mod removal_tests;
 
 const LIST: &[&str] = &[
@@ -260,16 +262,43 @@ fn read_snapshot(centre: &ui::Element, vacancy_seen: bool) -> R<Option<Snapshot>
     }
     Ok(Some((names, total.or(empty.then_some(0)))))
 }
+fn require_unobscured_list(panels: &[String]) -> R<()> {
+    const MODAL: &str = "GenericModalDialog";
+    if panels.iter().any(|p| p == MODAL) || maybe_panel(&[MODAL])?.is_some() {
+        return Err(unavailable("a modal obscures the staff advert list")
+            .with_details(json!({"blocking_dialog":MODAL}))
+            .next("Inspect the dialog in FM. Only retry after it is closed."));
+    }
+    Ok(())
+}
+
+fn require_current_unobscured_list() -> R<()> {
+    require_unobscured_list(&ui::open_panels()?)
+}
+
+fn read_unobscured_snapshot(centre: &ui::Element, vacancy_seen: bool) -> R<Option<Snapshot>> {
+    require_current_unobscured_list()?;
+    let snapshot = read_snapshot(centre, vacancy_seen)?;
+    require_current_unobscured_list()?;
+    Ok(snapshot)
+}
+
 pub(crate) fn list() -> ToolResult {
     let panels = ui::open_panels()?;
+    require_unobscured_list(&panels)?;
     if !panels.iter().any(|name| name == "JobCentreCard") {
         if let Some(summary) = job_board::read_visible(&panels)? {
+            require_current_unobscured_list()?;
             return Ok(summary);
         }
-        secondary_tabs::open_by_event("RecruitmentScreen", "JobCentreCard")?;
+        secondary_tabs::open_by_event_guarded(
+            "RecruitmentScreen",
+            "JobCentreCard",
+            require_current_unobscured_list,
+        )?;
     }
     let centre = panel(&["JobCentreCard"])?;
-    let (ads, count) = match read_snapshot(&centre, false)? {
+    let (ads, count) = match read_unobscured_snapshot(&centre, false)? {
         Some(known) => known,
         None => {
             // Vacancy rows can bind before the club's advert widget. Allow
@@ -279,7 +308,7 @@ pub(crate) fn list() -> ToolResult {
                 if fresh.path != centre.path {
                     return Err(unavailable("Job Centre changed while waiting for adverts"));
                 }
-                read_snapshot(&fresh, true)
+                read_unobscured_snapshot(&fresh, true)
             })?.ok_or_else(|| unavailable(
                 "Job Centre shows vacancies, not a verified list of the managed club's adverts; total unknown"
             ).with_details(json!({"scope":"vacancy_board_only","panel":"JobCentreCard",
