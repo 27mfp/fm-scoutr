@@ -1229,6 +1229,11 @@ both before returning data. It does not retry the press or return Goal Analysis
 data as the result of a different fallback tab. A late or unconfirmed view does
 not supply counts. This post-press boundary is simulated-bridge tested.
 
+On an already-selected Goal Analysis tab, the fallback reads existing named
+goal and assist sections only inside one visible Goal Analysis pane. It
+rechecks the selected tab and pane and ignores cells from the rest of the report.
+This adds no new chart readings or directional inference.
+
 In **Formation Analysis → Tactical Data** (captured English `5-2-3 DM Wide`) or
 **Análise da Formação → Dados Tácticos** (captured Portuguese layout), keep the subtab
 selected. The reader checks the named pitch slots and their displayed position labels
