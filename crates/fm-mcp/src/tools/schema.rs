@@ -2527,7 +2527,7 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "game_opponent_report_read",
-            "Read the open opponent report. If Team Analysis is already selected, read its visible radar metrics without changing tab. If Formation Analysis is already selected, read supported visible formation-usage tables without changing tab. Otherwise select a visible analysis tab if needed. Report overview, radar metrics or tab text separately from identified structured sections.",
+            "Read the open opponent report. If Team Analysis is already selected, read its visible radar metrics without changing tab. If Formation Analysis is already selected, read supported visible formation-usage tables without changing tab. If Goal Analysis is already selected, keep it open and refuse an unverified chart layout. Otherwise select a visible analysis tab if needed. Report overview, radar metrics or tab text separately from identified structured sections.",
             json!({}),
             json!([]),
         ),
