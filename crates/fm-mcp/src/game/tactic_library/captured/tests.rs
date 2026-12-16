@@ -596,6 +596,12 @@ fn slot_actions_execute_once_and_only_succeed_after_the_picker_changes() {
             let result = match q["op"].as_str().unwrap() {
                 "game_state" => json!({"is_live_match":false}),
                 "ui_find" => {
+                    if q["type"] == "SIText" {
+                        assert!(
+                            q["under"].is_string(),
+                            "no global text scans for slot writes"
+                        );
+                    }
                     if phase >= 2 && q["under"] == "0/2" && q["type"] == "SIText" {
                         snapshots += 1;
                     }
@@ -1054,5 +1060,84 @@ fn an_owned_use_selection_row_blocks_same_name_save_without_new_writes() {
             );
             assert!(err.message.contains("overwrite refused"), "{case}: {err:?}");
         }
+    }
+}
+
+#[test]
+fn slot_writes_reject_incomplete_or_ambiguous_picker_before_opening_a_menu() {
+    for case in [
+        "incomplete",
+        "two numbers",
+        "two names",
+        "replaced",
+        "two pickers",
+        "incomplete ancestors",
+    ] {
+        let mut picker_reads = 0;
+        let srv = ScriptedServer::start(move |s| {
+            let q: Value = serde_json::from_str(s).unwrap();
+            let result = match q["op"].as_str().unwrap() {
+                "game_state" => json!({"is_live_match":false}),
+                "ui_find" => {
+                    if q["name"] == "tactics-picker" {
+                        picker_reads += 1;
+                    }
+                    let owner = if case == "replaced" && picker_reads > 1 {
+                        "1"
+                    } else {
+                        "0"
+                    };
+                    let cell = |i, value, branch| {
+                        fake::element(
+                            &format!("{owner}/{i}"),
+                            Some("text"),
+                            "SIText",
+                            Some(value),
+                            &[branch, "active", "tactics-picker"],
+                        )
+                    };
+                    let mut xs = vec![
+                        el(owner, "tactics-picker", "Panel", None),
+                        cell(0, "1", "number"),
+                        cell(1, "Posse", "text-icon"),
+                        el(
+                            &format!("{owner}/2"),
+                            "tactics-picker-focusser",
+                            "SIButton",
+                            None,
+                        ),
+                    ];
+                    match case {
+                        "two numbers" => xs.push(cell(3, "2", "number")),
+                        "two names" => xs.push(cell(3, "Press", "text-icon")),
+                        "two pickers" => xs.push(el("0/3", "tactics-picker", "Panel", None)),
+                        "incomplete ancestors" => xs.push(el("0/3", "text", "SIText", Some("2"))),
+                        _ => {}
+                    }
+                    let mut result = fake::find(&xs, &q);
+                    if case == "incomplete" && q["type"] == "SIText" {
+                        result["complete"] = json!(false);
+                    }
+                    result
+                }
+                "ui_press" => json!({}),
+                other => panic!("unexpected bridge op: {other}"),
+            };
+            json!({"id":id_of(s),"ok":true,"result":result}).to_string()
+        });
+        let _guard = BridgeEnv::set(srv.addr());
+        let res = engine::execute(
+            "game_tactic_slot_manage",
+            &json!({"action":"duplicate","slot":1,"apply":true}),
+        );
+        assert!(
+            !srv.requests().iter().any(|q| q["op"] == "ui_press"),
+            "{case}: menu opened"
+        );
+        assert_eq!(
+            res.unwrap_err().code,
+            crate::reply::Code::PreconditionFailed,
+            "{case}"
+        );
     }
 }

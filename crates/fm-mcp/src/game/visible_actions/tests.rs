@@ -355,6 +355,7 @@ fn full_active_tactic_rejects_duplication_before_opening_any_menu() {
             "game_state" => json!({"is_live_match":false}),
             "ui_find" => fake::find(
                 &[
+                    node("0", "tactics-picker", "VisualElement", None),
                     fake::element(
                         "0/0",
                         Some("text"),
