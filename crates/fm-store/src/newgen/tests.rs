@@ -659,3 +659,67 @@ fn discovery_rejects_linked_pack_extras() {
         }
     }
 }
+
+#[test]
+fn discovered_pack_without_template_rechecks_before_first_publication() {
+    let f = flat_pack();
+    fs::remove_file(f.xml()).unwrap();
+    f.call(Action::ImportDiscovered, true).unwrap();
+    assert!(f.call(Action::Preview, false).is_ok());
+    fs::write(f.pack.join("README.txt"), b"foreign").unwrap();
+    rejected_after_import(&f);
+    assert!(!f.xml().exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_sidecar_is_rejected_even_for_managed_configs() {
+    let f = flat_pack();
+    f.call(Action::ImportDiscovered, true).unwrap();
+    f.sync().unwrap();
+    let config = fs::read(f.xml()).unwrap();
+    let sidecar = f.pack.join("config.xml.disabled");
+    fs::hard_link(f.xml(), &sidecar).unwrap();
+    for action in [
+        Action::Preview,
+        Action::Sync { activate: false },
+        Action::Restore,
+    ] {
+        assert!(f.call(action, false).is_err());
+    }
+    assert!(f.call(Action::Restore, true).is_err());
+    assert_eq!(fs::read(f.xml()).unwrap(), config);
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_sidecar_also_blocks_explicit_import_and_backup_restore() {
+    let f = flat_pack();
+    let sidecar = f.pack.join("COMO-ATIVAR.txt");
+    fs::hard_link(f.pack.join("a001.png"), &sidecar).unwrap();
+    assert!(f.call(Action::Import, false).is_err());
+    assert!(f.call(Action::Import, true).is_err());
+    fs::remove_file(&sidecar).unwrap();
+    f.call(Action::ImportDiscovered, true).unwrap();
+    let receipt = f.sync().unwrap();
+    let hash = receipt["disk"]["backup"].as_str().unwrap();
+    fs::hard_link(f.pack.join(format!("scoutr-{hash}.bak")), &sidecar).unwrap();
+    let config = fs::read(f.xml()).unwrap();
+    assert!(f.call(Action::Restore, false).is_err());
+    assert!(f.call(Action::Restore, true).is_err());
+    assert_eq!(fs::read(f.xml()).unwrap(), config);
+    fs::remove_file(sidecar).unwrap();
+    f.call(Action::Restore, true).unwrap();
+    assert!(fs::read(f.xml()).unwrap().is_empty());
+}
+
+#[test]
+fn discovery_without_template_still_allows_valid_sync_and_legacy_state() {
+    let f = flat_pack();
+    fs::remove_file(f.xml()).unwrap();
+    f.call(Action::ImportDiscovered, true).unwrap();
+    assert_eq!(f.sync().unwrap()["disk"]["would_change"], true);
+    assert_eq!(f.sync().unwrap()["disk"]["would_change"], false);
+    let old: State = serde_json::from_str(r#"{"images":{},"bindings":{}}"#).unwrap();
+    assert!(!old.discovered);
+}
