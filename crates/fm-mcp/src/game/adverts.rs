@@ -4,6 +4,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 mod job_board;
+#[cfg(test)]
+mod removal_tests;
 
 const LIST: &[&str] = &[
     "CurrentAdverts",
@@ -62,10 +64,51 @@ fn list_root(centre: &ui::Element) -> R<Option<ui::Element>> {
         ))
     }
 }
-fn root() -> R<ui::Element> {
-    list_root(&panel(&["JobCentreCard"])?)?
-        .ok_or_else(|| unavailable("removal needs a uniquely identified active staff adverts list"))
+/// A list-mode fallback elsewhere on the card is not a removal receipt.
+/// Pin both roots and their navigation context, not a row count or a child
+/// index that can legitimately change when the last advert disappears.
+struct RemovalScope {
+    panels: Vec<String>,
+    centre: ui::Element,
+    list: ui::Element,
 }
+
+impl RemovalScope {
+    fn capture() -> R<Self> {
+        let mut panels = ui::open_panels()?;
+        panels.sort_unstable();
+        if panels.iter().filter(|p| *p == "JobCentreCard").count() != 1
+            || panels.iter().any(|p| p == "GenericModalDialog")
+            || maybe_panel(&["GenericModalDialog"])?.is_some()
+        {
+            return Err(unavailable("removal needs an unobscured Job Centre"));
+        }
+        let centre = panel(&["JobCentreCard"])?;
+        let list = list_root(&centre)?.ok_or_else(|| {
+            unavailable("removal needs a uniquely identified active staff adverts list")
+        })?;
+        Ok(Self {
+            panels,
+            centre,
+            list,
+        })
+    }
+
+    fn current_list(&self) -> R<ui::Element> {
+        let now = Self::capture()?;
+        let same = |a: &ui::Element, b: &ui::Element| {
+            a.path == b.path && a.name == b.name && a.ancestors == b.ancestors
+        };
+        if self.panels != now.panels
+            || !same(&self.centre, &now.centre)
+            || !same(&self.list, &now.list)
+        {
+            return Err(unavailable("Job Centre or active advert list changed"));
+        }
+        Ok(now.list)
+    }
+}
+
 fn counts(xs: &[String]) -> BTreeMap<String, usize> {
     let mut result = BTreeMap::new();
     for x in xs {
@@ -299,14 +342,15 @@ pub(crate) fn run(v: &Value) -> ToolResult {
         return list();
     }
     let title = required(v, "advert")?;
-    let (before, count) = snapshot(&root()?)?;
+    let scope = RemovalScope::capture()?;
+    let (before, count) = snapshot(&scope.list)?;
     if count != Some(before.len()) || before.iter().filter(|x| x.as_str() == title).count() != 1 {
         return Err(unavailable(
             "removal needs a complete counted advert list and one exact advert",
         ));
     }
     let resolve = || {
-        let root = root()?;
+        let root = scope.current_list()?;
         if snapshot(&root)? != (before.clone(), count) {
             return Err(unavailable("advert list changed; removal refused"));
         }
@@ -319,13 +363,24 @@ pub(crate) fn run(v: &Value) -> ToolResult {
             "advert removal binding changed before dispatch",
         ));
     }
+    // Reading the bindings and the row count takes several bridge calls.
+    // Recheck the scope after resolving the target and on both sides of each
+    // read-back, even when the last zero looks like a successful removal.
+    scope.current_list()?;
     click(&second.0)?;
+    const INSPECT: &str =
+        "Do not repeat removal. Inspect the active advert list and any dialog with game_ui_find.";
+    let mut previous = None;
     verified("remove staff advert", || {
-        let Some((after, total)) = read_snapshot(&panel(&["JobCentreCard"])?)? else {
-            return Ok(None);
-        };
-        Ok((total == Some(after.len()) && removed(&before, &after, title)).then_some(()))
-    })?;
+        let receipt = snapshot(&scope.current_list()?)?;
+        scope.current_list()?;
+        let (after, total) = &receipt;
+        let matches = *total == Some(after.len()) && removed(&before, after, title);
+        let stable = matches && previous.as_ref() == Some(&receipt);
+        previous = matches.then_some(receipt);
+        Ok(stable.then_some(()))
+    })
+    .map_err(|e| e.next(INSPECT))?;
     Ok(json!({"removed":title,"verified":true}))
 }
 #[cfg(test)]
