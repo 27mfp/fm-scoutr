@@ -734,3 +734,485 @@ fn team_analysis_layout_and_snapshot_must_stay_confirmed() {
         }
     }
 }
+
+fn role_item(path: &str, role: &str, kind: &str, classes: &[&str], anc: &[&str]) -> Value {
+    let mut node = fake::element(path, Some(role), kind, None, anc);
+    node["classes"] = json!(classes);
+    node
+}
+
+fn captured_formation_tables() -> Vec<Value> {
+    let mut nav = active_report_control("0/1/0", "FormationAnalysis", true);
+    nav["classes"] = json!(["navigation-tab-default-default--active-true"]);
+    let mut nodes = vec![
+        item("0", "TeamReportSite", None, &[]),
+        nav,
+        item(
+            "0/1/0/0",
+            "navigation-tab-title-text",
+            Some("Análise da Formação"),
+            &[
+                "navigation-tab-default-default",
+                "FormationAnalysis",
+                "TabButtons",
+                "TeamReport",
+            ],
+        ),
+        active_report_control("0/1/1", "Overview", false),
+        item(
+            "0/1/2",
+            "ExpectedFormation",
+            Some("Formação esperada"),
+            &["TabButtons", "TeamReportFormationAnalysis"],
+        ),
+        item(
+            "0/2",
+            "TeamReportExpectedFormation",
+            None,
+            &[
+                "ExpectedFormation",
+                "TabsContent",
+                "TeamReportFormationAnalysis",
+            ],
+        ),
+        item("0/3", "text", Some("San Jose"), &["TeamNameContent"]),
+    ];
+    nodes.push(item(
+        "0/2/1",
+        "OOP-BindingRemapper",
+        None,
+        &["isformationsused"],
+    ));
+    nodes.push(item(
+        "0/2/1/0",
+        "LocalFormationChosen",
+        None,
+        &["OOP-BindingRemapper", "isformationsused"],
+    ));
+    nodes.push(role_item(
+        "0/2/0/1/0/0",
+        "",
+        "Cell",
+        &["streamed-table__cell"],
+        &[],
+    ));
+    for (p, oop) in [("0/2/0", false), ("0/2/1/0/0", true)] {
+        let table_anc = if oop {
+            &[
+                "LocalFormationChosen",
+                "OOP-BindingRemapper",
+                "isformationsused",
+            ][..]
+        } else {
+            &["isformationsused"][..]
+        };
+        nodes.push(role_item(
+            p,
+            "",
+            "StreamedTable",
+            &["streamed-table", "navigatable-no-cursor"],
+            table_anc,
+        ));
+        nodes.push(role_item(
+            &format!("{p}/0"),
+            "column-headers",
+            "ResizablePanes",
+            &["row-direction-inverted"],
+            &["ScrollView_Headers"],
+        ));
+        let chances = if oop {
+            "Oportunidades contra"
+        } else {
+            "Oportunidades para"
+        };
+        for (i, header) in [chances, "Início", "Frequência", "Formação"]
+            .into_iter()
+            .enumerate()
+        {
+            let pane = format!("{p}/0/{i}");
+            nodes.push(role_item(&pane, "", "Pane", &[], &["column-headers"]));
+            nodes.push(role_item(
+                &format!("{pane}/0"),
+                "",
+                "TemplateContainer",
+                &["streamed-table__header", "streamed-table__column"],
+                &["column-headers"],
+            ));
+            nodes.push(item(
+                &format!("{pane}/0/0"),
+                "text",
+                Some(header),
+                &["TIFO-TableHeaderTemplate", "column-headers"],
+            ));
+        }
+        let sign = if oop {
+            "tifo-text-communication-feedback-negative"
+        } else {
+            "tifo-text-communication-feedback-positive"
+        };
+        let bias = if oop { 61 } else { 41 };
+        for n in 0..4 {
+            let row = format!("{p}/1/{n}");
+            nodes.push(role_item(
+                &row,
+                "",
+                "BindingRoot",
+                &[
+                    "streamed-table__row",
+                    "row-direction-normal",
+                    "streamed-list-view__disable-controller-cell",
+                ],
+                &[],
+            ));
+            // Different integer columns expose incorrect inversion/misalignment.
+            let (f, pct, start, opportunities) = if n == 3 {
+                (
+                    "4-2-4 MD",
+                    "0%".to_string(),
+                    "0".to_string(),
+                    "0".to_string(),
+                )
+            } else {
+                (
+                    "4-2-3-1 MD MO",
+                    format!("{},5 %", n + 21),
+                    (n + 4).to_string(),
+                    (n + bias).to_string(),
+                )
+            };
+            for (ix, val) in [f.to_string(), pct, start, opportunities]
+                .into_iter()
+                .enumerate()
+            {
+                let cell = format!("{row}/{}", ix + 1);
+                nodes.push(role_item(&cell, "", "Cell", &["streamed-table__cell"], &[]));
+                let mut leaf = item(&format!("{cell}/0"), "", Some(&val), &[]);
+                if ix == 3 && n != 3 {
+                    leaf["classes"] = json!([sign]);
+                }
+                nodes.push(leaf);
+            }
+        }
+        // A text outside the row is not a fifth metric, even under the same table.
+        nodes.push(item(&format!("{p}/9"), "starts", Some("9999"), &[]));
+    }
+    nodes.push(role_item(
+        "0/2/4",
+        "",
+        "StreamedTable",
+        &["streamed-table", "navigatable-no-cursor"],
+        &["isformationsused", "GenericModalDialog"],
+    ));
+    nodes.push(role_item(
+        "0/4",
+        "",
+        "StreamedTable",
+        &["streamed-table", "navigatable-no-cursor"],
+        &["isformationsused"],
+    ));
+    nodes
+}
+
+#[test]
+fn formation_usage_pairs_owned_columns_despite_inverted_headers_and_reversed_results() {
+    let mut nodes = captured_formation_tables();
+    for reversed in [false, true] {
+        if reversed {
+            nodes.reverse();
+        }
+        let reply = read_card("game_opponent_report_read", nodes.clone()).unwrap();
+        assert_eq!(reply["scope"], "visible_formation_usage_tables");
+        assert_eq!(reply["analysis_tab"], "Análise da Formação");
+        assert_eq!(reply["sections"], json!({}));
+        assert_eq!(reply["not_rendered"].as_array().unwrap().len(), 8);
+        let tables = reply["analysis_formation_tables"].as_array().unwrap();
+        assert_eq!(tables.len(), 2);
+        for (i, (phase, label, expected)) in [
+            ("in_possession", "Oportunidades para", "41"),
+            ("out_of_possession", "Oportunidades contra", "61"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let table = &tables[i];
+            assert_eq!(table["phase"], phase);
+            assert_eq!(
+                table["headers"],
+                json!(["Formação", "Frequência", "Início", label])
+            );
+            assert_eq!(table["rows"].as_array().unwrap().len(), 4);
+            assert_eq!(
+                table["rows"][0],
+                json!({
+                    "formation":"4-2-3-1 MD MO","frequency":"21,5 %","starts":"4","opportunities":expected,
+                })
+            );
+            assert_eq!(
+                table["rows"][3],
+                json!({
+                    "formation":"4-2-4 MD","frequency":"0%","starts":"0","opportunities":"0",
+                })
+            );
+        }
+        assert!(!reply.to_string().contains("9999"));
+    }
+}
+
+#[test]
+fn formation_usage_does_not_infer_ambiguous_or_moved_columns() {
+    for case in 0..7 {
+        let mut nodes = captured_formation_tables();
+        let update = |nodes: &mut Vec<Value>, path: &str, k: &str, val: Value| {
+            nodes.iter_mut().find(|n| n["path"] == path).unwrap()[k] = val;
+        };
+        let want = match case {
+            0 => {
+                update(&mut nodes, "0/2/0/0/0/0/0", "text", json!("Início"));
+                update(
+                    &mut nodes,
+                    "0/2/0/0/1/0/0",
+                    "text",
+                    json!("Oportunidades para"),
+                );
+                "header labels or order"
+            }
+            1 => {
+                update(
+                    &mut nodes,
+                    "0/2/0/1/0/3/0",
+                    "classes",
+                    json!(["tifo-text-communication-feedback-positive"]),
+                );
+                "opportunity style disagrees"
+            }
+            2 => {
+                for n in &mut nodes {
+                    if n["classes"] == json!(["tifo-text-communication-feedback-negative"]) {
+                        n["classes"] = json!([]);
+                    }
+                }
+                "no independently styled opportunity cell"
+            }
+            3 => {
+                nodes.push(item("0/2/1/0/0/1/0/3/1", "second", Some("18"), &[]));
+                "text within a formation-table column"
+            }
+            4 => {
+                nodes.push(role_item(
+                    "0/2/0/8",
+                    "",
+                    "Cell",
+                    &["streamed-table__cell"],
+                    &[],
+                ));
+                nodes.push(item("0/2/0/8/0", "", Some("91"), &[]));
+                "no direct row owner"
+            }
+            5 => {
+                update(&mut nodes, "0/2/1/0", "path", json!("0/2/8"));
+                "out-of-possession local-formation owner"
+            }
+            _ => {
+                update(&mut nodes, "0/2/0/1/0/2/0", "text", json!("31"));
+                "do not confirm the observed column alignment"
+            }
+        };
+        let err = read_card("game_opponent_report_read", nodes).unwrap_err();
+        assert!(err.message.contains(want), "case {case}: {}", err.message);
+    }
+}
+
+#[test]
+fn formation_usage_requires_visible_body_and_stable_bound_cells_without_navigation() {
+    let mut nodes = captured_formation_tables();
+    nodes.iter_mut().find(|n| n["path"] == "0/2").unwrap()["ancestors"] = json!([
+        "ExpectedFormation",
+        "TabButtons",
+        "TeamReportFormationAnalysis"
+    ]);
+    let err = read_card("game_opponent_report_read", nodes).unwrap_err();
+    assert!(
+        err.message
+            .contains("visible ExpectedFormation analysis body")
+    );
+
+    for change_tab in [false, true] {
+        let mut nodes = captured_formation_tables();
+        let mut snapshots = 0;
+        let s = ScriptedServer::start(move |line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            let reply = match q["op"].as_str().unwrap() {
+                "game_state" => json!({"is_live_match":false}),
+                "ui_find" => {
+                    if q["name"] == "TeamReportExpectedFormation" {
+                        snapshots += 1;
+                        if snapshots == 2 && !change_tab {
+                            let cell = nodes
+                                .iter_mut()
+                                .find(|n| n["path"] == "0/2/1/0/0/1/0/3/0")
+                                .unwrap();
+                            cell["text"] = json!("99");
+                        }
+                    }
+                    if change_tab && snapshots > 0 && q["name"] == "navigation-tab-default-default"
+                    {
+                        nodes.iter_mut().find(|n| n["path"] == "0/1/0").unwrap()["classes"] =
+                            json!([]);
+                        nodes.iter_mut().find(|n| n["path"] == "0/1/1").unwrap()["classes"] =
+                            json!(["buttongroup__button--active"]);
+                    }
+                    fake::find(&nodes, &q)
+                }
+                op => panic!("a selected formation analysis tab must not dispatch {op}"),
+            };
+            json!({"id":id_of(line),"ok":true,"result":reply}).to_string()
+        });
+        let _env = BridgeEnv::set(s.addr());
+        let err = engine::execute("game_opponent_report_read", &json!({})).unwrap_err();
+        assert_eq!(err.code, crate::reply::Code::PreconditionFailed);
+        if change_tab {
+            assert!(err.message.contains("selected tab changed"));
+        } else {
+            assert!(err.message.contains("table owner or content changed"));
+        }
+    }
+}
+
+fn add_trailing_formation_header(nodes: &mut Vec<Value>, path: &str) {
+    nodes.push(role_item(path, "", "Pane", &[], &["column-headers"]));
+    nodes.push(role_item(
+        &format!("{path}/0"),
+        "",
+        "TemplateContainer",
+        &["streamed-table__header", "streamed-table__column"],
+        &["column-headers"],
+    ));
+}
+
+#[test]
+fn formation_usage_accepts_the_observed_empty_trailing_header_in_both_phases() {
+    let mut nodes = captured_formation_tables();
+    let expected = read_card("game_opponent_report_read", nodes.clone()).unwrap();
+    for path in ["0/2/0/0/4", "0/2/1/0/0/0/4"] {
+        add_trailing_formation_header(&mut nodes, path);
+        nodes.push(item(
+            &format!("{path}/0/0"),
+            "text",
+            Some("<b></b>"),
+            &["TIFO-TableHeaderTemplate", "column-headers"],
+        ));
+    }
+    let actual = read_card("game_opponent_report_read", nodes).unwrap();
+    assert_eq!(actual, expected);
+    assert_eq!(
+        actual["analysis_formation_tables"][0]["rows"][0]["starts"],
+        "4"
+    );
+    assert_eq!(
+        actual["analysis_formation_tables"][0]["rows"][0]["opportunities"],
+        "41"
+    );
+    assert_eq!(
+        actual["analysis_formation_tables"][1]["rows"][0]["starts"],
+        "4"
+    );
+    assert_eq!(
+        actual["analysis_formation_tables"][1]["rows"][0]["opportunities"],
+        "61"
+    );
+}
+
+#[test]
+fn formation_usage_rejects_an_unproven_trailing_header_or_slot() {
+    for owner in ["0/2/0/0", "0/2/1/0/0/0"] {
+        let trailing = format!("{owner}/4");
+        for case in 0..6 {
+            let mut nodes = captured_formation_tables();
+            add_trailing_formation_header(&mut nodes, &trailing);
+            let want = match case {
+                0 => {
+                    nodes.push(item(
+                        &format!("{trailing}/0/0"),
+                        "text",
+                        Some("Frequência"),
+                        &["TIFO-TableHeaderTemplate", "column-headers"],
+                    ));
+                    "trailing header Pane is not the observed empty template"
+                }
+                1 => {
+                    add_trailing_formation_header(&mut nodes, &format!("{owner}/5"));
+                    "unexpected or duplicate column slots"
+                }
+                2 => {
+                    nodes.push(role_item(&trailing, "", "Pane", &[], &["column-headers"]));
+                    "trailing header Pane is ambiguous"
+                }
+                3 => {
+                    nodes
+                        .iter_mut()
+                        .find(|n| n["path"] == format!("{trailing}/0"))
+                        .unwrap()["classes"] = json!(["streamed-table__header"]);
+                    "trailing header Pane is not the observed empty template"
+                }
+                4 => {
+                    add_trailing_formation_header(&mut nodes, &format!("{owner}/h4"));
+                    "header Pane owner is not a numeric slot"
+                }
+                _ => {
+                    let duplicate = nodes
+                        .iter()
+                        .find(|n| n["path"] == format!("{trailing}/0"))
+                        .unwrap()
+                        .clone();
+                    nodes.push(duplicate);
+                    "expected one visible trailing formation table header template"
+                }
+            };
+            let error = read_card("game_opponent_report_read", nodes).unwrap_err();
+            assert_eq!(error.code, crate::reply::Code::PreconditionFailed);
+            assert!(
+                error.message.contains(want),
+                "case {case}: {}",
+                error.message
+            );
+        }
+    }
+}
+
+#[test]
+fn formation_usage_trailing_header_must_stay_stable_but_never_changes_body_slots() {
+    let mut nodes = captured_formation_tables();
+    add_trailing_formation_header(&mut nodes, "0/2/0/0/4");
+    add_trailing_formation_header(&mut nodes, "0/2/1/0/0/0/4");
+    let mut extra_body = nodes.clone();
+    extra_body.push(item("0/2/0/1/0/0/0", "", Some("14"), &[]));
+    let error = read_card("game_opponent_report_read", extra_body).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("unexpected or duplicate column slots")
+    );
+
+    let mut snapshots = 0;
+    let server = ScriptedServer::start(move |line| {
+        let q: Value = serde_json::from_str(line).unwrap();
+        let reply = match q["op"].as_str().unwrap() {
+            "game_state" => json!({"is_live_match":false}),
+            "ui_find" => {
+                if q["name"] == "TeamReportExpectedFormation" {
+                    snapshots += 1;
+                    if snapshots == 2 {
+                        nodes.retain(|n| n["path"] != "0/2/0/0/4" && n["path"] != "0/2/0/0/4/0");
+                    }
+                }
+                fake::find(&nodes, &q)
+            }
+            op => panic!("selected formation analysis must not dispatch {op}"),
+        };
+        json!({"id":id_of(line),"ok":true,"result":reply}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let error = engine::execute("game_opponent_report_read", &json!({})).unwrap_err();
+    assert_eq!(error.code, crate::reply::Code::PreconditionFailed);
+    assert!(error.message.contains("table owner or content changed"));
+}
