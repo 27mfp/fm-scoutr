@@ -21,6 +21,29 @@ const S1: &str = "0/2/0/1/1/1/0/0/1/1/0";
 const FIRST_ROW: &str = "0/2/0/1/1/0/0/0/2/0/0/0/0/1/1/0/0/0/0/0/0/0/0";
 const COUNTS: [[u32; 7]; 2] = [[1, 0, 3, 8, 2, 2, 1], [1, 0, 8, 12, 0, 4, 2]];
 
+// Santa Clara, Goal Analysis → Assists. These are the rendered type counts, not
+// totals from the unlabelled map or the denominators mentioned in the prose.
+const EN_COUNTS: [[u32; 7]; 2] = [[0, 0, 8, 3, 0, 0, 2], [1, 0, 9, 2, 0, 1, 2]];
+const EN_TYPES: [&str; 7] = [
+    "Corner",
+    "Free Kick",
+    "Short Pass",
+    "Cross",
+    "Throw-In",
+    "Long Ball",
+    "Opposition Mistake",
+];
+const EN_SUMMARIES: [[&str; 2]; 2] = [
+    [
+        "8 of a total of 19 assists in the last 19 matches have come from just outside the penalty area.",
+        "8 of a total of 19 assists in the last 19 matches have come from short passes.",
+    ],
+    [
+        "9 of the 22 assists conceded in the last 20 matches have come from just outside the area.",
+        "A notable 9 of the 22 assists conceded in the last 20 matches have come from short passes.",
+    ],
+];
+
 fn node(path: &str, name: &str, anc: &[&str]) -> Value {
     fake::element(path, Some(name), "VisualElement", None, anc)
 }
@@ -42,6 +65,31 @@ fn tab(path: &str, owner: &str, title: &str, active: bool, out: &mut Vec<Value>)
     ));
 }
 fn fixture() -> Vec<Value> {
+    captured(false)
+}
+
+fn captured(english: bool) -> Vec<Value> {
+    let (title, headings, types_title, types, counts, summary_title, areas) = if english {
+        (
+            "Goal Analysis",
+            ["Scoring", "Conceding"],
+            "Assist Types",
+            EN_TYPES,
+            EN_COUNTS,
+            "Summary",
+            "Assist Areas",
+        )
+    } else {
+        (
+            "Análise dos Golos",
+            PT.headings,
+            "Tipos de Assistência",
+            PT.labels,
+            COUNTS,
+            "Resumo",
+            "Áreas de Assistências",
+        )
+    };
     let mut nodes = vec![
         node("0", "TeamReportSite", &[]),
         node(PANE, OUTER_CONTENT, &[]),
@@ -53,8 +101,14 @@ fn fixture() -> Vec<Value> {
             &["PortalScreen"],
         ),
     ];
-    tab("0/1/0", OUTER, "Análise dos Golos", true, &mut nodes);
-    tab("0/1/1", "Overview", "Visão geral", false, &mut nodes);
+    tab("0/1/0", OUTER, title, true, &mut nodes);
+    tab(
+        "0/1/1",
+        "Overview",
+        if english { "Overview" } else { "Visão geral" },
+        false,
+        &mut nodes,
+    );
     for (i, (frame, template)) in [(F0, S0), (F1, S1)].iter().enumerate() {
         let right = format!("{template}/0/0/1");
         let bottom = format!("{template}/2");
@@ -64,7 +118,7 @@ fn fixture() -> Vec<Value> {
             cell(
                 &format!("{frame}/0"),
                 "HeaderText",
-                HEADINGS[i],
+                headings[i],
                 &[SIDE, SECTION],
             ),
             node(
@@ -75,14 +129,14 @@ fn fixture() -> Vec<Value> {
             cell(
                 &format!("{right}/0"),
                 "AssistTypesText",
-                "Tipos de Assistência",
+                types_title,
                 &["RightFrame", SIDE, SECTION],
             ),
             node(&bottom, "BottomFrame", &["AssistsTemplate", SIDE, SECTION]),
             cell(
                 &format!("{bottom}/0"),
                 "SummaryText",
-                "Resumo",
+                summary_title,
                 &["BottomFrame", SIDE, SECTION],
             ),
             node(
@@ -91,14 +145,20 @@ fn fixture() -> Vec<Value> {
                 &["BottomFrame", SIDE, SECTION],
             ),
             cell(
-                &format!("{template}/0/0/0/0/5"),
+                &format!("{template}/0/0/0/0"),
+                "AssistAreastext",
+                areas,
+                &["LeftFrame", "TopFrame", "AssistsTemplate", SIDE, SECTION],
+            ),
+            cell(
+                &format!("{template}/0/0/0/1/5"),
                 "text",
                 "4333",
                 &["Frame", "ZonesFrame", "LeftFrame", SIDE, SECTION],
             ),
         ]);
-        for (row, (name, count)) in TYPES.iter().zip(COUNTS[i]).enumerate() {
-            let frame = format!("{right}/1/0/0/0/0/0/0/0/{row}");
+        for (row, (name, count)) in types.iter().zip(counts[i]).enumerate() {
+            let frame = format!("{right}/1/0/0/0/{row}/0/0/0/0");
             let scope = [
                 "Frame",
                 "View",
@@ -117,7 +177,9 @@ fn fixture() -> Vec<Value> {
                 &scope,
             ));
         }
-        let summaries = if i == 0 {
+        let summaries = if english {
+            &EN_SUMMARIES[i][..]
+        } else if i == 0 {
             &[
                 "<color=#FFAABB><link=0>Resumo</link></color> visível.",
                 "Outra frase visível.",
@@ -214,8 +276,9 @@ fn captured_pt_assists_keep_literal_headings_and_own_counts_without_navigation()
     let panels = result["analysis_assist_panels"].as_array().unwrap();
     assert_eq!(panels.len(), 2);
     for (i, section) in panels.iter().enumerate() {
-        assert_eq!(section["heading"], HEADINGS[i]);
-        let expected: Vec<_> = TYPES
+        assert_eq!(section["heading"], PT.headings[i]);
+        let expected: Vec<_> = PT
+            .labels
             .iter()
             .zip(COUNTS[i])
             .map(|(label, count)| json!({"label":label,"count":count}))
@@ -232,11 +295,78 @@ fn captured_pt_assists_keep_literal_headings_and_own_counts_without_navigation()
 }
 
 #[test]
+fn captured_en_assists_keep_literal_headings_and_own_counts_without_navigation() {
+    let result = run(captured(true), Second::Stable, false).unwrap();
+    assert_eq!(result["scope"], "visible_assist_type_panels");
+    assert_eq!(result["analysis_tab"], "Goal Analysis");
+    assert_eq!(result["sections"], json!({}));
+    let panels = result["analysis_assist_panels"].as_array().unwrap();
+    assert_eq!(panels.len(), 2);
+    for (i, panel) in panels.iter().enumerate() {
+        let types = EN_TYPES
+            .into_iter()
+            .zip(EN_COUNTS[i])
+            .map(|(label, count)| json!({"label":label,"count":count}))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            *panel,
+            json!({
+                "heading":(["Scoring","Conceding"][i]),
+                "types":types,
+                "summary":EN_SUMMARIES[i]
+            })
+        );
+    }
+    assert!(!result.to_string().contains("4333"));
+    assert!(!result.to_string().contains("Unrelated PortalScreen data"));
+}
+
+#[test]
+fn en_assists_refuse_mixed_or_unknown_labels_extra_rows_and_unstable_data() {
+    for (path, bad) in [
+        ("0/1/0/0".to_owned(), "Goals Analysis"),
+        ("0/1/0/0".to_owned(), "Análise dos Golos"),
+        (format!("{F0}/0"), "Finalização"),
+        (format!("{F1}/0"), "Scoring"),
+        (format!("{S0}/0/0/1/0"), "Tipos de Assistência"),
+        (format!("{S1}/0/0/0/0"), "Áreas de Assistências"),
+        (format!("{S1}/2/0"), "Resumo"),
+        (format!("{FIRST_ROW}/0"), "Canto"),
+        (format!("{FIRST_ROW}/1"), "-1"),
+    ] {
+        let mut nodes = captured(true);
+        element(&mut nodes, &path)["text"] = json!(bad);
+        assert_eq!(
+            run(nodes, Second::Stable, false).unwrap_err().code,
+            Code::PreconditionFailed,
+            "{path}: {bad}"
+        );
+    }
+    let mut extra = captured(true);
+    extra.push(cell(
+        &format!("{FIRST_ROW}/2"),
+        "text",
+        "Canto",
+        &["Frame", "RightFrame", SIDE, SECTION],
+    ));
+    assert_eq!(
+        run(extra, Second::Stable, false).unwrap_err().code,
+        Code::PreconditionFailed
+    );
+    for later in [Second::Truncated, Second::Changed] {
+        assert_eq!(
+            run(captured(true), later, false).unwrap_err().code,
+            Code::PreconditionFailed
+        );
+    }
+}
+
+#[test]
 fn assists_reject_duplicate_side_or_misplaced_malformed_type_data_without_navigation() {
     for case in 0..5 {
         let mut nodes = fixture();
         match case {
-            0 => element(&mut nodes, &format!("{F1}/0"))["text"] = json!(HEADINGS[0]),
+            0 => element(&mut nodes, &format!("{F1}/0"))["text"] = json!(PT.headings[0]),
             1 => nodes.push(node(&format!("{ASSISTS}/2"), SIDE, &[SECTION])),
             2 => {
                 element(&mut nodes, &format!("{FIRST_ROW}/1"))["path"] =
@@ -270,7 +400,7 @@ fn assists_reject_ambiguous_pane_partial_or_changed_capture_without_navigation()
 }
 
 #[test]
-fn assists_reject_unsupported_locale_and_refuse_text_when_assists_is_hidden() {
+fn assists_reject_mismatched_locale_and_refuse_text_when_assists_is_hidden() {
     let mut wrong = fixture();
     element(&mut wrong, "0/1/0/0")["text"] = json!("Goal Analysis");
     assert_eq!(

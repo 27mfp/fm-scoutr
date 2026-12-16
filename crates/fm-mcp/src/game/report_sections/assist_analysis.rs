@@ -1,4 +1,4 @@
-//! Captured Portuguese Assist. view: visible panel labels, counts and prose only.
+//! Captured PT/EN Assist. and Assists views: visible panel labels, counts and prose only.
 use super::{
     Element, R, SECTIONS, Value, content, json, named, panel, team_analysis, texts, ui,
     unavailable, unique,
@@ -9,16 +9,46 @@ const OUTER: &str = "GoalAnalysis";
 const OUTER_CONTENT: &str = "GoalAnalysis-Content";
 const SECTION: &str = "AssistsSection";
 const SIDE: &str = "AssistScoringFrame";
-const HEADINGS: [&str; 2] = ["Finalização", "Concedidos"];
-const TYPES: [&str; 7] = [
-    "Canto",
-    "Livre",
-    "Passe Curto",
-    "Cruzamento",
-    "Lançamento",
-    "Passe Longo",
-    "Erro do Adversário",
-];
+// These are literal observations inside named containers, not button locators.
+// Pick one complete vocabulary from the already selected report tab.
+struct Locale {
+    headings: [&'static str; 2],
+    types_title: &'static str,
+    labels: [&'static str; 7],
+    summary_title: &'static str,
+    areas_title: &'static str,
+}
+
+const PT: Locale = Locale {
+    headings: ["Finalização", "Concedidos"],
+    types_title: "Tipos de Assistência",
+    labels: [
+        "Canto",
+        "Livre",
+        "Passe Curto",
+        "Cruzamento",
+        "Lançamento",
+        "Passe Longo",
+        "Erro do Adversário",
+    ],
+    summary_title: "Resumo",
+    areas_title: "Áreas de Assistências",
+};
+const EN: Locale = Locale {
+    headings: ["Scoring", "Conceding"],
+    types_title: "Assist Types",
+    labels: [
+        "Corner",
+        "Free Kick",
+        "Short Pass",
+        "Cross",
+        "Throw-In",
+        "Long Ball",
+        "Opposition Mistake",
+    ],
+    summary_title: "Summary",
+    areas_title: "Assist Areas",
+};
 
 fn in_body(n: &Element) -> bool {
     ![
@@ -83,10 +113,14 @@ struct Row {
     count: u32,
 }
 
-fn type_rows(side: &Element, ns: &[Element]) -> R<Vec<Row>> {
+fn type_rows(side: &Element, ns: &[Element], locale: &Locale) -> R<Vec<Row>> {
     let right = unique(body_named(side, &["RightFrame"])?, "Assist. types owner")?;
     let owned = visible_owned(ns, &right);
-    let heading = label(&owned, "AssistTypesText", "Tipos de Assistência")?;
+    let heading = label(&owned, "AssistTypesText", locale.types_title)?;
+    // Reject extra or mixed rows instead of picking a matching subset of labels.
+    if owned.len() != 1 + 2 * locale.labels.len() || !heading.under("RightFrame") {
+        return Err(unavailable("Assist. types do not match one captured list"));
+    }
     let header_parent = heading
         .path
         .strip_suffix("/0")
@@ -94,7 +128,8 @@ fn type_rows(side: &Element, ns: &[Element]) -> R<Vec<Row>> {
     let list_prefix = format!("{header_parent}/1/");
     let frames = body_named(&right, &["Frame"])?;
     let mut used = BTreeSet::new();
-    TYPES
+    locale
+        .labels
         .into_iter()
         .map(|name| {
             let n = unique(
@@ -146,18 +181,30 @@ fn type_rows(side: &Element, ns: &[Element]) -> R<Vec<Row>> {
         .collect()
 }
 
-fn summary(side: &Element, ns: &[Element]) -> R<Vec<(String, String)>> {
+fn summary(side: &Element, ns: &[Element], locale: &Locale) -> R<Vec<(String, String)>> {
     let side_text = visible_owned(ns, side);
     let title_count = side_text
         .iter()
         .filter(|n| n.name.as_deref() == Some("SummaryText"))
         .count();
     let frames = body_named(side, &["AssistSummaryFrame"])?;
+    if side_text
+        .iter()
+        .filter(|n| n.under("AssistSummaryFrame"))
+        .count()
+        != frames.len()
+    {
+        return Err(unavailable("Assist. summary includes unowned text"));
+    }
     if title_count == 0 && frames.is_empty() {
         return Ok(Vec::new());
     }
     let bottom = unique(body_named(side, &["BottomFrame"])?, "Assist. summary owner")?;
-    label(&visible_owned(ns, &bottom), "SummaryText", "Resumo")?;
+    label(
+        &visible_owned(ns, &bottom),
+        "SummaryText",
+        locale.summary_title,
+    )?;
     let list = unique(
         body_named(&bottom, &["SummaryListFrame"])?,
         "Assist. summary list",
@@ -214,7 +261,7 @@ struct Side {
     summary: Vec<(String, String)>,
 }
 
-fn read(section: &Element) -> R<Vec<Side>> {
+fn read(section: &Element, locale: &Locale) -> R<Vec<Side>> {
     let frames = body_named(section, &[SIDE])?;
     if frames.len() != 2 || !independent(&frames) {
         return Err(unavailable(
@@ -224,7 +271,7 @@ fn read(section: &Element) -> R<Vec<Side>> {
     // A report may share the screen with a very large portal; never scan all SIText.
     let ns = texts(section)?;
     let mut sides = Vec::new();
-    for heading in HEADINGS {
+    for heading in locale.headings {
         let mut matches = Vec::new();
         for f in &frames {
             let headings: Vec<_> = visible_owned(&ns, f)
@@ -242,12 +289,21 @@ fn read(section: &Element) -> R<Vec<Side>> {
             }
         }
         let (f, header) = unique(matches, heading)?;
+        let owned = visible_owned(&ns, f);
+        // An optional map caption can corroborate locale. Its unlabelled
+        // spatial values are never type counts or a source of totals.
+        if owned
+            .iter()
+            .any(|n| n.name.as_deref() == Some("AssistAreastext"))
+        {
+            label(&owned, "AssistAreastext", locale.areas_title)?;
+        }
         sides.push(Side {
             path: f.path.clone(),
             heading,
             heading_path: header.path.clone(),
-            rows: type_rows(f, &ns)?,
-            summary: summary(f, &ns)?,
+            rows: type_rows(f, &ns, locale)?,
+            summary: summary(f, &ns, locale)?,
         });
     }
     Ok(sides)
@@ -264,11 +320,15 @@ pub(super) fn read_if_active(
     let Some(section) = active_section(root)? else {
         return Ok(None);
     };
-    if tab.title != "Análise dos Golos" {
-        return Err(unavailable(
-            "selected Assist. analysis presentation is not captured; tab left unchanged",
-        ));
-    }
+    let locale = match tab.title.as_str() {
+        "Análise dos Golos" => &PT,
+        "Goal Analysis" => &EN,
+        _ => {
+            return Err(unavailable(
+                "selected Assist. analysis presentation is not captured; tab left unchanged",
+            ));
+        }
+    };
     let confirm = || {
         let now = panel(ids)?;
         if now.path == root.path
@@ -283,11 +343,11 @@ pub(super) fn read_if_active(
             ))
         }
     };
-    let first = read(&section)?;
+    let first = read(&section, locale)?;
     confirm()?;
     ui::pause();
     confirm()?;
-    let second = read(&section)?;
+    let second = read(&section, locale)?;
     confirm()?;
     if first != second {
         return Err(unavailable(
