@@ -111,10 +111,14 @@ fn enrich_xi(record: &mut Value) {
     }
     record["observed"] = Value::Object(fields);
 }
-fn report(ns: &[Element], rows: &[Element]) -> Option<Value> {
+fn report_for(ns: &[Element], rows: &[Element], include: impl Fn(&str) -> bool) -> Option<Value> {
     let mut out = Map::new();
     let mut missing = Vec::new();
     for (field, ids) in SECTIONS {
+        if !include(field) {
+            missing.push(*field);
+            continue;
+        }
         let mut records = grouped(ns, ids, rows);
         if *field == "expected_xi" {
             for r in &mut records {
@@ -130,6 +134,10 @@ fn report(ns: &[Element], rows: &[Element]) -> Option<Value> {
     (!out.is_empty())
         .then(|| json!({"sections":out,"not_rendered":missing,"scope":"visible_report_only"}))
 }
+fn report(ns: &[Element], rows: &[Element]) -> Option<Value> {
+    report_for(ns, rows, |_| true)
+}
+
 /// Only tab titles belonging to this report/card are navigation candidates, never a
 /// matching heading in the body, sidebar, tooltip or overlaid menu. The repeated
 /// navigation-tab templates have no unique ID; match their exact localized title.
@@ -241,6 +249,59 @@ fn verify_opponent_readback_root(root: &Element, now: &Element) -> R<()> {
     }
 }
 
+fn goal_body(root: &Element) -> R<Option<Element>> {
+    let bodies: Vec<_> = named(root, &[GOAL_BODY])?
+        .into_iter()
+        .filter(inside_report_body)
+        .collect();
+    if bodies.is_empty() {
+        return Ok(None);
+    }
+    unique(bodies, "visible Goal Analysis content").map(Some)
+}
+
+fn goal_body_texts(body: &Element) -> R<Vec<Element>> {
+    Ok(texts(body)?
+        .into_iter()
+        .filter(|n| body.contains(n) && inside_report_body(n))
+        .collect())
+}
+
+/// A manually selected Goal Analysis tab cannot borrow stale canonical fields
+/// from the rest of the report. C21's own Assist. layouts are handled first.
+fn read_already_selected_goal(
+    ids: &[&str],
+    root: &Element,
+    tab: &team_analysis::ActiveTab,
+) -> ToolResult {
+    let no_sections = || {
+        unavailable(
+            "Goal Analysis is selected but no supported report sections are bound; tab left unchanged",
+        )
+    };
+    let body = goal_body(root)?.ok_or_else(no_sections)?;
+    let visible = goal_body_texts(&body)?;
+    let rows = row_nodes(&body, &visible)?;
+    let now = panel(ids)?;
+    verify_opponent_readback_root(root, &now)?;
+    if checked_goal_tab(&now)?.as_ref() != Some(tab)
+        || !goal_body(&now)?.is_some_and(|owner| owner.path == body.path)
+    {
+        return Err(unavailable(
+            "Goal Analysis selection changed or its content moved while reading; tab left unchanged",
+        ));
+    }
+    // Preserve only previously supported, explicitly named section owners. The
+    // unlabelled timing, position or finishing charts do not prove direction.
+    report_for(&visible, &rows, |field| {
+        matches!(
+            field,
+            "goals_for" | "goals_against" | "assists_for" | "assists_against"
+        )
+    })
+    .ok_or_else(no_sections)
+}
+
 fn goal_readback_owner(
     root: &Element,
     target: &Element,
@@ -252,14 +313,9 @@ fn goal_readback_owner(
     if !active.selects(target) {
         return Err(unavailable("a different Goal Analysis tab became selected"));
     }
-    let bodies: Vec<_> = named(root, &[GOAL_BODY])?
-        .into_iter()
-        .filter(inside_report_body)
-        .collect();
-    if bodies.is_empty() {
+    let Some(body) = goal_body(root)? else {
         return Ok(None);
-    }
-    let body = unique(bodies, "visible Goal Analysis content")?;
+    };
     if let Some(comp) = composition {
         let owners: Vec<_> = named(root, &[comp])?
             .into_iter()
@@ -289,10 +345,7 @@ fn read_goal_after_press(
     let Some((selected, body)) = goal_readback_owner(root, target, composition)? else {
         return Ok(None);
     };
-    let visible: Vec<_> = texts(&body)?
-        .into_iter()
-        .filter(|n| body.contains(n) && inside_report_body(n))
-        .collect();
+    let visible = goal_body_texts(&body)?;
     let rows = row_nodes(&body, &visible)?;
     let now = panel(ids)?;
     verify_opponent_readback_root(root, &now)?;
@@ -344,30 +397,21 @@ pub(crate) fn opponent(_: &Value) -> ToolResult {
     if let Some(set_pieces) = set_piece_analysis::read_if_active(&root, ids)? {
         return Ok(set_pieces);
     }
-    let goal_tab = checked_goal_tab(&root)?;
-    if let Some(assists) = assist_analysis::read_if_active(&root, ids, goal_tab.as_ref())? {
-        return Ok(assists);
+    if let Some(goal_tab) = checked_goal_tab(&root)? {
+        if let Some(assists) = assist_analysis::read_if_active(&root, ids, Some(&goal_tab))? {
+            return Ok(assists);
+        }
+        return read_already_selected_goal(ids, &root, &goal_tab);
     }
     let ns = texts(&root)?;
     let rows = row_nodes(&root, &ns)?;
-    let after_capture = checked_goal_tab(&root)?;
-    if after_capture != goal_tab {
-        return Err(unavailable(if after_capture.is_some() {
-            "Goal Analysis is selected but its selection changed while reading; tab left unchanged"
-        } else {
-            "Goal Analysis selection changed while reading; tab left unchanged"
-        }));
+    if checked_goal_tab(&root)?.is_some() {
+        return Err(unavailable(
+            "Goal Analysis is selected but its selection changed while reading; tab left unchanged",
+        ));
     }
     if let Some(v) = report(&ns, &rows) {
         return Ok(v);
-    }
-    // The two visible GoalsTemplate charts share their timing labels. Their
-    // order cannot establish direction. With no identified section above, do
-    // not press Formation Analysis or substitute overview data for this tab.
-    if goal_tab.is_some() {
-        return Err(unavailable(
-            "Goal Analysis is selected but no supported report sections are bound; tab left unchanged",
-        ));
     }
     let sections_missing = || SECTIONS.iter().map(|(key, _)| *key).collect::<Vec<_>>();
     // Known default TeamReportSite layout. Its manager/next match and notable players
