@@ -19,12 +19,12 @@ fn report_body(n: &Element) -> bool {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct ActiveTab {
+pub(super) struct ActiveTab {
     path: String,
-    title: String,
+    pub(super) title: String,
 }
 
-fn active_tab(root: &Element) -> R<Option<ActiveTab>> {
+pub(super) fn active_tab(root: &Element, owner: &str) -> R<Option<ActiveTab>> {
     if root.name.as_deref() != Some("TeamReportSite") {
         return Ok(None);
     }
@@ -41,20 +41,21 @@ fn active_tab(root: &Element) -> R<Option<ActiveTab>> {
                 })
         })
         .collect();
-    if !buttons.iter().any(|n| n.under(TEAM_ANALYSIS)) {
+    if !buttons.iter().any(|n| n.under(owner)) {
         return Ok(None);
     }
     let button = unique(buttons, "selected team report tab")?;
     let title = unique(
         named(&button, &[TAB_TITLE])?
             .into_iter()
-            .filter(|n| n.under(TEAM_ANALYSIS))
+            .filter(|n| n.under(owner))
             .collect(),
-        "team analysis tab title",
+        "selected report tab title",
     )?;
     Ok(Some(ActiveTab {
         path: button.path,
-        title: ui::plain(&title).ok_or_else(|| unavailable("team analysis tab title is empty"))?,
+        title: ui::plain(&title)
+            .ok_or_else(|| unavailable("selected report tab title is empty"))?,
     }))
 }
 
@@ -166,14 +167,14 @@ fn read_radars(root: &Element) -> R<Vec<Radar>> {
 }
 
 pub(super) fn read_if_active(root: &Element, report_ids: &[&str]) -> R<Option<Value>> {
-    let Some(tab) = active_tab(root)? else {
+    let Some(tab) = active_tab(root, TEAM_ANALYSIS)? else {
         return Ok(None);
     };
     let confirm = || {
         let now = panel(report_ids)?;
         if now.path == root.path
             && now.name == root.name
-            && active_tab(&now)?.as_ref() == Some(&tab)
+            && active_tab(&now, TEAM_ANALYSIS)?.as_ref() == Some(&tab)
         {
             Ok(())
         } else {
