@@ -77,10 +77,13 @@ pub(crate) fn run(v: &Value) -> ToolResult {
     )
     .ok_or_else(|| unavailable("invalid end of date window"))?;
     let root = panel(&["PlayerSearchReport"])?;
-    let table = unique(
-        named(&root, &["playertable"])?,
-        "rendered search results table",
-    )?;
+    let rendered_table = || {
+        unique(
+            named(&root, &["playertable"])?,
+            "rendered search results table",
+        )
+    };
+    let table = rendered_table()?;
     let identities = || -> R<Vec<Element>> {
         Ok(
             visible(json!({"name":"primary-text","type":"SIText","under":table.path}))?
@@ -173,6 +176,15 @@ pub(crate) fn run(v: &Value) -> ToolResult {
     if fields()? != ns || empty()? != markers || identities()? != names {
         return Err(unavailable(
             "player rows changed during scan; wait for the result page to settle and retry",
+        ));
+    }
+    // Identical descendants (including an empty marker) may now belong to
+    // a different table or screen at the same path.
+    if !same_source(&table, &rendered_table()?)
+        || !same_source(&root, &panel(&["PlayerSearchReport"])?)
+    {
+        return Err(unavailable(
+            "player search report or table changed during scan",
         ));
     }
     if !names.is_empty() && unclassified == names.len() {
