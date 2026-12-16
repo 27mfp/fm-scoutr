@@ -1167,3 +1167,355 @@ fn slot_writes_reject_incomplete_or_ambiguous_picker_before_opening_a_menu() {
         );
     }
 }
+
+#[test]
+fn copy_source_submenu_requires_one_exact_current_typed_row() {
+    // Relative child 1, captured row/text structure, empty bindings, and the
+    // game's own typed controller answer. No fixed live absolute path.
+    for (case, expected_presses) in [
+        ("ok pt", 3),
+        ("ok en", 3),
+        ("ok captured hidden child", 3),
+        ("hidden child visible", 2),
+        ("hidden child wrong name", 2),
+        ("hidden child wrong type", 2),
+        ("hidden child unknown", 2),
+        ("hidden child wrong path", 2),
+        ("hidden child duplicate", 2),
+        ("hidden child extra control", 2),
+        ("hidden child wrong template", 2),
+        ("hidden child unknown visibility", 2),
+        ("hidden child drift", 2),
+        ("wrong caption", 2),
+        ("duplicate", 2),
+        ("outside child", 2),
+        ("lost parent", 2),
+        ("incomplete", 2),
+        ("active changed", 2),
+        ("picker changed", 2),
+        ("row changed", 2),
+        ("unexpected dialog", 2),
+        ("competing child control", 2),
+        ("pre-existing submenu", 0),
+        ("uncertain dispatch", 3),
+        ("unexpected actuator", 3),
+    ] {
+        let mut stage = if case == "pre-existing submenu" { 2 } else { 0 };
+        let mut child_reads = 0;
+        let srv = ScriptedServer::start(move |s| {
+            let q: Value = serde_json::from_str(s).unwrap();
+            let source = "4-3-3 MD Com Extremos - Gegenpress";
+            let copy = if case == "ok en" {
+                "Copy Tactic"
+            } else {
+                "Copiar Táctica"
+            };
+            let result = match q["op"].as_str().unwrap() {
+                "game_state" => json!({"is_live_match":false}),
+                "ui_find" => {
+                    let picker = if case == "picker changed" && stage == 2 {
+                        "0/7"
+                    } else {
+                        "0/2"
+                    };
+                    let el_text = |suffix: &str, text, ancestors: &[&str]| {
+                        fake::element(
+                            &format!("{picker}/{suffix}"),
+                            Some("text"),
+                            "SIText",
+                            Some(text),
+                            ancestors,
+                        )
+                    };
+                    let pt_copy_active = stage == 3 && case == "ok captured hidden child";
+                    let copied = format!("Cópia de: {source}");
+                    let mut xs = vec![
+                        el(picker, "tactics-picker", "Panel", None),
+                        el_text(
+                            "0",
+                            if (case == "active changed" && stage == 2) || pt_copy_active {
+                                "2"
+                            } else {
+                                "1"
+                            },
+                            &["number", "active", "tactics-picker"],
+                        ),
+                        el_text(
+                            "1",
+                            if pt_copy_active { &copied } else { source },
+                            &["text-icon", "active", "tactics-picker"],
+                        ),
+                        fake::element(
+                            &format!("{picker}/4"),
+                            Some("dropdown-base-no-background"),
+                            "SIDropdown",
+                            None,
+                            &["dropdown", "tactics-picker", "Header"],
+                        ),
+                    ];
+                    if stage == 3 && case != "uncertain dispatch" {
+                        xs.push(el_text(
+                            "6",
+                            if pt_copy_active {
+                                "1"
+                            } else if case == "ok en" {
+                                "3"
+                            } else {
+                                "2"
+                            },
+                            &["tactics-picker"],
+                        ));
+                    }
+                    if stage == 1 || stage == 2 {
+                        xs.push(el("0/22", "FloatingElement", "VisualElement", None));
+                        let (create, load) = if case == "ok en" {
+                            ("Create New Tactic", "Load Tactic")
+                        } else {
+                            ("Criar Nova Táctica", "Carregar Táctica")
+                        };
+                        if case == "lost parent" && stage == 2 {
+                            rows(&mut xs, 0, &[create, copy]);
+                        } else {
+                            rows(&mut xs, 0, &[create, load, copy]);
+                        }
+                    }
+                    if stage == 2 {
+                        let branch = if case == "outside child" { 3 } else { 1 };
+                        let child = format!("0/22/{branch}/0/1/0/0/0/0");
+                        // The first two snapshots match. A recycled row just
+                        // before dispatch must not receive the button press.
+                        if q["under"].as_str().is_some_and(|p| p.starts_with(&child))
+                            && q["type"].is_null()
+                        {
+                            child_reads += 1;
+                        }
+                        let moved = case == "row changed" && child_reads >= 3;
+                        let ancestors = [
+                            "View",
+                            "unity-content-container",
+                            "unity-content-viewport",
+                            "unity-content-and-vertical-scroll-container",
+                            "floating-element-root",
+                            "FloatingElement",
+                            "MainUIDocument-container",
+                            "DefaultLayerSettings",
+                        ];
+                        let captured_hidden =
+                            case == "ok captured hidden child" || case.starts_with("hidden child ");
+                        let row = |i: u8, caption| {
+                            let path = format!("{child}/{i}");
+                            let mut root =
+                                fake::element(&path, None, "DropdownRow", None, &ancestors);
+                            let mut label_ancestors = vec!["BindingExpect"];
+                            label_ancestors.extend(ancestors);
+                            let mut caption_node = fake::element(
+                                &format!("{path}/1/0/0/0/0/1"),
+                                Some("text"),
+                                "SIText",
+                                Some(caption),
+                                &label_ancestors,
+                            );
+                            if captured_hidden {
+                                root["children"] = json!(5);
+                                root["classes"] = if case == "hidden child wrong template" {
+                                    json!(["streamed-list-view-item"])
+                                } else {
+                                    json!([
+                                        "sub-dropdown-content-container",
+                                        "streamed-list-view-item",
+                                        "streamed-list-view__row--interactable",
+                                        "virtualised-list__item",
+                                        "navigatable-no-cursor",
+                                        "row-direction-normal",
+                                        "align-items-center",
+                                        "virtualised-list__item--single"
+                                    ])
+                                };
+                                caption_node["classes"] = json!([
+                                    "sitext",
+                                    "body-md",
+                                    "content-no-wrap",
+                                    "content-ellipsis",
+                                    "sitext-hover-cursor",
+                                    "margin-left-global-gap-small"
+                                ]);
+                            }
+                            [root, caption_node]
+                        };
+                        let index = u8::from(moved);
+                        let caption = if case == "wrong caption" {
+                            "Gegenpress other"
+                        } else {
+                            source
+                        };
+                        xs.extend(row(index, caption));
+                        if captured_hidden && !(case == "hidden child drift" && child_reads >= 3) {
+                            let slot = if case == "hidden child wrong path" {
+                                "4"
+                            } else {
+                                "3"
+                            };
+                            let name = if matches!(
+                                case,
+                                "hidden child wrong name" | "hidden child unknown"
+                            ) {
+                                "OtherDropdown"
+                            } else {
+                                "ChildDropdown"
+                            };
+                            let kind = if matches!(
+                                case,
+                                "hidden child wrong type" | "hidden child unknown"
+                            ) {
+                                "VisualElement"
+                            } else {
+                                "SIDropdown"
+                            };
+                            let mut control = fake::element(
+                                &format!("{child}/{index}/{slot}"),
+                                Some(name),
+                                kind,
+                                None,
+                                &ancestors,
+                            );
+                            control["button"] = json!(false);
+                            control["shown"] = json!(case == "hidden child visible");
+                            if case == "hidden child unknown visibility" {
+                                control.as_object_mut().unwrap().remove("shown");
+                            }
+                            xs.push(control.clone());
+                            if case == "hidden child duplicate" {
+                                xs.push(control);
+                            }
+                            if case == "hidden child extra control" {
+                                control = fake::element(
+                                    &format!("{child}/{index}/4"),
+                                    Some("AnotherControl"),
+                                    "SIDropdown",
+                                    None,
+                                    &ancestors,
+                                );
+                                control["shown"] = json!(false);
+                                xs.push(control);
+                            }
+                        }
+                        if case == "duplicate" {
+                            xs.extend(row(2, source));
+                        }
+                        if case == "unexpected dialog" {
+                            xs.push(el("0/3", "GenericModalDialog", "Panel", None));
+                        }
+                        if case == "competing child control" {
+                            xs.push(el(
+                                &format!("{child}/{index}/9"),
+                                "ChildDropdown",
+                                "SIDropdown",
+                                None,
+                            ));
+                        }
+                    }
+                    let mut reply = fake::find(&xs, &q);
+                    if case == "incomplete"
+                        && stage == 2
+                        && q["under"] == "0/22"
+                        && q["type"] == "SIText"
+                    {
+                        reply["complete"] = json!(false);
+                    }
+                    reply
+                }
+                "ui_bindings" => json!({"items":[]}),
+                "ui_press" => {
+                    assert!(stage < 3, "{case}: never resend");
+                    match stage {
+                        0 => assert_eq!(q["path"], "0/2/4"),
+                        1 => assert_eq!(q["exact_text"], copy),
+                        2 => {
+                            assert_eq!(q["path"], "0/22/1/0/1/0/0/0/0/0");
+                            assert_eq!(q["expect_type"], "DropdownRow");
+                            assert_eq!(q["under_named"], "floating-element-root");
+                            assert!(q["exact_text"].is_null());
+                            assert!(q["submit_event"].is_null());
+                        }
+                        _ => unreachable!(),
+                    }
+                    stage += 1;
+                    if case == "unexpected actuator" {
+                        json!({"via":"SIButton.Invoke","control":"descendant"})
+                    } else {
+                        json!({"via":"NavigationSubmitEvent","control":"self"})
+                    }
+                }
+                other => panic!("unexpected {other}"),
+            };
+            json!({"id":id_of(s),"ok":true,"result":result}).to_string()
+        });
+        let _guard = BridgeEnv::set(srv.addr());
+        let reply = engine::execute(
+            "game_tactic_slot_manage",
+            &json!({
+                "action":"duplicate","slot":1,"apply":true
+            }),
+        );
+        if case.starts_with("ok ") {
+            let data = reply.unwrap_or_else(|err| panic!("{case}: {err:?}"));
+            assert_eq!(data["before"]["slots"], json!([1]));
+            assert_eq!(
+                data["destination_slot"],
+                if case == "ok en" { 3 } else { 2 }
+            );
+            assert_eq!(data["verified"], true);
+            if case == "ok captured hidden child" {
+                assert_eq!(data["after"]["slots"], json!([1, 2]));
+                assert_eq!(data["after"]["slot"], 2);
+                assert_eq!(
+                    data["destination_name"],
+                    "Cópia de: 4-3-3 MD Com Extremos - Gegenpress"
+                );
+            }
+            assert_eq!(data["tactic_contents_verified"], false);
+        } else {
+            let err = reply.unwrap_err();
+            assert!(!err.retryable, "{case}: {err:?}");
+        }
+        assert_eq!(
+            srv.requests()
+                .iter()
+                .filter(|q| q["op"] == "ui_press")
+                .count(),
+            expected_presses,
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn portuguese_copy_caption_only_verifies_new_active_slot_with_exact_source_title() {
+    let source = "4-3-3 MD Com Extremos - Gegenpress";
+    let before = json!({"slot": 1, "tactic":source, "slots":[1]});
+    for (active, name, slots, expected) in [
+        (2, format!("Cópia de: {source}"), vec![1, 2], Some(2)),
+        (3, format!("Cópia de: {source}"), vec![1, 3], Some(3)),
+        (2, source.to_string(), vec![1, 2], Some(2)),
+        (2, format!("{source} (2)"), vec![1, 2], Some(2)),
+        (1, source.to_string(), vec![1, 2], Some(2)),
+        (1, format!("Cópia de: {source}"), vec![1, 2], None),
+        (2, format!("Cópia de: {source}"), vec![2], None),
+        (2, format!("Cópia de: {source}"), vec![1, 2, 3], None),
+        (
+            2,
+            "Cópia de: Outro Gegenpress".to_string(),
+            vec![1, 2],
+            None,
+        ),
+        (2, format!("Cópia de: {source} (2)"), vec![1, 2], None),
+        (2, format!("Cópia de:: {source}"), vec![1, 2], None),
+        (2, format!("Cópia de:  {source}"), vec![1, 2], None),
+        (2, format!("Copia de: {source}"), vec![1, 2], None),
+        (2, format!("Copy of: {source}"), vec![1, 2], None),
+        (2, format!("Qualquer Cópia de: {source}"), vec![1, 2], None),
+    ] {
+        let after = json!({"slot":active, "tactic":name, "slots":slots});
+        assert_eq!(copy_destination(&before, &after), expected, "{after}");
+    }
+}

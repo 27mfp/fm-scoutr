@@ -154,6 +154,194 @@ fn one<'a>(rows: &'a [Row], labels: &[&str]) -> R<Option<&'a Row>> {
         unique(xs, "matching menu entry").map(Some)
     }
 }
+const CREATE_TACTIC: &[&str] = &[
+    "Create New Tactic",
+    "Criar Nova Táctica",
+    "Criar Nova Tática",
+];
+const LOAD_TACTIC: &[&str] = &["Load Tactic", "Carregar Táctica", "Carregar Tática"];
+const COPY_TACTIC: &[&str] = &["Copy Tactic", "Copiar Táctica", "Copiar Tática"];
+
+#[derive(Debug, PartialEq)]
+pub(super) struct CopySource {
+    pub(super) row: ui::Element,
+    pub(super) label: ui::Element,
+    hidden_template: Option<ui::Element>,
+}
+
+fn outside_main(menu: &ui::Element, node: &ui::Element) -> bool {
+    menu.contains(node) && !node.path.starts_with(&format!("{}/0/", menu.path))
+}
+
+pub(super) fn require_unexpanded_copy_menu(menu: &ui::Element) -> R<()> {
+    for kind in ["DropdownRow", "SIText"] {
+        if visible(json!({"under":menu.path,"type":kind}))?
+            .iter()
+            .any(|n| outside_main(menu, n) && !n.under("TooltipLabel"))
+        {
+            return Err(unavailable("Copy Tactic submenu is already open"));
+        }
+    }
+    Ok(())
+}
+
+/// The captured copy submenu has one real dropdown row for the one tactic.
+/// Its exact caption is evidence only when the parent menu, rendered row and
+/// current picker independently identify the same source.
+pub(super) fn copy_source(menu: &ui::Element, source: &str, sole: bool) -> R<Option<CopySource>> {
+    let labels: Vec<_> = texts(menu)?
+        .into_iter()
+        .filter(|n| outside_main(menu, n) && !n.under("TooltipLabel") && ui::plain(n).is_some())
+        .collect();
+    let rows: Vec<_> = visible(json!({"under":menu.path,"type":"DropdownRow"}))?
+        .into_iter()
+        .filter(|n| outside_main(menu, n))
+        .collect();
+    if rows.is_empty() && labels.is_empty() {
+        return Ok(None);
+    }
+    let parent = level(menu, 0)?;
+    if !sole
+        || parent.len() != 3
+        || one(&parent, CREATE_TACTIC)?.is_none()
+        || one(&parent, LOAD_TACTIC)?.is_none()
+        || one(&parent, COPY_TACTIC)?.is_none()
+        || rows.len() != 1
+        || labels.len() != 1
+    {
+        return Err(unavailable(
+            "Copy Tactic source submenu is incomplete or ambiguous",
+        ));
+    }
+    let row = unique(rows, "Copy Tactic source DropdownRow")?;
+    let label = unique(labels, "Copy Tactic source label")?;
+    let child = format!("{}/1/", menu.path);
+    if !row.path.starts_with(&child) || !label.path.starts_with(&child) {
+        return Err(unavailable(
+            "Copy Tactic source is not under the captured child menu",
+        ));
+    }
+    let expected_chain = [
+        "View",
+        "unity-content-container",
+        "unity-content-viewport",
+        "unity-content-and-vertical-scroll-container",
+        "floating-element-root",
+        "FloatingElement",
+    ];
+    if !row.enabled
+        || !label.enabled
+        || !row
+            .ancestors
+            .iter()
+            .map(String::as_str)
+            .take(expected_chain.len())
+            .eq(expected_chain)
+        || !row.contains(&label)
+        || label.name.as_deref() != Some("text")
+        || ui::plain(&label).as_deref() != Some(source)
+    {
+        return Err(unavailable(
+            "Copy Tactic source is not the unique active tactic's row",
+        ));
+    }
+    let q = json!({"under":row.path,"limit":ui::FIND_LIMIT});
+    let tree = bridge::ui_find(q.as_object().unwrap().clone())?;
+    let nodes = tree["matches"]
+        .as_array()
+        .filter(|_| tree["complete"] == true)
+        .ok_or_else(|| unavailable("Copy Tactic row inspection is incomplete"))?;
+    // FM's five-child source row keeps an inert ChildDropdown template at
+    // /3 even for a leaf. It is not the Copy Tactic submenu opener: the
+    // complete captured row shows it hidden, and dispatch targets the row
+    // itself. Do not ignore a different, visible or ambiguous control.
+    let captured_template = row.name.is_none()
+        && row.children == 5
+        && row
+            .classes
+            .iter()
+            .any(|c| c == "sub-dropdown-content-container")
+        && row.classes.iter().any(|c| c == "streamed-list-view-item");
+    let placeholder_path = format!("{}/3", row.path);
+    let mut at_placeholder = nodes.iter().filter(|n| n["path"] == placeholder_path);
+    let node_at_placeholder = at_placeholder.next();
+    let placeholder = node_at_placeholder.filter(|n| {
+        captured_template
+            && at_placeholder.next().is_none()
+            && n["name"] == "ChildDropdown"
+            && n["type"] == "SIDropdown"
+            && n["shown"] == false
+            && n["button"] == false
+            && n["enabled"] == true
+            && n["ancestors"] == json!(row.ancestors)
+    });
+    if captured_template && node_at_placeholder.is_some() && placeholder.is_none() {
+        return Err(unavailable("Copy Tactic source row's hidden child changed"));
+    }
+    let visible_equal = |node: &Value, expected: &ui::Element, kind: &str| {
+        node["type"] == kind && &ui::Element::parse(node) == expected
+    };
+    if nodes
+        .iter()
+        .filter(|n| visible_equal(n, &row, "DropdownRow"))
+        .count()
+        != 1
+        || nodes
+            .iter()
+            .filter(|n| visible_equal(n, &label, "SIText"))
+            .count()
+            != 1
+        || nodes.iter().any(|n| {
+            let path = n["path"].as_str().unwrap_or_default();
+            path.starts_with(&format!("{}/", row.path))
+                && Some(n) != placeholder
+                && (n["button"] == true
+                    || n["name"] == "ChildDropdown"
+                    || matches!(
+                        n["type"].as_str(),
+                        Some(
+                            "SIDropdown"
+                                | "DropdownRow"
+                                | "EntryElement"
+                                | "NavigableLink"
+                                | "SelectionCell"
+                                | "SIRadioButton"
+                                | "SICheckBox"
+                        )
+                    ))
+        })
+    {
+        return Err(unavailable(
+            "Copy Tactic source row changed or has competing controls",
+        ));
+    }
+    Ok(Some(CopySource {
+        row,
+        label,
+        hidden_template: placeholder.map(ui::Element::parse),
+    }))
+}
+
+pub(super) fn press_copy_source(source: &CopySource) -> R<()> {
+    // Caption and owner were re-read above this dispatch. On the game
+    // thread recheck the typed row/visibility; do not press a descendant or
+    // force a fallback submit on an element with no native row control.
+    let q = json!({"path":source.row.path,"expect_type":"DropdownRow",
+        "under_named":"floating-element-root"});
+    let pressed = bridge::request("ui_press", q.as_object().unwrap().clone())?;
+    if pressed["control"] != "self"
+        || !matches!(
+            pressed["via"].as_str(),
+            Some("NavigatableVisualElement.Submit" | "NavigationSubmitEvent")
+        )
+    {
+        return Err(unavailable(
+            "Copy Tactic source press did not identify its dropdown row",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn slot_choices(
     menu: &ui::Element,
     events: &[&str],
@@ -172,22 +360,9 @@ pub(super) fn slot_choices(
     // Save / Load are tactic-file actions, not a way to rename the active slot.
     let target = match action {
         "duplicate"
-            if one(
-                &rows,
-                &[
-                    "Create New Tactic",
-                    "Criar Nova Táctica",
-                    "Criar Nova Tática",
-                ],
-            )?
-            .is_some()
-                && one(
-                    &rows,
-                    &["Load Tactic", "Carregar Táctica", "Carregar Tática"],
-                )?
-                .is_some() =>
+            if one(&rows, CREATE_TACTIC)?.is_some() && one(&rows, LOAD_TACTIC)?.is_some() =>
         {
-            one(&rows, &["Copy Tactic", "Copiar Táctica", "Copiar Tática"])?
+            one(&rows, COPY_TACTIC)?
         }
         "delete"
             if one(&rows, SAVE)?.is_some()
