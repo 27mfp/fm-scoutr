@@ -1217,6 +1217,12 @@ report readers can switch tabs inside the open report. They never substitute a d
 `game_opposition_report_read` opens the next opponent's report; open the report you
 actually want before calling `game_opponent_report_read`.
 
+If Goal Analysis content is already visible but its selection cannot be confirmed,
+or that selection changes while reading, the reader refuses without switching tabs
+or returning stale sections. Before fallback navigation, it checks again that no
+Goal Analysis content is visible or selected. A tab caption alone does not count
+as visible content. This boundary is covered by simulated-bridge tests.
+
 In **Formation Analysis → Tactical Data** (captured English `5-2-3 DM Wide`) or
 **Análise da Formação → Dados Tácticos** (captured Portuguese layout), keep the subtab
 selected. The reader checks the named pitch slots and their displayed position labels
