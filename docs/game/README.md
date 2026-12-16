@@ -1263,6 +1263,13 @@ The label and count must belong to the same named diagram item on both reads.
 Missing, mixed or changing panels fail without switching tabs. These are not totals,
 a predicted lineup or canonical `goals_for` / `goals_against` sections.
 
+In **Goal Analysis → Goals** (captured English layout), leave Goals selected.
+`visible_goal_timing_panels` returns the literal Scoring and Conceding headings
+in `analysis_goal_timing_panels`, each with seven labelled Goal Times counts.
+The reader checks that every count shares its time range's physical row and
+verifies the selection and two complete readings. It does not interpret
+unlabelled areas, read scrollable Goal Types, add totals or fill canonical sections.
+
 | Tool | Visible input / result |
 | --- | --- |
 | `game_opponent_report_read {}` | Identifies the open report's expected XI, tactical style, formations, goals for/against, assists for/against and set pieces by section. Only rendered cells are returned; `not_rendered` identifies the rest. On the already-selected Team Analysis tab, read only the observed layout (two radars with eight stable rendered label/value pairs each, verified in Portuguese and English), without changing tabs. Each pair must come from the same binding. In the already-selected Formation Analysis tab, read the captured Portuguese and English in-possession and out-of-possession formation-usage tables if their physical headers and cells align and the opportunity column is corroborated by the game's feedback class. Unconfirmed variants fail closed. These historical figures do not predict the upcoming formation or XI. They are separate from the structured sections. On an already-selected Goal Analysis tab with no identified sections, fail closed without selecting a different tab, as verified in the English Goals view. Two charts with the same time intervals are not evidence of which team scored. In other views, if needed, select an identifiable analysis tab. Text from an identified active tab or from the overview is never presented as a predicted XI. |
