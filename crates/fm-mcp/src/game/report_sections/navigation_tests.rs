@@ -1222,6 +1222,12 @@ fn goals_on_screen(title: &str, formation: &str) -> Vec<Value> {
         item("0", "TeamReportSite", None, &[]),
         item(
             "0/2",
+            "GoalAnalysis-Content",
+            None,
+            &["TabsContent", "GoalAnalysis"],
+        ),
+        item(
+            "0/2/0",
             "GoalsSection",
             None,
             &["TabsContent", "GoalAnalysis", "GoalAnalysis-Content"],
@@ -1248,7 +1254,7 @@ fn goals_on_screen(title: &str, formation: &str) -> Vec<Value> {
     // Both visible timing charts share the same template. Neither order nor
     // the presence of just one direction label identifies both series.
     for i in 0..2 {
-        let path = format!("0/2/{i}/0/0");
+        let path = format!("0/2/0/{i}/0/0");
         nodes.push(item(
             &path,
             "Frame",
@@ -1303,7 +1309,7 @@ fn active_goal_analysis_does_not_navigate_away_or_infer_unverified_directions() 
         let mut nodes = goals_on_screen(title, formation);
         if title == "Análise dos Golos" {
             nodes.push(item(
-                "0/2/1/0/0/1",
+                "0/2/0/1/0/0/1",
                 "",
                 Some("Concedidos"),
                 &["Frame", "GoalsSection", "TabsContent", "GoalAnalysis"],
@@ -1319,7 +1325,7 @@ fn active_goal_analysis_does_not_navigate_away_or_infer_unverified_directions() 
 fn active_goal_analysis_preserves_explicitly_owned_data() {
     let mut nodes = goals_on_screen("Goal Analysis", "Formation Analysis");
     nodes.push(item(
-        "0/2/5",
+        "0/2/0/5",
         "text",
         Some("3"),
         &[
@@ -1344,12 +1350,199 @@ fn active_goal_analysis_preserves_explicitly_owned_data() {
     );
 }
 
+fn goal_cell(path: &str, name: &str, value: &str, owners: &[&str]) -> Value {
+    item(path, name, Some(value), owners)
+}
+
+fn add_outgoing_goal_ghosts(nodes: &mut Vec<Value>) {
+    nodes.extend([
+        item(
+            "0/5",
+            "FormationAnalysis-Content",
+            None,
+            &["TabsContent", "FormationAnalysis", "TeamReport"],
+        ),
+        item(
+            "0/5/0",
+            "ExpectedFormations",
+            None,
+            &["FormationAnalysis-Content"],
+        ),
+        goal_cell(
+            "0/5/0/0",
+            "FormationName",
+            "5-2-3 DM Wide",
+            &[
+                "ExpectedFormations",
+                "FormationAnalysis-Content",
+                "TabsContent",
+                "TeamReport",
+            ],
+        ),
+        item(
+            "0/5/1",
+            "GoalAnalysisConceding",
+            None,
+            &["FormationAnalysis-Content"],
+        ),
+        goal_cell(
+            "0/5/1/0",
+            "Value",
+            "13",
+            &[
+                "GoalAnalysisConceding",
+                "FormationAnalysis-Content",
+                "TabsContent",
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn active_goal_analysis_refuses_stale_sibling_sections_without_navigation() {
+    let mut nodes = goals_on_screen("Goal Analysis", "Formation Analysis");
+    add_outgoing_goal_ghosts(&mut nodes);
+    let error = read_card("game_opponent_report_read", nodes).unwrap_err();
+    assert_eq!(error.code, crate::reply::Code::PreconditionFailed);
+    assert!(error.message.contains("no supported report sections"));
+}
+
+#[test]
+fn active_goal_analysis_keeps_owned_data_without_sibling_or_nested_noise() {
+    let mut nodes = goals_on_screen("Goal Analysis", "Formation Analysis");
+    add_outgoing_goal_ghosts(&mut nodes);
+    nodes.extend([
+        goal_cell(
+            "0/2/0/5",
+            "Value",
+            "7",
+            &[
+                "GoalAnalysisConceding",
+                "GoalsSection",
+                "GoalAnalysis-Content",
+            ],
+        ),
+        goal_cell(
+            "0/2/7/0",
+            "FormationName",
+            "4-4-2",
+            &["ExpectedFormations", "GoalAnalysis-Content"],
+        ),
+        goal_cell(
+            "0/2/8/0",
+            "Value",
+            "99",
+            &[
+                "GoalAnalysisScoring",
+                "GenericModalDialog",
+                "GoalAnalysis-Content",
+            ],
+        ),
+    ]);
+    let reply = read_card("game_opponent_report_read", nodes).unwrap();
+    assert_eq!(reply["scope"], "visible_report_only");
+    assert_eq!(
+        reply["sections"],
+        json!({"goals_against": [{"ui_path":"0/2/0/5", "cells":[{"field":"Value","value":"7"}]}]})
+    );
+    let missing = reply["not_rendered"].as_array().unwrap();
+    assert!(missing.contains(&json!("formations")));
+    assert!(missing.contains(&json!("goals_for")));
+}
+
+#[test]
+fn active_goal_analysis_demands_a_unique_visible_body() {
+    for case in ["missing", "ambiguous", "overlay", "nested"] {
+        let mut nodes = goals_on_screen("Goal Analysis", "Formation Analysis");
+        nodes.push(goal_cell(
+            "0/2/0/5",
+            "Value",
+            "7",
+            &[
+                "GoalAnalysisConceding",
+                "GoalsSection",
+                "GoalAnalysis-Content",
+            ],
+        ));
+        match case {
+            "missing" => nodes.retain(|n| n["name"] != "GoalAnalysis-Content"),
+            "ambiguous" => nodes.push(item("0/6", "GoalAnalysis-Content", None, &[])),
+            "overlay" => {
+                let body = nodes.iter_mut().find(|n| n["path"] == "0/2").unwrap();
+                body["ancestors"] = json!(["GenericModalDialog"]);
+            }
+            "nested" => nodes.push(item(
+                "0/2/9",
+                "GoalAnalysis-Content",
+                None,
+                &["GoalAnalysis-Content"],
+            )),
+            _ => unreachable!(),
+        }
+        let error = read_card("game_opponent_report_read", nodes).unwrap_err();
+        assert_eq!(error.code, crate::reply::Code::PreconditionFailed, "{case}");
+    }
+}
+
+#[test]
+fn active_goal_analysis_refuses_when_its_body_relocates_during_scoped_capture() {
+    use std::sync::atomic::AtomicBool;
+
+    let mut before = goals_on_screen("Goal Analysis", "Formation Analysis");
+    before.push(goal_cell(
+        "0/2/0/5",
+        "Value",
+        "7",
+        &[
+            "GoalAnalysisConceding",
+            "GoalsSection",
+            "GoalAnalysis-Content",
+        ],
+    ));
+    let mut after = before.clone();
+    for n in &mut after {
+        let path = n["path"].as_str().unwrap();
+        if path == "0/2" || path.starts_with("0/2/") {
+            n["path"] = json!(path.replacen("0/2", "0/6", 1));
+        }
+    }
+    let captured = AtomicBool::new(false);
+    let server = ScriptedServer::start(move |line| {
+        let q: Value = serde_json::from_str(line).unwrap();
+        let reply = match q["op"].as_str().unwrap() {
+            "game_state" => json!({"is_live_match":false}),
+            "ui_find" => {
+                assert!(
+                    q["type"] != "SIText" || q["under"] != "0",
+                    "unexpected whole report text capture"
+                );
+                let nodes = if captured.load(Ordering::SeqCst) {
+                    &after
+                } else {
+                    &before
+                };
+                let result = fake::find(nodes, &q);
+                if q["type"] == "SIText" && q["under"] == "0/2" {
+                    captured.store(true, Ordering::SeqCst);
+                }
+                result
+            }
+            op => panic!("read-only active Goal Analysis should not send {op}"),
+        };
+        json!({"id":id_of(line),"ok":true,"result":reply}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let error = engine::execute("game_opponent_report_read", &json!({})).unwrap_err();
+    assert_eq!(error.code, crate::reply::Code::PreconditionFailed);
+    assert!(error.message.contains("content moved"));
+}
+
 #[test]
 fn conflicting_goal_analysis_selection_refuses_even_explicit_sections() {
     let mut nodes = goals_on_screen("Goal Analysis", "Formation Analysis");
     nodes.push(active_report_control("0/1/2", "Overview", true));
     nodes.push(item(
-        "0/2/5",
+        "0/2/0/5",
         "text",
         Some("3"),
         &[
@@ -1627,7 +1820,7 @@ fn goal_analysis_selection_disappearing_during_capture_does_not_return_stale_dat
 
     let mut before = goals_on_screen("Goal Analysis", "Formation Analysis");
     before.push(item(
-        "0/2/5",
+        "0/2/0/5",
         "text",
         Some("3"),
         &["GoalAnalysisConceding", "GoalsSection", "GoalAnalysis"],
@@ -1645,7 +1838,7 @@ fn goal_analysis_selection_disappearing_during_capture_does_not_return_stale_dat
                     &before
                 };
                 let result = fake::find(snapshot, &q);
-                if q["under"] == "0" && q["type"] == "SIText" {
+                if q["under"] == "0/2" && q["type"] == "SIText" {
                     changed.store(true, Ordering::SeqCst);
                 }
                 result
