@@ -10,10 +10,12 @@ const CARD: &str = "TeamReportFormationAnalysis";
 const SUBTAB: &str = "ExpectedTactic";
 const TAB_TITLE: &str = "Dados Tácticos";
 const PANE: &str = "TeamReportExpectedTactics";
+const STYLE_SUBTAB: &str = "ExpectedTacticalStyle";
+pub(super) const STYLE_PANE: &str = "TeamReportExpectedTacticalStyle";
 const PANE_TYPE: &str = "BindableVariableSizedGridElement";
 const FIELD: &str = "Frame-panel";
 const DESCRIPTION: &str = "ExpectedTacticDescriptionView";
-const TABS: [&str; 3] = ["ExpectedFormation", SUBTAB, "ExpectedTacticalStyle"];
+const TABS: [&str; 3] = ["ExpectedFormation", SUBTAB, STYLE_SUBTAB];
 const SLOTS: [(&str, &str); 11] = [
     ("GK", "GR"),
     ("DR", "D (D)"),
@@ -62,53 +64,102 @@ fn subtab_role(n: &Element) -> Option<&'static str> {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct View {
+    subtab: &'static str,
+    pane: &'static str,
+    title: &'static str,
+}
+const TACTICS_VIEW: View = View {
+    subtab: SUBTAB,
+    pane: PANE,
+    title: TAB_TITLE,
+};
+pub(super) const STYLE_VIEW: View = View {
+    subtab: STYLE_SUBTAB,
+    pane: STYLE_PANE,
+    title: "Estilo Táctico Esperado",
+};
+
 #[derive(Debug)]
-struct Selection {
-    control: String,
-    pane: Element,
-    title: String,
+pub(super) struct Selection {
+    pub(super) control: String,
+    pub(super) pane: Element,
+    pub(super) title: String,
 }
 
-fn signals(root: &Element) -> R<(Vec<Element>, Vec<Element>)> {
-    let bodies = content_nodes(root, PANE)?;
+struct Signals {
+    tactics: Vec<Element>,
+    style: Vec<Element>,
+    markers: Vec<Element>,
+}
+
+fn signals(root: &Element) -> R<Signals> {
+    let tactics = content_nodes(root, PANE)?;
+    let style = content_nodes(root, STYLE_PANE)?;
     let markers: Vec<_> = named(
         root,
         &[
             "ExpectedFormation",
             SUBTAB,
-            "ExpectedTacticalStyle",
+            STYLE_SUBTAB,
             "navigation-tab-default-default",
         ],
     )?
     .into_iter()
     .filter(|n| clear(n) && n.under("TabButtons") && n.under(CARD) && active(n))
     .collect();
-    Ok((bodies, markers))
+    Ok(Signals {
+        tactics,
+        style,
+        markers,
+    })
 }
 
 pub(super) fn guard_history(root: &Element) -> R<()> {
-    let (bodies, markers) = signals(root)?;
-    if !bodies.is_empty() || markers.iter().any(|n| subtab_role(n) == Some(SUBTAB)) {
-        return Err(unavailable(
-            "formation analysis changed to ExpectedTactic while reading historical usage",
-        ));
+    let Signals {
+        tactics,
+        style,
+        markers,
+    } = signals(root)?;
+    for (view, bodies) in [(TACTICS_VIEW, tactics), (STYLE_VIEW, style)] {
+        if !bodies.is_empty() || markers.iter().any(|n| subtab_role(n) == Some(view.subtab)) {
+            return Err(unavailable(format!(
+                "formation analysis changed to {} while reading historical usage",
+                view.subtab
+            )));
+        }
     }
     Ok(())
 }
 
-fn selection(root: &Element) -> R<Option<Selection>> {
-    let (bodies, markers) = signals(root)?;
-    let wants_tactic = markers.iter().any(|n| subtab_role(n) == Some(SUBTAB));
-    if bodies.is_empty() && !wants_tactic {
+pub(super) fn selection(root: &Element, view: View) -> R<Option<Selection>> {
+    let Signals {
+        tactics,
+        style,
+        markers,
+    } = signals(root)?;
+    let (bodies, other) = if view.subtab == SUBTAB {
+        (tactics, style)
+    } else {
+        (style, tactics)
+    };
+    let wanted = markers.iter().any(|n| subtab_role(n) == Some(view.subtab));
+    if bodies.is_empty() && !wanted {
         return Ok(None);
     }
-    let control = unique(markers, "active Formation Analysis subtab")?;
-    if subtab_role(&control) != Some(SUBTAB) {
+    if !other.is_empty() {
         return Err(unavailable(
-            "visible expected tactics pane has no matching active subtab",
+            "competing formation analysis content panes are visible",
         ));
     }
-    let pane = unique(bodies, "visible expected tactics pane")?;
+    let control = unique(markers, "active Formation Analysis subtab")?;
+    if subtab_role(&control) != Some(view.subtab) {
+        return Err(unavailable(
+            "visible expected analysis pane has no matching active subtab",
+        ));
+    }
+    let pane = unique(bodies, "visible expected analysis pane")?;
     let formation = unique(
         content_nodes(root, OUTER_BODY)?,
         "Formation Analysis content",
@@ -116,25 +167,25 @@ fn selection(root: &Element) -> R<Option<Selection>> {
     let card = unique(content_nodes(&formation, CARD)?, "formation analysis card")?;
     if !card.contains(&control)
         || !card.contains(&pane)
-        || !pane.under(SUBTAB)
+        || !pane.under(view.subtab)
         || !pane.under("TabsContent")
         || !pane.under(CARD)
         || !pane.under(OUTER_BODY)
     {
         return Err(unavailable(
-            "expected tactics control and pane have different owners",
+            "expected analysis control and pane have different owners",
         ));
     }
     let typed = unique(
-        visible(json!({"under":card.path,"name":PANE,"type":PANE_TYPE}))?
+        visible(json!({"under":card.path,"name":view.pane,"type":PANE_TYPE}))?
             .into_iter()
             .filter(|n| card.contains(n) && clear(n))
             .collect(),
-        "captured typed expected tactics pane",
+        "captured typed expected analysis pane",
     )?;
     if typed.path != pane.path {
         return Err(unavailable(
-            "expected tactics pane type is not bound to the visible owner",
+            "expected analysis pane type is not bound to the visible owner",
         ));
     }
     // A selected marker alone is not data; the locale also comes from its own title.
@@ -144,11 +195,11 @@ fn selection(root: &Element) -> R<Option<Selection>> {
             .filter(|n| control.contains(n) && clear(n))
             .filter_map(|n| ui::plain(&n))
             .collect(),
-        "ExpectedTactic subtab title",
+        "expected analysis subtab title",
     )?;
-    if title != TAB_TITLE {
+    if title != view.title {
         return Err(unavailable(
-            "selected ExpectedTactic presentation is not captured; tab left unchanged",
+            "selected expected analysis presentation is not captured; tab left unchanged",
         ));
     }
     Ok(Some(Selection {
@@ -335,7 +386,7 @@ pub(super) fn read_if_active(
     ids: &[&str],
     tab: &team_analysis::ActiveTab,
 ) -> R<Option<Value>> {
-    let Some(initial) = selection(root)? else {
+    let Some(initial) = selection(root, TACTICS_VIEW)? else {
         return Ok(None);
     };
     let confirm = || {
@@ -343,7 +394,7 @@ pub(super) fn read_if_active(
         if now.path == root.path
             && now.name == root.name
             && team_analysis::active_tab(&now, OUTER)?.as_ref() == Some(tab)
-            && selection(&now)?.is_some_and(|s| {
+            && selection(&now, TACTICS_VIEW)?.is_some_and(|s| {
                 s.pane.path == initial.pane.path
                     && s.control == initial.control
                     && s.title == initial.title

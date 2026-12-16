@@ -408,6 +408,9 @@ pub(super) fn read_if_active(root: &Element, report_ids: &[&str]) -> R<Option<Va
     if let Some(expected) = super::expected_tactics::read_if_active(root, report_ids, &tab)? {
         return Ok(Some(expected));
     }
+    if let Some(style) = super::expected_tactical_style::read_if_active(root, report_ids, &tab)? {
+        return Ok(Some(style));
+    }
     let confirm = || {
         let now = panel(report_ids)?;
         if now.path == root.path
