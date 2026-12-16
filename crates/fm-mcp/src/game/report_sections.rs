@@ -8,6 +8,7 @@ use crate::reply::ToolResult;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
+mod formation_analysis;
 mod team_analysis;
 
 const SECTIONS: &[(&str, &[&str])] = &[
@@ -176,6 +177,9 @@ pub(crate) fn opponent(_: &Value) -> ToolResult {
     let root = panel(ids)?;
     if let Some(radars) = team_analysis::read_if_active(&root, ids)? {
         return Ok(radars);
+    }
+    if let Some(tables) = formation_analysis::read_if_active(&root, ids)? {
+        return Ok(tables);
     }
     let ns = texts(&root)?;
     if let Some(v) = report(&ns, &row_nodes(&root, &ns)?) {
