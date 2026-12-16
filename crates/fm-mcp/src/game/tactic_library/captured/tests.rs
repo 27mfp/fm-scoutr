@@ -100,6 +100,9 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
         [
             "houston pt",
             "houston en",
+            "legacy en",
+            "en title wrong role",
+            "en title outside manager",
             "wrong title",
             "generic only",
             "two managers",
@@ -113,7 +116,10 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
         ]
         .into_iter()
         .map(|receipt| {
-            if receipt == "houston en" {
+            if receipt == "houston en"
+                || receipt.ends_with(" en")
+                || receipt.starts_with("en title")
+            {
                 (
                     "Manage Team Line-up",
                     "Save Team Selection",
@@ -197,7 +203,10 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
                             "TacticsManageTeamSelection"
                         };
                         let title = match receipt {
-                            "houston en" => "Manage Selection",
+                            "houston en" | "en title wrong role" | "en title outside manager" => {
+                                "Manage Team Selection"
+                            }
+                            "legacy en" => "Manage Selection",
                             "wrong title" => "Confirm overwrite",
                             _ => "Gerir selecção da equipa",
                         };
@@ -208,7 +217,21 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
                         };
                         xs.extend([
                             el("0/14", manager, "VisualElement", None),
-                            el("0/14/0", "title", "SIText", Some(title)),
+                            el(
+                                if receipt == "en title outside manager" {
+                                    "0/45/0"
+                                } else {
+                                    "0/14/0"
+                                },
+                                if receipt == "houston en" || receipt == "en title outside manager"
+                                {
+                                    "text"
+                                } else {
+                                    "title"
+                                },
+                                "SIText",
+                                Some(title),
+                            ),
                             el("0/14/4", "buttons-button-primary-default", "SIButton", None),
                         ]);
                         let scroll_ancestors = [
@@ -471,7 +494,10 @@ fn actual_quick_pick_submenu_and_save_form_have_one_scoped_submit_and_name_recei
                     .count(),
                 1
             );
-            if matches!(receipt, "submenu" | "houston pt" | "houston en") {
+            if matches!(
+                receipt,
+                "submenu" | "houston pt" | "houston en" | "legacy en"
+            ) {
                 assert_eq!(res.unwrap()["verified"], true, "{receipt}");
             } else {
                 let err = res.unwrap_err();
