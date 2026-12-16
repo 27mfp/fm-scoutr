@@ -216,7 +216,7 @@ fn vacancy_board(nodes: &[ui::Element]) -> bool {
 }
 
 /// None is a bound vacancies board, not an empty or complete advert list.
-fn read_snapshot(centre: &ui::Element) -> R<Option<Snapshot>> {
+fn read_snapshot(centre: &ui::Element, vacancy_seen: bool) -> R<Option<Snapshot>> {
     if let Some(list) = list_root(centre)? {
         return snapshot(&list).map(Some);
     }
@@ -235,8 +235,13 @@ fn read_snapshot(centre: &ui::Element) -> R<Option<Snapshot>> {
             names.push(unique(titles, "title in a current advert row")?);
         }
     }
-    let total = advertised_count(&named(centre, COUNTERS)?)?;
     let messages = texts(centre)?;
+    // Public vacancies do not bind the club's zero count or empty message.
+    // Once seen, keep this distinction even if vacancy rows unbind on a poll.
+    if names.is_empty() && (vacancy_seen || vacancy_board(&messages)) {
+        return Ok(None);
+    }
+    let total = advertised_count(&named(centre, COUNTERS)?)?;
     let empty = messages
         .iter()
         .filter_map(ui::plain)
@@ -249,9 +254,6 @@ fn read_snapshot(centre: &ui::Element) -> R<Option<Snapshot>> {
         ));
     }
     if names.is_empty() && !empty && total != Some(0) {
-        if total.is_none() && vacancy_board(&messages) {
-            return Ok(None);
-        }
         return Err(unavailable(
             "JobCentreCard is visible but has no identifiable current-advert rows, advert-specific zero count or explicit no-adverts message; inspect its visible subtree",
         ));
@@ -267,7 +269,7 @@ pub(crate) fn list() -> ToolResult {
         secondary_tabs::open_by_event("RecruitmentScreen", "JobCentreCard")?;
     }
     let centre = panel(&["JobCentreCard"])?;
-    let (ads, count) = match read_snapshot(&centre)? {
+    let (ads, count) = match read_snapshot(&centre, false)? {
         Some(known) => known,
         None => {
             // Vacancy rows can bind before the club's advert widget. Allow
@@ -277,7 +279,7 @@ pub(crate) fn list() -> ToolResult {
                 if fresh.path != centre.path {
                     return Err(unavailable("Job Centre changed while waiting for adverts"));
                 }
-                read_snapshot(&fresh)
+                read_snapshot(&fresh, true)
             })?.ok_or_else(|| unavailable(
                 "Job Centre shows vacancies, not a verified list of the managed club's adverts; total unknown"
             ).with_details(json!({"scope":"vacancy_board_only","panel":"JobCentreCard",
@@ -590,7 +592,27 @@ mod tests {
 
     #[test]
     fn public_vacancies_are_not_our_adverts_and_do_not_prove_an_empty_list() {
-        for late in [None, Some("0"), Some("1")] {
+        #[derive(Clone, Copy, Debug)]
+        enum Evidence {
+            VacanciesOnly,
+            DetachedZero,
+            DetachedEmpty(&'static str),
+            DetachedBoth,
+            VacancyShapeLost,
+            NamedListZero,
+            BoundAdvert,
+        }
+        use Evidence::*;
+        for late in [
+            VacanciesOnly,
+            DetachedZero,
+            DetachedEmpty("No active job adverts"),
+            DetachedEmpty("Não existem anúncios ativos."),
+            DetachedBoth,
+            VacancyShapeLost,
+            NamedListZero,
+            BoundAdvert,
+        ] {
             let mut reads = 0;
             let srv = ScriptedServer::start(move |line| {
                 let req: Value = serde_json::from_str(line).unwrap();
@@ -645,36 +667,41 @@ mod tests {
                         if req["name"] == "JobCentreCard" {
                             reads += 1;
                         }
-                        if let Some(total) = late.filter(|_| reads >= 2) {
-                            nodes.push(fake::element(
-                                "0/7",
-                                Some("AdvertsCount"),
-                                "SIText",
-                                Some(total),
-                                &[],
-                            ));
-                            if total == "1" {
-                                nodes.push(fake::element(
-                                    "0/8",
-                                    Some("row"),
-                                    "VisualElement",
-                                    None,
-                                    &[],
-                                ));
-                                nodes.push(fake::element(
-                                    "0/8/1",
-                                    Some("JobRoleName"),
-                                    "SIText",
-                                    Some("Preparador"),
-                                    &[],
-                                ));
-                                nodes.push(fake::element(
-                                    "0/8/2",
-                                    Some("RemoveJobAdvertButton"),
-                                    "SIButton",
-                                    None,
-                                    &[],
-                                ));
+                        if reads >= 2 && matches!(late, VacancyShapeLost) {
+                            // Vacancy rows can unbind between reads on the same card.
+                            nodes.retain(|node| node["path"] != "0/4" && node["path"] != "0/5");
+                        }
+                        if reads >= 2 || matches!(late, DetachedBoth) {
+                            match late {
+                                VacanciesOnly => {}
+                                DetachedZero => nodes.push(field("0/7", "AdvertsCount", "0")),
+                                DetachedEmpty(text) => nodes.push(field("0/7", "message", text)),
+                                DetachedBoth | VacancyShapeLost => nodes.extend([
+                                    field("0/7", "AdvertsCount", "0"),
+                                    field("0/8", "message", "No active job adverts"),
+                                ]),
+                                NamedListZero => nodes.extend([
+                                    fake::element(
+                                        "0/7",
+                                        Some("CurrentAdvertsList"),
+                                        "VisualElement",
+                                        None,
+                                        &[],
+                                    ),
+                                    field("0/7/0", "AdvertsCount", "0"),
+                                ]),
+                                BoundAdvert => nodes.extend([
+                                    field("0/7", "AdvertsCount", "1"),
+                                    fake::element("0/8", Some("row"), "VisualElement", None, &[]),
+                                    field("0/8/1", "JobRoleName", "Preparador"),
+                                    fake::element(
+                                        "0/8/2",
+                                        Some("RemoveJobAdvertButton"),
+                                        "SIButton",
+                                        None,
+                                        &[],
+                                    ),
+                                ]),
                             }
                         }
                         fake::find(&nodes, &req)
@@ -687,15 +714,23 @@ mod tests {
             let _env = BridgeEnv::set(srv.addr());
             let got = engine::execute("game_staff_adverts_manage", &json!({}));
             match late {
-                None => {
-                    let err = got.unwrap_err();
+                NamedListZero => assert_eq!(
+                    got.unwrap(),
+                    json!({"adverts":[],"total":0,"scope":"visible_rows"})
+                ),
+                BoundAdvert => assert_eq!(
+                    got.unwrap(),
+                    json!({"adverts":["Preparador"],"total":1,"scope":"visible_rows"})
+                ),
+                _ => {
+                    let err = got.expect_err(&format!("{late:?} must not prove an empty list"));
+                    assert_eq!(err.code, crate::reply::Code::PreconditionFailed);
+                    assert!(!err.retryable);
                     let d = err.details.unwrap();
                     assert_eq!(d["scope"], "vacancy_board_only");
                     assert_eq!(d["verified"], false);
                     assert!(d["total"].is_null());
                 }
-                Some("0") => assert_eq!(got.unwrap()["total"], 0),
-                _ => assert_eq!(got.unwrap()["adverts"], json!(["Preparador"])),
             }
         }
     }
