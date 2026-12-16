@@ -125,3 +125,12 @@ folder. It preserves those exact bytes as the first backup, and restore
 can return to that empty template. A nonempty user or third-party mapping
 is never taken over. The operation edits only the confirmed NewGen
 directory and SQLite catalog, not .fm saves or other packs.
+
+A newly discovered, indexed pack is checked again on preview and sync
+before the first publication even if there is no config.xml to adopt.
+Older catalogs have no discovery marker: re-import through discovery to
+opt into that check. Explicitly chosen packs still allow nested pools.
+On Unix, the three optional sidecars must remain regular, single-link
+files on import, preview, sync and restore, even after Scoutr manages the
+XML. This keeps a linked sidecar from being read through a PNG, active
+config or backup name. Stop concurrent changes to the folder first.
