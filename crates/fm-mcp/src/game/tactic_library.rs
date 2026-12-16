@@ -4,8 +4,58 @@ use crate::reply::ToolResult;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-fn slot_state() -> ToolResult {
-    tactics::tactic_choose(&json!({}))
+// Do not call tactic_choose here: it can navigate, and its global SIText
+// sample can end before the last occupied slot. Bind a single picker before
+// opening its dropdown, then use the same physical owner through read-back.
+fn slot_state(owner: &ui::Element) -> R<Option<Value>> {
+    let labels = texts(owner)?;
+    if labels
+        .iter()
+        .any(|e| !owner.contains(e) || !e.under("tactics-picker"))
+    {
+        return Err(unavailable("tactic text outside its picker"));
+    }
+    let mut numbers = 0;
+    let mut names = 0;
+    for cell in labels.iter().filter(|e| e.under("active")) {
+        if cell.under("number") {
+            numbers += 1;
+        } else if cell.name.as_deref() == Some("text") && cell.under("text-icon") {
+            names += 1;
+        }
+    }
+    if numbers > 1 || names > 1 {
+        return Err(unavailable("ambiguous active tactic number or name"));
+    }
+    let picker = tactics::parse_picker(&labels);
+    let Some((active, label)) = picker.active.filter(|(_, label)| !label.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let mut nums = vec![active];
+    nums.extend(picker.others.into_iter().map(|(slot, _)| slot));
+    nums.sort_unstable();
+    let state = json!({
+        "slot":active, "tactic":label, "slots":nums, "changed":false,
+        "next_step":"Pass slot or name to make another tactic the active one.",
+    });
+    slots(&state)?;
+    Ok(Some(state))
+}
+fn slot_picker() -> R<Option<ui::Element>> {
+    let pickers = visible(json!({"name":"tactics-picker"}))?;
+    if pickers.is_empty() {
+        return Ok(None);
+    }
+    unique(pickers, "tactic picker").map(Some)
+}
+fn current_slot(owner: &ui::Element) -> R<Option<Value>> {
+    let Some(now) = slot_picker()? else {
+        return Ok(None);
+    };
+    if now.path != owner.path || now.ancestors != owner.ancestors {
+        return Err(unavailable("tactic picker replaced"));
+    }
+    slot_state(&now)
 }
 fn slots(v: &Value) -> R<BTreeSet<u64>> {
     let a = v["slots"]
@@ -55,48 +105,119 @@ fn copy_destination(before: &Value, after: &Value) -> Option<u64> {
         .and_then(|s| s.strip_suffix(')'))
         .and_then(|n| n.parse::<u32>().ok())
         .is_some_and(|n| n >= 2);
-    ((active == source && now == label) || (active == dest && (now == label || numbered_copy)))
+    // The captured PT destination is named "Cópia de: <full source>".
+    // Accept that exact prefix only on the newly added, active slot.
+    let portuguese_copy = now.strip_prefix("Cópia de: ") == Some(label);
+    ((active == source && now == label)
+        || (active == dest && (now == label || numbered_copy || portuguese_copy)))
         .then_some(dest)
 }
-/// Passive picker read: tactic_choose can navigate when no picker is visible.
-fn picker_snapshot(owner: &ui::Element, before: &Value) -> R<Option<Value>> {
-    let Some(p) = maybe_panel(&["tactics-picker"])? else {
-        return Ok(None);
-    };
-    if p.path != owner.path
-        || floating_menu()?.is_some()
-        || maybe_panel(&["GenericModalDialog"])?.is_some()
-    {
+fn picker_snapshot(owner: &ui::Element) -> R<Option<Value>> {
+    if floating_menu()?.is_some() || maybe_panel(&["GenericModalDialog"])?.is_some() {
         return Ok(None);
     }
-    let picker = tactics::parse_picker(&texts(&p)?);
-    let Some((active, label)) = picker.active else {
-        return Ok(None);
-    };
-    let mut nums = vec![active];
-    nums.extend(picker.others.into_iter().map(|(slot, _)| slot));
-    nums.sort_unstable();
-    // Preserve the usual game_tactic_choose read-back shape.
-    let mut after = before.clone();
-    after["slot"] = json!(active);
-    after["tactic"] = json!(label);
-    after["slots"] = json!(nums);
-    Ok(Some(after))
+    current_slot(owner)
 }
-fn copy_receipt(owner: &ui::Element, before: &Value) -> ToolResult {
+#[derive(PartialEq)]
+enum CopyOutcome {
+    Destination(u64, Value),
+    SelectSource(captured::CopySource),
+}
+
+fn same_floating_menu(a: &ui::Element, b: &ui::Element) -> bool {
+    a.path == b.path && a.ancestors == b.ancestors
+}
+
+fn copy_source_snapshot(
+    owner: &ui::Element,
+    before: &Value,
+    opened: &ui::Element,
+    now: &ui::Element,
+) -> R<Option<captured::CopySource>> {
+    if !same_floating_menu(now, opened) || current_slot(owner)?.as_ref() != Some(before) {
+        return Err(unavailable("Copy Tactic menu or active source changed"));
+    }
+    let source = before["tactic"]
+        .as_str()
+        .ok_or_else(|| unavailable("no active tactic name for Copy Tactic"))?;
+    captured::copy_source(now, source, slots(before)?.len() == 1)
+}
+
+const DO_NOT_REPEAT_COPY: &str =
+    "Do not repeat Copy Tactic. Inspect the visible tactics-picker and any menu/dialog left open.";
+fn copy_stop(
+    step: &str,
+    before: &Value,
+    error: crate::reply::ToolError,
+) -> crate::reply::ToolError {
+    ui::not_confirmed(step, error.message)
+        .next(DO_NOT_REPEAT_COPY)
+        .with_details(json!({"step":step,"before":before,"verified":false}))
+}
+const COPY_RECEIPT_STEP: &str = "Copy Tactic: one stable new destination slot";
+fn wait_copy(owner: &ui::Element, before: &Value, opened: Option<&ui::Element>) -> R<CopyOutcome> {
     let mut previous = None;
     let mut last_observed = None;
-    const STEP: &str = "Copy Tactic: one stable new destination slot";
-    let (destination, after) = verified(STEP, || {
-        let now = picker_snapshot(owner, before)?;
-        if let Some(n) = &now { last_observed = Some(n.clone()); }
-        let receipt = now.and_then(|n| copy_destination(before, &n).map(|d| (d,n)));
-        let stable = receipt.is_some() && receipt == previous;
-        previous = receipt.clone();
-        Ok(if stable { receipt } else { None })
-    }).map_err(|e| e.next(
-        "Do not repeat Copy Tactic. Capture the visible tactics-picker slot numbers and active name before/after Copy, and any floating menu/dialog that stays open."
-    ).with_details(json!({"step":STEP,"before":before,"last_observed":last_observed,"verified":false})))?;
+    verified(COPY_RECEIPT_STEP, || {
+        let outcome = if maybe_panel(&["GenericModalDialog", "DeleteTacticDialog"])?.is_some() {
+            return Err(unavailable("unexpected Copy Tactic dialog left untouched"));
+        } else if let Some(menu) = floating_menu()? {
+            if let Some(opened) = opened {
+                copy_source_snapshot(owner, before, opened, &menu)?.map(CopyOutcome::SelectSource)
+            } else {
+                // Source already dispatched: never inspect another source to retry.
+                None
+            }
+        } else {
+            let now = current_slot(owner)?;
+            if let Some(n) = &now {
+                last_observed = Some(n.clone());
+            }
+            now.and_then(|n| copy_destination(before, &n).map(|d| CopyOutcome::Destination(d, n)))
+        };
+        if outcome.is_some() && outcome == previous {
+            Ok(outcome)
+        } else {
+            previous = outcome;
+            Ok(None)
+        }
+    })
+    .map_err(|e| {
+        e.next(DO_NOT_REPEAT_COPY)
+            .with_details(json!({"step":COPY_RECEIPT_STEP,"before":before,
+        "last_observed":last_observed,"verified":false}))
+    })
+}
+
+fn copy_receipt(owner: &ui::Element, before: &Value, opened: &ui::Element) -> ToolResult {
+    let mut result = wait_copy(owner, before, Some(opened))?;
+    if let CopyOutcome::SelectSource(expected) = result {
+        let exact = || -> R<captured::CopySource> {
+            if maybe_panel(&["GenericModalDialog", "DeleteTacticDialog"])?.is_some() {
+                return Err(unavailable("unexpected Copy Tactic dialog left untouched"));
+            }
+            let now =
+                floating_menu()?.ok_or_else(|| unavailable("Copy Tactic source menu closed"))?;
+            let source = copy_source_snapshot(owner, before, opened, &now)?
+                .ok_or_else(|| unavailable("Copy Tactic source menu no longer has a row"))?;
+            if source != expected {
+                return Err(unavailable(
+                    "Copy Tactic source row changed before dispatch",
+                ));
+            }
+            Ok(source)
+        };
+        // Require two fresh stable observations after the submenu has settled.
+        let source = exact()
+            .and_then(|_| exact())
+            .map_err(|err| copy_stop("verify Copy Tactic source before dispatch", before, err))?;
+        captured::press_copy_source(&source)
+            .map_err(|err| copy_stop("Copy Tactic source dispatch unverified", before, err))?;
+        result = wait_copy(owner, before, None)?;
+    }
+    let CopyOutcome::Destination(destination, after) = result else {
+        return Err(unavailable("Copy Tactic has no verified new destination"));
+    };
     let name = (after["slot"] == destination).then(|| after["tactic"].clone());
     Ok(
         json!({"before":before,"after":after,"changed":true,"verified":true,
@@ -133,7 +254,7 @@ fn clear_receipt(owner: &ui::Element, before: &Value) -> ToolResult {
                     "Clear Slot confirmation",
                 )?;
                 if current.path != dialog.path
-                    || picker_snapshot(owner, before)?.as_ref() != Some(before)
+                    || picker_snapshot(owner)?.as_ref() != Some(before)
                     || texts(&current)?.iter().filter(|n| {
                         current.contains(n) && ui::plain(n).as_deref() == before["tactic"].as_str()
                     }).count() != 1
@@ -146,7 +267,7 @@ fn clear_receipt(owner: &ui::Element, before: &Value) -> ToolResult {
             return Ok(None);
         }
         blocked_by = None;
-        let now = picker_snapshot(owner, before)?;
+        let now = picker_snapshot(owner)?;
         if let Some(v) = &now {
             last = Some(v.clone());
         }
@@ -212,7 +333,8 @@ pub(crate) fn slot(v: &Value) -> ToolResult {
     let wanted = v["slot"]
         .as_u64()
         .ok_or_else(|| unavailable("missing active tactic slot"))?;
-    let old = slot_state()?;
+    let picker = slot_picker()?.ok_or_else(|| unavailable("open tactics before managing slots"))?;
+    let old = slot_state(&picker)?.ok_or_else(|| unavailable("no identified active tactic"))?;
     if old["slot"] != wanted {
         return Err(unavailable(
             "select that slot with game_tactic_choose first; refusing to manage a different tactic",
@@ -241,7 +363,7 @@ pub(crate) fn slot(v: &Value) -> ToolResult {
     if action == "rename" && old["tactic"] == next {
         return Ok(json!({"slot":wanted,"verified":true,"changed":false}));
     }
-    checked_click(|| {
+    let opener = checked_click(|| {
         if floating_menu()?.is_some()
             || maybe_panel(&["GenericModalDialog", "DeleteTacticDialog"])?.is_some()
         {
@@ -249,11 +371,22 @@ pub(crate) fn slot(v: &Value) -> ToolResult {
                 "close the existing floating menu before managing tactics",
             ));
         }
-        if slot_state()? != old {
+        if current_slot(&picker)?.as_ref() != Some(&old) {
             return Err(unavailable("active tactic changed before opening its menu"));
         }
-        captured::slot_opener(&panel(&["tactics-picker"])?, action)
-    })?;
+        captured::slot_opener(&picker, action)
+    });
+    if action == "duplicate" {
+        opener.map_err(|err| {
+            if err.retryable {
+                copy_stop("open Copy Tactic menu", &old, err)
+            } else {
+                err
+            }
+        })?;
+    } else {
+        opener?;
+    }
     let events: &[&str] = match action {
         "rename" => &["EventFmxRenameTactic"],
         "duplicate" => &["EventFmxDuplicateTactic"],
@@ -278,9 +411,8 @@ pub(crate) fn slot(v: &Value) -> ToolResult {
             )),
         }
     })?;
-    let picker = panel(&["tactics-picker"])?;
-    captured::press_item(|| {
-        if panel(&["tactics-picker"])?.path != picker.path || slot_state()? != old {
+    let primary = captured::press_item(|| {
+        if current_slot(&picker)?.as_ref() != Some(&old) {
             return Err(unavailable("active tactic changed"));
         }
         let current =
@@ -288,14 +420,23 @@ pub(crate) fn slot(v: &Value) -> ToolResult {
         if current.path != opened.path {
             return Err(unavailable("tactic menu changed before dispatch"));
         }
+        if action == "duplicate" {
+            if maybe_panel(&["GenericModalDialog", "DeleteTacticDialog"])?.is_some() {
+                return Err(unavailable("unexpected Copy Tactic dialog left untouched"));
+            }
+            captured::require_unexpanded_copy_menu(&current)?;
+        }
         unique(
             captured::slot_choices(&current, events, ids, action)?,
             "tactic action",
         )
-    })?;
+    });
     if action == "duplicate" {
-        return copy_receipt(&picker, &old);
+        // This press may be the entire copy in the older/direct flow.
+        primary.map_err(|err| copy_stop("Copy Tactic primary dispatch unverified", &old, err))?;
+        return copy_receipt(&picker, &old, &opened);
     }
+    primary?;
     if action == "rename" {
         let dlg = wait_panel(&["RenameTacticDialog", "RenameTacticPopup"])?;
         fill(
@@ -309,8 +450,7 @@ pub(crate) fn slot(v: &Value) -> ToolResult {
         return clear_receipt(&picker, &old);
     }
     let result = verified("manage tactic slot", || {
-        let now = slot_state()?;
-        Ok(changed_slot(&old, &now, action, next).then_some(now))
+        Ok(picker_snapshot(&picker)?.filter(|now| changed_slot(&old, now, action, next)))
     })?;
     Ok(json!({"before":old,"after":result,"verified":true,"changed":true}))
 }
