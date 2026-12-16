@@ -12,6 +12,7 @@ mod assist_analysis;
 mod expected_tactical_style;
 mod expected_tactics;
 mod formation_analysis;
+mod position_analysis;
 mod set_piece_analysis;
 mod team_analysis;
 
@@ -388,6 +389,9 @@ fn require_no_outgoing_goal_data(root: &Element) -> R<()> {
 pub(crate) fn opponent(_: &Value) -> ToolResult {
     let ids = &["TeamReportSite", "OpponentReportCard"];
     let root = panel(ids)?;
+    if let Some(positions) = position_analysis::read_if_active(&root, ids)? {
+        return Ok(positions);
+    }
     if let Some(radars) = team_analysis::read_if_active(&root, ids)? {
         return Ok(radars);
     }
