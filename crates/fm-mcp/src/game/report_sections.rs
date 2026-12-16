@@ -154,12 +154,14 @@ fn open_read_tab(
     ids: &[&str],
     root: &Element,
     tab: &Element,
+    before_press: impl FnOnce(&Element) -> R<()>,
     read: impl Fn(&Element, &[Element]) -> R<Option<Value>>,
 ) -> R<Option<Value>> {
     let same = panel(ids)?;
     if same.path != root.path || same.name != root.name {
         return Err(unavailable("report changed before selecting the tab"));
     }
+    before_press(&same)?;
     let label = ui::plain(tab).ok_or_else(|| unavailable("tab has no visible title"))?;
     super::bridge::ui_press(&tab.path, Some(&label), false)?;
     ui::poll_for(ui::READ_BACK_TRIES, || {
@@ -176,6 +178,51 @@ fn open_read_tab(
     })
 }
 
+/// A rendered Goals/Assists body with no trustworthy selected marker may be
+/// transitioning. Do not treat it as an overview or press another tab.
+fn checked_goal_tab(root: &Element) -> R<Option<team_analysis::ActiveTab>> {
+    let selected = team_analysis::active_tab(root, "GoalAnalysis")?;
+    if selected.is_none()
+        && root.name.as_deref() == Some("TeamReportSite")
+        && named(
+            root,
+            &["GoalAnalysis-Content", "GoalsSection", "AssistsSection"],
+        )?
+        .iter()
+        .any(|element| {
+            ![
+                "FloatingElement",
+                "GenericModalDialog",
+                "TabButtons",
+                "ReportHeader",
+            ]
+            .iter()
+            .any(|ancestor| element.under(ancestor))
+                && match element.name.as_deref() {
+                    Some("GoalAnalysis-Content") => true,
+                    Some("GoalsSection" | "AssistsSection") => {
+                        element.under("GoalAnalysis") && element.under("TabsContent")
+                    }
+                    _ => false,
+                }
+        })
+    {
+        return Err(unavailable(
+            "Goal Analysis content is visible without a confirmed selection; tab left unchanged",
+        ));
+    }
+    Ok(selected)
+}
+
+fn check_opponent_fallback(root: &Element) -> R<()> {
+    if checked_goal_tab(root)?.is_some() {
+        return Err(unavailable(
+            "Goal Analysis became selected before navigating; tab left unchanged",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn opponent(_: &Value) -> ToolResult {
     let ids = &["TeamReportSite", "OpponentReportCard"];
     let root = panel(ids)?;
@@ -188,19 +235,27 @@ pub(crate) fn opponent(_: &Value) -> ToolResult {
     if let Some(set_pieces) = set_piece_analysis::read_if_active(&root, ids)? {
         return Ok(set_pieces);
     }
-    let goal_tab = team_analysis::active_tab(&root, "GoalAnalysis")?;
+    let goal_tab = checked_goal_tab(&root)?;
     if let Some(assists) = assist_analysis::read_if_active(&root, ids, goal_tab.as_ref())? {
         return Ok(assists);
     }
     let ns = texts(&root)?;
-    let goal_active = team_analysis::active_tab(&root, "GoalAnalysis")?.is_some();
-    if let Some(v) = report(&ns, &row_nodes(&root, &ns)?) {
+    let rows = row_nodes(&root, &ns)?;
+    let after_capture = checked_goal_tab(&root)?;
+    if after_capture != goal_tab {
+        return Err(unavailable(if after_capture.is_some() {
+            "Goal Analysis is selected but its selection changed while reading; tab left unchanged"
+        } else {
+            "Goal Analysis selection changed while reading; tab left unchanged"
+        }));
+    }
+    if let Some(v) = report(&ns, &rows) {
         return Ok(v);
     }
     // The two visible GoalsTemplate charts share their timing labels. Their
     // order cannot establish direction. With no identified section above, do
     // not press Formation Analysis or substitute overview data for this tab.
-    if goal_active {
+    if goal_tab.is_some() {
         return Err(unavailable(
             "Goal Analysis is selected but no supported report sections are bound; tab left unchanged",
         ));
@@ -232,7 +287,7 @@ pub(crate) fn opponent(_: &Value) -> ToolResult {
             .iter()
             .take_while(|a| a.as_str() != "TabButtons")
             .find(|a| a.ends_with("GridCompositionSet"));
-        let outcome = open_read_tab(ids, &root, &tab, |r, ns| {
+        let outcome = open_read_tab(ids, &root, &tab, check_opponent_fallback, |r, ns| {
             let Some(comp) = composition else {
                 // Older reports have no identifiable content owner for this tab.
                 // Any newly visible structure is still a valid report snapshot,
@@ -486,7 +541,7 @@ pub(crate) fn finances(_: &Value) -> ToolResult {
     let season = season_projection(&root, &ns)?;
     let partial = || season.as_deref().map(overview_reply);
     if let Some(tab) = read_tab_target(&root, &["Projeções", "Projecções", "Projections"])? {
-        return open_read_tab(ids, &root, &tab, read)?
+        return open_read_tab(ids, &root, &tab, |_| Ok(()), read)?
             .or_else(|| {
                 partial().map(|mut v| {
                     v["scope"] = json!("overview_before_tab_selection");
