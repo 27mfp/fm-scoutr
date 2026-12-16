@@ -87,6 +87,11 @@ fn png_digest(root: &Path, rel: &str) -> Result<String> {
 }
 
 pub(super) fn inventory(root: &Path, flat: Option<&str>) -> Result<BTreeMap<String, Image>> {
+    // An apparent PNG may also have an excluded sidecar's name via a hard link.
+    #[cfg(unix)]
+    if !super::discovery::extras_are_inert(root)? {
+        return Err("linked or non-regular NewGen pack extra; pack preserved".into());
+    }
     let mut paths = vec![(root.to_owned(), 0)];
     let mut faces = BTreeMap::new();
     let mut seen = BTreeSet::new();
@@ -246,16 +251,11 @@ pub(super) fn publish(
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    // A hard-linked template could alias a disabled sidecar. Reject that
-    // case before reading the active file, not just at the later adoption check.
+    // Check before reading any active XML, backup or assigned PNG, even
+    // after first sync: a sidecar might alias any one of these files.
     #[cfg(unix)]
-    if active.is_none()
-        && dest
-            .symlink_metadata()
-            .is_ok_and(|m| std::os::unix::fs::MetadataExt::nlink(&m) > 1)
-        && !super::discovery::extras_are_inert(root)?
-    {
-        return Err("linked NewGen pack extra; config.xml preserved".into());
+    if !super::discovery::extras_are_inert(root)? {
+        return Err("linked or non-regular NewGen pack extra; config.xml preserved".into());
     }
     let current = existing(&dest)?;
     let current_hash = current.as_deref().map(hash);

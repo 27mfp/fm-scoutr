@@ -196,17 +196,7 @@ fn read_table(table: &Element, oop: bool) -> R<ReportTable> {
     receipt_paths.extend(trailing_header_receipt(&h, &panes, &templates, &ns)?);
     panes.retain(|pane| direct_slot(&h, pane) != Some(4));
     let mut headers = Vec::new();
-    let expected = [
-        if oop {
-            "oportunidades contra"
-        } else {
-            "oportunidades para"
-        },
-        "início",
-        "frequência",
-        "formação",
-    ];
-    for (pane, expected) in direct_slots(&h, &panes, 0)?.into_iter().zip(expected) {
+    for pane in direct_slots(&h, &panes, 0)? {
         let template = unique(
             templates
                 .iter()
@@ -215,9 +205,9 @@ fn read_table(table: &Element, oop: bool) -> R<ReportTable> {
             "formation table column header template",
         )?;
         let (el, label) = own_text(template, &ns)?;
-        if !el.under("TIFO-TableHeaderTemplate") || labels::norm(&label) != expected {
+        if !el.under("TIFO-TableHeaderTemplate") {
             return Err(unavailable(
-                "formation table header labels or order do not match the observed PT layout",
+                "formation column has no verified header template",
             ));
         }
         receipt_paths.extend([pane.path.clone(), template.path.clone(), el.path.clone()]);
@@ -319,6 +309,35 @@ fn read_table(table: &Element, oop: bool) -> R<ReportTable> {
     })
 }
 
+// Compare complete header sets in display order, never individual translated
+// alternatives. The English OOP column is abbreviated in the captured report.
+// These are displayed data, not locators; the physical phase owners, inverted
+// header slots, normal cell slots and independent colour witness still apply.
+fn validate_headers(ip: &[String], oop: &[String]) -> R<()> {
+    let matches = |headers: &[String], expected: [&str; 4]| {
+        headers.len() == expected.len()
+            && headers
+                .iter()
+                .zip(expected)
+                .all(|(label, name)| labels::norm(label) == name)
+    };
+    let pt = matches(
+        ip,
+        ["formação", "frequência", "início", "oportunidades para"],
+    ) && matches(
+        oop,
+        ["formação", "frequência", "início", "oportunidades contra"],
+    );
+    let en = matches(ip, ["formation", "frequency", "started", "chances for"])
+        && matches(oop, ["formation", "frequency", "started", "chances ag"]);
+    if !pt && !en {
+        return Err(unavailable(
+            "formation table header labels or order do not match one observed PT or EN layout",
+        ));
+    }
+    Ok(())
+}
+
 fn read(root: &Element) -> R<(Vec<String>, Vec<ReportTable>)> {
     let owner = unique(
         named(root, &["TeamReportExpectedFormation"])?
@@ -378,6 +397,7 @@ fn read(root: &Element) -> R<(Vec<String>, Vec<ReportTable>)> {
             "could not distinguish possession and out-of-possession tables",
         ));
     }
+    validate_headers(&reports[0].headers, &reports[1].headers)?;
     Ok((vec![owner.path, remapper.path, local.path], reports))
 }
 
@@ -385,13 +405,19 @@ pub(super) fn read_if_active(root: &Element, report_ids: &[&str]) -> R<Option<Va
     let Some(tab) = team_analysis::active_tab(root, TAB)? else {
         return Ok(None);
     };
+    if let Some(expected) = super::expected_tactics::read_if_active(root, report_ids, &tab)? {
+        return Ok(Some(expected));
+    }
+    if let Some(style) = super::expected_tactical_style::read_if_active(root, report_ids, &tab)? {
+        return Ok(Some(style));
+    }
     let confirm = || {
         let now = panel(report_ids)?;
         if now.path == root.path
             && now.name == root.name
             && team_analysis::active_tab(&now, TAB)?.as_ref() == Some(&tab)
         {
-            Ok(())
+            super::expected_tactics::guard_history(&now)
         } else {
             Err(unavailable(
                 "formation analysis report or selected tab changed while reading",
@@ -422,4 +448,37 @@ pub(super) fn read_if_active(root: &Element, report_ids: &[&str]) -> R<Option<Va
         "not_rendered":SECTIONS.iter().map(|(key, _)| *key).collect::<Vec<_>>(),
         "scope":"visible_formation_usage_tables",
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formation_usage_requires_one_observed_language_and_the_correct_phase() {
+        let ip = ["Formation", "Frequency", "Started", "Chances For"].map(String::from);
+        let oop = ["Formation", "Frequency", "Started", "Chances Ag"].map(String::from);
+        let pt_ip = ["Formação", "Frequência", "Início", "Oportunidades para"].map(String::from);
+        let pt_oop = ["Formação", "Frequência", "Início", "Oportunidades contra"].map(String::from);
+        assert!(validate_headers(&ip, &oop).is_ok());
+        assert!(validate_headers(&pt_ip, &pt_oop).is_ok());
+        assert!(validate_headers(&ip, &pt_oop).is_err());
+        assert!(validate_headers(&pt_ip, &oop).is_err());
+        assert!(validate_headers(&oop, &ip).is_err());
+        assert!(validate_headers(&ip, &ip).is_err());
+        assert!(validate_headers(&ip, &oop[..3]).is_err());
+        for (i, label) in [
+            (0, "Formação"),
+            (1, "Started"),
+            (2, "Starts"),
+            (3, "Chances Against"),
+        ] {
+            let mut changed = oop.clone();
+            changed[i] = label.to_owned();
+            assert!(validate_headers(&ip, &changed).is_err());
+        }
+        let mut shifted = ip.clone();
+        shifted.swap(1, 2);
+        assert!(validate_headers(&shifted, &oop).is_err());
+    }
 }
