@@ -13,6 +13,7 @@ mod expected_tactical_style;
 mod expected_tactics;
 mod formation_analysis;
 mod goal_timing;
+mod overview;
 mod position_analysis;
 mod set_piece_analysis;
 mod team_analysis;
@@ -410,6 +411,9 @@ pub(crate) fn opponent(_: &Value) -> ToolResult {
             return Ok(assists);
         }
         return read_already_selected_goal(ids, &root, &goal_tab);
+    }
+    if let Some(overview) = overview::read_if_active(&root, ids)? {
+        return Ok(overview);
     }
     let ns = texts(&root)?;
     let rows = row_nodes(&root, &ns)?;

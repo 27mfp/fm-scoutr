@@ -25,6 +25,10 @@ pub(super) struct ActiveTab {
 }
 
 impl ActiveTab {
+    pub(super) fn path(&self) -> &str {
+        &self.path
+    }
+
     pub(super) fn selects(&self, label: &Element) -> bool {
         label
             .path
