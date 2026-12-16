@@ -3,6 +3,8 @@ use crate::reply::ToolResult;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+mod job_board;
+
 const LIST: &[&str] = &[
     "CurrentAdverts",
     "CurrentAdvertsList",
@@ -214,7 +216,11 @@ fn read_snapshot(centre: &ui::Element) -> R<Option<Snapshot>> {
     Ok(Some((names, total.or(empty.then_some(0)))))
 }
 pub(crate) fn list() -> ToolResult {
-    if !ui::panel_open("JobCentreCard")? {
+    let panels = ui::open_panels()?;
+    if !panels.iter().any(|name| name == "JobCentreCard") {
+        if let Some(summary) = job_board::read_visible(&panels)? {
+            return Ok(summary);
+        }
         secondary_tabs::open_by_event("RecruitmentScreen", "JobCentreCard")?;
     }
     let centre = panel(&["JobCentreCard"])?;

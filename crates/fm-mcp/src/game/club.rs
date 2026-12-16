@@ -4979,17 +4979,58 @@ fn build_standings_row(
     row
 }
 
+/// A NationLink can be a nationality column, not the entrant. Require one
+/// physical streamed row for both anchors, and check its entire contents:
+/// another link can precede Position or be beyond the badge lookahead.
+fn owns_national_entrant(
+    texts: &[Element],
+    rows: &[Element],
+    position: &Element,
+    team: &Element,
+) -> bool {
+    let mut owners = rows
+        .iter()
+        .filter(|r| r.contains(position) || r.contains(team));
+    let Some(row) = owners.next() else {
+        return false;
+    };
+    if owners.next().is_some()
+        || !row.contains(position)
+        || !row.contains(team)
+        || shared_segments(&position.path, &team.path) != row.path.split('/').count()
+        || plain(team).is_none()
+    {
+        return false;
+    }
+    let club = team.under("ClubLink");
+    let mut positions = 0;
+    let mut entrants = 0;
+    for cell in texts.iter().filter(|t| row.contains(t)) {
+        if cell.name.as_deref() == Some("Position") {
+            positions += 1;
+        }
+        if cell.name.as_deref() == Some("primary-text")
+            && (cell.under("ClubLink") || (!club && cell.under("NationLink")))
+        {
+            entrants += 1;
+        }
+    }
+    positions == 1 && entrants == 1
+}
+
 /// Parse one viewport snapshot of `SIText` elements under `LeagueTable` into `(group, columns,
 /// rows)` sections. Cells within each row are grouped by their shared row container (common path
 /// prefix of `Position` and `ClubLink`) and aligned to `column-headers` by column slot index.
 pub(crate) fn parse_standings_tables(
     texts: &[Element],
+    national_rows: &[Element],
 ) -> Vec<(Option<String>, Vec<String>, Vec<Value>)> {
     let mut sections: Vec<(Option<String>, Vec<String>, Vec<Value>)> = Vec::new();
     let mut current_group: Option<String> = None;
     let mut current_headers: Vec<(usize, String)> = Vec::new();
     let mut header_els: Vec<&Element> = Vec::new();
-    let mut saw_row_since_header = false;
+    let mut saw_group = false;
+    let mut group_specific_headers = false;
     let mut current_rows: Vec<Value> = Vec::new();
 
     let finalize_headers = |els: &[&Element]| -> Vec<(usize, String)> {
@@ -5028,26 +5069,32 @@ pub(crate) fn parse_standings_tables(
                     std::mem::take(&mut current_rows),
                 ));
             }
+            // A header before the first group can be shared. Once groups
+            // supply their own headers, never carry them into a sibling.
+            saw_group = true;
+            header_els.clear();
+            if group_specific_headers {
+                current_headers.clear();
+            }
             current_group = plain(el);
             i += 1;
             continue;
         }
         if is_standings_header(el) {
-            if saw_row_since_header {
-                header_els.clear();
-                saw_row_since_header = false;
-            }
+            group_specific_headers |= saw_group;
             header_els.push(el);
             current_headers = finalize_headers(&header_els);
             i += 1;
             continue;
         }
         if el.name.as_deref() == Some("Position") {
+            header_els.clear();
             let pos = plain(el).unwrap_or_default();
             // Look ahead past optional `Inf` qualification/relegation badges
             // (`LeagueFateShortText` like "C"/"PI"/"D", or `LeagueFateCompetitionShortText`
             // like "UCL"/"UEL"/"UECL") sitting between `Position` and `ClubLink/primary-text`.
             let mut team_idx: Option<usize> = None;
+            let mut saw_nation = false;
             let mut qualification: Option<String> = None;
             for k in (i + 1)..texts.len().min(i + 5) {
                 let cand = &texts[k];
@@ -5066,6 +5113,7 @@ pub(crate) fn parse_standings_tables(
                     // Ordinary tables also include nation links (e.g. nationality columns):
                     // only accept one in a labelled group and prefer the club link if present.
                     if cand.under("NationLink") && current_group.is_some() && team_idx.is_none() {
+                        saw_nation = true;
                         team_idx = Some(k);
                     }
                 }
@@ -5079,7 +5127,10 @@ pub(crate) fn parse_standings_tables(
             }
             if let Some(k) = team_idx {
                 let team_el = &texts[k];
-                saw_row_since_header = true;
+                if saw_nation && !owns_national_entrant(texts, national_rows, el, team_el) {
+                    i += 1;
+                    continue;
+                }
                 let team = plain(team_el).unwrap_or_default();
                 let row_depth = shared_segments(&el.path, &team_el.path);
                 let pos_slot = path_segment_usize(&el.path, row_depth);
@@ -5114,6 +5165,11 @@ pub(crate) fn parse_standings_tables(
                     j += 1;
                 }
 
+                // A missing group header is not a known headerless layout.
+                // Keep position and entrant, but do not guess numeric fields.
+                if group_specific_headers && current_headers.is_empty() {
+                    raw_cells.clear();
+                }
                 let aligned: Vec<(Option<&str>, String)> = raw_cells
                     .into_iter()
                     .map(|(slot, val)| {
@@ -5279,6 +5335,30 @@ pub fn standings_read(arguments: &Value) -> ToolResult {
     Ok(response)
 }
 
+/// Keep the same 500-result window for both snapshots and the intervening
+/// row query. The general visible-actions helper has a smaller, 200-item cap.
+fn standings_snapshot(table: &Element, kind: &str) -> Result<Vec<Element>, ToolError> {
+    use super::visible_actions::unavailable;
+    let reply = bridge::ui_find(serde_json::Map::from_iter([
+        ("under".into(), json!(table.path)),
+        ("type".into(), json!(kind)),
+        ("limit".into(), json!(500)),
+    ]))?;
+    let matches = reply["matches"]
+        .as_array()
+        .filter(|_| reply["complete"].as_bool() == Some(true))
+        .ok_or_else(|| unavailable("incomplete standings snapshot"))?;
+    let shown: Vec<_> = matches
+        .iter()
+        .map(Element::parse)
+        .filter(|e| e.shown)
+        .collect();
+    if shown.iter().any(|e| !table.contains(e)) {
+        return Err(unavailable("standings element outside the selected table"));
+    }
+    Ok(shown)
+}
+
 fn visible_standings_tables(site_path: &str) -> Result<Vec<Value>, ToolError> {
     let tables = shown(json!({ "name": "LeagueTable", "under": site_path, "limit": 100 }))?;
     let mut all = Vec::new();
@@ -5292,8 +5372,22 @@ fn visible_standings_tables(site_path: &str) -> Result<Vec<Value>, ToolError> {
         // group just because the two virtualised tables have identical headings.
         let mut merged: Vec<(Option<String>, Vec<String>, Vec<Value>)> = Vec::new();
         let mut collect_viewport = || -> Result<(), ToolError> {
-            let texts = shown(json!({ "type": "SIText", "under": tbl.path, "limit": 500 }))?;
-            for (group, cols, rows) in parse_standings_tables(&texts) {
+            let texts = standings_snapshot(tbl, "SIText")?;
+            let mut national_rows = Vec::new();
+            if texts
+                .iter()
+                .any(|e| e.name.as_deref() == Some("GroupNameLabel"))
+                && texts.iter().any(|e| e.under("NationLink"))
+            {
+                national_rows = standings_snapshot(tbl, "BindingRoot")?;
+                national_rows.retain(|r| r.classes.iter().any(|c| c == TABLE_ROW_CLASS));
+                if standings_snapshot(tbl, "SIText")? != texts {
+                    return Err(super::visible_actions::unavailable(
+                        "group standings changed while checking row ownership",
+                    ));
+                }
+            }
+            for (group, cols, rows) in parse_standings_tables(&texts, &national_rows) {
                 let entry = if let Some(existing) = merged.iter_mut().find(|(g, _, _)| *g == group)
                 {
                     if existing.1.is_empty() && !cols.is_empty() {
@@ -11175,7 +11269,7 @@ pub(crate) mod tests {
                 &["13", "9", "2", "2", "28", "8", "20", "29"],
             ));
 
-            let tables = super::parse_standings_tables(&texts);
+            let tables = super::parse_standings_tables(&texts, &[]);
             assert_eq!(tables.len(), 1);
             assert_eq!(tables[0].1.len(), 10);
             let rows = &tables[0].2;
@@ -11210,20 +11304,216 @@ pub(crate) mod tests {
                 make("1/2/1/0", Some("primary-text"), "Portugal", &["NationLink"]),
                 make("1/2/2", None, "6", &[]),
             ];
-            let result = super::parse_standings_tables(&row);
+            let roots = [national_group_cell("1/2", "row", "", &[])];
+            let result = super::parse_standings_tables(&row, &roots);
             assert_eq!(result[0].0.as_deref(), Some(name));
             assert_eq!(result[0].2[0]["team"], "Portugal");
             assert_eq!(result[0].2[0]["points"], "6");
-            assert!(super::parse_standings_tables(&row[1..]).is_empty());
+            assert!(super::parse_standings_tables(&row[1..], &roots).is_empty());
             let mut mixed = row.clone();
             mixed.insert(
                 6,
                 make("1/2/1/1", Some("primary-text"), "Benfica", &["ClubLink"]),
             );
             assert_eq!(
-                super::parse_standings_tables(&mixed)[0].2[0]["team"],
+                super::parse_standings_tables(&mixed, &roots)[0].2[0]["team"],
                 "Benfica"
             );
+        }
+    }
+
+    fn national_group_cell(
+        path: &str,
+        name: &str,
+        text: &str,
+        ancestors: &[&str],
+    ) -> super::Element {
+        super::Element {
+            path: path.into(),
+            ..el(Some(name), text, ancestors)
+        }
+    }
+
+    #[test]
+    fn standings_do_not_pick_the_first_of_two_nation_links() {
+        let cell = national_group_cell;
+        for group in ["Group A", "Grupo A"] {
+            for extra_slot in [2, 5] {
+                let mut row = vec![
+                    cell("1/0", "GroupNameLabel", group, &[]),
+                    cell("1/1/0", "Position", "1", &[]),
+                    cell("1/1/1", "primary-text", "Portugal", &["NationLink"]),
+                ];
+                for slot in 2..extra_slot {
+                    row.push(cell(&format!("1/1/{slot}"), "text", "3", &[]));
+                }
+                row.extend([
+                    cell(
+                        &format!("1/1/{extra_slot}"),
+                        "primary-text",
+                        "Italy",
+                        &["NationLink"],
+                    ),
+                    cell("1/2/0", "Position", "2", &[]),
+                    cell("1/2/1", "primary-text", "France", &["NationLink"]),
+                ]);
+                let roots = [cell("1/1", "row", "", &[]), cell("1/2", "row", "", &[])];
+                for before_position in [false, true] {
+                    if before_position {
+                        let duplicate = row.remove(row.len() - 3);
+                        row.insert(1, duplicate);
+                    }
+                    let result = super::parse_standings_tables(&row, &roots);
+                    assert_eq!(result[0].2.len(), 1);
+                    assert_eq!(result[0].2[0]["team"], "France");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn standings_require_one_physical_row_for_a_national_entrant() {
+        let cell = national_group_cell;
+        for group in ["Group A", "Grupo A"] {
+            let left = cell("1/1", "row", "", &[]);
+            let right = cell("1/2", "row", "", &[]);
+            let mut data = vec![
+                cell("1/0", "GroupNameLabel", group, &[]),
+                cell("1/1/0", "Position", "1", &[]),
+                cell("1/2/1", "primary-text", "Portugal", &["NationLink"]),
+            ];
+            let roots = [left.clone(), right];
+            assert!(super::parse_standings_tables(&data, &roots).is_empty());
+            data[2].path = "1/1/1".into();
+            assert!(super::parse_standings_tables(&data, &[]).is_empty());
+            assert!(super::parse_standings_tables(&data, &[left.clone(), left]).is_empty());
+            data.push(cell("1/2/1", "primary-text", "Benfica", &["ClubLink"]));
+            assert!(super::parse_standings_tables(&data, &roots).is_empty());
+        }
+    }
+
+    #[test]
+    fn standings_recheck_the_full_scoped_national_snapshot_and_reject_drift() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use crate::game::ui::fake::{element, find};
+        use serde_json::{Value, json};
+
+        for scenario in ["stable", "drift", "partial"] {
+            let mut nodes = vec![
+                element("0/1", Some("LeagueTable"), "VisualElement", None, &[]),
+                element(
+                    "0/1/0",
+                    Some("GroupNameLabel"),
+                    "SIText",
+                    Some("Grupo A"),
+                    &[],
+                ),
+            ];
+            // Make the last text and row lie beyond visible_actions' cap.
+            for i in 1..=200 {
+                let path = format!("0/1/{i}");
+                nodes.push(element(&path, None, "BindingRoot", None, &[]));
+                nodes.push(element(&format!("{path}/0"), None, "SIText", None, &[]));
+            }
+            let mut root = element("0/1/201", None, "BindingRoot", None, &[]);
+            root["classes"] = json!(["streamed-table__row"]);
+            nodes.extend([
+                root,
+                element("0/1/201/0", Some("Position"), "SIText", Some("1"), &[]),
+                element(
+                    "0/1/201/1",
+                    Some("primary-text"),
+                    "SIText",
+                    Some("Portugal"),
+                    &["NationLink"],
+                ),
+            ]);
+            let mut reads = 0;
+            let server = ScriptedServer::start(move |line| {
+                let req: Value = serde_json::from_str(line).unwrap();
+                assert_eq!(req["op"], "ui_find");
+                if matches!(req["type"].as_str(), Some("SIText" | "BindingRoot")) {
+                    assert_eq!(req["under"], "0/1");
+                    assert_eq!(req["limit"], 500);
+                }
+                if req["type"] == "SIText" {
+                    reads += 1;
+                    if scenario == "drift" && reads == 2 {
+                        nodes.last_mut().unwrap()["text"] = json!("Italy");
+                    }
+                }
+                let mut result = find(&nodes, &req);
+                if scenario == "partial" && req["type"] == "BindingRoot" {
+                    result["complete"] = json!(false);
+                }
+                json!({"id":id_of(line),"ok":true,"result":result}).to_string()
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let result = super::visible_standings_tables("0");
+            if scenario == "stable" {
+                assert_eq!(result.unwrap()[0]["rows"][0]["team"], "Portugal");
+            } else {
+                let error = result.unwrap_err();
+                assert!(error.message.contains(if scenario == "drift" {
+                    "changed"
+                } else {
+                    "incomplete"
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn standings_never_borrow_columns_from_a_previous_group() {
+        let cell = national_group_cell;
+        for (group, nation, points) in [
+            ("Group", "Nation", "Points"),
+            ("Grupo", "Seleção", "Pontos"),
+        ] {
+            let mut rows = vec![
+                cell("1/0", "GroupNameLabel", &format!("{group} A"), &[]),
+                cell("1/1/0", "text", "Pos", &["column-headers"]),
+                cell("1/1/1", "text", nation, &["column-headers"]),
+                cell("1/1/2", "text", points, &["column-headers"]),
+                cell("1/2/0", "Position", "1", &[]),
+                cell("1/2/1", "primary-text", "Portugal", &["NationLink"]),
+                cell("1/2/2", "text", "9", &[]),
+                cell("2/0", "GroupNameLabel", &format!("{group} B"), &[]),
+                cell("2/1/0", "Position", "1", &[]),
+                cell("2/1/1", "primary-text", "Italy", &["NationLink"]),
+                cell("2/1/2", "text", "5", &[]),
+                cell("2/1/3", "text", "2", &[]),
+                cell("2/1/4", "text", "7", &[]),
+            ];
+            let roots = [cell("1/2", "row", "", &[]), cell("2/1", "row", "", &[])];
+            let result = super::parse_standings_tables(&rows, &roots);
+            assert_eq!(result.len(), 2);
+            assert_eq!(result[0].2[0]["points"], "9");
+            assert!(result[1].1.is_empty());
+            assert!(result[1].2[0]["points"].is_null());
+            assert!(result[1].2[0]["played"].is_null());
+
+            // The first group can be empty, with its headers still visible.
+            let mut empty_first = rows.clone();
+            empty_first.drain(4..7);
+            empty_first.splice(
+                5..5,
+                [
+                    cell("2/0/0", "text", "Pos", &["column-headers"]),
+                    cell("2/0/1", "text", nation, &["column-headers"]),
+                    cell("2/0/2", "text", points, &["column-headers"]),
+                ],
+            );
+            let next = super::parse_standings_tables(&empty_first, &roots);
+            assert_eq!(next.len(), 1);
+            assert_eq!(next[0].1.len(), 3);
+            assert_eq!(next[0].2[0]["points"], "5");
+
+            // Headers preceding both group labels are table-wide, not local to group A.
+            rows[..4].rotate_left(1);
+            let shared = super::parse_standings_tables(&rows, &roots);
+            assert_eq!(shared[0].2[0]["points"], "9");
+            assert_eq!(shared[1].2[0]["points"], "5");
         }
     }
 
@@ -11271,7 +11561,7 @@ pub(crate) mod tests {
                     });
                 }
             }
-            let tables = super::parse_standings_tables(&viewport);
+            let tables = super::parse_standings_tables(&viewport, &[]);
             assert_eq!(
                 tables[0].2,
                 vec![
@@ -11462,7 +11752,7 @@ pub(crate) mod tests {
                 ..el(None, "33", &[])
             },
         ];
-        let tables = super::parse_standings_tables(&texts);
+        let tables = super::parse_standings_tables(&texts, &[]);
         assert_eq!(tables.len(), 1);
         assert_eq!(tables[0].2[0]["played"], serde_json::json!("11"));
         assert_eq!(tables[0].2[0]["goal_difference"], serde_json::json!("+22"));
@@ -11471,7 +11761,7 @@ pub(crate) mod tests {
 
         // Drop Form header and cell -> plain 3-stat compact layout still works.
         texts.retain(|e| e.text.as_deref() != Some("Form") && e.text.as_deref() != Some("WWWWW"));
-        let compact = super::parse_standings_tables(&texts);
+        let compact = super::parse_standings_tables(&texts, &[]);
         assert_eq!(compact[0].2[0]["played"], serde_json::json!("11"));
         assert_eq!(compact[0].2[0]["goal_difference"], serde_json::json!("+22"));
         assert_eq!(compact[0].2[0]["points"], serde_json::json!("33"));
@@ -11551,7 +11841,7 @@ pub(crate) mod tests {
             el("0/tbl/2/6/7/0/0", None, "10", &[]),
             el("0/tbl/2/6/8/0/0", None, "53", &[]),
         ];
-        let tables = super::parse_standings_tables(&texts);
+        let tables = super::parse_standings_tables(&texts, &[]);
         assert_eq!(tables.len(), 1);
         assert_eq!(tables[0].2.len(), 3);
         assert_eq!(tables[0].2[0]["team"], serde_json::json!("Sporting CP"));

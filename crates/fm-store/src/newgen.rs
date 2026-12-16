@@ -81,6 +81,9 @@ struct Player {
 
 #[derive(Serialize, Deserialize, Default)]
 struct State {
+    // Pre-existing inventories and explicitly chosen packs may have nested pools.
+    #[serde(default)]
+    discovered: bool,
     images: BTreeMap<String, Image>,
     bindings: BTreeMap<String, Assignment>,
 }
@@ -351,7 +354,8 @@ pub fn run(
             return Err("discovered pack is no longer an eligible unmapped flat NewGen pack; rediscover it or explicitly choose a trusted pack".into());
         }
         state.images = files::inventory(&root, roster.pack_sex.as_deref())?;
-        if action == Action::ImportDiscovered {
+        state.discovered = action == Action::ImportDiscovered;
+        if state.discovered {
             // The desktop compares the fresh plan with the reviewed plan. Counts alone
             // would miss a valid-but-changed set of images.
             pack_fingerprint = Some(hash(&serde_json::to_vec(&state.images)?));
@@ -405,6 +409,17 @@ pub fn run(
     ) {
         if records.is_empty() {
             return Err("no verified mappings to publish".into());
+        }
+        // A missing config skips the empty-template adoption check in
+        // publish(). Do not let that bypass discovery's flat-pack rules.
+        if state.discovered
+            && root
+                .join("config.xml")
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            && !discovery::adoptable(&root)?
+        {
+            return Err("discovered NewGen pack changed; review before publishing".into());
         }
         disk = files::publish(&tx, &root, &owner, &records, &players, action, apply)?;
     }

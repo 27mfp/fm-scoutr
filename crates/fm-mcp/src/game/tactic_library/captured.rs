@@ -462,8 +462,15 @@ fn captured_header(root: &ui::Element) -> R<Option<String>> {
                 && !n.under("TooltipLabel")
                 && n.name.as_deref() != Some("TooltipLabel")
         })
-        .filter_map(ui::plain)
-        .filter(|s| matches!(s.as_str(), "Gerir selecção da equipa" | "Manage Selection"))
+        .filter_map(|node| {
+            let title = ui::plain(node)?;
+            // The captured EN panel heading differs from the Manage Selection menu row.
+            (matches!(
+                title.as_str(),
+                "Gerir selecção da equipa" | "Manage Selection"
+            ) || (node.name.as_deref() == Some("text") && title == "Manage Team Selection"))
+                .then_some(title)
+        })
         .collect::<Vec<_>>();
     if titles.is_empty() {
         Ok(None)

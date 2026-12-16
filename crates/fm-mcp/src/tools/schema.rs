@@ -2527,7 +2527,7 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "game_opponent_report_read",
-            "Read the open opponent report. If Team Analysis is already selected, read its visible radar metrics without changing tab. If Formation Analysis is already selected, read supported visible formation-usage tables without changing tab. Otherwise select a visible analysis tab if needed. Report overview, radar metrics or tab text separately from identified structured sections.",
+            "Read the open opponent report. If Team Analysis is already selected, read its visible radar metrics without changing tab. If Formation Analysis is already selected, read supported historical usage tables, or the captured Portuguese Dados Tácticos lineup and literal formation/note, or the named Estilo Táctico Esperado style and its two headed instruction lists, when the corresponding subtab is selected. Do not change tabs or infer identities, roles, or style. If Goal Analysis is already selected, keep it open. Read the captured Portuguese Assist. pane as literal headed type counts and owned visible prose, not canonical directions or spatial values; otherwise refuse unverified charts. If a captured English or Portuguese Set Piece Analysis is already selected, read only its owned preference pairs and prose without changing tab; omit unlabelled tile metrics. Otherwise select a visible analysis tab if needed. Report overview, radar metrics or tab text separately from identified structured sections.",
             json!({}),
             json!([]),
         ),
@@ -2587,7 +2587,8 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "game_staff_adverts_manage",
-            "List the managed club's visible active adverts, or remove one exact advert after checking the complete list.",
+            "List the managed club's visible active adverts, or remove one exact advert after checking the complete list. \
+             On the open Staff Search Job Board in Portuguese, list can instead show its two visible counters, without implying club ownership.",
             json!({"action":{"type":"string","description":"One operation only; writes are previewed unless apply is true.","enum":["list","remove"],"default":"list"},"advert":{"type":"string","description":"Exact title required only for remove."}}),
             json!([]),
         ),
@@ -4317,7 +4318,7 @@ pub fn output(name: &str) -> Value {
             json!({"active":{"type":"string"},"previous":{"type":"string"},"selectable":{"type":"array","items":{"type":"string"}},"changed":{"type":"boolean"},"verified":{"type":"boolean"},"scope":{"type":"string"}})
         }
         "game_opponent_report_read" => {
-            json!({"sections":{"type":"object"},"overview":{"type":"object"},"analysis_tab":{"type":"string"},"analysis_status":{"type":"string"},"analysis_texts":{"type":"array","items":{"type":"string"}},"analysis_formation_tables":{"type":"array","items":{"type":"object","properties":{"phase":{"type":"string","enum":["in_possession","out_of_possession"]},"headers":{"type":"array","items":{"type":"string"}},"rows":{"type":"array","items":{"type":"object","properties":{"formation":{"type":"string"},"frequency":{"type":"string"},"starts":{"type":"string"},"opportunities":{"type":"string"}}}}}}},"analysis_radars":{"type":"array","items":{"type":"object","properties":{"metrics":{"type":"array","items":{"type":"object","properties":{"label":{"type":"string"},"value":{"type":"string"}}}}}}},"not_rendered":{"type":"array","items":{"type":"string"}},"scope":{"type":"string"}})
+            json!({"sections":{"type":"object"},"overview":{"type":"object"},"analysis_tab":{"type":"string"},"analysis_status":{"type":"string"},"analysis_texts":{"type":"array","items":{"type":"string"}},"analysis_formation_tables":{"type":"array","items":{"type":"object","properties":{"phase":{"type":"string","enum":["in_possession","out_of_possession"]},"headers":{"type":"array","items":{"type":"string"}},"rows":{"type":"array","items":{"type":"object","properties":{"formation":{"type":"string"},"frequency":{"type":"string"},"starts":{"type":"string"},"opportunities":{"type":"string"}}}}}}},"analysis_radars":{"type":"array","items":{"type":"object","properties":{"metrics":{"type":"array","items":{"type":"object","properties":{"label":{"type":"string"},"value":{"type":"string"}}}}}}},"analysis_assist_panels":{"type":"array","items":{"type":"object","properties":{"heading":{"type":"string"},"types":{"type":"array","items":{"type":"object","properties":{"label":{"type":"string"},"count":{"type":"integer"}}}},"summary":{"type":"array","items":{"type":"string"}}}}},"analysis_subtab":{"type":"string"},"analysis_expected_tactic":{"type":"object","properties":{"formation":{"type":"string"},"tactical_note":{"type":"string"},"lineup":{"type":"array","items":{"type":"object","properties":{"slot":{"type":"string"},"displayed_player":{"type":"string"},"displayed_position":{"type":"string"}}}}}},"analysis_expected_tactical_style":{"type":"object","properties":{"style":{"type":"string"},"description":{"type":"string"},"instruction_groups":{"type":"array","items":{"type":"object","properties":{"heading":{"type":"string"},"instructions":{"type":"array","items":{"type":"string"}}}}}}},"not_rendered":{"type":"array","items":{"type":"string"},"description":"Canonical sections not read in this response. Focused tab data may be returned separately."},"set_piece_preferences":{"type":"array","items":{"type":"object","properties":{"label":{"type":"string"},"value":{"type":"string"}}}},"set_piece_insights":{"type":"object","properties":{"attacking":{"type":"array","items":{"type":"string"}},"defensive":{"type":"array","items":{"type":"string"}}}},"scope":{"type":"string"}})
         }
         "game_finances_projection_read" => {
             json!({"annual":{"type":"array","items":{"type":"object"}},"season_projection":{"type":"string"},"projection_status":{"type":"string"},"complete_five_years":{"type":"boolean"},"net_debt":{"type":["string","null"]},"transfer_debt":{"type":["string","null"]},"scope":{"type":"string"}})
@@ -4333,7 +4334,6 @@ pub fn output(name: &str) -> Value {
         | "game_inbox_mark"
         | "game_team_selection_preset"
         | "game_tactic_slot_manage"
-        | "game_staff_adverts_manage"
         | "game_cup_draw" => json!({
             "verified":{"type":"boolean"},"action":{"type":"string"},"changed":{"type":"boolean"},
             "before":{"type":"object"},"after":{"type":"object"},"player":{"type":"string"},
@@ -4341,6 +4341,13 @@ pub fn output(name: &str) -> Value {
             "adverts":{"type":"array","items":{"type":"string"}},"total":{"type":["integer","null"]},
             "teams":{"type":"array","items":{"type":"string"}},"remaining":{"type":["integer","null"]},
             "scope":{"type":"string"},"slot":{"type":"integer"},"panel":{"type":"string"}
+        }),
+        "game_staff_adverts_manage" => json!({
+            "adverts":{"type":"array","items":{"type":"string"}},"total":{"type":["integer","null"]},
+            "verified":{"type":"boolean"},"scope":{"type":"string"},"panel":{"type":"string"},
+            "removed":{"type":"string"},"summary":{"type":"object","properties":{
+                "created":{"type":"integer"},"total_listings":{"type":"integer"},"owner_verified":{"type":"boolean"}
+            }}
         }),
         "game_staff_read" | "game_staff_search" => json!({
             "panel":{"type":"string"},"staff":{"type":"array","items":{"type":"object"}},
