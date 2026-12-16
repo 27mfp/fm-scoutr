@@ -9,15 +9,64 @@ const TAB: &str = "SetPieceAnalysis";
 const PANE: &str = "SetPieceAnalysis-Content";
 const PREFERENCES: &str = "ManagerSetPiecePreference";
 const INSIGHTS: &str = "SetPieceDataInsights";
-const LABELS: &[&str] = &[
-    "Delivery",
-    "Aim For",
-    "Attacking Numbers",
-    "Defending Posts",
-    "Defensive Numbers",
-    "Defensive Marking",
-    "Defensive Line",
-];
+struct Locale {
+    tab: &'static str,
+    preferences_title: &'static str,
+    insights_title: &'static str,
+    attacking_title: &'static str,
+    defensive_title: &'static str,
+    labels: [&'static str; 7],
+}
+
+const EN: Locale = Locale {
+    tab: "Set Piece Analysis",
+    preferences_title: "Set Piece Preferences",
+    insights_title: "Data Insights",
+    attacking_title: "Attacking",
+    defensive_title: "Defensive",
+    labels: [
+        "Delivery",
+        "Aim For",
+        "Attacking Numbers",
+        "Defending Posts",
+        "Defensive Numbers",
+        "Defensive Marking",
+        "Defensive Line",
+    ],
+};
+const PT: Locale = Locale {
+    tab: "Análise das Bolas Paradas",
+    preferences_title: "Preferências nas Bolas Paradas",
+    insights_title: "Análises de Dados",
+    attacking_title: "Ofensivo",
+    defensive_title: "Defensivo",
+    labels: [
+        "Distribuição",
+        "Endereçar",
+        "Número de Avançados",
+        "Defesa dos Postes",
+        "Número de Defesas",
+        "Marcação Defensiva",
+        "Linha defensiva",
+    ],
+};
+
+fn reject_foreign_labels(
+    ns: &[&Element],
+    foreign: impl IntoIterator<Item = &'static str>,
+) -> R<()> {
+    for label in foreign {
+        if ns
+            .iter()
+            .any(|n| n.name.as_deref() == Some("text") && ui::plain(n).as_deref() == Some(label))
+        {
+            return Err(unavailable(
+                "set piece analysis contains mixed PT/EN labels",
+            ));
+        }
+    }
+    Ok(())
+}
 
 fn in_body(node: &Element) -> bool {
     ![
@@ -62,13 +111,22 @@ struct Preference {
     value: String,
 }
 
-fn preferences(root: &Element, ns: &[&Element]) -> R<Vec<Preference>> {
-    heading(ns, "Set Piece Preferences")?;
+fn preferences(
+    root: &Element,
+    ns: &[&Element],
+    locale: &Locale,
+    other: &Locale,
+) -> R<Vec<Preference>> {
+    reject_foreign_labels(
+        ns,
+        other.labels.into_iter().chain([other.preferences_title]),
+    )?;
+    heading(ns, locale.preferences_title)?;
     let frames = named(root, &["Frame"])?;
     let mut groups = [BTreeSet::new(), BTreeSet::new()];
     let mut rows = BTreeSet::new();
     let mut result = Vec::new();
-    for (i, label) in LABELS.iter().enumerate() {
+    for (i, label) in locale.labels.iter().enumerate() {
         let n = heading(ns, label)?;
         let frame = n
             .path
@@ -94,7 +152,7 @@ fn preferences(root: &Element, ns: &[&Element]) -> R<Vec<Preference>> {
         )?;
         let value =
             content(value).ok_or_else(|| unavailable("set piece preference value is blank"))?;
-        if LABELS.contains(&value.as_str()) {
+        if locale.labels.contains(&value.as_str()) {
             return Err(unavailable("set piece preference value is another label"));
         }
         result.push(Preference {
@@ -172,10 +230,22 @@ fn insight_list(
     })
 }
 
-fn insights(ns: &[&Element]) -> R<(DirectionalInsights, DirectionalInsights)> {
-    let title = heading(ns, "Data Insights")?;
-    let attacking = heading(ns, "Attacking")?;
-    let defending = heading(ns, "Defensive")?;
+fn insights(
+    ns: &[&Element],
+    locale: &Locale,
+    other: &Locale,
+) -> R<(DirectionalInsights, DirectionalInsights)> {
+    reject_foreign_labels(
+        ns,
+        [
+            other.insights_title,
+            other.attacking_title,
+            other.defensive_title,
+        ],
+    )?;
+    let title = heading(ns, locale.insights_title)?;
+    let attacking = heading(ns, locale.attacking_title)?;
+    let defending = heading(ns, locale.defensive_title)?;
     let att_group = parent(&attacking.path)?;
     let def_group = parent(&defending.path)?;
     if att_group == def_group
@@ -212,7 +282,7 @@ struct Capture {
     defending: DirectionalInsights,
 }
 
-fn capture(root: &Element) -> R<Capture> {
+fn capture(root: &Element, locale: &Locale, other: &Locale) -> R<Capture> {
     let body = owner(root, PANE)?;
     let preferences_owner = owner(&body, PREFERENCES)?;
     let insights_owner = owner(&body, INSIGHTS)?;
@@ -235,8 +305,10 @@ fn capture(root: &Element) -> R<Capture> {
     let preferences = preferences(
         &preferences_owner,
         &in_panel(&preferences_owner, PREFERENCES),
+        locale,
+        other,
     )?;
-    let (attacking, defending) = insights(&in_panel(&insights_owner, INSIGHTS))?;
+    let (attacking, defending) = insights(&in_panel(&insights_owner, INSIGHTS), locale, other)?;
     Ok(Capture {
         pane: body.path,
         preferences_owner: preferences_owner.path,
@@ -251,11 +323,15 @@ pub(super) fn read_if_active(root: &Element, ids: &[&str]) -> R<Option<Value>> {
     let Some(tab) = team_analysis::active_tab(root, TAB)? else {
         return Ok(None);
     };
-    if tab.title != "Set Piece Analysis" {
-        return Err(unavailable(
-            "selected Set Piece Analysis presentation is not captured; tab left unchanged",
-        ));
-    }
+    let (locale, other) = match tab.title.as_str() {
+        title if title == EN.tab => (&EN, &PT),
+        title if title == PT.tab => (&PT, &EN),
+        _ => {
+            return Err(unavailable(
+                "selected Set Piece Analysis presentation is not captured; tab left unchanged",
+            ));
+        }
+    };
     let confirm = || {
         let now = panel(ids)?;
         if now.path == root.path
@@ -269,11 +345,11 @@ pub(super) fn read_if_active(root: &Element, ids: &[&str]) -> R<Option<Value>> {
             ))
         }
     };
-    let first = capture(root)?;
+    let first = capture(root, locale, other)?;
     confirm()?;
     ui::pause();
     confirm()?;
-    let second = capture(root)?;
+    let second = capture(root, locale, other)?;
     confirm()?;
     if first != second {
         return Err(unavailable(
