@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 mod formation_analysis;
+mod set_piece_analysis;
 mod team_analysis;
 
 const SECTIONS: &[(&str, &[&str])] = &[
@@ -180,6 +181,9 @@ pub(crate) fn opponent(_: &Value) -> ToolResult {
     }
     if let Some(tables) = formation_analysis::read_if_active(&root, ids)? {
         return Ok(tables);
+    }
+    if let Some(set_pieces) = set_piece_analysis::read_if_active(&root, ids)? {
+        return Ok(set_pieces);
     }
     let ns = texts(&root)?;
     let goal_active = team_analysis::active_tab(&root, "GoalAnalysis")?.is_some();
