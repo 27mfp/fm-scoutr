@@ -2588,7 +2588,7 @@ pub fn list() -> Vec<Value> {
         tool_requiring(
             "game_staff_adverts_manage",
             "List the managed club's visible active adverts, or remove one exact advert after checking the complete list. \
-             On the open Staff Search Job Board in Portuguese, list can instead show its two visible counters, without implying club ownership.",
+             On the open Staff Search Job Board in the observed Portuguese or English layout, list can instead show its two visible counters, without implying club ownership.",
             json!({"action":{"type":"string","description":"One operation only; writes are previewed unless apply is true.","enum":["list","remove"],"default":"list"},"advert":{"type":"string","description":"Exact title required only for remove."}}),
             json!([]),
         ),

@@ -48,7 +48,7 @@ fn evidence() -> Vec<Value> {
             &format!("{TILE_PATH}/0/0/0/0/h0/0/0/0/0/1/1/0"),
             Some("title-text"),
             "SIText",
-            Some(TITLE),
+            Some("ANÚNCIOS PARA ELEMENTOS DA EQUIPA TÉCNICA"),
             &[
                 "unity-content-container",
                 "unity-content-viewport",
@@ -138,6 +138,58 @@ fn separates_the_two_exact_visible_portuguese_counters_without_an_owned_list() {
         })
     );
     assert!(result.get("adverts").is_none());
+}
+
+fn english_evidence() -> Vec<Value> {
+    let mut nodes = evidence();
+    nodes[2]["text"] = json!("0 Job adverts created");
+    nodes[3]["text"] = json!("67 Job adverts overall");
+    nodes[4]["text"] = json!("BACKROOM STAFF ADVERTS");
+    nodes
+}
+
+#[test]
+fn separates_the_two_exact_visible_english_counters_without_an_owned_list() {
+    let result = run_case("normal", english_evidence(), json!({"action":"list"})).unwrap();
+    assert_eq!(
+        result,
+        json!({
+            "scope":"visible_job_board_summary",
+            "panel":"StaffSearchReport",
+            "summary":{"created":0,"total_listings":67,"owner_verified":false},
+            "total":null,"verified":false
+        })
+    );
+    assert!(result.get("adverts").is_none());
+}
+
+#[test]
+fn rejects_mixed_locales_competing_titles_and_unobserved_english_labels() {
+    let pt = evidence();
+    let en = english_evidence();
+    for (good, other) in [(&pt, &en), (&en, &pt)] {
+        for idx in 2..=4 {
+            let mut mixed = good.clone();
+            mixed[idx]["text"] = other[idx]["text"].clone();
+            assert!(run_case("invalid", mixed, json!({})).is_err());
+
+            let mut both = good.clone();
+            let mut duplicate = other[idx].clone();
+            duplicate["path"] = json!(format!("{TILE_PATH}/9/{idx}"));
+            both.push(duplicate);
+            assert!(run_case("invalid", both, json!({})).is_err());
+        }
+    }
+    for (idx, wording) in [
+        (2, "1 Job advert created"),
+        (2, "0 job adverts created"),
+        (3, "67 Job adverts in total"),
+        (4, "BACKROOM STAFF JOB ADVERTS"),
+    ] {
+        let mut near = en.clone();
+        near[idx]["text"] = json!(wording);
+        assert!(run_case("invalid", near, json!({})).is_err());
+    }
 }
 
 #[test]
