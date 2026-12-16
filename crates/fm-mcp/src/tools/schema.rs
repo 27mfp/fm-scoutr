@@ -2587,7 +2587,8 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "game_staff_adverts_manage",
-            "List the managed club's visible active adverts, or remove one exact advert after checking the complete list.",
+            "List the managed club's visible active adverts, or remove one exact advert after checking the complete list. \
+             On the open Staff Search Job Board in Portuguese, list can instead show its two visible counters, without implying club ownership.",
             json!({"action":{"type":"string","description":"One operation only; writes are previewed unless apply is true.","enum":["list","remove"],"default":"list"},"advert":{"type":"string","description":"Exact title required only for remove."}}),
             json!([]),
         ),
@@ -4333,7 +4334,6 @@ pub fn output(name: &str) -> Value {
         | "game_inbox_mark"
         | "game_team_selection_preset"
         | "game_tactic_slot_manage"
-        | "game_staff_adverts_manage"
         | "game_cup_draw" => json!({
             "verified":{"type":"boolean"},"action":{"type":"string"},"changed":{"type":"boolean"},
             "before":{"type":"object"},"after":{"type":"object"},"player":{"type":"string"},
@@ -4341,6 +4341,13 @@ pub fn output(name: &str) -> Value {
             "adverts":{"type":"array","items":{"type":"string"}},"total":{"type":["integer","null"]},
             "teams":{"type":"array","items":{"type":"string"}},"remaining":{"type":["integer","null"]},
             "scope":{"type":"string"},"slot":{"type":"integer"},"panel":{"type":"string"}
+        }),
+        "game_staff_adverts_manage" => json!({
+            "adverts":{"type":"array","items":{"type":"string"}},"total":{"type":["integer","null"]},
+            "verified":{"type":"boolean"},"scope":{"type":"string"},"panel":{"type":"string"},
+            "removed":{"type":"string"},"summary":{"type":"object","properties":{
+                "created":{"type":"integer"},"total_listings":{"type":"integer"},"owner_verified":{"type":"boolean"}
+            }}
         }),
         "game_staff_read" | "game_staff_search" => json!({
             "panel":{"type":"string"},"staff":{"type":"array","items":{"type":"object"}},
