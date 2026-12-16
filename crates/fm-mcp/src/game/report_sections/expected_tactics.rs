@@ -13,6 +13,8 @@ const EN_TITLE: &str = "Tactical Data";
 const PANE: &str = "TeamReportExpectedTactics";
 const STYLE_SUBTAB: &str = "ExpectedTacticalStyle";
 pub(super) const STYLE_PANE: &str = "TeamReportExpectedTacticalStyle";
+pub(super) const STYLE_PT_TITLE: &str = "Estilo Táctico Esperado";
+pub(super) const STYLE_EN_TITLE: &str = "Expected Tactical Style";
 const PANE_TYPE: &str = "BindableVariableSizedGridElement";
 const FIELD: &str = "Frame-panel";
 const DESCRIPTION: &str = "ExpectedTacticDescriptionView";
@@ -101,7 +103,7 @@ const TACTICS_VIEW: View = View {
 pub(super) const STYLE_VIEW: View = View {
     subtab: STYLE_SUBTAB,
     pane: STYLE_PANE,
-    titles: &["Estilo Táctico Esperado"],
+    titles: &[STYLE_PT_TITLE, STYLE_EN_TITLE],
 };
 
 #[derive(Debug)]
