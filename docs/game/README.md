@@ -1238,6 +1238,13 @@ The captured layout has four owned visible rows per group; other layouts, partia
 or changing reads, and mixed headings fail closed without switching tabs. These
 are displayed instructions, not canonical settings or proof of unshown rows.
 
+In **Goal Analysis → Assists** or **Análise dos Golos → Assist.**, keep the pane open.
+`visible_assist_type_panels` returns the two literal headings in `analysis_assist_panels`,
+each with seven label/count pairs and any visible summary prose. The selected tab,
+panel headings and type labels must match one captured language. The counts come
+from the same row as their labels, not the unlabelled map or numbers in the summary.
+The tool does not sum them, populate canonical directions or change tabs.
+
 | Tool | Visible input / result |
 | --- | --- |
 | `game_opponent_report_read {}` | Identifies the open report's expected XI, tactical style, formations, goals for/against, assists for/against and set pieces by section. Only rendered cells are returned; `not_rendered` identifies the rest. On the already-selected Team Analysis tab, read only the observed layout (two radars with eight stable rendered label/value pairs each, verified in Portuguese and English), without changing tabs. Each pair must come from the same binding. In the already-selected Formation Analysis tab, read the captured Portuguese and English in-possession and out-of-possession formation-usage tables if their physical headers and cells align and the opportunity column is corroborated by the game's feedback class. Unconfirmed variants fail closed. These historical figures do not predict the upcoming formation or XI. They are separate from the structured sections. On an already-selected Goal Analysis tab with no identified sections, fail closed without selecting a different tab, as verified in the English Goals view. Two charts with the same time intervals are not evidence of which team scored. In other views, if needed, select an identifiable analysis tab. Text from an identified active tab or from the overview is never presented as a predicted XI. |

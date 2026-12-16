@@ -81,6 +81,8 @@ The later unemployment test does not change that result. For [#158](https://gith
 | National team | 5% | 4 | 2.5 | 62% |
 | **Total (weighted)** | 100% | 151 | 130 | **86%** |
 
+**Opponent assists ([#297](https://github.com/27mfp/fm-scoutr/issues/297)):** The Santa Clara EN fixture reproduces the captured `Scoring` / `Conceding` panels with seven type/count pairs and two summaries each. The Match day opponent report row remains partial: no canonical directions or zones are inferred.
+
 > **Previous scored snapshot (2026-12-09):** the Arsenal playthrough ([#163](https://github.com/27mfp/fm-scoutr/issues/163))
 > and its Phase 0 research of other FM MCP projects ([#164](https://github.com/27mfp/fm-scoutr/issues/164)) added 15 rows:
 > a new **National team** area (4 rows) and 11 rows across Career and navigation (2), Tactics (2),
