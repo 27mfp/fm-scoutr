@@ -1364,6 +1364,180 @@ fn conflicting_goal_analysis_selection_refuses_even_explicit_sections() {
     assert!(err.message.contains("selected team report tab"));
 }
 
+#[derive(Clone, Copy, Debug)]
+enum GoalPaneAppears {
+    AlreadyVisible,
+    DuringTextCapture,
+    WhileFindingFallbackTab,
+}
+
+fn stale_goal_layout(visible: bool, anchor: &str, with_owned_cell: bool) -> Vec<Value> {
+    let mut nodes = vec![item("0", "TeamReportSite", None, &[])];
+    for (path, owner, title) in [
+        ("0/2/0", "FormationAnalysis", "Formation Analysis"),
+        ("0/2/1", "GoalAnalysis", "Goal Analysis"),
+    ] {
+        nodes.push(active_report_control(path, owner, false));
+        nodes.push(item(
+            &format!("{path}/0"),
+            "navigation-tab-title-text",
+            Some(title),
+            &[
+                "navigation-tab-default-default",
+                owner,
+                "TabButtons",
+                "TeamReport",
+            ],
+        ));
+    }
+    if visible {
+        if matches!(anchor, "both" | "GoalAnalysis-Content") {
+            nodes.push(item("0/1", "GoalAnalysis-Content", None, &[]));
+        }
+        if matches!(anchor, "both" | "AssistsSection" | "GoalsSection") {
+            nodes.push(item(
+                "0/1/1",
+                if anchor == "both" {
+                    "AssistsSection"
+                } else {
+                    anchor
+                },
+                None,
+                &["TabsContent", "GoalAnalysis", "GoalAnalysis-Content"],
+            ));
+        }
+        if with_owned_cell {
+            nodes.push(item(
+                "0/1/1/0",
+                "text",
+                Some("3"),
+                &["GoalAnalysisConceding", "AssistsSection", "GoalAnalysis"],
+            ));
+        }
+    }
+    nodes
+}
+
+#[test]
+fn goal_analysis_body_without_current_selection_never_dispatches_fallback() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize},
+    };
+    for (appears, anchor, with_owned_cell) in [
+        (GoalPaneAppears::AlreadyVisible, "both", false),
+        (GoalPaneAppears::AlreadyVisible, "both", true),
+        (
+            GoalPaneAppears::AlreadyVisible,
+            "GoalAnalysis-Content",
+            false,
+        ),
+        (GoalPaneAppears::AlreadyVisible, "AssistsSection", false),
+        (GoalPaneAppears::AlreadyVisible, "GoalsSection", false),
+        (GoalPaneAppears::DuringTextCapture, "both", false),
+        (GoalPaneAppears::WhileFindingFallbackTab, "both", false),
+    ] {
+        let visible = AtomicBool::new(matches!(appears, GoalPaneAppears::AlreadyVisible));
+        let sent = Arc::new(AtomicUsize::new(0));
+        let presses = Arc::clone(&sent);
+        let server = ScriptedServer::start(move |line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            let reply = match q["op"].as_str().unwrap() {
+                "game_state" => json!({"is_live_match":false}),
+                "ui_find" => {
+                    let result = fake::find(
+                        &stale_goal_layout(visible.load(Ordering::SeqCst), anchor, with_owned_cell),
+                        &q,
+                    );
+                    if q["under"] == "0"
+                        && match appears {
+                            GoalPaneAppears::AlreadyVisible => false,
+                            GoalPaneAppears::DuringTextCapture => q["type"] == "SIText",
+                            GoalPaneAppears::WhileFindingFallbackTab => {
+                                q["name"] == "navigation-tab-title-text"
+                            }
+                        }
+                    {
+                        visible.store(true, Ordering::SeqCst);
+                    }
+                    result
+                }
+                "ui_press" => {
+                    assert_eq!(q["path"], "0/2/0/0");
+                    presses.fetch_add(1, Ordering::SeqCst);
+                    json!({})
+                }
+                op => panic!("unexpected {op}"),
+            };
+            json!({"id":id_of(line),"ok":true,"result":reply}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let reply = engine::execute("game_opponent_report_read", &json!({}));
+        assert_eq!(sent.load(Ordering::SeqCst), 0, "{appears:?}");
+        let err = reply.unwrap_err();
+        assert_eq!(err.code, crate::reply::Code::PreconditionFailed);
+        assert!(err.message.contains("Goal Analysis"), "{err:?}");
+    }
+}
+
+#[test]
+fn goal_analysis_selection_disappearing_during_capture_does_not_return_stale_data() {
+    use std::sync::atomic::AtomicBool;
+
+    let mut before = goals_on_screen("Goal Analysis", "Formation Analysis");
+    before.push(item(
+        "0/2/5",
+        "text",
+        Some("3"),
+        &["GoalAnalysisConceding", "GoalsSection", "GoalAnalysis"],
+    ));
+    let after = stale_goal_layout(false, "neither", false);
+    let changed = AtomicBool::new(false);
+    let server = ScriptedServer::start(move |line| {
+        let q: Value = serde_json::from_str(line).unwrap();
+        let reply = match q["op"].as_str().unwrap() {
+            "game_state" => json!({"is_live_match":false}),
+            "ui_find" => {
+                let snapshot = if changed.load(Ordering::SeqCst) {
+                    &after
+                } else {
+                    &before
+                };
+                let result = fake::find(snapshot, &q);
+                if q["under"] == "0" && q["type"] == "SIText" {
+                    changed.store(true, Ordering::SeqCst);
+                }
+                result
+            }
+            op => panic!("stale Goal Analysis should not send {op}"),
+        };
+        json!({"id":id_of(line),"ok":true,"result":reply}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let err = engine::execute("game_opponent_report_read", &json!({})).unwrap_err();
+    assert_eq!(err.code, crate::reply::Code::PreconditionFailed);
+    assert!(err.message.contains("Goal Analysis selection changed"));
+}
+
+#[test]
+fn overview_ignores_hidden_and_overlay_goal_content() {
+    let nodes = vec![
+        item("0", "TeamReportSite", None, &[]),
+        item("0/1", "text", Some("Santa Clara"), &["TeamNameContent"]),
+        {
+            let mut hidden = item("0/2", "GoalAnalysis-Content", None, &[]);
+            hidden["shown"] = json!(false);
+            hidden
+        },
+        item("0/3", "GoalAnalysis-Content", None, &["FloatingElement"]),
+        item("0/4", "GoalAnalysis-Content", None, &["ReportHeader"]),
+    ];
+    let got = read_card("game_opponent_report_read", nodes).unwrap();
+    assert_eq!(got["scope"], "visible_opponent_overview");
+    assert_eq!(got["overview"]["next_match"]["opponent"], "Santa Clara");
+    assert_eq!(got["sections"], json!({}));
+}
+
 #[test]
 fn historical_formation_usage_refuses_when_expected_subtab_becomes_selected_during_read() {
     use std::sync::atomic::AtomicBool;
