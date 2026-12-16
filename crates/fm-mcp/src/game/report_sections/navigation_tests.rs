@@ -1365,6 +1365,147 @@ fn conflicting_goal_analysis_selection_refuses_even_explicit_sections() {
 }
 
 #[derive(Clone, Copy, Debug)]
+enum GoalReadBack {
+    Unconfirmed,
+    Confirmed,
+    BindsBeforeMarker,
+    LosesMarkerDuringTextCapture,
+    WrongBody,
+}
+
+fn after_goal_dispatch(scenario: GoalReadBack) -> Result<Value, crate::reply::ToolError> {
+    use std::sync::{Arc, atomic::AtomicUsize};
+
+    let sent = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&sent);
+    let mut polls = 0;
+    let mut marker_lost = false;
+    let server = ScriptedServer::start(move |line| {
+        let q: Value = serde_json::from_str(line).unwrap();
+        let reply = match q["op"].as_str().unwrap() {
+            "game_state" => json!({"is_live_match":false}),
+            "ui_find" => {
+                let dispatched = sent.load(Ordering::SeqCst) != 0;
+                if dispatched && q["name"] == "TeamReportSite" {
+                    polls += 1;
+                }
+                let selected = dispatched
+                    && match scenario {
+                        GoalReadBack::Unconfirmed => false,
+                        GoalReadBack::BindsBeforeMarker => polls > 1,
+                        GoalReadBack::LosesMarkerDuringTextCapture => !marker_lost,
+                        GoalReadBack::Confirmed | GoalReadBack::WrongBody => true,
+                    };
+                let owners = [
+                    "TestTabGridCompositionSet",
+                    "GoalAnalysis",
+                    "TabButtons",
+                    "TeamReport",
+                ];
+                let mut nodes = vec![
+                    item("0", "TeamReportSite", None, &[]),
+                    item("0/3", "text", Some("Santa Clara"), &["TeamNameContent"]),
+                    active_report_control("0/2/0", "Overview", !dispatched),
+                    active_report_control("0/2/1", "GoalAnalysis", selected),
+                    item(
+                        "0/2/1/0",
+                        "navigation-tab-title-text",
+                        Some("Goal Analysis"),
+                        &owners,
+                    ),
+                ];
+                if dispatched {
+                    let body = if matches!(scenario, GoalReadBack::WrongBody) {
+                        "FormationAnalysis-Content"
+                    } else {
+                        "GoalAnalysis-Content"
+                    };
+                    nodes.extend([
+                        item(
+                            "0/4",
+                            "TestTabGridCompositionSet",
+                            None,
+                            &["TabsContent", "GoalAnalysis"],
+                        ),
+                        item(
+                            "0/4/0",
+                            body,
+                            None,
+                            &["TestTabGridCompositionSet", "TabsContent", "GoalAnalysis"],
+                        ),
+                        item(
+                            "0/4/0/1",
+                            "GoalsSection",
+                            None,
+                            &[body, "TabsContent", "GoalAnalysis"],
+                        ),
+                        item(
+                            "0/4/0/1/0",
+                            "Value",
+                            Some(if selected { "3" } else { "99" }),
+                            &[
+                                "GoalAnalysisConceding",
+                                "GoalsSection",
+                                body,
+                                "TabsContent",
+                                "GoalAnalysis",
+                            ],
+                        ),
+                    ]);
+                    if (q["under"] == "0" || q["under"] == "0/4/0") && q["type"] == "SIText" {
+                        marker_lost = true;
+                    }
+                }
+                fake::find(&nodes, &q)
+            }
+            "ui_press" => {
+                assert_eq!(q["path"], "0/2/1/0");
+                assert_eq!(q["expect"], "Goal Analysis");
+                assert_eq!(sent.fetch_add(1, Ordering::SeqCst), 0);
+                json!({})
+            }
+            op => panic!("unexpected {op}"),
+        };
+        json!({"id":id_of(line),"ok":true,"result":reply}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let got = engine::execute("game_opponent_report_read", &json!({}));
+    assert_eq!(observed.load(Ordering::SeqCst), 1, "{scenario:?}");
+    got
+}
+
+#[test]
+fn goal_readback_never_uses_stale_data_after_one_legitimate_press() {
+    for case in [
+        GoalReadBack::Unconfirmed,
+        GoalReadBack::WrongBody,
+        GoalReadBack::LosesMarkerDuringTextCapture,
+    ] {
+        match after_goal_dispatch(case) {
+            Ok(reply) => {
+                assert_eq!(reply["scope"], "overview_before_tab_selection", "{case:?}");
+                assert_eq!(reply["sections"], json!({}), "{case:?}");
+            }
+            Err(err) => assert_eq!(err.code, crate::reply::Code::PreconditionFailed, "{case:?}"),
+        }
+    }
+}
+
+#[test]
+fn goal_readback_waits_for_confirmed_marker_and_preserves_owned_section() {
+    for case in [GoalReadBack::Confirmed, GoalReadBack::BindsBeforeMarker] {
+        let reply = after_goal_dispatch(case).unwrap();
+        assert_eq!(reply["scope"], "visible_report_only", "{case:?}");
+        assert_eq!(reply["analysis_tab"], "Goal Analysis", "{case:?}");
+        assert_eq!(
+            reply["sections"]["goals_against"][0]["cells"][0]["value"], "3",
+            "{case:?}"
+        );
+        assert!(reply["sections"].get("goals_for").is_none());
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 enum GoalPaneAppears {
     AlreadyVisible,
     DuringTextCapture,
