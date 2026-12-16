@@ -1519,3 +1519,5 @@ fn portuguese_copy_caption_only_verifies_new_active_slot_with_exact_source_title
         assert_eq!(copy_destination(&before, &after), expected, "{after}");
     }
 }
+
+mod rename_guards;
