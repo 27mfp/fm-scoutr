@@ -12,6 +12,7 @@ mod assist_analysis;
 mod expected_tactical_style;
 mod expected_tactics;
 mod formation_analysis;
+mod goal_timing;
 mod position_analysis;
 mod set_piece_analysis;
 mod team_analysis;
@@ -402,6 +403,9 @@ pub(crate) fn opponent(_: &Value) -> ToolResult {
         return Ok(set_pieces);
     }
     if let Some(goal_tab) = checked_goal_tab(&root)? {
+        if let Some(timing) = goal_timing::read_if_active(&root, ids, &goal_tab)? {
+            return Ok(timing);
+        }
         if let Some(assists) = assist_analysis::read_if_active(&root, ids, Some(&goal_tab))? {
             return Ok(assists);
         }

@@ -85,6 +85,8 @@ The later unemployment test does not change that result. For [#158](https://gith
 
 **Opponent positions ([#297](https://github.com/27mfp/fm-scoutr/issues/297)):** Simulated-bridge tests reproduce the English Santa Clara Positions view with 14 labelled counts per panel. This does not establish a live tool run or change the score.
 
+**Opponent goal timing ([#297](https://github.com/27mfp/fm-scoutr/issues/297)):** Simulated-bridge tests reproduce the English Santa Clara Goals view with seven labelled time ranges per panel. No totals, inferred directions or new live tool run are credited.
+
 > **Previous scored snapshot (2026-12-09):** the Arsenal playthrough ([#163](https://github.com/27mfp/fm-scoutr/issues/163))
 > and its Phase 0 research of other FM MCP projects ([#164](https://github.com/27mfp/fm-scoutr/issues/164)) added 15 rows:
 > a new **National team** area (4 rows) and 11 rows across Career and navigation (2), Tactics (2),
