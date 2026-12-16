@@ -8,7 +8,7 @@
 //! `PanelID` yet, so the plugin loads it by that GUID before dispatching.
 
 use crate::game::bridge;
-use crate::game::ui::{WAIT_TRIES, panel_open, pause, wait_for_panel};
+use crate::game::ui::{Element, WAIT_TRIES, panel_open, pause, wait_for_panel};
 use crate::reply::ToolError;
 
 /// A secondary-tab panel: its `PanelID` name, its addressable GUID, and whether the event carries
@@ -184,9 +184,9 @@ fn route_unavailable(screen: &str, panel: &str) -> ToolError {
 /// A report can already be in open_panels for a club the manager visited.
 /// Require an unambiguous managed national owner before collecting the texts.
 /// Detached overlays need binding evidence; the active primary alone is not proof.
-pub(super) fn guard_squad_report(panel: &str, path: &str) -> Result<(), ToolError> {
+fn guard_squad_report(panel: &str, path: &str) -> Result<Option<&'static str>, ToolError> {
     let Some(primary) = national_primary_with_scope("SquadScreen", true)? else {
-        return Ok(());
+        return Ok(None);
     };
     let panels = super::ui::open_panels()?;
     let roots = super::visible_actions::visible(serde_json::json!({"name": panel}))?;
@@ -201,7 +201,32 @@ pub(super) fn guard_squad_report(panel: &str, path: &str) -> Result<(), ToolErro
             "Cannot verify {panel} in the active national-team navigation ({primary}); no squad data read."
         )));
     }
-    Ok(())
+    Ok(Some(primary))
+}
+
+/// A UI path can be recycled between finding the national report and reading
+/// its text. Recheck the owner even when leaving national management would make
+/// a fresh, standalone guard succeed as an ordinary club read.
+pub(super) fn squad_report_texts(
+    panel: &str,
+    path: &str,
+    limit: i64,
+) -> Result<Vec<Element>, ToolError> {
+    let before = guard_squad_report(panel, path)?;
+    let texts = super::ui::shown(serde_json::json!({"type":"SIText","under":path,"limit":limit}))?;
+    let after = guard_squad_report(panel, path)?;
+    let prefix = format!("{path}/");
+    if before != after
+        || (before.is_some()
+            && texts.iter().any(|e| {
+                !e.path.starts_with(&prefix) || e.under("SquadScreen") || e.under("ClubScreen")
+            }))
+    {
+        return Err(super::visible_actions::unavailable(format!(
+            "Cannot verify {panel}: national-team ownership changed during capture; no squad data read."
+        )));
+    }
+    Ok(texts)
 }
 
 /// Open the primary even if it is behind a player overlay.
@@ -615,6 +640,114 @@ mod tests {
                         assert!(!server.requests().iter().any(|r| r["type"] == "SIText"));
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn managed_squad_report_readback_rejects_recycled_paths_and_foreign_texts() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use crate::game::ui::fake::{element, find};
+        use serde_json::{Value, json};
+
+        for (tool, panel) in [
+            ("game_promises_read", "SquadPromisesCard"),
+            ("game_squad_dynamics_read", "SquadAtmosphereCard"),
+            ("game_medical_read", "MedicalCentreCurrentInjuriesReport"),
+        ] {
+            for scenario in [
+                "stable-nation",
+                "stable-club",
+                "nation-to-club",
+                "club-to-nation",
+                "replaced-root",
+                "foreign-text",
+                "out-of-root-text",
+            ] {
+                let mut nation = !matches!(scenario, "stable-club" | "club-to-nation");
+                let mut root = "0/2";
+                let server = ScriptedServer::start(move |line| {
+                    let q: Value = serde_json::from_str(line).unwrap();
+                    let capturing = q["type"] == "SIText" && q["under"] == "0/2";
+                    if capturing && matches!(scenario, "nation-to-club" | "club-to-nation") {
+                        nation = !nation;
+                    }
+                    let owner = if nation {
+                        "InternationalSquadScreen"
+                    } else {
+                        "SquadScreen"
+                    };
+                    let ans = match q["op"].as_str().unwrap() {
+                        "game_state" => json!({"open_panels":[owner,panel],"is_live_match":false}),
+                        "ui_find" => {
+                            let mut rows = vec![element(
+                                root,
+                                Some(panel),
+                                "TemplateContainer",
+                                None,
+                                &[owner],
+                            )];
+                            if nation {
+                                rows.push(element(
+                                    "0/1",
+                                    Some("NationSquadButton"),
+                                    "TemplateContainer",
+                                    Some("Portugal"),
+                                    &["ManagingNationButtons"],
+                                ));
+                            }
+                            if capturing {
+                                let text_owner = if scenario == "foreign-text" {
+                                    "ClubScreen"
+                                } else {
+                                    owner
+                                };
+                                rows.push(element(
+                                    "0/2/0",
+                                    None,
+                                    "SIText",
+                                    Some("fixture row"),
+                                    &[panel, text_owner],
+                                ));
+                                if scenario == "replaced-root" {
+                                    root = "0/4";
+                                }
+                            }
+                            let mut reply = find(&rows, &q);
+                            if capturing && scenario == "out-of-root-text" {
+                                reply["matches"][0]["path"] = json!("0/3/0");
+                            }
+                            reply
+                        }
+                        op => panic!("{tool}/{scenario}: unexpected dispatch {op}"),
+                    };
+                    json!({"id":id_of(line),"ok":true,"result":ans}).to_string()
+                });
+                let _env = BridgeEnv::set(server.addr());
+                let got = crate::engine::execute(tool, &json!({}));
+                if matches!(scenario, "stable-nation" | "stable-club") {
+                    assert!(got.is_ok(), "{tool}/{scenario}: {got:?}");
+                } else {
+                    let err = got.unwrap_err();
+                    assert_eq!(
+                        err.code,
+                        crate::reply::Code::PreconditionFailed,
+                        "{tool}/{scenario}"
+                    );
+                    assert!(
+                        err.message.contains("national-team"),
+                        "{tool}/{scenario}: {err:?}"
+                    );
+                }
+                assert_eq!(
+                    server
+                        .requests()
+                        .iter()
+                        .filter(|q| q["type"] == "SIText")
+                        .count(),
+                    1,
+                    "{tool}/{scenario}"
+                );
             }
         }
     }
