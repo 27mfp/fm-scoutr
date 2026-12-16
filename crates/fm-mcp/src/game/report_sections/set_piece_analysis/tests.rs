@@ -74,7 +74,8 @@ fn fixture() -> Vec<Value> {
         false,
         &mut nodes,
     );
-    for (i, (label, value)) in LABELS
+    for (i, (label, value)) in EN
+        .labels
         .iter()
         .zip([
             "Outswinging",
@@ -283,7 +284,7 @@ fn selected_set_piece_rejects_active_tab_ambiguity_and_unverified_localization()
     let mut two = fixture();
     element(&mut two, "0/1/1")["classes"] = json!(["navigation-tab-default-default--active-true"]);
     let mut other_language = fixture();
-    element(&mut other_language, "0/1/0/0")["text"] = json!("Análise das Bolas Paradas");
+    element(&mut other_language, "0/1/0/0")["text"] = json!("Analyse des coups de pied arrêtés");
     for nodes in [two, other_language] {
         assert_eq!(
             run(nodes, Second::Stable).unwrap_err().code,
@@ -304,4 +305,109 @@ fn selected_set_piece_rejects_an_incomplete_second_snapshot_without_navigation()
     let error = run(fixture(), Second::Incomplete).unwrap_err();
     assert_eq!(error.code, Code::PreconditionFailed);
     assert!(error.message.contains("UI traversal incomplete"));
+}
+
+fn pt_fixture() -> Vec<Value> {
+    let mut nodes = fixture();
+    for (path, title) in [
+        ("0/1/0/0", PT.tab),
+        ("0/2/0/0/0", PT.preferences_title),
+        ("0/2/1/0/0/0", PT.insights_title),
+        ("0/2/1/0/0/1", PT.attacking_title),
+        ("0/2/1/0/2/0", PT.defensive_title),
+    ] {
+        element(&mut nodes, path)["text"] = json!(title);
+    }
+    for (i, (label, value)) in PT
+        .labels
+        .iter()
+        .zip([
+            "Com Efeito Para Fora",
+            "Central",
+            "Equilibrado",
+            "Primeiro Poste",
+            "Defender a Grande-Área",
+            "Marcação Apertada",
+            "Equilibrado",
+        ])
+        .enumerate()
+    {
+        let (group, slot) = if i < 3 { (0, i) } else { (2, i - 3) };
+        let row = format!("{PREF}/0/2/{group}/{slot}");
+        element(&mut nodes, &format!("{row}/0"))["text"] = json!(label);
+        element(&mut nodes, &format!("{row}/1/0"))["text"] = json!(value);
+    }
+    // Synthetic prose illustrates preservation of localized accents and punctuation.
+    element(&mut nodes, FIRST_INSIGHT)["text"] =
+        json!("Preferem bater os livres para o segundo poste.");
+    element(&mut nodes, &format!("{DATA}/0/2/1/0/0/0/0/0/0/0/0/0/1"))["text"] =
+        json!("Defenderam bem os últimos livres.");
+    nodes
+}
+
+#[test]
+fn captured_portuguese_set_piece_preserves_exact_pairs_and_owned_insights_without_navigation() {
+    let result = run(pt_fixture(), Second::Stable).unwrap();
+    assert_eq!(
+        result["scope"],
+        "visible_set_piece_preferences_and_insights"
+    );
+    assert_eq!(result["analysis_tab"], "Análise das Bolas Paradas");
+    assert_eq!(
+        result["set_piece_preferences"],
+        json!([
+            {"label":"Distribuição","value":"Com Efeito Para Fora"},
+            {"label":"Endereçar","value":"Central"},
+            {"label":"Número de Avançados","value":"Equilibrado"},
+            {"label":"Defesa dos Postes","value":"Primeiro Poste"},
+            {"label":"Número de Defesas","value":"Defender a Grande-Área"},
+            {"label":"Marcação Defensiva","value":"Marcação Apertada"},
+            {"label":"Linha defensiva","value":"Equilibrado"},
+        ])
+    );
+    let insights = &result["set_piece_insights"];
+    assert_eq!(insights["attacking"].as_array().unwrap().len(), 4);
+    assert_eq!(insights["defensive"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        insights["attacking"][0],
+        "Preferem bater os livres para o segundo poste."
+    );
+    assert_eq!(
+        insights["defensive"][0],
+        "Defenderam bem os últimos livres."
+    );
+}
+
+#[test]
+fn selected_portuguese_set_piece_rejects_mixed_titles_labels_and_values() {
+    for (path, foreign) in [
+        ("0/2/0/0/0", EN.preferences_title),
+        ("0/2/1/0/0/0", EN.insights_title),
+        ("0/2/1/0/0/1", EN.attacking_title),
+        ("0/2/1/0/2/0", EN.defensive_title),
+        ("0/2/0/0/2/0/0/0", "Delivery"),
+        ("0/2/0/0/2/0/0/1/0", "Aim For"),
+        ("0/2/0/0/2/2/3/0", "Linha Defensiva"),
+    ] {
+        let mut nodes = pt_fixture();
+        element(&mut nodes, path)["text"] = json!(foreign);
+        assert_eq!(
+            run(nodes, Second::Stable).unwrap_err().code,
+            Code::PreconditionFailed
+        );
+    }
+}
+
+#[test]
+fn selected_english_set_piece_rejects_stray_portuguese_label_alongside_all_english_labels() {
+    let mut nodes = fixture();
+    nodes.push(text(
+        "0/2/0/5/0",
+        "text",
+        "Distribuição",
+        &["Frame", PREFERENCES],
+    ));
+    let error = run(nodes, Second::Stable).unwrap_err();
+    assert_eq!(error.code, Code::PreconditionFailed);
+    assert!(error.message.contains("mixed PT/EN labels"));
 }
