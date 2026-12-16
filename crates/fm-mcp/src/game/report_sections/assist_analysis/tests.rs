@@ -469,8 +469,9 @@ fn goal_analysis_becoming_active_during_generic_read_is_not_navigated_away() {
     let mut nodes = fixture();
     nodes.retain(|n| !n["path"].as_str().is_some_and(|p| p.starts_with(PANE)));
     element(&mut nodes, "0/1/0")["classes"] = json!([]);
-    element(&mut nodes, "0/1/1")["classes"] =
-        json!(["navigation-tab-default-default--active-true"]);
+    // No initially confirmed report tab: exercise the generic read. A proven
+    // Overview without its body now refuses before this read begins.
+    element(&mut nodes, "0/1/1")["classes"] = json!([]);
     tab(
         "0/1/2",
         "FormationAnalysis",
@@ -478,7 +479,8 @@ fn goal_analysis_becoming_active_during_generic_read_is_not_navigated_away() {
         false,
         &mut nodes,
     );
-    let transitioned = std::sync::atomic::AtomicBool::new(false);
+    let transitioned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let read_generic_body = transitioned.clone();
     let server = ScriptedServer::start(move |line| {
         let q: Value = serde_json::from_str(line).unwrap();
         let reply = match q["op"].as_str().unwrap() {
@@ -501,6 +503,7 @@ fn goal_analysis_becoming_active_during_generic_read_is_not_navigated_away() {
     });
     let _env = BridgeEnv::set(server.addr());
     let error = engine::execute("game_opponent_report_read", &json!({})).unwrap_err();
+    assert!(read_generic_body.load(Ordering::SeqCst));
     assert_eq!(error.code, Code::PreconditionFailed);
     assert!(error.message.contains("Goal Analysis is selected"));
 }

@@ -1217,6 +1217,11 @@ report readers can switch tabs inside the open report. They never substitute a d
 `game_opposition_report_read` opens the next opponent's report; open the report you
 actually want before calling `game_opponent_report_read`.
 
+When **Overview** or **Visão geral** is already selected and its next-opponent
+identity and rendered fields are stable, `game_opponent_report_read` returns the
+owned visible overview (`scope: visible_opponent_overview`) without pressing or
+switching tabs. No structured analysis section is inferred from that snapshot.
+
 If Goal Analysis content is already visible but its selection cannot be confirmed,
 or that selection changes while reading, the reader refuses without switching tabs
 or returning stale sections. Before fallback navigation, it checks again that no

@@ -653,7 +653,40 @@ fn active_team_analysis_reads_only_exact_radar_pairs_in_both_languages() {
 #[test]
 fn overview_radars_are_not_team_analysis_and_conflicting_selection_fails_closed() {
     let mut nodes = radar_fixture("Team Analysis", "Goals", false);
-    nodes.retain(|n| n["path"] != "0/6");
+    nodes.iter_mut().find(|n| n["path"] == "0/1/1").unwrap()["type"] = json!("SIButton");
+    nodes.push(item(
+        "0/1/1/0",
+        "navigation-tab-title-text",
+        Some("Overview"),
+        &[
+            "navigation-tab-default-default",
+            "Overview",
+            "TabButtons",
+            "TeamReport",
+        ],
+    ));
+    nodes.retain(|n| n["path"] != "0/6" && n["path"] != "0/2");
+    nodes.extend([
+        item("0/2", "Overview-Content", None, &[]),
+        item(
+            "0/2/0",
+            "MatchInfoFrame",
+            None,
+            &["UpcommingMatch", "UpcomingMatch", "Overview-Content"],
+        ),
+        item(
+            "0/2/0/0",
+            "TeamNameContent",
+            None,
+            &["TeamOverviewBlock", "MatchInfoFrame"],
+        ),
+        item(
+            "0/2/0/0/0",
+            "text",
+            Some("San Jose"),
+            &["TeamNameContent", "TeamOverviewBlock", "MatchInfoFrame"],
+        ),
+    ]);
     nodes.retain(|n| {
         !n["path"]
             .as_str()
@@ -1598,7 +1631,9 @@ fn after_goal_dispatch(scenario: GoalReadBack) -> Result<Value, crate::reply::To
                 let mut nodes = vec![
                     item("0", "TeamReportSite", None, &[]),
                     item("0/3", "text", Some("Santa Clara"), &["TeamNameContent"]),
-                    active_report_control("0/2/0", "Overview", !dispatched),
+                    // Legacy layout: no positively selected Overview. This fixture
+                    // exercises the still-supported automatic analysis transition.
+                    active_report_control("0/2/0", "Overview", false),
                     active_report_control("0/2/1", "GoalAnalysis", selected),
                     item(
                         "0/2/1/0",
