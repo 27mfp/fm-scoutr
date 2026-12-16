@@ -1,4 +1,4 @@
-//! The captured PT style page; return only the named style and its directly headed visible lists.
+//! Captured PT/EN style pages; return only the named style and directly headed visible lists.
 use super::{
     Element, R, SECTIONS, Value, content, expected_tactics, json, panel, team_analysis, texts, ui,
     unavailable, unique,
@@ -8,6 +8,22 @@ const OUTER: &str = "FormationAnalysis";
 const INFO: &str = "/0/0/0/0/0/1/0/0/0/0";
 const IP: &str = "CPB - Com posse de bola";
 const OOP: &str = "SPB - Sem posse de bola";
+const EN_IP: &str = "IP - In Possession";
+const EN_OOP: &str = "OOP - Out of Possession";
+
+fn headings(outer: &str, inner: &str) -> R<[&'static str; 2]> {
+    match (outer, inner) {
+        ("Análise da Formação", expected_tactics::STYLE_PT_TITLE) => Ok([IP, OOP]),
+        ("Formation Analysis", expected_tactics::STYLE_EN_TITLE) => Ok([EN_IP, EN_OOP]),
+        _ => Err(unavailable(
+            "expected style tab and subtab do not match one captured locale; tab left unchanged",
+        )),
+    }
+}
+
+fn is_heading(text: &str) -> bool {
+    [IP, OOP, EN_IP, EN_OOP].contains(&text)
+}
 
 #[derive(Debug, PartialEq, Eq)]
 struct Capture {
@@ -17,7 +33,7 @@ struct Capture {
     out_of_possession: [String; 4],
 }
 
-fn read(pane: &Element) -> R<Capture> {
+fn read(pane: &Element, [ip, oop]: [&str; 2]) -> R<Capture> {
     let elements: Vec<_> = texts(pane)?
         .into_iter()
         .filter(|n| {
@@ -56,13 +72,11 @@ fn read(pane: &Element) -> R<Capture> {
     };
     let style = at("/0", false)?;
     let description = at("/1", false)?;
-    if style == IP
-        || style == OOP
-        || description == IP
-        || description == OOP
+    if is_heading(&style)
+        || is_heading(&description)
         || style == description
-        || at("/3/0/1", false)? != IP
-        || at("/3/2/1", false)? != OOP
+        || at("/3/0/1", false)? != ip
+        || at("/3/2/1", false)? != oop
     {
         return Err(unavailable(
             "expected style text or physical phase headings do not match",
@@ -80,11 +94,19 @@ fn read(pane: &Element) -> R<Capture> {
                 unavailable("expected style instruction list does not have four rendered rows")
             })
     };
+    let [in_possession, out_of_possession] = [instructions(1)?, instructions(3)?];
+    if in_possession
+        .iter()
+        .chain(&out_of_possession)
+        .any(|s| is_heading(s))
+    {
+        return Err(unavailable("expected style instruction is a phase heading"));
+    }
     Ok(Capture {
         style,
         description,
-        in_possession: instructions(1)?,
-        out_of_possession: instructions(3)?,
+        in_possession,
+        out_of_possession,
     })
 }
 
@@ -96,6 +118,7 @@ pub(super) fn read_if_active(
     let Some(initial) = expected_tactics::selection(root, expected_tactics::STYLE_VIEW)? else {
         return Ok(None);
     };
+    let [ip, oop] = headings(&tab.title, &initial.title)?;
     let confirm = || {
         let now = panel(ids)?;
         if now.path == root.path
@@ -114,11 +137,11 @@ pub(super) fn read_if_active(
             ))
         }
     };
-    let first = read(&initial.pane)?;
+    let first = read(&initial.pane, [ip, oop])?;
     confirm()?;
     ui::pause();
     confirm()?;
-    let second = read(&initial.pane)?;
+    let second = read(&initial.pane, [ip, oop])?;
     confirm()?;
     if first != second {
         return Err(unavailable(
@@ -132,8 +155,8 @@ pub(super) fn read_if_active(
             "style":second.style,
             "description":second.description,
             "instruction_groups":[
-                {"heading":IP,"instructions":second.in_possession},
-                {"heading":OOP,"instructions":second.out_of_possession},
+                {"heading":ip,"instructions":second.in_possession},
+                {"heading":oop,"instructions":second.out_of_possession},
             ],
         },
         "sections":{},
