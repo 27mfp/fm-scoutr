@@ -405,13 +405,16 @@ pub(super) fn read_if_active(root: &Element, report_ids: &[&str]) -> R<Option<Va
     let Some(tab) = team_analysis::active_tab(root, TAB)? else {
         return Ok(None);
     };
+    if let Some(expected) = super::expected_tactics::read_if_active(root, report_ids, &tab)? {
+        return Ok(Some(expected));
+    }
     let confirm = || {
         let now = panel(report_ids)?;
         if now.path == root.path
             && now.name == root.name
             && team_analysis::active_tab(&now, TAB)?.as_ref() == Some(&tab)
         {
-            Ok(())
+            super::expected_tactics::guard_history(&now)
         } else {
             Err(unavailable(
                 "formation analysis report or selected tab changed while reading",
