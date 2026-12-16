@@ -5,9 +5,24 @@ use serde_json::{Value, json};
 
 const REPORT: &str = "StaffSearchReport";
 const TILE: &str = "JobBoard";
-const TITLE: &str = "ANÚNCIOS PARA ELEMENTOS DA EQUIPA TÉCNICA";
-const CREATED: &str = " anúncios de emprego criados";
-const GLOBAL: &str = " anúncios de emprego no total";
+// A title and both counters must agree on one captured locale.
+struct Labels {
+    title: &'static str,
+    created: &'static str,
+    global: &'static str,
+}
+const LABELS: [Labels; 2] = [
+    Labels {
+        title: "ANÚNCIOS PARA ELEMENTOS DA EQUIPA TÉCNICA",
+        created: " anúncios de emprego criados",
+        global: " anúncios de emprego no total",
+    },
+    Labels {
+        title: "BACKROOM STAFF ADVERTS",
+        created: " Job adverts created",
+        global: " Job adverts overall",
+    },
+];
 
 #[derive(PartialEq)]
 struct Capture {
@@ -18,18 +33,27 @@ struct Capture {
     global: (ui::Element, u64),
 }
 
-fn counter(labels: &[ui::Element], suffix: &str, slot: &str) -> R<(ui::Element, u64)> {
+fn counter(
+    labels: &[ui::Element],
+    locale: &Labels,
+    suffix: fn(&Labels) -> &'static str,
+    slot: &str,
+) -> R<(ui::Element, u64)> {
     let bad = || unavailable("JobBoard counter has an unknown text or position");
-    let (label, digits) = unique(
+    let (label, text) = unique(
         labels
             .iter()
             .filter_map(|el| {
                 let text = ui::plain(el)?;
-                Some((el, text.strip_suffix(suffix)?.to_owned()))
+                LABELS
+                    .iter()
+                    .any(|known| text.ends_with(suffix(known)))
+                    .then_some((el, text))
             })
             .collect(),
-        "JobBoard counter with the expected Portuguese label",
+        "JobBoard counter for one observed locale",
     )?;
+    let digits = text.strip_suffix(suffix(locale)).ok_or_else(bad)?;
     if label.name.is_some()
         || !label.under(TILE)
         || !label.under("tile-templates-4x2-template-1")
@@ -63,11 +87,19 @@ fn capture() -> R<Option<Capture>> {
     let title = unique(
         labels
             .iter()
-            .filter(|el| ui::plain(el).as_deref() == Some(TITLE))
+            .filter(|el| {
+                el.name.as_deref() == Some("title-text")
+                    || ui::plain(el)
+                        .is_some_and(|text| LABELS.iter().any(|known| known.title == text))
+            })
             .cloned()
             .collect(),
-        "JobBoard title with the expected Portuguese label",
+        "JobBoard title for one observed locale",
     )?;
+    let locale = LABELS
+        .iter()
+        .find(|known| ui::plain(&title).as_deref() == Some(known.title))
+        .ok_or_else(|| unavailable("JobBoard title does not match an observed locale"))?;
     // The title's ancestor diagnostics stop at 12 and do not reach JobBoard.
     // Its scoped, checked path is the ownership proof for the title itself.
     if title.name.as_deref() != Some("title-text")
@@ -78,8 +110,8 @@ fn capture() -> R<Option<Capture>> {
             "JobBoard title is not in the captured tile layout",
         ));
     }
-    let created = counter(&labels, CREATED, "0")?;
-    let global = counter(&labels, GLOBAL, "1")?;
+    let created = counter(&labels, locale, |known| known.created, "0")?;
+    let global = counter(&labels, locale, |known| known.global, "1")?;
     if ui::parent(&created.0.path) != ui::parent(&global.0.path) {
         return Err(unavailable(
             "JobBoard counters do not share one content parent",
