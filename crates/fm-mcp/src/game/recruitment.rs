@@ -2093,6 +2093,17 @@ fn disabled_sign(error: ToolError, action: Option<&str>, reply: &Value) -> ToolE
     }))
 }
 
+/// A failed observation after sign is not permission to submit the same terms twice.
+fn sign_sent(error: ToolError) -> ToolError {
+    let mut error = already_sent(error).next(
+        "Sign was pressed. Do not resubmit. Inspect the negotiation or the person's contract independently.",
+    );
+    if let Some(details) = error.details.as_deref_mut() {
+        details["contract_verified"] = json!(false);
+    }
+    error
+}
+
 /// The `game_contract_negotiate` tool: read, shape, sign or cancel the open contract negotiation,
 /// optionally opening a renewal from a player's report first.
 pub fn contract_negotiate(arguments: &Value) -> ToolResult {
@@ -2169,11 +2180,15 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
     };
     pause();
     let before = parse_contract(&card_texts(&root)?);
-    // Read in full (options and add types) only on a plain read. The rows are a reading beside the
-    // action: one that fails is reported and does not stop a sign or a cancel.
+    // A partial scan must not turn into a proposal. Reading and cancelling remain possible.
     let full = action == "read" && edits.is_empty() && wage.is_none();
-    let rows = contract_terms::read(&root, full)
-        .unwrap_or_else(|error| json!({ "rows": null, "error": error.message }));
+    let rows = match contract_terms::read(&root, full) {
+        Ok(rows) => rows,
+        Err(error) if action == "sign" => return Err(error.next(
+            "Sign was not pressed. Earlier edits may remain on the card. Read the terms again or cancel.",
+        )),
+        Err(error) => json!({ "rows": null, "error": error.message }),
+    };
     let capped_terms = capped_term_rows(rows.get("rows"));
     let mut reply = json!({
         "person": before["speaker"],
@@ -2218,10 +2233,11 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
                 )
                 .with_details(reply));
             }
-            let was_promises = contract_terms::on_promises_stage()?;
+            let was_promises = contract_terms::on_promises_stage(&root)?;
             let pressed = press_action(&root, 0)
                 .map_err(|error| disabled_sign(error, before["actions"][0].as_str(), &reply))?;
-            let (dialog, says, answer) = await_answer(CONTRACT_TOOL, &root, &before)?;
+            let (dialog, says, answer) =
+                await_answer(CONTRACT_TOOL, &root, &before).map_err(sign_sent)?;
             reply["pressed"] = json!(pressed);
             reply["dialog"] = json!(dialog);
             // An answer that keeps two actions is a proposal answered on the same stage, unless
@@ -2229,7 +2245,7 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
             // single "Negociar Contrato" step between them.
             let proposed = match &answer {
                 Answer::Stage(actions) if actions.len() > 1 => {
-                    !(was_promises && !contract_terms::on_promises_stage()?)
+                    !was_promises || contract_terms::on_promises_stage(&root).map_err(sign_sent)?
                 }
                 _ => false,
             };
@@ -2237,7 +2253,7 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
                 Answer::Closed => {
                     reply["outcome"] = json!({ "closed": true, "response": says });
                     reply["next_step"] = json!(
-                        "The terms were put to the person; the response says what they answered. A decision still to come arrives in the inbox: call game_advance, then game_inbox_list."
+                        "Only the negotiation card closed. No signed contract was read back. Check the person's contract independently or look for a later inbox decision; do not resubmit on closure alone."
                     );
                 }
                 Answer::Stage(actions) if proposed => {
@@ -2260,8 +2276,8 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
                     // which are the caller's to read before agreeing them.
                     let mut opened = None;
                     if actions.len() == 1 {
-                        let staged = parse_contract(&card_texts(&root)?);
-                        opened = Some(press_action(&root, 0)?);
+                        let staged = parse_contract(&card_texts(&root).map_err(sign_sent)?);
+                        opened = Some(press_action(&root, 0).map_err(sign_sent)?);
                         wait_tries(
                             CONTRACT_TOOL,
                             "the contract terms showing",
@@ -2270,9 +2286,10 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
                                 let card = parse_contract(&card_texts(&root)?);
                                 Ok((card["actions"] != staged["actions"]).then_some(()))
                             },
-                        )?;
+                        )
+                        .map_err(sign_sent)?;
                     }
-                    let now = parse_contract(&card_texts(&root)?);
+                    let now = parse_contract(&card_texts(&root).map_err(sign_sent)?);
                     reply["outcome"] = json!({
                         "closed": false,
                         "stage_agreed": true,
@@ -2289,6 +2306,10 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
                     );
                 }
             }
+            // The negotiation UI can report a proposal, a stage transition or closure.
+            // None is an independent read of the person's signed contract.
+            reply["outcome"]["verification_scope"] = json!("negotiation_card_only");
+            reply["outcome"]["contract_verified"] = json!(false);
         }
         "cancel" => {
             let (pressed, dialog) = if is_exit_only(&actions_list) {
@@ -2320,6 +2341,11 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
             reply["dialog"] = dialog;
             reply["outcome"] = json!({ "closed": true, "cancelled": true });
             reply["next_step"] = json!("The negotiation is over.");
+        }
+        _ if rows["rows"].is_null() => {
+            reply["next_step"] = json!(
+                "The contract rows could not be read. Inspect term_rows_error and read the card again before offering terms."
+            );
         }
         _ => {
             reply["next_step"] = json!(

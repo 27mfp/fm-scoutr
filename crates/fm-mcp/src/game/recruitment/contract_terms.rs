@@ -609,16 +609,46 @@ fn main_row_path<'a>(
     matching.next().is_none().then_some(row.path.as_str())
 }
 
-/// Every row the card shows, in screen order.
+/// A truncated label/control scan would renumber all subsequent rows. Check each scoped
+/// query separately; even a complete query only covers what the game has rendered.
+fn term_elements(root: &str, name: Option<&str>) -> Result<Vec<Element>, ToolError> {
+    let limit = if name.is_some() {
+        FIND_LIMIT
+    } else {
+        ROW_LIMIT
+    };
+    let mut query = serde_json::Map::from_iter([
+        ("under".into(), json!(root)),
+        ("limit".into(), json!(limit)),
+    ]);
+    if let Some(name) = name {
+        query.insert("name".into(), json!(name));
+    }
+    let reply = bridge::ui_find(query)?;
+    let matches = reply["matches"]
+        .as_array()
+        .filter(|_| reply["complete"] == true)
+        .ok_or_else(|| not_confirmed(STEP, "incomplete contract term scan"))?;
+    let inside = format!("{root}/");
+    Ok(matches
+        .iter()
+        .map(Element::parse)
+        .filter(|el| el.path.starts_with(&inside) && name.is_none_or(|name| named(el, name)))
+        .collect())
+}
+
+/// Every row the card shows, in screen order. Never compact a partial scan into editable indices.
 pub(crate) fn rows(root: &str) -> Result<Vec<Row>, ToolError> {
-    let labels: Vec<Element> = shown(json!({ "name": TERM_LABEL, "under": root }))?
+    bound_rows(root)?
+        .ok_or_else(|| not_confirmed(STEP, "contract rows changed or are still binding"))
+}
+
+fn bound_rows(root: &str) -> Result<Option<Vec<Row>>, ToolError> {
+    let labels: Vec<Element> = term_elements(root, Some(TERM_LABEL))?
         .into_iter()
-        .filter(|label| named(label, TERM_LABEL) && section(label).is_some())
+        .filter(|label| label.shown && section(label).is_some())
         .collect();
-    let deletes: Vec<Element> = find(json!({ "name": DELETE_BUTTON, "under": root }))?
-        .into_iter()
-        .filter(|delete| named(delete, DELETE_BUTTON))
-        .collect();
+    let deletes = term_elements(root, Some(DELETE_BUTTON))?;
     let mut anchored = row_paths(&labels, &deletes);
     // Keep an existing narrow anchor when its delete control really belongs to this main
     // term. A single main label next to a different row's delete otherwise "matches" the card.
@@ -641,7 +671,7 @@ pub(crate) fn rows(root: &str) -> Result<Vec<Row>, ToolError> {
         .collect();
     let mut containers = Vec::new();
     for name in missing {
-        containers.extend(shown(json!({ "name": name, "under": root }))?);
+        containers.extend(term_elements(root, Some(name))?);
     }
     let mut rows = Vec::new();
     for (n, label) in labels.iter().enumerate() {
@@ -651,13 +681,13 @@ pub(crate) fn rows(root: &str) -> Result<Vec<Row>, ToolError> {
             .map(|(_, p)| p.as_str())
             .or_else(|| main_row_path(label, &labels, &containers));
         let Some(path) = path else {
-            continue;
+            return Ok(None);
         };
         let label_text = plain(label).unwrap_or_default();
         if label_text.trim().is_empty() {
-            continue;
+            return Ok(None);
         }
-        let elements = find(json!({ "under": path, "limit": ROW_LIMIT }))?;
+        let elements = term_elements(path, None)?;
         // Card refresh between queries: never offer the controls of a replacement row.
         let mut current = elements
             .iter()
@@ -666,7 +696,7 @@ pub(crate) fn rows(root: &str) -> Result<Vec<Row>, ToolError> {
             el.path == label.path && plain(el).is_some_and(|t| same_label(&t, &label_text))
         }) || current.next().is_some()
         {
-            continue;
+            return Ok(None);
         }
         rows.push(Row {
             elements,
@@ -675,12 +705,12 @@ pub(crate) fn rows(root: &str) -> Result<Vec<Row>, ToolError> {
             section: section(label).unwrap_or("main"),
         });
     }
-    Ok(rows)
+    Ok(Some(rows))
 }
 
 /// The row at `path` read again, when it still bears `label`.
 fn reread(path: &str, label: &str) -> Result<Option<Row>, ToolError> {
-    let elements = find(json!({ "under": path, "limit": ROW_LIMIT }))?;
+    let elements = term_elements(path, None)?;
     let mut current = elements
         .iter()
         .filter(|el| named(el, TERM_LABEL) && el.shown);
@@ -698,10 +728,25 @@ fn reread(path: &str, label: &str) -> Result<Option<Row>, ToolError> {
         }))
 }
 
+/// Background cards may have an add-on list or menus even when this staff card does not.
+fn on_card(root: &str, name: &str) -> Result<Option<Element>, ToolError> {
+    let mut visible = term_elements(root, Some(name))?
+        .into_iter()
+        .filter(|el| el.shown);
+    let first = visible.next();
+    if visible.next().is_some() {
+        return Err(not_confirmed(
+            STEP,
+            format!("multiple visible {name} controls on the contract card"),
+        ));
+    }
+    Ok(first)
+}
+
 /// The text that opens an add menu, or `None` when the card shows no such menu or it is disabled
 /// (the promises stage, a staff contract).
-fn add_opener(menu: AddMenu) -> Result<Option<Element>, ToolError> {
-    let Some(dropdown) = element_named(menu.dropdown())? else {
+fn add_opener(root: &str, menu: AddMenu) -> Result<Option<Element>, ToolError> {
+    let Some(dropdown) = on_card(root, menu.dropdown())? else {
         return Ok(None);
     };
     if !dropdown.enabled {
@@ -711,8 +756,8 @@ fn add_opener(menu: AddMenu) -> Result<Option<Element>, ToolError> {
 }
 
 /// An add menu's types with whether each can be added (a type already on the card is disabled).
-fn menu_types(menu: AddMenu) -> Result<Vec<(String, bool)>, ToolError> {
-    Ok(menu_types_with_choices(menu, false)?
+fn menu_types(root: &str, menu: AddMenu) -> Result<Vec<(String, bool)>, ToolError> {
+    Ok(menu_types_with_choices(root, menu, false)?
         .into_iter()
         .map(|(label, enabled, _)| (label, enabled))
         .collect())
@@ -729,8 +774,12 @@ pub(crate) type TypeChoices = (Vec<String>, Vec<(String, Vec<String>)>);
 /// (`None` for a type that adds a row at once). Each type's own panel is read (#187): a panel an
 /// earlier hover opened may still show. A type whose submenu does not open is read once more on
 /// a freshly opened menu.
-fn menu_types_with_choices(menu: AddMenu, choices: bool) -> Result<Vec<MenuType>, ToolError> {
-    let Some(opener) = add_opener(menu)? else {
+fn menu_types_with_choices(
+    root: &str,
+    menu: AddMenu,
+    choices: bool,
+) -> Result<Vec<MenuType>, ToolError> {
+    let Some(opener) = add_opener(root, menu)? else {
         return Ok(Vec::new());
     };
     press(&opener)?;
@@ -936,8 +985,8 @@ fn walk_choices(
 
 /// A type that opens a submenu needs `choice`, one of its entries (and one entry per further level
 /// that entry opens); any other takes none. Checked on the menu, which is closed again.
-fn check_choice(menu: AddMenu, kind: &str, path: &[String]) -> Result<(), ToolError> {
-    let Some(opener) = add_opener(menu)? else {
+fn check_choice(root: &str, menu: AddMenu, kind: &str, path: &[String]) -> Result<(), ToolError> {
+    let Some(opener) = add_opener(root, menu)? else {
         return Ok(());
     };
     press(&opener)?;
@@ -953,15 +1002,16 @@ fn check_choice(menu: AddMenu, kind: &str, path: &[String]) -> Result<(), ToolEr
     checked
 }
 
-/// Whether the card is at the promises stage: it shows the add-on list but no clause menu.
-fn promises_stage() -> Result<bool, ToolError> {
-    Ok(element_named(ADD_CLAUSE)?.is_none())
+/// Staff cards have no add-on list. Only a player card without a clause menu is on promises.
+fn stage_menus(root: &str) -> Result<&'static [AddMenu], ToolError> {
+    if on_card(root, ADD_ON_LIST)?.is_none() {
+        return Ok(&[]);
+    }
+    Ok(AddMenu::of_stage(on_card(root, ADD_CLAUSE)?.is_none()))
 }
 
-/// Whether a player's card is at the promises stage: the add-on list shows and the clause menu
-/// does not. False on a staff card, which has neither.
-pub(crate) fn on_promises_stage() -> Result<bool, ToolError> {
-    Ok(element_named(ADD_ON_LIST)?.is_some() && promises_stage()?)
+pub(crate) fn on_promises_stage(root: &str) -> Result<bool, ToolError> {
+    Ok(stage_menus(root)?.contains(&AddMenu::Promises))
 }
 
 /// The rows, and on `full` each choice row's options and the stage's add menus' types:
@@ -995,15 +1045,15 @@ pub(crate) fn read(root: &str, full: bool) -> Result<Value, ToolError> {
         })
         .collect();
     let mut reply = json!({});
-    let player_card = element_named(ADD_ON_LIST)?.is_some();
-    if full && player_card {
+    let menus = if full { stage_menus(root)? } else { &[] };
+    if !menus.is_empty() {
         for (row, reading) in rows.iter().zip(read.iter_mut()) {
             if let Some(dropdown) = row.value_dropdown().filter(|dropdown| dropdown.enabled) {
                 reading["options"] = json!(dropdown_options(STEP, dropdown)?);
             }
         }
-        for menu in AddMenu::of_stage(promises_stage()?) {
-            let types: Vec<Value> = menu_types_with_choices(*menu, true)?
+        for menu in menus {
+            let types: Vec<Value> = menu_types_with_choices(root, *menu, true)?
                 .into_iter()
                 .map(|(label, enabled, choices)| match choices {
                     Some((choices, nested)) if nested.is_empty() => {
@@ -1035,7 +1085,7 @@ pub(crate) fn validate(root: &str, edits: &[Edit]) -> Result<(), ToolError> {
     let rows = rows(root)?;
     let labels: Vec<String> = rows.iter().map(|row| row.label.clone()).collect();
     let mut menus: Vec<(AddMenu, Vec<(String, bool)>)> = Vec::new();
-    let stage = AddMenu::of_stage(promises_stage()?);
+    let stage = stage_menus(root)?;
     for edit in edits {
         match edit {
             // A value is checked once the row shows: its kind is not known before.
@@ -1055,7 +1105,7 @@ pub(crate) fn validate(root: &str, edits: &[Edit]) -> Result<(), ToolError> {
                     ));
                 }
                 if !menus.iter().any(|(listed, _)| listed == menu) {
-                    menus.push((*menu, menu_types(*menu)?));
+                    menus.push((*menu, menu_types(root, *menu)?));
                 }
                 let types = &menus.iter().find(|(listed, _)| listed == menu).unwrap().1;
                 let Some((_, available)) = types.iter().find(|(label, _)| same_label(label, kind))
@@ -1081,7 +1131,7 @@ pub(crate) fn validate(root: &str, edits: &[Edit]) -> Result<(), ToolError> {
                     ));
                 }
                 let path: Vec<String> = choice.iter().chain(further).cloned().collect();
-                check_choice(*menu, kind, &path)?;
+                check_choice(root, *menu, kind, &path)?;
             }
             Edit::Set { target, value } => {
                 let (_, row) = resolve_row(&rows, target, &labels)?;
@@ -1408,7 +1458,7 @@ fn add(
     value: Option<&TermValue>,
 ) -> Result<Value, ToolError> {
     let before = counts(&rows(root)?);
-    let opener = add_opener(menu)?.ok_or_else(|| {
+    let opener = add_opener(root, menu)?.ok_or_else(|| {
         ToolError::new(
             Code::PreconditionFailed,
             Backend::GameBridge,
@@ -1428,7 +1478,9 @@ fn add(
         return Err(error);
     }
     let added = wait_tries(menu.key(), "the added row showing", READ_BACK_TRIES, || {
-        let now = rows(root)?;
+        let Some(now) = bound_rows(root)? else {
+            return Ok(None);
+        };
         let fresh = new_labels(&before, &counts(&now));
         Ok(match fresh.as_slice() {
             [label] => now

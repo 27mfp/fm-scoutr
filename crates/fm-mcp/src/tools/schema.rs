@@ -813,7 +813,7 @@ pub fn list() -> Vec<Value> {
              approached through advice, a player whose transfer was agreed, or a contract renewal \
              opened directly from a player's report by passing player: read the person, what they \
              ask, the terms and the staff counts; optionally set the wage; then sign (finalise) \
-             or cancel. Sign reports the person's answer and leaves the card; a final decision may \
+             or cancel. Sign reports only the negotiation UI, not a verified contract. A decision may \
              follow in the inbox. A player's agent negotiates in stages, promises (Finalizar \
              Promessas) before the contract: signing a stage opens the next one and returns its \
              terms, so call sign again to agree them. Sign on changed terms proposes them (Sugerir \
@@ -827,7 +827,7 @@ pub fn list() -> Vec<Value> {
             json!({
                 "player": {"type": "string", "description": "Optional own player name to open a contract renewal from his report's Contrato menu when no negotiation is already open."},
                 "entry": {"type": "string", "description": "Optional Contrato menu entry label when opening a renewal; defaults to \"Iniciar negociações contratuais\"."},
-                "action": {"type": "string", "enum": ["read", "sign", "cancel"], "description": "read (default), sign to finalise the deal, or cancel to walk away (its confirmation is accepted)."},
+                "action": {"type": "string", "enum": ["read", "sign", "cancel"], "description": "read (default), sign to press the current proposal or finalisation action, or cancel to walk away (its confirmation is accepted)."},
                 "wage": {"type": "integer", "minimum": 0, "description": "The weekly wage in euros to offer, set before the action."},
                 "set_terms": {"type": "array", "description": "Rows to change, by label or 0-based index from term_rows (pass occurrence or index to disambiguate duplicate labels): {term?, index?, occurrence?, amount} in euros, or {term?, index?, occurrence?, option} with a 0-based choice index.", "items": {"type": "object", "properties": {"term": {"type": "string"}, "index": {"type": "integer", "minimum": 0}, "occurrence": {"type": "integer", "minimum": 0}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}}},
                 "promises": {"type": "array", "description": "At the promises stage: promises to add, each {type} exactly as promise_types lists it, with an optional amount or option for the new row.", "items": {"type": "object", "properties": {"type": {"type": "string"}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}, "required": ["type"]}},
@@ -3673,10 +3673,15 @@ pub fn output(name: &str) -> Value {
             "job": {"type": ["string", "null"]},
             "says": {"type": "array", "items": {"type": "string"}},
             "actions": {"type": "array", "items": {"type": "string"}},
+            "action_states": {"type": "array", "items": {"type": "object"}, "description": "Label and enabled state per action."},
+            "can_propose": {"type": "boolean", "description": "Whether the first action is enabled."},
+            "capped_terms": {"type": "array", "items": {"type": "object"}, "description": "Rendered rows with a possible cap warning."},
+            "opened_entry": {"type": ["string", "null"]},
+            "open_dialog": {"type": ["object", "null"]},
             "terms": {"type": "array", "items": {"type": "object"}, "description": "{label, values}."},
             "staff": {"type": "object", "description": "count/max per department."},
             "wage": {"type": ["object", "null"], "description": "{euros, shows}."},
-            "term_rows": {"type": ["array", "null"], "items": {"type": "object"}, "description": "One per contract term row, after any edits: {term, section (main or add_on), value as shown, euros, choice, removable, notes}; on a plain read also options for a choice row. null when the rows could not be read (term_rows_error says why)."},
+            "term_rows": {"type": ["array", "null"], "items": {"type": "object"}, "description": "One per rendered contract term row, after any edits: {index, occurrence, term, section (main or add_on), value as shown, euros, choice, removable, notes}; on a plain read also options for a choice row. null when the rows could not be read (term_rows_error says why)."},
             "term_rows_error": {"type": ["string", "null"]},
             "terms_set": {"type": ["array", "null"], "items": {"type": "object", "properties": {"term": {"type": "string"}, "euros": {"type": ["integer", "null"]}, "added": {"type": "boolean"}, "removed": {"type": "boolean"}, "asked": {"type": "integer"}, "clamped": {"type": "boolean"}}}, "description": "Each edit's row as read back (as term_rows; an add also carries added: true), or {term, removed}. When the game kept another amount than the one asked, the row also carries asked (the amount passed) and clamped: true; euros is what it kept."},
             "bonus_types": {"type": "array", "items": {"type": "object", "properties": {"type": {"type": "string"}, "available": {"type": "boolean"}, "choices": {"type": "array", "items": {"type": "string"}}, "further_choices": {"type": "array", "items": {"type": "object", "properties": {"choice": {"type": "string"}, "choices": {"type": "array", "items": {"type": "string"}}}}}}}, "description": "On a read of a player's contract at the contract stage: {type, available} per bonus its add menu lists; a type already on the card is not available. A type that asks a further choice in a submenu also lists choices, and further_choices [{choice, choices}] for each choice that opens one more level."},
@@ -3684,7 +3689,11 @@ pub fn output(name: &str) -> Value {
             "promise_types": {"type": "array", "items": {"type": "object"}, "description": "On a read at the promises stage, in place of bonus_types and clause_types: {type, available} per promise its add menu lists."},
             "pressed": {"type": "string"},
             "dialog": {"type": ["object", "null"]},
-            "outcome": {"type": "object", "description": "{closed, response} after sign, where response is what the person said; {closed: false, stage_agreed, response, opened} when sign agreed a stage and opened the next; {closed: false, stage_agreed: false, proposed: true, response, actions} when changed terms made sign a proposal (Sugerir Termos) the person answered, leaving the card on the same stage; {closed, cancelled} after cancel."},
+            "outcome": {"type": "object", "properties": {
+                "closed": {"type": "boolean", "description": "Only whether the negotiation card closed."},
+                "verification_scope": {"type": "string", "enum": ["negotiation_card_only"]},
+                "contract_verified": {"type": "boolean", "description": "False on sign: the resulting contract has not been independently read back."}
+            }, "description": "Sign reports negotiation_card_only, contract_verified false. {closed, response} on closure (response may be empty); {closed: false, stage_agreed, response, opened} when sign agreed a stage and opened the next; {closed: false, stage_agreed: false, proposed: true, response, actions} when changed terms made sign a proposal (Sugerir Termos) the person answered, leaving the card on the same stage; {closed, cancelled} after cancel."},
             "next_terms": {"type": "object", "description": "After a stage is agreed: the next stage's {says, actions, terms}."},
             "next_step": {"type": "string"}
         }),
