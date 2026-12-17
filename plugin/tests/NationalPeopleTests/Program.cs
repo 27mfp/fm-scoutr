@@ -259,3 +259,5 @@ foreach (var templateName in new[] { pool.Template, squad.Template })
     Check(NationalPeople.Read(null, (_, _) => throw new Exception()) == (false,0,0),
         "national player database is not a source of squad or pool identities");
 }
+
+EmbeddedNames.Run(Check);

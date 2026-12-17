@@ -8,12 +8,27 @@ using SI.Bindable;
 using SI.Core;
 using UnityEngine.UIElements;
 namespace Il2CppInterop.Runtime.InteropTypes { internal static class Ex { public static T TryCast<T>(this object o) where T : class => o as T; } }
+namespace Il2CppSystem.Collections.Generic
+{
+    internal sealed class List<T> : System.Collections.Generic.List<T> { }
+}
 namespace SI.Bindable.Events { internal sealed class Unused { } }
 namespace UnityEngine.UIElements
 {
     internal class VisualElement
     {
+        private static int nextPointer;
+        public IntPtr Pointer { get; } = new(++nextPointer);
         public string name, type;
+        public Type GetIl2CppType() => type switch
+        {
+            "broken" => throw new InvalidOperationException("stale ancestry"),
+            "StreamedTable" => typeof(StreamedTable),
+            "NavigableLink" => typeof(NavigableLink),
+            _ => GetType()
+        };
+        private class StreamedTable { }
+        private class NavigableLink { }
         public bool visible = true;
         private VisualElement owner;
         private readonly List<VisualElement> children = new();
@@ -30,12 +45,31 @@ namespace UnityEngine
 }
 namespace SI.Core
 {
-    internal sealed record TypedValue(object Value) { public bool IsNull => Value == null; public Type DataType => Value?.GetType(); public string AsString() => Value?.ToString(); }
+    internal sealed record TypedValue(object Value, Type DeclaredType = null)
+    {
+        public bool IsNull => Value == null;
+        public Type DataType => DeclaredType ?? Value?.GetType();
+        public string AsString() => Value?.ToString();
+    }
     internal class Record : Dictionary<uint, TypedValue> { }
 }
 namespace FM.UI { internal sealed record PersonReference(string Id) { public string GetPersistentIdentity() => Id; } }
 namespace SI.Bindable
 {
+    internal sealed class SIText : VisualElement
+    {
+        public SIText() { type = "SIText"; name = "primary-text"; }
+        public List<TypedValue> Values = new();
+        public int Reads;
+        public int EmbeddedLinkCount = 1;
+        public bool ThrowOnRead;
+        public void GetEmbeddedDataContextValues(Il2CppSystem.Collections.Generic.List<TypedValue> values)
+        {
+            Reads++;
+            if (ThrowOnRead) throw new InvalidOperationException("private-fixture-data");
+            values.AddRange(Values);
+        }
+    }
     internal class BindingRoot : VisualElement
     {
         public CoreValues m_core = new();

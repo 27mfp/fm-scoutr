@@ -22,23 +22,37 @@ the disposable session with a copy, never in the personal game.
 
 ## One bounded read per open view (PT and EN)
 
-For the next observation use only InternationalSquadScreen. Let it settle
-and run the command once without a filter. A separate pool retest requires
-the National Shortlist view, not Overview or Player Database. Share only the projection, plus build, language and view:
+In each language, let each view settle and run the command once unfiltered:
+the squad (`InternationalSquadScreen`), the rendered pool table
+(`NationalPoolScreen`, not Overview or Player Database), then the
+`NationalShortlistTool` overlay in `ReportBody`. Note the visible name count
+and active view before and after. Share only this projection, build, language
+and view, **not** identities, payloads, save paths or player names:
 
 ```sh
 set -o pipefail
 fm tool game_people --args '{}' |
   jq -e 'select(has("national_binding_samples")) |
          {complete,national_name_cells,national_unresolved,
-          people:(.people|length),national_binding_samples}'
+          people:(.people|length),
+          distinct:([.people[].person]|unique|length),
+          owners:([.people[].bound_at[] |
+             if startswith("InternationalSquadScreen.FirstTeamOverview.") then "squad"
+             elif startswith("NationalPoolScreen.VisualElement-NationalTeam.") then "pool"
+             elif startswith("NationalPoolScreen.NationalShortlistTool.") then "shortlist"
+             else "other" end]|unique),
+          national_binding_samples}'
 ```
 
 A missing samples field is not a successful retest; check which DLL loaded.
 The first three unresolved paths carry a fixed set of tags, not an ordered
 trace, name, ID, record payload or exception. Interpret them as follows:
 
-* No `button` or `binding_root`: check the visible **name template** hierarchy
+* `embedded_context`: the visible name link was reached. Only a direct typed
+  person on that label is accepted from the context, never a sibling portrait,
+  nested record, rendered name or numeric link index. `embedded_link_count` or
+  `embedded_person_unavailable` means the context could not be trusted.
+* No `button`, `binding_root` or `embedded_context`: check the visible **name template** hierarchy
   at that path. `show_person` and `binding_expect` indicate named wrappers;
   suffixes `_button` and `_root` distinguish a real SIButton or BindingRoot
   with properties from a structural wrapper. Do not expand to DragObject.
@@ -46,15 +60,20 @@ trace, name, ID, record payload or exception. Interpret them as follows:
   whether that control has an event and the source/bound node is hydrated.
 * `record`, `other_value`, `null_value` or `no_raw_value` without `typed_person`:
   ask for the binding's **type and owner within this name cell**, not its value.
+* `duplicate_person` or `duplicate_label`: the same identity appears on
+  distinct rendered names, or one template holds more than one candidate label.
 * `identity_conflict`, `blank_identity`, `budget_exceeded`, `bindings_unavailable`
   or `binding_read_failed`: the cell cannot certify one identity. Do not retry
   with a broader owner or infer it from a label, link number or global task.
 
 Pass only if each rendered player name has a unique typed reference on
 its own control, no unrelated task, zero unresolved and a complete scan.
-People are deduplicated; a slot index cannot be inferred. No rows from a
-hidden screen or an ambiguous transition count. A1 tightens blank identities
-and exposes the evidence gap; it does not claim that 22 players now resolve.
+Compare `people`, `distinct` and `national_name_cells` with that view's own
+visible count. On the overlay only `["shortlist"]`
+is expected, never the underlying pool. Counts alone do not verify identity:
+compare independently bound references locally, without following the same
+name link or deriving IDs from labels. Report only match/mismatch/unavailable.
+A missing comparison is not a pass. No selection index is inferred.
 
 ## Separate route checks (#262)
 
