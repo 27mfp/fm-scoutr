@@ -2591,7 +2591,7 @@ fn contract_sign_refuses_exit_only_card_and_cancel_closes_it() {
                     {"path": "0/contract/s", "name": "text", "type": "SIText", "text": "My client is not interested in entering contract negotiations.", "shown": true, "enabled": true, "ancestors": ["NPCBubbleFrame"]},
                     {"path": "0/contract/exit", "name": "text", "type": "SIText", "text": "Sair", "shown": true, "enabled": true, "ancestors": ["TitleFrame", "StandardButton"]}
                 ]}),
-                _ => json!({"matches": []}),
+                _ => json!({"complete":true,"matches": []}),
             },
             "ui_press" => {
                 assert_eq!(request["path"], json!("0/contract/exit"));
@@ -3611,4 +3611,5 @@ fn contract_negotiate_output_schema_declares_the_new_term_and_type_fields() {
 
 mod bug_history;
 
+mod contract_cards;
 mod issue158;
