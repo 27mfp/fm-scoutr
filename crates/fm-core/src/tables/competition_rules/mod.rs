@@ -12,17 +12,44 @@ use crate::league_tables::{blocks::Block, groups};
 use crate::tables::TableRead;
 
 pub(crate) mod blocks;
+mod division;
 use blocks::{Round, RulesBlock};
+pub use division::current_division_clubs;
 
 pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
     read_from(&ReadSession::with_rules(container, info, true))
 }
 
 pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
-    let info = session.info;
     let started = Instant::now();
+    let rules = linked_rules(session)?;
+    let linked = rules.iter().filter(|row| row.competition.is_some()).count();
+    let rows = rules
+        .into_iter()
+        .map(|row| write_row(row.block, row.competition))
+        .collect::<Vec<_>>();
+    Ok(TableRead {
+        summary: format!(
+            "{} competition rules ({} linked to a competition) in {:.1} ms",
+            rows.len(),
+            linked,
+            started.elapsed().as_secs_f64() * 1000.0,
+        ),
+        rows,
+    })
+}
+
+struct LinkedRules<'a> {
+    block: &'a RulesBlock,
+    competition: Option<u32>,
+    teams: Vec<u32>,
+}
+
+// Reuse the exact preamble ↔ team-set join for the exported rules and membership.
+// Joining exported rows on competition_id alone could pick another season or group.
+fn linked_rules<'a>(session: &'a ReadSession<'_>) -> Result<Vec<LinkedRules<'a>>> {
     let calendar = session.calendar()?;
-    let tables_layout = fixtures::fixture_layouts_for(info)?.tables;
+    let tables_layout = fixtures::fixture_layouts_for(session.info)?.tables;
     let tables = groups::build(
         &calendar.table_blocks,
         &calendar.table.fixtures,
@@ -38,8 +65,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
             .or_insert(table.competition_id);
     }
 
-    let mut linked = 0;
-    let rows = calendar
+    Ok(calendar
         .rules_blocks
         .iter()
         .enumerate()
@@ -49,28 +75,15 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
                 .get(index + 1)
                 .map_or(i64::MAX, |next| next.span_offset);
             let after = following_tables(&calendar.table_blocks, block.span_offset, end);
-            let competition = if after.is_empty() {
-                None
-            } else {
-                competitions
-                    .get(&sorted_team_ids(after.iter()))
-                    .copied()
-                    .flatten()
-            };
-            linked += usize::from(competition.is_some());
-            write_row(block, competition)
+            let teams = sorted_team_ids(after.iter());
+            let competition = competitions.get(&teams).copied().flatten();
+            LinkedRules {
+                block,
+                competition,
+                teams,
+            }
         })
-        .collect::<Vec<_>>();
-
-    Ok(TableRead {
-        summary: format!(
-            "{} competition rules ({} linked to a competition) in {:.1} ms",
-            rows.len(),
-            linked,
-            started.elapsed().as_secs_f64() * 1000.0,
-        ),
-        rows,
-    })
+        .collect())
 }
 
 fn following_tables(blocks: &[Block], start: i64, end: i64) -> &[Block] {

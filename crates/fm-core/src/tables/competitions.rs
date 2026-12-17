@@ -52,7 +52,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
 /// The database id of every competition the stage table names, with a database id two
 /// competitions claim left off both of them: nothing says which of the two it belongs to, and a
 /// wrong database id would name the wrong competition.
-fn resolved_database_ids(
+pub(super) fn resolved_database_ids(
     session: &ReadSession<'_>,
     stages: &crate::stages::StageIndex,
 ) -> Result<HashMap<u32, Option<u32>>> {
