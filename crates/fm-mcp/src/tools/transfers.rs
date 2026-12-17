@@ -6,7 +6,6 @@ use crate::reply::ToolResult;
 use crate::save::{squad, transfers};
 
 pub fn search(arguments: &Value) -> ToolResult {
-    let path = squad::pick_save(arguments.get("save").and_then(Value::as_str))?;
     let position = arguments.get("position").and_then(Value::as_str);
     let name = arguments.get("name").and_then(Value::as_str);
     let max_age = arguments
@@ -44,6 +43,11 @@ pub fn search(arguments: &Value) -> ToolResult {
                 })
         })
         .transpose()?;
+    let league = arguments
+        .get("league")
+        .map(transfers::League::resolve)
+        .transpose()?;
+    let path = squad::pick_save(arguments.get("save").and_then(Value::as_str))?;
     transfers::search_json(
         &path,
         &transfers::Search {
@@ -54,6 +58,7 @@ pub fn search(arguments: &Value) -> ToolResult {
             min_ability,
             domestic_only,
             contract_expiry_months,
+            league,
             limit,
         },
     )

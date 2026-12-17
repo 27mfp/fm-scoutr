@@ -25,6 +25,10 @@ fn exchange(messages: &[Value]) -> Vec<Value> {
     assert!(!absent_save_root.exists());
     let mut child = Command::new(env!("CARGO_BIN_EXE_fm-mcp"))
         .env("FM_SCOUTR_SAVES", absent_save_root)
+        .env(
+            "FM_SCOUTR_NAMES",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/league-names.csv"),
+        )
         .env("FM_BRIDGE_ADDR", "127.0.0.1:0")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -205,4 +209,48 @@ fn request_ids_must_be_strings_or_integers() {
     for reply in replies {
         assert_eq!(reply["error"]["code"], -32600);
     }
+}
+
+#[test]
+fn transfer_league_checks_fog_then_unique_names_before_loading_a_save() {
+    let query = |id, league: &str, mode: &str| {
+        let mut args = json!({"league":league, "contract_expiry_months":6});
+        if !mode.is_empty() {
+            args["fog_of_war"] = json!(mode);
+        }
+        modern(id, "tools/call", call("save_transfers_search", args))
+    };
+    let replies = exchange(&[
+        query(1, "Liga Exemplo", ""),
+        query(2, "Liga Exemplo", "on"),
+        query(3, "Liga Exemplo", "off"),
+        query(4, "Liga", "off"),
+        query(5, "  liga única  ", "off"),
+        query(6, "  ", "off"),
+    ]);
+    let error = |index: usize| &replies[index]["result"]["structuredContent"]["error"];
+    assert_eq!(error(0)["details"]["fog_of_war"], "unset");
+    assert_eq!(error(1)["details"]["fog_of_war"], "on");
+    assert_eq!(error(2)["code"], "invalid_argument");
+    assert!(
+        error(2)["message"]
+            .as_str()
+            .unwrap()
+            .contains("multiple competition")
+    );
+    assert_eq!(error(3)["code"], "not_found");
+    assert!(
+        error(3)["message"]
+            .as_str()
+            .unwrap()
+            .contains("competition name map")
+    );
+    // The full name and expiry window reached the intentionally empty save root.
+    assert!(
+        error(4)["message"]
+            .as_str()
+            .unwrap()
+            .contains("no save found")
+    );
+    assert_eq!(error(5)["code"], "invalid_argument");
 }
