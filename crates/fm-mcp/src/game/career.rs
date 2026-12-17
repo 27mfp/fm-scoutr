@@ -2524,11 +2524,83 @@ pub fn meeting(arguments: &Value) -> ToolResult {
     }))
 }
 
+fn uncertain_interview() -> ToolError {
+    ToolError::new(
+        Code::PreconditionFailed,
+        Backend::GameBridge,
+        "no stable, unambiguous pending interview decline option; no response sent",
+        "Inspect game_inbox_list and game_inbox_options before making any decision.",
+    )
+}
+
+/// Inbox indexes can move. Do not infer identity or pending state from array order.
+fn pending_interview(index: i64) -> Result<(String, String), ToolError> {
+    let list = bridge::inbox_list(false, false)?;
+    let messages = list["messages"]
+        .as_array()
+        .ok_or_else(uncertain_interview)?;
+    let mut matching = messages.iter().filter(|m| m["index"] == index);
+    let message = matching.next().ok_or_else(uncertain_interview)?;
+    let id = message["id"].as_str().ok_or_else(uncertain_interview)?;
+    let title = message["title"].as_str().ok_or_else(uncertain_interview)?;
+    let headline = crate::game::labels::norm(title);
+    if list["partial"] != false
+        || matching.next().is_some()
+        || id.trim().is_empty()
+        || !["propõe entrevista", "job interview", "interview offer"]
+            .iter()
+            .any(|key| headline.contains(key))
+        || messages.iter().filter(|m| m["id"] == id).count() != 1
+        || message["can_respond"] != true
+        || message["responded"] != false
+    {
+        return Err(uncertain_interview());
+    }
+    Ok((id.to_string(), title.to_string()))
+}
+
+fn interview_decline(index: i64) -> Result<(i64, Value), ToolError> {
+    let reply = bridge::inbox_options(index, true)?;
+    let options = reply["options"]
+        .as_array()
+        .ok_or_else(uncertain_interview)?;
+    let mut matching = options.iter().enumerate().filter(|(_, o)| {
+        let label = crate::game::labels::norm(o["label"].as_str().unwrap_or_default());
+        matches!(label.as_str(), "rejeitar entrevista" | "decline interview")
+    });
+    let (position, decline) = matching.next().ok_or_else(uncertain_interview)?;
+    let option = decline["index"].as_i64().ok_or_else(uncertain_interview)?;
+    if reply["index"] != index
+        || reply["can_respond"] != true
+        || reply["responded"] != false
+        || reply.get("note") != Some(&Value::Null)
+        || matching.next().is_some()
+        // The plugin enumerates response rows in dispatch order.
+        || usize::try_from(option).ok() != Some(position)
+        || options.iter().filter(|o| o["index"] == option).count() != 1
+        || decline["dispatchable"] != true
+        || decline["disabled"] != false
+        || decline["needs_navigation"] != false
+        || decline["needs_popup"] != false
+        || decline["simple"] != true
+        || decline["response_id"].as_u64().is_none()
+        || decline["response_value"].as_u64().is_none()
+    {
+        return Err(uncertain_interview());
+    }
+    Ok((option, decline.clone()))
+}
+
 /// The `game_job_interview` tool (#129): reject or attend a club job interview invitation from
 /// the inbox (`index`) and drive the open interview screen (`BoardMeetingDynamicCard`,
 /// `TeamSpeakToDynamicCard`, or any `*Interview*DynamicCard` / `*MeetingDynamicCard`) round by
 /// round, reporting interview questions/promises/budgets (`prompts`) and response groups.
 pub fn job_interview(arguments: &Value) -> ToolResult {
+    if crate::write_guard::interview_listing(arguments)? {
+        let mut out = meeting(arguments)?;
+        out["interview"] = json!(true);
+        return Ok(out);
+    }
     let action = arguments
         .get("action")
         .and_then(Value::as_str)
@@ -2543,36 +2615,21 @@ pub fn job_interview(arguments: &Value) -> ToolResult {
     let inbox_index = arguments.get("index").and_then(Value::as_i64);
 
     if matches!(action.as_str(), "reject" | "decline") {
-        let idx = inbox_index.ok_or_else(|| {
+        let idx = inbox_index.filter(|i| *i >= 0).ok_or_else(|| {
             ToolError::invalid(
                 "game_job_interview: action \"reject\" requires the inbox message index",
                 "Pass index from game_inbox_list or game_advance's blocker.",
             )
         })?;
-        let opts_reply = bridge::inbox_options(idx, true)?;
-        let opts = opts_reply["options"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        let reject_opt = opts
-            .iter()
-            .find(|o| {
-                let low = o["label"].as_str().unwrap_or_default().to_lowercase();
-                low.contains("rejeit") || low.contains("declin") || low.contains("reject")
-            })
-            .or_else(|| {
-                opts.iter()
-                    .find(|o| o["dispatchable"] == json!(true) && o["disabled"] != json!(true))
-            })
-            .ok_or_else(|| {
-                ToolError::new(
-                    Code::NotFound,
-                    Backend::GameBridge,
-                    format!("inbox message {idx} has no reject/decline interview option"),
-                    "Call game_inbox_options to inspect its buttons.",
-                )
-            })?;
-        let opt_idx = reject_opt["index"].as_i64().unwrap_or(0);
+        // Bracket two option reads with a stable pending message. The bridge
+        // dispatch is index-based, so never guess a fallback or retry it.
+        let invitation = pending_interview(idx)?;
+        let (opt_idx, reject_opt) = interview_decline(idx)?;
+        let (current_idx, current) = interview_decline(idx)?;
+        if current_idx != opt_idx || current != reject_opt || pending_interview(idx)? != invitation
+        {
+            return Err(uncertain_interview());
+        }
         let res = bridge::inbox_respond(idx, opt_idx, true, true)?;
         return Ok(json!({
             "action": "reject",

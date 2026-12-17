@@ -942,7 +942,7 @@ pub fn list() -> Vec<Value> {
                     "type": "array", "items": {"type": ["integer", "string"]},
                     "description": "One choice per interview round: 0-based option index across groups or option label."
                 },
-                "list_only": {"type": "boolean", "default": false, "description": "Only read interview prompts and response options without pressing any choice."}
+                "list_only": {"type": "boolean", "default": false, "description": "Only inspect an already open interview. Omit index and choices; do not combine with reject or decline."}
             }),
         ),
         tool(
