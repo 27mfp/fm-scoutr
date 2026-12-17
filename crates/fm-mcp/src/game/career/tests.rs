@@ -1626,34 +1626,198 @@ fn uefa_registration_titles_route_to_game_squad_register() {
 }
 
 #[test]
-fn job_interview_reject_dispatches_decline_option() {
-    let server = ScriptedServer::start(|line| {
-        let req: Value = serde_json::from_str(line).unwrap();
-        let id = id_of(line);
-        match req["op"].as_str() {
-            Some("inbox_options") => json!({
-                "id": id,
-                "ok": true,
-                "result": {
-                    "options": [
-                        {"index": 0, "label": "Rejeitar Entrevista", "dispatchable": true},
-                        {"index": 1, "label": "Ir a Entrevista", "dispatchable": false}
-                    ]
-                }
-            })
-            .to_string(),
-            Some("inbox_respond") => {
-                assert_eq!(req["index"], json!(2));
-                assert_eq!(req["option_index"], json!(0));
-                json!({"id": id, "ok": true, "result": {"verified": true}}).to_string()
-            }
-            other => panic!("unexpected op: {other:?}"),
-        }
-    });
+fn job_interview_listing_requires_an_open_card_and_cannot_include_a_decision() {
+    let name = "game_job_interview";
+    let server = ScriptedServer::start(|line| reply(line, game_state(&[INBOX])));
     let _env = BridgeEnv::set(server.addr());
-    let out = job_interview(&json!({"index": 2, "action": "reject"})).unwrap();
-    assert_eq!(out["action"], json!("reject"));
-    assert_eq!(out["label"], json!("Rejeitar Entrevista"));
+    for mut args in [
+        json!({"list_only":true,"action":"reject","index":2}),
+        json!({"list_only":true,"action":"decline"}),
+        json!({"list_only":true,"action":"attend","index":2}),
+        json!({"list_only":true,"index":2}),
+        json!({"list_only":true,"choices":[0]}),
+        json!({"list_only":true,"choices":[]}),
+    ] {
+        for apply in [false, true] {
+            args["apply"] = json!(apply);
+            assert!(crate::engine::requires_apply(name, &args));
+            assert_eq!(
+                crate::engine::execute(name, &args).unwrap_err().code,
+                Code::InvalidArgument
+            );
+            assert_eq!(
+                job_interview(&args).unwrap_err().code,
+                Code::InvalidArgument
+            );
+        }
+    }
+    for action in ["attend", "reject"] {
+        let preview = crate::engine::execute(name, &json!({"action":action,"index":2})).unwrap();
+        assert_eq!(preview["dry_run"], true);
+    }
+    assert!(server.requests().is_empty());
+    assert_eq!(
+        crate::engine::execute(name, &json!({"list_only":true}))
+            .unwrap_err()
+            .code,
+        Code::PreconditionFailed
+    );
+    assert!(server.requests().iter().all(|q| q["op"] == "game_state"));
+}
+
+#[test]
+fn job_interview_listing_preserves_read_only_prompts_and_options() {
+    let server = meeting_server(false);
+    let _env = BridgeEnv::set(server.addr());
+    for args in [
+        json!({"list_only":true}),
+        json!({"action":"attend","list_only":true}),
+    ] {
+        assert!(!crate::engine::requires_apply("game_job_interview", &args));
+        let out = crate::engine::execute("game_job_interview", &args).unwrap();
+        assert_eq!(out["listed"], true);
+        assert_eq!(out["interview"], true);
+        assert_eq!(out["groups"].as_array().unwrap().len(), 2);
+    }
+    assert!(server.requests().iter().all(|q| matches!(
+        q["op"].as_str(),
+        Some("game_state" | "ui_find" | "translations")
+    )));
+}
+
+#[test]
+fn job_interview_live_match_guard_precedes_any_inbox_access() {
+    let server = ScriptedServer::start(|line| reply(line, json!({"is_live_match":true})));
+    let _env = BridgeEnv::set(server.addr());
+    for action in ["reject", "decline", "attend"] {
+        let args = json!({"action":action,"index":2,"apply":true});
+        assert!(crate::engine::execute("game_job_interview", &args).is_err());
+    }
+    assert_eq!(server.requests().len(), 3);
+    assert!(server.requests().iter().all(|q| q["op"] == "game_state"));
+}
+
+fn interview_server(case: &'static str) -> ScriptedServer {
+    let (mut lists, mut reads) = (0, 0);
+    ScriptedServer::start(move |line| {
+        let req: Value = serde_json::from_str(line).unwrap();
+        let result = match req["op"].as_str().unwrap() {
+            "game_state" => json!({"is_live_match":false}),
+            "inbox_list" => {
+                lists += 1;
+                let id = if case == "recycled" && lists > 1 {
+                    "job:other"
+                } else {
+                    "job:7"
+                };
+                let title = match case {
+                    "pt" => "Club propõe entrevista",
+                    "other-message" => "Contract offer",
+                    _ => "Club job interview",
+                };
+                json!({"partial":case=="partial", "messages":[
+                    {"index":2,"id":id,"title":title,"can_respond":true,"responded":false}
+                ]})
+            }
+            "inbox_options" => {
+                reads += 1;
+                let mut option = json!({"index":1,"label":"Rejeitar Entrevista","dispatchable":true,"disabled":false,"simple":true,"needs_popup":false,"needs_navigation":false,"response_id":3,"response_value":1});
+                let mut other = json!({"index":0,"label":"Ir a Entrevista","dispatchable":false,"disabled":false});
+                match case {
+                    "en" => option["label"] = json!("Decline Interview"),
+                    "unrelated" => option["label"] = json!("Attend Interview"),
+                    "fuzzy" => option["label"] = json!("Reject all player transfers"),
+                    "disabled" => option["disabled"] = json!(true),
+                    "unavailable" => option["dispatchable"] = json!(false),
+                    "ambiguous" => other["label"] = option["label"].clone(),
+                    "collision" => other["index"] = option["index"].clone(),
+                    "missing" => option["index"] = Value::Null,
+                    "negative" => option["index"] = json!(-1),
+                    "mismatch" => option["index"] = json!(2),
+                    "navigation" => option["needs_navigation"] = json!(true),
+                    "malformed" => option["simple"] = Value::Null,
+                    "no-response" => option["response_value"] = json!(-1),
+                    "drift" if reads > 1 => option["response_id"] = json!(4),
+                    _ => {}
+                }
+                json!({"index":2,"can_respond":true,"responded":case=="answered","note":null,"options":[other,option]})
+            }
+            "inbox_respond" => {
+                assert_eq!(req["index"], 2);
+                assert_eq!(req["option_index"], 1);
+                json!({"verified":true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        reply(line, result)
+    })
+}
+
+#[test]
+fn job_interview_reject_dispatches_decline_option() {
+    for (case, action, label) in [
+        ("pt", "reject", "Rejeitar Entrevista"),
+        ("en", "decline", "Decline Interview"),
+    ] {
+        let server = interview_server(case);
+        let _env = BridgeEnv::set(server.addr());
+        let out = crate::engine::execute(
+            "game_job_interview",
+            &json!({"index":2,"action":action,"apply":true}),
+        )
+        .unwrap();
+        assert_eq!(out["action"], "reject");
+        assert_eq!(out["label"], label);
+        assert_eq!(
+            server
+                .requests()
+                .iter()
+                .filter(|q| q["op"] == "inbox_respond")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn job_interview_never_guesses_a_rejection_or_uses_a_stale_response() {
+    for case in [
+        "recycled",
+        "partial",
+        "unrelated",
+        "fuzzy",
+        "disabled",
+        "unavailable",
+        "ambiguous",
+        "collision",
+        "missing",
+        "negative",
+        "mismatch",
+        "other-message",
+        "navigation",
+        "malformed",
+        "no-response",
+        "drift",
+        "answered",
+    ] {
+        let server = interview_server(case);
+        let _env = BridgeEnv::set(server.addr());
+        let args = json!({"index":2,"action":"reject","apply":true});
+        assert_eq!(
+            crate::engine::execute("game_job_interview", &args)
+                .unwrap_err()
+                .code,
+            Code::PreconditionFailed,
+            "{case}"
+        );
+        assert!(
+            server.requests().iter().all(|q| matches!(
+                q["op"].as_str(),
+                Some("game_state" | "inbox_list" | "inbox_options")
+            )),
+            "{case}"
+        );
+    }
 }
 
 #[test]

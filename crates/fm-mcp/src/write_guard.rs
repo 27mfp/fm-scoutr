@@ -97,6 +97,28 @@ fn str_arg<'a>(arguments: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
+/// A read may only inspect a card that is already open. An inbox index could open
+/// a message, and a rejection would send a response even without a card.
+pub(crate) fn interview_listing(arguments: &Value) -> Result<bool, ToolError> {
+    if !bool_true(arguments, "list_only") {
+        return Ok(false);
+    }
+    if arguments.get("index").is_some()
+        || arguments.get("choices").is_some()
+        || arguments.get("action").is_some_and(|action| {
+            !action
+                .as_str()
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("attend"))
+        })
+    {
+        return Err(ToolError::invalid(
+            "game_job_interview: list_only cannot open or answer an invitation",
+            "Use list_only on an already open card, without index, choices or a rejection.",
+        ));
+    }
+    Ok(true)
+}
+
 /// Whether this invocation of a dual read/write tool only reads and performs no mutation.
 pub fn is_read_only_call(name: &str, arguments: &Value) -> bool {
     match name {
@@ -121,9 +143,8 @@ pub fn is_read_only_call(name: &str, arguments: &Value) -> bool {
                 && !bool_true(arguments, "auto")
                 && !bool_true(arguments, "leave")
         }
-        "game_meeting" | "game_job_interview" | "game_quick_pick" => {
-            bool_true(arguments, "list_only")
-        }
+        "game_job_interview" => interview_listing(arguments).unwrap_or(false),
+        "game_meeting" | "game_quick_pick" => bool_true(arguments, "list_only"),
         "game_transfer_status" => !has_any_non_null(
             arguments,
             &["transfer_status", "loan_status", "asking_price"],
@@ -381,6 +402,9 @@ pub fn check_expect(arguments: &Value, actual: usize, what: &str) -> Result<(), 
 
 /// Enforce the unified dry-run and live-match guards and translate `apply` for the handler.
 pub fn enforce_and_prepare(tool: &Tool, arguments: &Value) -> Result<GuardDecision, ToolError> {
+    if tool.name == "game_job_interview" {
+        interview_listing(arguments)?;
+    }
     if tool.read_only || is_read_only_call(tool.name, arguments) {
         return Ok(GuardDecision::Run(arguments.clone()));
     }
