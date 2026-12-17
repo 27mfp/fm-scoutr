@@ -239,7 +239,14 @@ pub(super) fn bring_to_front(screen: &str) -> Result<(), ToolError> {
 /// unique row for it, or the event was sent and the panel never opened. The caller then falls back
 /// to its own navigation.
 pub(crate) fn open_by_event(screen: &str, panel: &str) -> Result<bool, ToolError> {
-    open_by_event_guarded(screen, panel, || Ok(()))
+    open_by_event_guarded(screen, panel, || Ok(())).map(|result| result != SecondaryOpen::NotOpened)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SecondaryOpen {
+    AlreadyOpen,
+    Opened,
+    NotOpened,
 }
 
 /// Opt-in gate for a caller whose scope must still be clear at each
@@ -248,7 +255,7 @@ pub(super) fn open_by_event_guarded(
     screen: &str,
     panel: &str,
     before_dispatch: impl Fn() -> Result<(), ToolError>,
-) -> Result<bool, ToolError> {
+) -> Result<SecondaryOpen, ToolError> {
     let club_only =
         screen == "ClubScreen" && matches!(panel, "ClubVisionCard" | "ClubSupportersCard");
     // open_panels can still contain a card for a club the manager was viewing.
@@ -257,10 +264,10 @@ pub(super) fn open_by_event_guarded(
         return Err(route_unavailable(national, panel));
     }
     if panel_open(panel)? {
-        return Ok(true);
+        return Ok(SecondaryOpen::AlreadyOpen);
     }
     let Some(tab) = ROWS.iter().find(|tab| tab.panel == panel) else {
-        return Ok(false);
+        return Ok(SecondaryOpen::NotOpened);
     };
     // Always bring the screen to the front: the tab list the plugin reads the bound object from
     // belongs to the screen on show, and a player report over it keeps it in open_panels while
@@ -279,7 +286,11 @@ pub(super) fn open_by_event_guarded(
     if !opened && let Some(national) = national {
         return Err(route_unavailable(national, panel));
     }
-    Ok(opened)
+    Ok(if opened {
+        SecondaryOpen::Opened
+    } else {
+        SecondaryOpen::NotOpened
+    })
 }
 
 /// Open `panel` from the secondary tabs of the screen already in front, without calling
