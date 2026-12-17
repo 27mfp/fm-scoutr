@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 mod job_board;
 #[cfg(test)]
+mod list_hydration_tests;
+#[cfg(test)]
 mod list_lineage_tests;
 #[cfg(test)]
 mod list_modal_tests;
@@ -219,10 +221,43 @@ fn vacancy_board(nodes: &[ui::Element]) -> bool {
         && has("Position", "PositionValid-Switch")
 }
 
-/// None is a bound vacancies board, not an empty or complete advert list.
-fn read_snapshot(centre: &ui::Element, vacancy_seen: bool) -> R<Option<Snapshot>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListPhase {
+    Initial,
+    FreshShell,
+    VacancyBoard,
+}
+
+enum ListSnapshot {
+    Adverts(Snapshot),
+    VacancyBoard,
+    UnboundShell,
+}
+
+fn unbound_adverts() -> crate::reply::ToolError {
+    unavailable(
+        "JobCentreCard is visible but has no identifiable current-advert rows, advert-specific zero count or explicit no-adverts message; inspect its visible subtree",
+    )
+}
+
+/// A complete tree with no advert evidence and at most the known filter
+/// chrome is an unbound shell, not a row, empty-list message or public board.
+fn shell_only(centre: &ui::Element, texts: &[ui::Element]) -> bool {
+    match texts {
+        [] => true,
+        [filter] => {
+            centre.contains(filter)
+                && filter.under("job-centre-filter")
+                && ui::plain(filter)
+                    .is_some_and(|text| super::labels::is_label(&text, &["Filter", "Filtrar"]))
+        }
+        _ => false,
+    }
+}
+
+fn read_snapshot(centre: &ui::Element, phase: ListPhase) -> R<ListSnapshot> {
     if let Some(list) = list_root(centre)? {
-        return snapshot(&list).map(Some);
+        return snapshot(&list).map(ListSnapshot::Adverts);
     }
     // A remove-advert event is evidence of a current advert regardless of the
     // table's template name. Do not equate every generic primary-text with an ad.
@@ -242,8 +277,8 @@ fn read_snapshot(centre: &ui::Element, vacancy_seen: bool) -> R<Option<Snapshot>
     let messages = texts(centre)?;
     // Public vacancies do not bind the club's zero count or empty message.
     // Once seen, keep this distinction even if vacancy rows unbind on a poll.
-    if names.is_empty() && (vacancy_seen || vacancy_board(&messages)) {
-        return Ok(None);
+    if names.is_empty() && (phase == ListPhase::VacancyBoard || vacancy_board(&messages)) {
+        return Ok(ListSnapshot::VacancyBoard);
     }
     let total = advertised_count(&named(centre, COUNTERS)?)?;
     let empty = messages
@@ -258,11 +293,17 @@ fn read_snapshot(centre: &ui::Element, vacancy_seen: bool) -> R<Option<Snapshot>
         ));
     }
     if names.is_empty() && !empty && total != Some(0) {
-        return Err(unavailable(
-            "JobCentreCard is visible but has no identifiable current-advert rows, advert-specific zero count or explicit no-adverts message; inspect its visible subtree",
-        ));
+        if total.is_none() && shell_only(centre, &messages) {
+            return Ok(ListSnapshot::UnboundShell);
+        }
+        return Err(unbound_adverts());
     }
-    Ok(Some((names, total.or(empty.then_some(0)))))
+    // A cold shell may bind unrelated counters or text before any stable
+    // scope appears. Do not promote that evidence on the new retry path.
+    if phase == ListPhase::FreshShell {
+        return Err(unbound_adverts());
+    }
+    Ok(ListSnapshot::Adverts((names, total.or(empty.then_some(0)))))
 }
 fn require_unobscured_list(panels: &[String]) -> R<()> {
     const MODAL: &str = "GenericModalDialog";
@@ -284,20 +325,28 @@ fn same_job_centre_lineage(a: &ui::Element, b: &ui::Element) -> bool {
     a.path == b.path && a.name == b.name && a.ancestors == b.ancestors
 }
 
-fn read_unobscured_snapshot(centre: &ui::Element, vacancy_seen: bool) -> R<Option<Snapshot>> {
+fn read_unobscured_snapshot(centre: &ui::Element, phase: ListPhase) -> R<ListSnapshot> {
     require_current_unobscured_list()?;
-    let snapshot = read_snapshot(centre, vacancy_seen)?;
-    if snapshot.is_some() && !same_job_centre_lineage(centre, &panel(&["JobCentreCard"])?) {
+    let snapshot = read_snapshot(centre, phase)?;
+    let accepting = matches!(snapshot, ListSnapshot::Adverts(_))
+        || (phase == ListPhase::FreshShell && matches!(snapshot, ListSnapshot::VacancyBoard));
+    if accepting && !same_job_centre_lineage(centre, &panel(&["JobCentreCard"])?) {
         return Err(unavailable("Job Centre changed while reading adverts"));
     }
     require_current_unobscured_list()?;
     Ok(snapshot)
 }
 
+fn list_response((ads, count): Snapshot) -> Value {
+    json!({"adverts":ads,"total":count,"scope":"visible_rows"})
+}
+
 pub(crate) fn list() -> ToolResult {
     let panels = ui::open_panels()?;
     require_unobscured_list(&panels)?;
-    if !panels.iter().any(|name| name == "JobCentreCard") {
+    let opened = if panels.iter().any(|name| name == "JobCentreCard") {
+        false
+    } else {
         if let Some(summary) = job_board::read_visible(&panels)? {
             require_current_unobscured_list()?;
             return Ok(summary);
@@ -306,28 +355,43 @@ pub(crate) fn list() -> ToolResult {
             "RecruitmentScreen",
             "JobCentreCard",
             require_current_unobscured_list,
-        )?;
-    }
-    let centre = panel(&["JobCentreCard"])?;
-    let (ads, count) = match read_unobscured_snapshot(&centre, false)? {
-        Some(known) => known,
-        None => {
-            // Vacancy rows can bind before the club's advert widget. Allow
-            // late evidence on that same card without opening or placing an ad.
-            ui::poll_for(3, || {
-                let fresh = panel(&["JobCentreCard"])?;
-                if !same_job_centre_lineage(&centre, &fresh) {
-                    return Err(unavailable("Job Centre changed while waiting for adverts"));
-                }
-                read_unobscured_snapshot(&fresh, true)
-            })?.ok_or_else(|| unavailable(
-                "Job Centre shows vacancies, not a verified list of the managed club's adverts; total unknown"
-            ).with_details(json!({"scope":"vacancy_board_only","panel":"JobCentreCard",
-                "total":null,"verified":false}))
-              .next("Inspect the club's active advert or explicit no-adverts text with game_ui_find. A vacancy list, even when empty, is not that evidence."))?
-        }
+        )? == secondary_tabs::SecondaryOpen::Opened
     };
-    Ok(json!({"adverts":ads,"total":count,"scope":"visible_rows"}))
+    let centre = panel(&["JobCentreCard"])?;
+    let mut phase = match read_unobscured_snapshot(&centre, ListPhase::Initial)? {
+        ListSnapshot::Adverts(known) => return Ok(list_response(known)),
+        ListSnapshot::VacancyBoard => ListPhase::VacancyBoard,
+        ListSnapshot::UnboundShell if opened => ListPhase::FreshShell,
+        ListSnapshot::UnboundShell => return Err(unbound_adverts()),
+    };
+    // Vacancy rows and advert widgets may bind after navigation is verified.
+    // Share one read-only budget; do not re-open the card between probes.
+    let known = ui::poll_for(3, || {
+        let fresh = panel(&["JobCentreCard"])?;
+        if !same_job_centre_lineage(&centre, &fresh) {
+            return Err(unavailable("Job Centre changed while waiting for adverts"));
+        }
+        match read_unobscured_snapshot(&fresh, phase)? {
+            ListSnapshot::Adverts(known) => Ok(Some(known)),
+            ListSnapshot::VacancyBoard => {
+                phase = ListPhase::VacancyBoard;
+                Ok(None)
+            }
+            ListSnapshot::UnboundShell => Ok(None),
+        }
+    })?;
+    if let Some(known) = known {
+        return Ok(list_response(known));
+    }
+    if phase != ListPhase::VacancyBoard {
+        return Err(unbound_adverts());
+    }
+    Err(unavailable(
+        "Job Centre shows vacancies, not a verified list of the managed club's adverts; total unknown",
+    )
+    .with_details(json!({"scope":"vacancy_board_only","panel":"JobCentreCard",
+        "total":null,"verified":false}))
+    .next("Inspect the club's active advert or explicit no-adverts text with game_ui_find. A vacancy list, even when empty, is not that evidence."))
 }
 /// Removing an advert is destructive. A matching event somewhere among several
 /// events is not a unique binding. Re-read the event, not just the button path.
