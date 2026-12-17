@@ -41,10 +41,15 @@ fm tool game_people --args '{}' |
              elif startswith("NationalPoolScreen.VisualElement-NationalTeam.") then "pool"
              elif startswith("NationalPoolScreen.NationalShortlistTool.") then "shortlist"
              else "other" end]|unique),
-          national_binding_samples}'
+          national_embedded_diagnostics,national_binding_samples}'
 ```
 
 A missing samples field is not a successful retest; check which DLL loaded.
+The national-only `national_embedded_diagnostics` counts visible name labels
+with each fixed tag, at most once per label per tag. Tags can overlap, so the
+counts need not add up to the number of labels. It contains no slot values,
+type-name strings from the game, names, IDs or keys from records. An empty
+object means no eligible label reached the probe, not that the list is empty.
 The first three unresolved paths carry a fixed set of tags, not an ordered
 trace, name, ID, record payload or exception. Interpret them as follows:
 
@@ -52,6 +57,16 @@ trace, name, ID, record payload or exception. Interpret them as follows:
   person on that label is accepted from the context, never a sibling portrait,
   nested record, rendered name or numeric link index. `embedded_link_count` or
   `embedded_person_unavailable` means the context could not be trusted.
+* `embedded_empty`: the method returned no slots at all.
+  `embedded_other_value`: at least one slot lacked the exact declared
+  person type. `embedded_no_type`, `embedded_declared_record` and
+  `embedded_declared_object` describe that slot's declaration only, not its
+  payload. These are not new identity sources: opaque slots are not read,
+  records are not opened and `EmbeddedData` is not accessed.
+* `embedded_declared_person`: a slot declared the exact person type;
+  `embedded_person`: it yielded a typed reference, not necessarily a
+  resolved identity. `embedded_read_failed` and `embedded_budget_exceeded`
+  indicate a failed or bounded probe, not an empty context.
 * No `button`, `binding_root` or `embedded_context`: check the visible **name template** hierarchy
   at that path. `show_person` and `binding_expect` indicate named wrappers;
   suffixes `_button` and `_root` distinguish a real SIButton or BindingRoot

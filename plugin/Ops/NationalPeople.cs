@@ -30,7 +30,8 @@ internal static class NationalPeople
         open.Contains(ShortlistOwner) || Array.Exists(NationalNameScope.Layouts, layout => open.Contains(layout.Panel));
 
     internal static (bool Complete, int Observed, int Unresolved) Read(string filter, Action<string, string> add,
-        List<string> open = null, Action<string> unresolvedPath = null, List<object> samples = null)
+        List<string> open = null, Action<string> unresolvedPath = null, List<object> samples = null,
+        IDictionary<string, int> embeddedDiagnostics = null)
     {
         var complete = true;
         var observed = 0;
@@ -110,7 +111,7 @@ internal static class NationalPeople
                     }
                     // Only this name control and its wrappers, never a row sibling, the
                     // entire table's source, or a cache of people from other screens.
-                    CollectEmbedded(cell, candidates);
+                    CollectEmbedded(cell, candidates, embeddedDiagnostics);
                     for (var k = 0; k <= scope; k++) CollectControl(chain[k], candidates);
                     // The title and its ShowPerson binding can be sibling children of the
                     // same player template. Never leave that template to inspect a neighbour.
@@ -220,26 +221,76 @@ internal static class NationalPeople
 
     // FM 27.2.1: NavigableLink is not an SIButton. Ask only the rendered
     // primary label for its own link context, never a sibling (e.g. portrait).
-    private static void CollectEmbedded(VisualElement cell, NationalNameScope.Identity ids)
+    private static void CollectEmbedded(VisualElement cell, NationalNameScope.Identity ids,
+        IDictionary<string, int> diagnostics)
     {
         if (cell.hierarchy.parent?.GetIl2CppType().Name != "NavigableLink") return;
-        var label = cell.TryCast<SI.Bindable.SIText>();
-        if (label == null) { ids.Reject("embedded_label_unavailable"); return; }
-        ids.Note("embedded_context");
-        if (label.EmbeddedLinkCount != 1) { ids.Reject("embedded_link_count"); return; }
-        var values = new Il2CppSystem.Collections.Generic.List<TypedValue>();
-        label.GetEmbeddedDataContextValues(values);
-        if (values.Count > 32) { ids.Reject("budget_exceeded"); return; }
-        for (var i = 0; i < values.Count; i++)
+
+        var reported = diagnostics == null ? null : new HashSet<string>(StringComparer.Ordinal);
+        void Note(string code)
         {
-            var value = values[i];
-            // Other slots are opaque. Do not follow records, link indices or
-            // string payloads; a declared person slot must itself be readable.
-            if (value?.DataType?.FullName != "FM.UI.PersonReference") continue;
-            if (value.IsNull || Inbox.Raw(value)?.TryCast<FM.UI.PersonReference>() is not { } person)
-            { ids.Reject("embedded_person_unavailable"); return; }
-            ids.Note("embedded_person");
-            ids.Add(person.GetPersistentIdentity());
+            ids.Note(code);
+            if (reported?.Add(code) != true) return;
+            diagnostics.TryGetValue(code, out var count);
+            diagnostics[code] = count + 1;
+        }
+
+        void Reject(string code)
+        {
+            Note(code);
+            ids.Reject(code);
+        }
+
+        try
+        {
+            var label = cell.TryCast<SI.Bindable.SIText>();
+            if (label == null) { Reject("embedded_label_unavailable"); return; }
+            Note("embedded_context");
+            if (label.EmbeddedLinkCount != 1) { Reject("embedded_link_count"); return; }
+            var values = new Il2CppSystem.Collections.Generic.List<TypedValue>();
+            label.GetEmbeddedDataContextValues(values);
+            var count = values.Count;
+            if (count > 32)
+            {
+                Note("embedded_budget_exceeded");
+                ids.Reject("budget_exceeded");
+                return;
+            }
+            if (count == 0) { Note("embedded_empty"); return; }
+            for (var i = 0; i < count; i++)
+            {
+                var value = values[i];
+                var type = value?.DataType?.FullName;
+                // Diagnose the declared shape only. Get/Raw is not known to be safe on
+                // opaque slots, and a record may contain references to other people.
+                if (type != "FM.UI.PersonReference")
+                {
+                    Note("embedded_other_value");
+                    switch (type)
+                    {
+                        case null or "":
+                            Note("embedded_no_type");
+                            break;
+                        case "SI.Core.Record":
+                            Note("embedded_declared_record");
+                            break;
+                        case "System.Object" or "Il2CppSystem.Object":
+                            Note("embedded_declared_object");
+                            break;
+                    }
+                    continue;
+                }
+                Note("embedded_declared_person");
+                if (value.IsNull || Inbox.Raw(value)?.TryCast<FM.UI.PersonReference>() is not { } person)
+                { Reject("embedded_person_unavailable"); return; }
+                Note("embedded_person");
+                ids.Add(person.GetPersistentIdentity());
+            }
+        }
+        catch
+        {
+            Note("embedded_read_failed");
+            throw;
         }
     }
 

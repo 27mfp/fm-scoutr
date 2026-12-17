@@ -47,8 +47,11 @@ namespace SI.Core
 {
     internal sealed record TypedValue(object Value, Type DeclaredType = null)
     {
+        public int RawReads;
+        public bool ThrowOnRawRead;
+        public bool HideDeclaredType;
         public bool IsNull => Value == null;
-        public Type DataType => DeclaredType ?? Value?.GetType();
+        public Type DataType => HideDeclaredType ? null : DeclaredType ?? Value?.GetType();
         public string AsString() => Value?.ToString();
     }
     internal class Record : Dictionary<uint, TypedValue> { }
@@ -102,7 +105,13 @@ namespace FmAgent
     {
         public static Bindings Tree = new();
         public static Bindings BindingsInstance() => Tree;
-        public static object Raw(TypedValue v) => v?.Value;
+        public static object Raw(TypedValue v)
+        {
+            if (v == null) return null;
+            v.RawReads++;
+            if (v.ThrowOnRawRead) throw new InvalidOperationException("private-fixture-raw");
+            return v.Value;
+        }
         public static string PropertyName(uint key) => key.ToString();
     }
     internal static class GameState

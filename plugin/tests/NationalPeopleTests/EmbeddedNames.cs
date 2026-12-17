@@ -45,6 +45,7 @@ internal static class EmbeddedNames
     {
         var squad = NationalNameScope.Layouts[0];
         var pool = NationalNameScope.Layouts[1];
+        RunDiagnostics(squad, check);
         foreach (var layout in NationalNameScope.Layouts)
         {
             var table = Table(layout);
@@ -198,5 +199,62 @@ internal static class EmbeddedNames
         var orphan = Read();
         check(Refused(orphan) && orphan.GetProperty("visited").GetInt32() == 0,
             "an orphaned shortlist cannot fall back to the global inbox tree");
+    }
+
+    private static void RunDiagnostics(NationalNameScope layout, Action<bool, string> check)
+    {
+        static JsonElement Counts(JsonElement reply) => reply.GetProperty("national_embedded_diagnostics");
+        static int Seen(JsonElement diagnostics, string tag) =>
+            diagnostics.TryGetProperty(tag, out var count) ? count.GetInt32() : 0;
+
+        var table = Table(layout);
+        var opaque = Label(table, "0/4/0", layout.Template, "unused-opaque");
+        var empty = Label(table, "0/4/1", layout.Template, "unused-empty");
+        Label(table, "0/4/2", layout.Template, "fixture-person");
+        var invalid = Label(table, "0/4/3", layout.Template, "unused-invalid");
+        var broken = Label(table, "0/4/4", layout.Template, "unused-broken");
+        var oversized = Label(table, "0/4/5", layout.Template, "unused-oversized");
+
+        var record = new TypedValue(new Record { { 1, Person("private-record-person") } }) { ThrowOnRawRead = true };
+        var boxed = new TypedValue(new PersonReference("private-boxed-person"), typeof(object))
+            { ThrowOnRawRead = true };
+        var missing = new TypedValue(new PersonReference("private-no-type"))
+            { HideDeclaredType = true, ThrowOnRawRead = true };
+        var scalar = new TypedValue(17) { ThrowOnRawRead = true };
+        opaque.Values.Clear();
+        opaque.Values.AddRange(new[] { record, boxed, missing, scalar, scalar });
+        empty.Values.Clear();
+        invalid.Values.Clear();
+        invalid.Values.Add(new(null, typeof(PersonReference)));
+        broken.Values.Clear();
+        broken.Values.Add(new(new PersonReference("private-broken")) { ThrowOnRawRead = true });
+        oversized.Values.AddRange(Enumerable.Repeat(scalar, 33));
+        var read = Read();
+        var counts = Counts(read);
+        check(!read.GetProperty("complete").GetBoolean() && read.GetProperty("national_name_cells").GetInt32() == 6
+            && read.GetProperty("national_unresolved").GetInt32() == 5
+            && read.GetProperty("people")[0].GetProperty("person").GetString() == "fixture-person"
+            && read.GetProperty("people").GetArrayLength() == 1,
+            "diagnostics neither promote opaque references nor change the resolved person");
+        check(Seen(counts, "embedded_context") == 6 && Seen(counts, "embedded_empty") == 1
+            && Seen(counts, "embedded_other_value") == 2 && Seen(counts, "embedded_no_type") == 1
+            && Seen(counts, "embedded_declared_record") == 1 && Seen(counts, "embedded_declared_object") == 2,
+            "diagnostics separate empty, opaque, missing-type, record and object labels");
+        check(Seen(counts, "embedded_declared_person") == 3 && Seen(counts, "embedded_person") == 1
+            && Seen(counts, "embedded_person_unavailable") == 1 && Seen(counts, "embedded_read_failed") == 1
+            && Seen(counts, "embedded_budget_exceeded") == 1,
+            "diagnostics separate declared, readable, unavailable, failing and over-budget contexts");
+        check(new[] { record, boxed, missing, scalar }.All(slot => slot.RawReads == 0)
+            && !read.ToString().Contains("private-"),
+            "no opaque value access, nested record walk, dynamic type name, or private data in diagnostics");
+        check(read.GetProperty("national_binding_samples").GetArrayLength() == 3
+            && read.GetProperty("national_binding_samples").ToString().Contains("embedded_empty"),
+            "bounded row samples retain diagnostic tags");
+        check(!Counts(Read("excluded-source")).EnumerateObject().Any(),
+            "a source filtered out of the result contributes no diagnostics");
+
+        GameState.Panels.Clear();
+        check(!Read().TryGetProperty("national_embedded_diagnostics", out _),
+            "no diagnostic field for non-national contexts");
     }
 }

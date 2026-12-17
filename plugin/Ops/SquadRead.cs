@@ -75,6 +75,7 @@ internal static class SquadRead
         // their rendered name button binds the person, not a row Record in the global tree.
         var unresolvedPaths = new List<string>();
         var samples = new List<object>();
+        var embeddedDiagnostics = nationalOnly ? new SortedDictionary<string, int>(StringComparer.Ordinal) : null;
         var national = NationalPeople.Read(filter, (id, source) =>
         {
             if (!people.TryGetValue(id, out var known))
@@ -84,7 +85,7 @@ internal static class SquadRead
                 people.Add(id, known);
             }
             known.BoundAt.Add(source);
-        }, open, path => { if (unresolvedPaths.Count < 3) unresolvedPaths.Add(path); }, samples);
+        }, open, path => { if (unresolvedPaths.Count < 3) unresolvedPaths.Add(path); }, samples, embeddedDiagnostics);
         var list = new List<Dictionary<string, object>>();
         foreach (var (person, (entries, boundAt)) in people)
         {
@@ -100,7 +101,7 @@ internal static class SquadRead
             });
         }
         list.Sort((x, y) => ((int?)x["selection_index"] ?? int.MaxValue).CompareTo((int?)y["selection_index"] ?? int.MaxValue));
-        return new Dictionary<string, object>
+        var reply = new Dictionary<string, object>
         {
             ["people"] = list,
             ["visited"] = visited,
@@ -116,6 +117,8 @@ internal static class SquadRead
                 ? "no bound record carried a person; open a squad or team selection screen"
                 : "selection_index is the record's Index: 0-10 the pitch slots, 11 and up the bench, as the team selection screen numbers them",
         };
+        if (nationalOnly) reply.Add("national_embedded_diagnostics", embeddedDiagnostics);
+        return reply;
     }
 
     private static (string Person, string PersonKey, SortedDictionary<string, string> Entries) ReadRecord(Record record)
