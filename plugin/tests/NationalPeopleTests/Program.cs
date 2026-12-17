@@ -261,3 +261,4 @@ foreach (var templateName in new[] { pool.Template, squad.Template })
 }
 
 EmbeddedNames.Run(Check);
+DirectEmbeddedData.Run(Check);

@@ -61,8 +61,17 @@ trace, name, ID, record payload or exception. Interpret them as follows:
   `embedded_other_value`: at least one slot lacked the exact declared
   person type. `embedded_no_type`, `embedded_declared_record` and
   `embedded_declared_object` describe that slot's declaration only, not its
-  payload. These are not new identity sources: opaque slots are not read,
-  records are not opened and `EmbeddedData` is not accessed.
+  payload. This path does not open records or unbox opaque slots.
+* On FM 27.2.1, the getter returned empty in the squad, national pool, and
+  shortlist. Only after a clean empty getter, a single rendered
+  `<link="0">` can use the one record in the same label's `EmbeddedData`.
+  `embedded_data_person` means one exact typed direct reference passed
+  the link and record checks. Opaque keys are not read as identities,
+  nested or duplicate person slots are refused, and no record keys or values
+  are exposed by the telemetry. A counterpart from a wrapper that conflicts,
+  or an identity repeated on another rendered label, still rejects the row.
+  `embedded_data_*` refusal tags distinguish the failed shape or ownership
+  check; they do not prove a player or list is absent.
 * `embedded_declared_person`: a slot declared the exact person type;
   `embedded_person`: it yielded a typed reference, not necessarily a
   resolved identity. `embedded_read_failed` and `embedded_budget_exceeded`

@@ -111,7 +111,7 @@ internal static class NationalPeople
                     }
                     // Only this name control and its wrappers, never a row sibling, the
                     // entire table's source, or a cache of people from other screens.
-                    CollectEmbedded(cell, candidates, embeddedDiagnostics);
+                    CollectEmbedded(cell, list.Element.Pointer, template.Pointer, cellLayout.Template, candidates, embeddedDiagnostics);
                     for (var k = 0; k <= scope; k++) CollectControl(chain[k], candidates);
                     // The title and its ShowPerson binding can be sibling children of the
                     // same player template. Never leave that template to inspect a neighbour.
@@ -221,10 +221,11 @@ internal static class NationalPeople
 
     // FM 27.2.1: NavigableLink is not an SIButton. Ask only the rendered
     // primary label for its own link context, never a sibling (e.g. portrait).
-    private static void CollectEmbedded(VisualElement cell, NationalNameScope.Identity ids,
-        IDictionary<string, int> diagnostics)
+    private static void CollectEmbedded(VisualElement cell, IntPtr list, IntPtr template,
+        string templateName, NationalNameScope.Identity ids, IDictionary<string, int> diagnostics)
     {
-        if (cell.hierarchy.parent?.GetIl2CppType().Name != "NavigableLink") return;
+        var link = cell.hierarchy.parent;
+        if (link?.GetIl2CppType()?.Name != "NavigableLink") return;
 
         var reported = diagnostics == null ? null : new HashSet<string>(StringComparer.Ordinal);
         void Note(string code)
@@ -256,7 +257,12 @@ internal static class NationalPeople
                 ids.Reject("budget_exceeded");
                 return;
             }
-            if (count == 0) { Note("embedded_empty"); return; }
+            if (count == 0)
+            {
+                Note("embedded_empty");
+                CollectEmbeddedData(label, link.Pointer, list, template, templateName, ids, Note, Reject);
+                return;
+            }
             for (var i = 0; i < count; i++)
             {
                 var value = values[i];
@@ -292,6 +298,92 @@ internal static class NationalPeople
             Note("embedded_read_failed");
             throw;
         }
+    }
+
+    // FM 27.2.1: the context getter can be empty, while EmbeddedData has one
+    // Record for the label's own <link="0">. Never inspect a sibling or a nested
+    // record; verify the entire declared shape before accessing any slot value.
+    private static void CollectEmbeddedData(SI.Bindable.SIText label, IntPtr link,
+        IntPtr list, IntPtr template, string templateName, NationalNameScope.Identity ids,
+        Action<string> note, Action<string> reject)
+    {
+        const int maxEntries = 64;
+        note("embedded_data_attempted");
+        try
+        {
+            var markup = label.text;
+            if (!SingleLocalLink(markup) || !SameLink())
+            { reject("embedded_data_link_shape"); return; }
+            var records = label.EmbeddedData;
+            if (records == null || records.Count != 1 || records[0] is not { } record
+                || record.Pointer == IntPtr.Zero)
+            { reject("embedded_data_record_shape"); return; }
+            var pointer = record.Pointer;
+            TypedValue slot = null;
+            var keys = record.Keys.GetEnumerator();
+            for (var entries = 0; keys.MoveNext(); entries++)
+            {
+                if (entries >= maxEntries) { reject("embedded_data_budget_exceeded"); return; }
+                if (!record.TryGetValue(keys.Current, out var value) || value == null || value.IsNull)
+                { reject("embedded_data_unavailable_slot"); return; }
+                switch (value.DataType?.FullName)
+                {
+                    case "FM.UI.PersonReference":
+                        if (slot != null) { reject("embedded_data_multiple_person"); return; }
+                        slot = value;
+                        break;
+                    case "SI.Core.Record":
+                        reject("embedded_data_nested_record");
+                        return;
+                    default:
+                        note("embedded_data_opaque_slot");
+                        break;
+                }
+            }
+            if (slot == null) { reject("embedded_data_no_direct_person"); return; }
+            if (!SameRecord()) { reject("embedded_data_changed"); return; }
+            // The one exact declared reference is the only slot that can be unboxed.
+            if (slot.IsNull || slot.DataType?.FullName != "FM.UI.PersonReference"
+                || Inbox.Raw(slot)?.TryCast<FM.UI.PersonReference>() is not { } person)
+            { reject("embedded_data_person_unavailable"); return; }
+            var id = person.GetPersistentIdentity();
+            if (string.IsNullOrWhiteSpace(id) || id.Length > 160 || Array.Exists(id.ToCharArray(), char.IsControl))
+            { reject("embedded_data_invalid_identity"); return; }
+            if (!SameRecord()) { reject("embedded_data_changed"); return; }
+            note("embedded_data_person");
+            ids.Add(id);
+
+            bool SameLink()
+            {
+                if (link == IntPtr.Zero || !UiControl.Shown(label) || label.hierarchy.parent?.Pointer != link
+                    || label.name != "primary-text" || label.EmbeddedLinkCount != 1
+                    || !string.Equals(label.text, markup, StringComparison.Ordinal))
+                    return false;
+                var chain = NameChain(label, list);
+                return chain != null && chain.Exists(v => v.Pointer == template && v.name == templateName);
+            }
+
+            bool SameRecord()
+            {
+                if (!SameLink()) return false;
+                var current = label.EmbeddedData;
+                return current != null && current.Count == 1 && current[0]?.Pointer == pointer && SameLink();
+            }
+        }
+        catch { reject("embedded_data_read_failed"); }
+    }
+
+    private static bool SingleLocalLink(string label)
+    {
+        if (string.IsNullOrEmpty(label) || label.Length > 1024) return false;
+        const string opening = "<link=\"0\">", closing = "</link>";
+        var start = label.IndexOf("<link", StringComparison.OrdinalIgnoreCase);
+        if (start < 0 || !label.AsSpan(start).StartsWith(opening.AsSpan(), StringComparison.Ordinal)) return false;
+        var afterOpen = start + opening.Length;
+        var end = label.IndexOf("</link", StringComparison.OrdinalIgnoreCase);
+        return end > afterOpen && label.AsSpan(end).StartsWith(closing.AsSpan(), StringComparison.Ordinal)
+            && label.IndexOf("<link", afterOpen, StringComparison.OrdinalIgnoreCase) < 0
+            && label.IndexOf("</link", end + closing.Length, StringComparison.OrdinalIgnoreCase) < 0;
     }
 
     private static void CollectShowPerson(VisualElement template, NationalNameScope.Identity ids)

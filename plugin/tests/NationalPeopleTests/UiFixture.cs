@@ -49,12 +49,17 @@ namespace SI.Core
     {
         public int RawReads;
         public bool ThrowOnRawRead;
+        public Action OnRawRead;
         public bool HideDeclaredType;
         public bool IsNull => Value == null;
         public Type DataType => HideDeclaredType ? null : DeclaredType ?? Value?.GetType();
         public string AsString() => Value?.ToString();
     }
-    internal class Record : Dictionary<uint, TypedValue> { }
+    internal class Record : Dictionary<uint, TypedValue>
+    {
+        private static int nextPointer;
+        public IntPtr Pointer { get; } = new(++nextPointer);
+    }
 }
 namespace FM.UI { internal sealed record PersonReference(string Id) { public string GetPersistentIdentity() => Id; } }
 namespace SI.Bindable
@@ -66,6 +71,21 @@ namespace SI.Bindable
         public int Reads;
         public int EmbeddedLinkCount = 1;
         public bool ThrowOnRead;
+        public string text;
+        public List<Record> EmbeddedRecords = new();
+        public bool ThrowOnEmbeddedData;
+        public Action<SIText> OnEmbeddedRead;
+        public int EmbeddedReads;
+        public List<Record> EmbeddedData
+        {
+            get
+            {
+                EmbeddedReads++;
+                if (ThrowOnEmbeddedData) throw new InvalidOperationException("private-fixture-embedded");
+                OnEmbeddedRead?.Invoke(this);
+                return EmbeddedRecords;
+            }
+        }
         public void GetEmbeddedDataContextValues(Il2CppSystem.Collections.Generic.List<TypedValue> values)
         {
             Reads++;
@@ -109,6 +129,7 @@ namespace FmAgent
         {
             if (v == null) return null;
             v.RawReads++;
+            v.OnRawRead?.Invoke();
             if (v.ThrowOnRawRead) throw new InvalidOperationException("private-fixture-raw");
             return v.Value;
         }
