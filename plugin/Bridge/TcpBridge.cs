@@ -512,6 +512,7 @@ internal static class Ops
                 return SendEvent.Run(request.Raw);
             case "ui_find":
             case "ui_press":
+            case "ui_press_copy_tactic_source":
             case "ui_hover":
             case "ui_pointer":
             case "ui_set_value":

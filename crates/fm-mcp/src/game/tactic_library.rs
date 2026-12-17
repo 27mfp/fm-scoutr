@@ -141,7 +141,7 @@ fn copy_source_snapshot(
     let source = before["tactic"]
         .as_str()
         .ok_or_else(|| unavailable("no active tactic name for Copy Tactic"))?;
-    captured::copy_source(now, source, slots(before)?.len() == 1)
+    captured::copy_source(now, source, slots(before)?.len())
 }
 
 const DO_NOT_REPEAT_COPY: &str =
@@ -156,7 +156,12 @@ fn copy_stop(
         .with_details(json!({"step":step,"before":before,"verified":false}))
 }
 const COPY_RECEIPT_STEP: &str = "Copy Tactic: one stable new destination slot";
-fn wait_copy(owner: &ui::Element, before: &Value, opened: Option<&ui::Element>) -> R<CopyOutcome> {
+fn wait_copy(
+    owner: &ui::Element,
+    before: &Value,
+    opened: Option<&ui::Element>,
+    require_named_destination: bool,
+) -> R<CopyOutcome> {
     let mut previous = None;
     let mut last_observed = None;
     verified(COPY_RECEIPT_STEP, || {
@@ -174,7 +179,16 @@ fn wait_copy(owner: &ui::Element, before: &Value, opened: Option<&ui::Element>) 
             if let Some(n) = &now {
                 last_observed = Some(n.clone());
             }
-            now.and_then(|n| copy_destination(before, &n).map(|d| CopyOutcome::Destination(d, n)))
+            now.and_then(|n| {
+                let d = copy_destination(before, &n)?;
+                // After a two-source row dispatch, a bare number (or the bare source
+                // title) cannot confirm which source produced the new rendered slot.
+                if require_named_destination && (n["slot"] != d || n["tactic"] == before["tactic"])
+                {
+                    return None;
+                }
+                Some(CopyOutcome::Destination(d, n))
+            })
         };
         if outcome.is_some() && outcome == previous {
             Ok(outcome)
@@ -191,7 +205,7 @@ fn wait_copy(owner: &ui::Element, before: &Value, opened: Option<&ui::Element>) 
 }
 
 fn copy_receipt(owner: &ui::Element, before: &Value, opened: &ui::Element) -> ToolResult {
-    let mut result = wait_copy(owner, before, Some(opened))?;
+    let mut result = wait_copy(owner, before, Some(opened), false)?;
     if let CopyOutcome::SelectSource(expected) = result {
         let exact = || -> R<captured::CopySource> {
             if maybe_panel(&["GenericModalDialog", "DeleteTacticDialog"])?.is_some() {
@@ -212,9 +226,10 @@ fn copy_receipt(owner: &ui::Element, before: &Value, opened: &ui::Element) -> To
         let source = exact()
             .and_then(|_| exact())
             .map_err(|err| copy_stop("verify Copy Tactic source before dispatch", before, err))?;
-        captured::press_copy_source(&source)
+        let two_sources = source.two_sources();
+        captured::press_copy_source(&source, owner, opened, before)
             .map_err(|err| copy_stop("Copy Tactic source dispatch unverified", before, err))?;
-        result = wait_copy(owner, before, None)?;
+        result = wait_copy(owner, before, None, two_sources)?;
     }
     let CopyOutcome::Destination(destination, after) = result else {
         return Err(unavailable("Copy Tactic has no verified new destination"));
@@ -363,6 +378,9 @@ pub(crate) fn slot(v: &Value) -> ToolResult {
     }
     if action == "rename" && old["tactic"] == next {
         return Ok(json!({"slot":wanted,"verified":true,"changed":false}));
+    }
+    if action == "duplicate" && slots(&old)?.len() == 2 {
+        captured::require_two_source_copy_capability()?;
     }
     let opener = checked_click(|| {
         if floating_menu()?.is_some()
