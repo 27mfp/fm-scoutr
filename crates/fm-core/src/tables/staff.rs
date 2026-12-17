@@ -1107,6 +1107,23 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<StaffTable> 
 }
 
 pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<StaffTable> {
+    read_with_name_starts(session, &HashSet::new()).map(|(table, _)| table)
+}
+
+/// Use the staff table's own object discovery, not a byte search for a UID. Each
+/// distinct person is visited once, even if several clubs list that person.
+pub(crate) fn edit_name_starts(
+    session: &ReadSession<'_>,
+    uids: &HashSet<u32>,
+) -> Result<HashMap<u32, i64>> {
+    read_with_name_starts(session, uids).map(|(_, starts)| starts)
+}
+
+fn read_with_name_starts(
+    session: &ReadSession<'_>,
+    wanted: &HashSet<u32>,
+) -> Result<(StaffTable, HashMap<u32, i64>)> {
+    let mut starts = HashMap::new();
     let layouts = staff_layouts_for(session.info)?;
     let database = session.game_db()?;
     let game_db = database.bytes.as_slice();
@@ -1122,7 +1139,11 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<StaffTable> {
     let pindexes: HashSet<u32> = player_records.pindexes.iter().copied().collect();
     let players_ms = index.locate_ms;
 
-    let decoder = PersonDecoder::new(layouts.person_blocks, &index.pools, index.clock, club_index);
+    let mut person_layout = layouts.person_blocks.clone();
+    if !wanted.is_empty() {
+        person_layout.require_unique_candidate = true;
+    }
+    let decoder = PersonDecoder::new(&person_layout, &index.pools, index.clock, club_index);
     let contract_decoder = ContractDecoder::new(layouts.contracts, club_index);
     let human_selector = first_human_selector(&humans, layouts.humans)?;
     let mut counts = StaffCounts::default();
@@ -1336,7 +1357,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<StaffTable> {
         // Where the human's own block can store a personality byte the ordinary search skips,
         // his window ends at his closing header, so the block of whoever follows is never his.
         if let Some((closing_at, _)) = closing
-            && (layouts.person_blocks.require_unique_candidate
+            && (person_layout.require_unique_candidate
                 || (is_human_manager && human_floor.is_some()))
         {
             person_boundary = Some(closing_at as i64);
@@ -1353,6 +1374,42 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<StaffTable> {
         {
             person =
                 decoder.decode_person_with_floor(game_db, window_start, window_end, floor as u8)?;
+        }
+        if wanted.contains(&values.uid) {
+            // A read may report partial data. A write needs one bounded, uniquely
+            // framed staff object, never a human manager or a neighbouring block.
+            let invalid = || {
+                Error::Patch(format!(
+                    "staff uid {} has no unique editable person block",
+                    values.uid
+                ))
+            };
+            let start = person.as_ref().ok_or_else(invalid)?.start_offset;
+            // The uncontracted reader starts searching at the header itself.
+            // A writable name block must also be past all fixed staff data.
+            let layout = layouts.staff;
+            let entries =
+                byte_at(game_db, header + layout.entry_count_offset).ok_or_else(invalid)?;
+            let ability_end = header
+                + layout.ability_base_offset
+                + layout.entry_bytes * i64::from(entries)
+                + layout.block_40_offset
+                + layout.block_40_count;
+            if values.kind as i64 != layout.staff_kind
+                || closing.is_none()
+                || start + person_layout.trait_bits_offset_from_block_start
+                    < ability_end.max(window_start as i64)
+                || locate_listed_header(
+                    game_db,
+                    person_id,
+                    player_records,
+                    layouts.staff,
+                    pindex_offset,
+                )? != Some(header)
+                || starts.insert(values.uid, start).is_some()
+            {
+                return Err(invalid());
+            }
         }
         if person.is_some() {
             counts.persons_with_block += 1;
@@ -1475,7 +1532,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<StaffTable> {
     }
     let rows_ms = rows_started.elapsed().as_secs_f64() * 1000.0;
 
-    Ok(StaffTable {
+    let table = StaffTable {
         staff,
         staff_lists,
         counts,
@@ -1487,7 +1544,8 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<StaffTable> {
         roles_ms,
         objects_ms,
         rows_ms,
-    })
+    };
+    Ok((table, starts))
 }
 
 /// `adaptability` and the layout's ratings, in `StaffAttributes`' field order.

@@ -1,4 +1,4 @@
-//! Editing a player's numbers in `game_db`, in place and within a fixed width.
+//! Editing numbers and person-name references in `game_db`, within a fixed width.
 //!
 //! Every reader in this crate is one-way: it decodes records and builds JSON. Editing needs the
 //! other direction, and the boundary it may cross is narrow on purpose. A field is writable only
@@ -6,10 +6,9 @@
 //! width and encoding, and the value fits in that width. That is why the writable fields are the
 //! numbers a player record holds at a fixed position — current and potential ability, the
 //! fifty-four attributes, condition, match sharpness, transfer value, height, the three
-//! reputation figures and both foot strengths — and why nothing variable-length (a name, a
-//! contract, a list) is writable yet: those move every following byte of a 232 MB section, and a
-//! writer that does that without a copy of the game to check against is a writer that silently
-//! corrupts saves.
+//! reputation figures and both foot strengths — plus fixed-width contract fields and existing
+//! first/surname/common-name references. No strings or lists are resized: those would move
+//! every following byte of a 232 MB section.
 //!
 //! A patch returns the byte range it changed in the *decompressed* section, which is what a
 //! rewritten save is then checked against: the sections a patch did not name must come back
@@ -32,10 +31,13 @@ use crate::tables::session::ReadSession;
 
 mod apply;
 mod journal;
+mod names;
 mod preset;
 
-pub use apply::{AppliedEdit, ApplyReport, Phase, apply, apply_with_progress};
+pub use apply::{AppliedEdit, ApplyReport, Phase, apply, apply_values, apply_with_progress};
 pub use journal::{EditRecord, Journal, Restored, UndoReport, undo};
+use names::NameIndex;
+pub use names::{NameField, PatchValue};
 pub use preset::{
     Preset, PresetField, PresetOp, apply_preset, apply_preset_with_progress, builtin_preset,
     builtin_presets,
@@ -51,6 +53,7 @@ pub fn field_names() -> String {
     let mut names = vec!["ability.current", "ability.potential", "attribute.<name>"];
     names.extend(FIXED_FIELDS.iter().map(|spec| spec.name));
     names.extend(CONTRACT_FIELDS.iter().map(|spec| spec.name));
+    names.extend(names::NAME_FIELDS.iter().map(|(name, _)| *name));
     names.join(", ")
 }
 
@@ -307,7 +310,7 @@ impl ContractField {
     }
 }
 
-/// One writable field: an ability, a named attribute, a [`FixedField`], or a [`ContractField`].
+/// One writable fixed-width field. Name references have their own UID namespace and pool.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Field {
     AbilityCurrent,
@@ -315,6 +318,7 @@ pub enum Field {
     Attribute(String),
     Fixed(FixedField),
     Contract(ContractField),
+    Name(NameField),
 }
 
 impl Field {
@@ -333,6 +337,8 @@ impl Field {
             name => {
                 if let Some(fixed) = FixedField::named(name) {
                     Field::Fixed(fixed)
+                } else if let Some(name) = NameField::named(name) {
+                    Field::Name(name)
                 } else {
                     Field::Contract(ContractField::named(name)?)
                 }
@@ -393,6 +399,7 @@ impl Field {
             Field::Attribute(name) => format!("attribute.{name}"),
             Field::Fixed(field) => String::from(field.name()),
             Field::Contract(field) => String::from(field.name()),
+            Field::Name(field) => String::from(field.name()),
         }
     }
 
@@ -403,6 +410,7 @@ impl Field {
             Field::Attribute(_) => 1,
             Field::Fixed(field) => field.width(),
             Field::Contract(field) => field.width(),
+            Field::Name(_) => 4,
         }
     }
 
@@ -417,6 +425,7 @@ impl Field {
             Field::Attribute(_) => (1, ATTRIBUTE_DISPLAY_MAX),
             Field::Fixed(field) => field.range(),
             Field::Contract(field) => field.range(),
+            Field::Name(_) => (0, fm27::PERSON_BLOCKS.name_id_limit as u32 - 1),
         }
     }
 
@@ -439,6 +448,7 @@ impl Field {
                 .map(|value| FieldValue::Number(u32::from(value))),
             Field::Fixed(field) => db.fixed(uid, *field).map(FieldValue::Number),
             Field::Contract(field) => db.contract(uid, *field),
+            Field::Name(field) => field.read_id(db, uid).map(FieldValue::Number),
         }
     }
 
@@ -450,6 +460,7 @@ impl Field {
             Field::Attribute(name) => db.set_attribute(uid, name, value),
             Field::Fixed(field) => db.set_fixed(uid, *field, value),
             Field::Contract(field) => db.set_contract(uid, *field, value),
+            Field::Name(field) => field.write_id(db, uid, value),
         }
     }
 
@@ -489,7 +500,7 @@ impl Field {
                 })?;
                 FieldValue::Date(date)
             }
-            Field::Fixed(_) | Field::Contract(_) => {
+            Field::Fixed(_) | Field::Contract(_) | Field::Name(_) => {
                 let mut value = 0u32;
                 for (index, byte) in bytes.iter().enumerate() {
                     value |= u32::from(*byte) << (8 * index);
@@ -554,6 +565,7 @@ pub struct GameDb {
     bytes: Vec<u8>,
     players: HashMap<u32, u64>,
     contracts: HashMap<u32, ContractOffsets>,
+    names: Option<NameIndex>,
     layout: &'static PlayerRecordLayout,
 }
 
@@ -567,10 +579,44 @@ impl GameDb {
     /// `contract_uids` so [`Field::Contract`] fields can be read and written without decoding all
     /// sixty thousand contracts.
     pub fn read_for(container: &Container, info: &SaveInfo, contract_uids: &[u32]) -> Result<Self> {
+        Self::read_targets(container, info, contract_uids, &[])
+    }
+
+    /// Locate every requested field for a preview, edit or fresh read-back.
+    /// A player UID never implicitly resolves to a staff UID, or vice versa.
+    pub fn read_for_patch<'a>(
+        container: &Container,
+        info: &SaveInfo,
+        fields: impl IntoIterator<Item = (u32, &'a Field)>,
+    ) -> Result<Self> {
+        let mut contracts = Vec::new();
+        let mut names = Vec::new();
+        for (uid, field) in fields {
+            match field {
+                Field::Contract(_) => contracts.push(uid),
+                Field::Name(name) => names.push((uid, *name)),
+                _ => {}
+            }
+        }
+        Self::read_targets(container, info, &contracts, &names)
+    }
+
+    fn read_targets(
+        container: &Container,
+        info: &SaveInfo,
+        contract_uids: &[u32],
+        names: &[(u32, NameField)],
+    ) -> Result<Self> {
+        if !names.is_empty() {
+            NameField::check_layout(info)?;
+        }
         let session = ReadSession::new(container, info);
         let bytes = session.game_db()?.bytes.clone();
         let index = session.player_index()?;
         let mut db = Self::from_located(bytes, &index.records.record_offsets, index.record_layout)?;
+        if !names.is_empty() {
+            db.names = Some(NameIndex::bind(&session, &db, names)?);
+        }
         if !contract_uids.is_empty() {
             let clubs = session.clubs()?;
             let contract_layout = if index.major() == 26 {
@@ -626,6 +672,7 @@ impl GameDb {
             bytes,
             players,
             contracts: HashMap::new(),
+            names: None,
             layout,
         })
     }

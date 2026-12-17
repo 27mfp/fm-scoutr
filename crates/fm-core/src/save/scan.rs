@@ -134,13 +134,18 @@ pub fn player_layouts(
 
 /// Where one name pool's entries sit: `entry_offsets[i]` is the offset of entry i's byte
 /// length word, with that many UTF-8 bytes after it.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PoolIndex {
     entry_offsets: Vec<usize>,
     pool_name: &'static str,
 }
 
 impl PoolIndex {
+    /// The table was indexed only after verifying that each ID equals its ordinal.
+    pub(crate) fn ids(&self) -> std::ops::Range<u32> {
+        0..self.entry_offsets.len() as u32
+    }
+
     /// The name stored at `index`, or None for the missing id, an out-of-range index, or a
     /// blank entry.
     pub fn name_at<'a>(&self, buf: &'a [u8], index: u32) -> Result<Option<&'a str>> {
@@ -176,7 +181,7 @@ impl PoolIndex {
 }
 
 /// The three pools in stored order, and the first byte after the last one.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct NamePools {
     pub first_names: PoolIndex,
     pub surnames: PoolIndex,

@@ -3312,21 +3312,21 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "save_presets_list",
-            "List fixed-width player fields and available bulk presets.",
+            "List fixed-width player fields, staff name references and available bulk presets.",
             json!({}),
             json!([]),
         ),
         tool_requiring(
             "save_patch",
-            "Write fixed-width edits to a new save and record the verification journal.",
+            "Write fixed-width edits to a new save and record the verification journal. Name references require a registered build and game_db schema 4000, even with allow_borrowed_layout. Name tables and inline legal names never change.",
             json!({
                 "save": {"description": "Path of the source save.", "type": "string", "minLength": 1},
                 "output": {"description": "Path for a new save copy.", "type": "string", "minLength": 1},
                 "journal": {"description": "Path of the patch journal.", "type": "string", "minLength": 1},
                 "allow_borrowed_layout": {"description": "Allow editing a save on a borrowed layout.", "type": "boolean", "default": false},
-                "edits": {"description": "List of player field edits.", "type": "array", "items": {"type": "object", "properties": {"uid": {"description": "Player UID.", "type": "integer", "minimum": 0, "maximum": u32::MAX},
-                "field": {"description": "Writable field name (see save_presets_list).", "type": "string", "minLength": 1},
-                "value": {"description": "New value (integer, YYYY-MM-DD for contract.start/contract.end/loan.end, or squad status name/code for contract.squad_status).", "type": ["integer", "string"]}}, "required": ["uid", "field", "value"], "additionalProperties": false}, "minItems": 1, "maxItems": 500}
+                "edits": {"description": "List of fixed-width edits.", "type": "array", "items": {"type": "object", "properties": {"uid": {"description": "Player UID, or a non-human staff UID only for staff.* name fields.", "type": "integer", "minimum": 0, "maximum": u32::MAX},
+                "field": {"description": "Writable field (see save_presets_list). Name fields: first_name_id, surname_id, common_name_id; prefix with staff. for staff.", "type": "string", "minLength": 1},
+                "value": {"description": "Integer, YYYY-MM-DD for contract.start/contract.end/loan.end, or squad status name/code for contract.squad_status. For name fields: existing ID (including zero) or exact unique case-sensitive text in that save’s matching table. Digit strings mean IDs; missing references cannot be requested.", "type": ["integer", "string"]}}, "required": ["uid", "field", "value"], "additionalProperties": false}, "minItems": 1, "maxItems": 500}
             }),
             json!(["save", "output", "journal", "edits"]),
         ),
