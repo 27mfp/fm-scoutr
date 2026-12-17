@@ -105,11 +105,12 @@ fn copy_destination(before: &Value, after: &Value) -> Option<u64> {
         .and_then(|s| s.strip_suffix(')'))
         .and_then(|n| n.parse::<u32>().ok())
         .is_some_and(|n| n >= 2);
-    // The captured PT destination is named "Cópia de: <full source>".
-    // Accept that exact prefix only on the newly added, active slot.
-    let portuguese_copy = now.strip_prefix("Cópia de: ") == Some(label);
+    // EN/PT captions observed on FM's new active destination.
+    let localized_copy = ["Copy of: ", "Cópia de: "]
+        .into_iter()
+        .any(|prefix| now.strip_prefix(prefix) == Some(label));
     ((active == source && now == label)
-        || (active == dest && (now == label || numbered_copy || portuguese_copy)))
+        || (active == dest && (now == label || numbered_copy || localized_copy)))
         .then_some(dest)
 }
 fn picker_snapshot(owner: &ui::Element) -> R<Option<Value>> {
