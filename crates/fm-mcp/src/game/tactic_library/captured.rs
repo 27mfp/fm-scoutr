@@ -457,7 +457,7 @@ fn submenu(sheet: &ui::Element, opener: &ui::Element) -> R<ui::Element> {
     })?;
     Ok(menu)
 }
-// Observed PT caption in the Quick Pick -> Manage Team Line-up submenu.
+// Observed EN/PT captions in the Quick Pick -> Manage Team Line-up submenu.
 // Its suffix is game data, not a locator or evidence of an action binding.
 // Never infer that a name is unused: UI traversal covers rendered entries only.
 fn refuse_visible_duplicate(rows: &[Row], name: &str) -> R<()> {
@@ -465,9 +465,10 @@ fn refuse_visible_duplicate(rows: &[Row], name: &str) -> R<()> {
         r.label.eq_ignore_ascii_case(name)
             || (r.typed_row
                 && r.row.name.as_deref() == Some("text")
-                && r.label
-                    .strip_prefix("Usar selecção ")
-                    .is_some_and(|visible_name| visible_name.eq_ignore_ascii_case(name)))
+                && ["Use Selection ", "Usar selecção "]
+                    .into_iter()
+                    .filter_map(|prefix| r.label.strip_prefix(prefix))
+                    .any(|visible_name| visible_name.eq_ignore_ascii_case(name)))
     });
     if exists {
         return Err(unavailable(

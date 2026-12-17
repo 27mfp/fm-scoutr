@@ -959,6 +959,9 @@ fn captured_manager_already_open_disallows_all_writes() {
 fn an_owned_use_selection_row_blocks_same_name_save_without_new_writes() {
     for case in [
         "visible",
+        "visible en",
+        "case en",
+        "near match en",
         "case",
         "late",
         "duplicate rows",
@@ -968,6 +971,7 @@ fn an_owned_use_selection_row_blocks_same_name_save_without_new_writes() {
         "near match",
         "empty menu",
     ] {
+        let en = case.ends_with(" en");
         let mut phase = 0;
         let mut submenu_reads = 0;
         let srv = ScriptedServer::start(move |s| {
@@ -992,15 +996,34 @@ fn an_owned_use_selection_row_blocks_same_name_save_without_new_writes() {
                     ];
                     if phase == 1 || phase == 2 {
                         xs.push(el("0/22", "FloatingElement", "VisualElement", None));
-                        rows(&mut xs, 0, &["Gerir formação inicial da equipa"]);
+                        rows(
+                            &mut xs,
+                            0,
+                            &[if en {
+                                "Manage Team Line-up"
+                            } else {
+                                "Gerir formação inicial da equipa"
+                            }],
+                        );
                     }
                     if phase == 2 {
                         if q["under"] == "0/22" && q["type"] == "DropdownRow" {
                             submenu_reads += 1;
                         }
-                        rows(&mut xs, 1, &["Gravar selecção da equipa", "Gerir selecção"]);
+                        rows(
+                            &mut xs,
+                            1,
+                            if en {
+                                &["Save Team Selection", "Manage Selection"]
+                            } else {
+                                &["Gravar selecção da equipa", "Gerir selecção"]
+                            },
+                        );
                         let captions: &[&str] = match case {
                             "visible" | "partial" => &["Usar selecção B-PT-02"],
+                            "visible en" => &["Use Selection B-PT-02"],
+                            "case en" => &["Use Selection b-pt-02"],
+                            "near match en" => &["Use Selection B-PT-021"],
                             "case" => &["Usar selecção b-pt-02"],
                             "duplicate rows" => &["Usar selecção B-PT-02", "Usar selecção B-PT-02"],
                             "late" if submenu_reads >= 5 => &["Usar selecção B-PT-02"],
@@ -1067,7 +1090,10 @@ fn an_owned_use_selection_row_blocks_same_name_save_without_new_writes() {
             .requests()
             .iter()
             .any(|q| q["op"] == "ui_press" && q["path"] == "0/22/1/0/0");
-        if matches!(case, "unrelated" | "near match" | "empty menu") {
+        if matches!(
+            case,
+            "unrelated" | "near match" | "near match en" | "empty menu"
+        ) {
             assert!(
                 pressed_save,
                 "{case} incorrectly treated as a duplicate: {err:?}"
@@ -1175,6 +1201,7 @@ fn copy_source_submenu_requires_one_exact_current_typed_row() {
     for (case, expected_presses) in [
         ("ok pt", 3),
         ("ok en", 3),
+        ("two occupied sources en", 2),
         ("ok captured hidden child", 3),
         ("hidden child visible", 2),
         ("hidden child wrong name", 2),
@@ -1202,14 +1229,15 @@ fn copy_source_submenu_requires_one_exact_current_typed_row() {
     ] {
         let mut stage = if case == "pre-existing submenu" { 2 } else { 0 };
         let mut child_reads = 0;
+        let en = matches!(case, "ok en" | "two occupied sources en");
         let srv = ScriptedServer::start(move |s| {
             let q: Value = serde_json::from_str(s).unwrap();
-            let source = "4-3-3 MD Com Extremos - Gegenpress";
-            let copy = if case == "ok en" {
-                "Copy Tactic"
+            let source = if en {
+                "4-3-3 DM Wide - Gegenpress"
             } else {
-                "Copiar Táctica"
+                "4-3-3 MD Com Extremos - Gegenpress"
             };
+            let copy = if en { "Copy Tactic" } else { "Copiar Táctica" };
             let result = match q["op"].as_str().unwrap() {
                 "game_state" => json!({"is_live_match":false}),
                 "ui_find" => {
@@ -1218,7 +1246,7 @@ fn copy_source_submenu_requires_one_exact_current_typed_row() {
                     } else {
                         "0/2"
                     };
-                    let el_text = |suffix: &str, text, ancestors: &[&str]| {
+                    let el_text = |suffix: &str, text: &str, ancestors: &[&str]| {
                         fake::element(
                             &format!("{picker}/{suffix}"),
                             Some("text"),
@@ -1228,12 +1256,15 @@ fn copy_source_submenu_requires_one_exact_current_typed_row() {
                         )
                     };
                     let pt_copy_active = stage == 3 && case == "ok captured hidden child";
-                    let copied = format!("Cópia de: {source}");
+                    let en_copy_active = stage == 3 && case == "ok en";
+                    let copied = format!("{}: {source}", if en { "Copy of" } else { "Cópia de" });
                     let mut xs = vec![
                         el(picker, "tactics-picker", "Panel", None),
                         el_text(
                             "0",
-                            if (case == "active changed" && stage == 2) || pt_copy_active {
+                            if en_copy_active {
+                                "3"
+                            } else if (case == "active changed" && stage == 2) || pt_copy_active {
                                 "2"
                             } else {
                                 "1"
@@ -1242,7 +1273,11 @@ fn copy_source_submenu_requires_one_exact_current_typed_row() {
                         ),
                         el_text(
                             "1",
-                            if pt_copy_active { &copied } else { source },
+                            if pt_copy_active || en_copy_active {
+                                &copied
+                            } else {
+                                source
+                            },
                             &["text-icon", "active", "tactics-picker"],
                         ),
                         fake::element(
@@ -1253,13 +1288,14 @@ fn copy_source_submenu_requires_one_exact_current_typed_row() {
                             &["dropdown", "tactics-picker", "Header"],
                         ),
                     ];
+                    if case == "two occupied sources en" {
+                        xs.push(el_text("6", "2", &["tactics-picker"]));
+                    }
                     if stage == 3 && case != "uncertain dispatch" {
                         xs.push(el_text(
                             "6",
-                            if pt_copy_active {
+                            if pt_copy_active || en_copy_active {
                                 "1"
-                            } else if case == "ok en" {
-                                "3"
                             } else {
                                 "2"
                             },
@@ -1268,7 +1304,7 @@ fn copy_source_submenu_requires_one_exact_current_typed_row() {
                     }
                     if stage == 1 || stage == 2 {
                         xs.push(el("0/22", "FloatingElement", "VisualElement", None));
-                        let (create, load) = if case == "ok en" {
+                        let (create, load) = if en {
                             ("Create New Tactic", "Load Tactic")
                         } else {
                             ("Criar Nova Táctica", "Carregar Táctica")
@@ -1402,6 +1438,9 @@ fn copy_source_submenu_requires_one_exact_current_typed_row() {
                         if case == "duplicate" {
                             xs.extend(row(2, source));
                         }
+                        if case == "two occupied sources en" {
+                            xs.extend(row(1, "Copy of: 4-3-3 DM Wide - Gegenpress"));
+                        }
                         if case == "unexpected dialog" {
                             xs.push(el("0/3", "GenericModalDialog", "Panel", None));
                         }
@@ -1465,6 +1504,14 @@ fn copy_source_submenu_requires_one_exact_current_typed_row() {
                 if case == "ok en" { 3 } else { 2 }
             );
             assert_eq!(data["verified"], true);
+            if case == "ok en" {
+                assert_eq!(data["after"]["slots"], json!([1, 3]));
+                assert_eq!(data["after"]["slot"], 3);
+                assert_eq!(
+                    data["destination_name"],
+                    "Copy of: 4-3-3 DM Wide - Gegenpress"
+                );
+            }
             if case == "ok captured hidden child" {
                 assert_eq!(data["after"]["slots"], json!([1, 2]));
                 assert_eq!(data["after"]["slot"], 2);
@@ -1490,7 +1537,7 @@ fn copy_source_submenu_requires_one_exact_current_typed_row() {
 }
 
 #[test]
-fn portuguese_copy_caption_only_verifies_new_active_slot_with_exact_source_title() {
+fn localized_copy_caption_verifies_only_new_active_slot_with_exact_source_title() {
     let source = "4-3-3 MD Com Extremos - Gegenpress";
     let before = json!({"slot": 1, "tactic":source, "slots":[1]});
     for (active, name, slots, expected) in [
@@ -1512,7 +1559,14 @@ fn portuguese_copy_caption_only_verifies_new_active_slot_with_exact_source_title
         (2, format!("Cópia de:: {source}"), vec![1, 2], None),
         (2, format!("Cópia de:  {source}"), vec![1, 2], None),
         (2, format!("Copia de: {source}"), vec![1, 2], None),
-        (2, format!("Copy of: {source}"), vec![1, 2], None),
+        (2, format!("Copy of: {source}"), vec![1, 2], Some(2)),
+        (2, format!("Copy of:: {source}"), vec![1, 2], None),
+        (2, format!("Copy of:  {source}"), vec![1, 2], None),
+        (2, format!("Copy of {source}"), vec![1, 2], None),
+        (2, format!("copy of: {source}"), vec![1, 2], None),
+        (2, "Copy of: Another tactic".to_string(), vec![1, 2], None),
+        (1, format!("Copy of: {source}"), vec![1, 2], None),
+        (2, format!("Copy of: {source}"), vec![2], None),
         (2, format!("Qualquer Cópia de: {source}"), vec![1, 2], None),
     ] {
         let after = json!({"slot":active, "tactic":name, "slots":slots});
