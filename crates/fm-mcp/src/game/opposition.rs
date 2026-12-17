@@ -7,12 +7,16 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::game::labels;
 use crate::game::ui::{
     Element, MENU_TRIES, READ_BACK_TRIES, find, nav_entry, not_confirmed, panel_open, plain,
     poll_for, press, settled, shown, wait_for, wait_for_panel,
 };
+use crate::game::visible_actions::{unavailable, unique, visible};
+use crate::game::{bridge, labels};
 use crate::reply::{ToolError, ToolResult};
+
+#[cfg(test)]
+mod opener_tests;
 
 const TACTIC_TOOL: &str = "TacticalPlannerTool";
 const TEAM_REPORT: &str = "TeamReportSite";
@@ -129,8 +133,8 @@ fn open_data_hub() -> Result<String, ToolError> {
 }
 
 /// Open the opposition report (`TacticalPlannerTool` -> unique `SecondaryTabDropdownButton` ->
-/// Opposition Report `NavEntry`) and return its root path.
-fn open_report() -> Result<String, ToolError> {
+/// Opposition Report `NavEntry`) and resolve the current visible root.
+fn open_report() -> Result<Element, ToolError> {
     if !panel_open(TEAM_REPORT)? {
         let bar = ensure_tactics_bar()?;
         let dropdowns = shown(json!({ "name": SECONDARY_DROPDOWN, "under": bar, "limit": 10 }))?;
@@ -161,22 +165,115 @@ fn open_report() -> Result<String, ToolError> {
         press(&entry)?;
         wait_for_panel(STEP, TEAM_REPORT)?;
     }
-    find(json!({ "name": TEAM_REPORT, "limit": 3 }))?
-        .into_iter()
-        .next()
-        .map(|el| el.path)
-        .ok_or_else(|| not_confirmed(STEP, "the opposition report is open but not found"))
+    report_root()
 }
 
-/// The report's tabs, by title.
-fn tabs(root: &str) -> Result<Vec<(String, Element)>, ToolError> {
-    Ok(
-        shown(json!({ "name": TAB_TITLE, "under": root, "limit": 20 }))?
+/// A malformed second result must not disappear during Element::parse and
+/// make the first one look unique. Require complete, distinct bindings.
+fn report_bindings(name: &str, card: Option<&Element>) -> Result<Vec<Element>, ToolError> {
+    let bad = || unavailable(format!("incomplete or malformed {name} lookup"));
+    let mut query = Map::from_iter([
+        ("name".into(), json!(name)),
+        ("limit".into(), json!(super::ui::FIND_LIMIT)),
+    ]);
+    if let Some(card) = card {
+        query.insert("under".into(), json!(card.path));
+    }
+    let reply = bridge::ui_find(query)?;
+    if reply["complete"] != true {
+        return Err(bad());
+    }
+    let mut paths = std::collections::BTreeSet::new();
+    let mut visible = Vec::new();
+    for m in reply["matches"].as_array().ok_or_else(bad)? {
+        let path = m["path"].as_str().ok_or_else(bad)?;
+        if path.trim().is_empty()
+            || !paths.insert(path)
+            || m["name"] != name
+            || !m["shown"].is_boolean()
+            || !m["enabled"].is_boolean()
+            || !m["ancestors"]
+                .as_array()
+                .is_some_and(|xs| xs.iter().all(Value::is_string))
+        {
+            return Err(bad());
+        }
+        let el = Element::parse(m);
+        if card.is_some_and(|root| !root.contains(&el)) {
+            return Err(bad());
+        }
+        if el.shown {
+            if name == TAB_TITLE
+                && el.under("TabButtons")
+                && (m["type"] != "SIText" || plain(&el).is_none())
+            {
+                return Err(bad());
+            }
+            visible.push(el);
+        }
+    }
+    Ok(visible)
+}
+
+/// The open-panels list is not a unique element binding. A hidden copy can
+/// precede the current card and even nested visible copies are ambiguous.
+fn report_root() -> Result<Element, ToolError> {
+    let root = unique(report_bindings(TEAM_REPORT, None)?, TEAM_REPORT)?;
+    if !root.enabled || root.under("GenericModalDialog") || root.under("FloatingElement") {
+        return Err(unavailable("TeamReportSite is not ready"));
+    }
+    Ok(root)
+}
+
+enum ReportRoot<'a> {
+    Opposition(&'a Element),
+    DataHub(&'a str),
+}
+
+impl ReportRoot<'_> {
+    fn path(&self) -> &str {
+        match self {
+            Self::Opposition(root) => &root.path,
+            Self::DataHub(path) => path,
+        }
+    }
+
+    fn tabs(&self) -> Result<Vec<(String, Element)>, ToolError> {
+        let titles = match self {
+            Self::DataHub(path) => shown(json!({"name":TAB_TITLE,"under":path,"limit":20}))?,
+            Self::Opposition(root) => report_bindings(TAB_TITLE, Some(root))?
+                .into_iter()
+                .filter(|n| !n.under("FloatingElement") && !n.under("GenericModalDialog"))
+                .collect(),
+        };
+        Ok(titles
             .into_iter()
             .filter(|el| el.under("TabButtons"))
             .filter_map(|el| plain(&el).map(|title| (title, el)))
-            .collect(),
-    )
+            .collect())
+    }
+
+    /// The bridge dispatch is path-based. Recheck the binding immediately
+    /// before the press, then again before returning the resulting texts.
+    fn verify(&self, tabs: &[(String, Element)]) -> Result<(), ToolError> {
+        if let Self::Opposition(root) = self {
+            let titles = self.tabs()?;
+            let now = report_root()?;
+            if now.path != root.path
+                || now.ancestors != root.ancestors
+                || titles.len() != tabs.len()
+                || titles.iter().zip(tabs).any(|((label, a), (expected, b))| {
+                    label != expected
+                        || a.path != b.path
+                        || a.ancestors != b.ancestors
+                        || a.enabled != b.enabled
+                })
+            {
+                return Err(unavailable("opposition report or tab bindings changed"));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Parse the overview's shown texts, in tree order.
@@ -288,31 +385,68 @@ pub(crate) fn parse_overview(texts: &[Element]) -> Value {
     })
 }
 
+/// The bridge bounds its ancestry depth. Deep leaves may omit the outer
+/// owner, but a conflicting visible owner always means a transition.
+fn verify_body(texts: &[Element], owner: &str) -> Result<(), ToolError> {
+    let expected = format!("{owner}-Content");
+    let mut owned = false;
+    for n in texts {
+        if n.under("TabButtons") || n.under("ReportHeader") || plain(n).is_none() {
+            continue;
+        }
+        for id in &n.ancestors {
+            if id == &expected {
+                owned = true;
+            } else if matches!(
+                id.as_str(),
+                "Overview-Content"
+                    | "FormationAnalysis-Content"
+                    | "GoalAnalysis-Content"
+                    | "TeamAnalysis-Content"
+                    | "SetPieceAnalysis-Content"
+            ) {
+                return Err(unavailable("opposition report has conflicting tab content"));
+            }
+        }
+    }
+    if !owned {
+        return Err(unavailable("requested opposition report body is not ready"));
+    }
+    Ok(())
+}
+
 /// Read one tab of a report (`root`): the first tab through `parse_first`, any other as its
 /// texts in order. The reply carries the tab's title and every tab's.
 fn read_tab(
-    root: &str,
+    root: ReportRoot<'_>,
     want_tab: Option<&str>,
     parse_first: fn(&[Element]) -> Value,
 ) -> ToolResult {
     let tab_list = wait_for(STEP, "the report's tabs binding", || {
-        let tabs = tabs(root)?;
+        let tabs = root.tabs()?;
         Ok((!tabs.is_empty()).then_some(tabs))
     })?;
     let titles: Vec<String> = tab_list.iter().map(|(t, _)| t.clone()).collect();
+    let guarded = matches!(root, ReportRoot::Opposition(_));
     let chosen = match want_tab {
         None => tab_list.first().cloned(),
         Some(want) => {
             let want = want.to_lowercase();
-            tab_list
-                .iter()
-                .find(|(t, _)| t.to_lowercase() == want)
-                .or_else(|| {
-                    tab_list
-                        .iter()
-                        .find(|(t, _)| t.to_lowercase().contains(&want))
-                })
-                .cloned()
+            let exact = titles.iter().any(|t| t.to_lowercase() == want);
+            let mut candidates = tab_list.iter().filter(|(t, _)| {
+                if exact {
+                    t.to_lowercase() == want
+                } else {
+                    t.to_lowercase().contains(&want)
+                }
+            });
+            let first = candidates.next();
+            if guarded && candidates.next().is_some() {
+                return Err(unavailable(
+                    "ambiguous opposition report tab; pass its exact title",
+                ));
+            }
+            first.cloned()
         }
     };
     let Some((title, tab)) = chosen else {
@@ -322,12 +456,60 @@ fn read_tab(
         )
         .with_details(json!({ "tabs": titles })));
     };
+    // The first visible tab is not necessarily Overview if the header is
+    // still binding. Identify it by the owner above the title, not by order.
+    let owner = if guarded {
+        let owner = tab
+            .ancestors
+            .windows(2)
+            .find(|a| a[1] == "TabButtons")
+            .map(|pair| pair[0].as_str())
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| unavailable("opposition report tab has no owner"))?;
+        if want_tab.is_none() && owner != "Overview" {
+            return Err(unavailable("opposition report Overview is not ready"));
+        }
+        Some(owner)
+    } else {
+        None
+    };
     let read = || -> Result<Vec<Element>, ToolError> {
-        shown(json!({ "type": "SIText", "under": root, "limit": 200 }))
+        let query = json!({ "type": "SIText", "under": root.path(), "limit": 200 });
+        match root {
+            ReportRoot::DataHub(_) => shown(query),
+            ReportRoot::Opposition(card) => Ok(visible(query)?
+                .into_iter()
+                .filter(|n| {
+                    card.contains(n)
+                        && !n.under("FloatingElement")
+                        && !n.under("GenericModalDialog")
+                })
+                .collect()),
+        }
     };
     let labels = |texts: &[Element]| -> Vec<String> { texts.iter().filter_map(plain).collect() };
     let before = labels(&read()?);
-    press(&tab)?;
+    if guarded {
+        let key = title.to_lowercase();
+        if !tab.enabled || titles.iter().filter(|t| t.to_lowercase() == key).count() != 1 {
+            return Err(unavailable("no unique enabled opposition report tab"));
+        }
+        root.verify(&tab_list)?;
+        // The plugin can also reject a recycled path at dispatch time.
+        bridge::request(
+            "ui_press",
+            Map::from_iter([
+                ("path".into(), json!(tab.path)),
+                ("expect".into(), json!(tab.text)),
+                ("exact_text".into(), json!(tab.text)),
+                ("expect_type".into(), json!("SIText")),
+                ("under_named".into(), json!("TabButtons")),
+                ("submit_event".into(), json!(false)),
+            ]),
+        )?;
+    } else {
+        press(&tab)?;
+    }
     // A tab binds its content over a few frames: wait for the texts to change from the tab
     // shown before (unless it was this one), then for them to settle.
     let _ = poll_for(READ_BACK_TRIES, || {
@@ -335,7 +517,17 @@ fn read_tab(
         Ok((now != before && now.len() > titles.len() + 3).then_some(()))
     })?;
     let texts = settled(READ_BACK_TRIES, read)?;
-    let mut reply = if Some(&title) == titles.first() {
+    if let Some(owner) = owner {
+        // settled returns the last read on exhaustion; it is not proof of
+        // stability unless the next snapshot still agrees.
+        if read()? != texts {
+            return Err(unavailable("opposition report body did not settle"));
+        }
+        verify_body(&texts, owner)?;
+        root.verify(&tab_list)?;
+    }
+    let first = owner.map_or(Some(&title) == titles.first(), |id| id == "Overview");
+    let mut reply = if first {
         parse_first(&texts)
     } else {
         let body: Vec<String> = texts
@@ -362,7 +554,11 @@ fn tab_arg(arguments: &Value) -> Option<&str> {
 /// overview, or the texts of another tab.
 pub fn opposition_report_read(arguments: &Value) -> ToolResult {
     let root = open_report()?;
-    read_tab(&root, tab_arg(arguments), parse_overview)
+    read_tab(
+        ReportRoot::Opposition(&root),
+        tab_arg(arguments),
+        parse_overview,
+    )
 }
 
 /// The Data Hub's first tab, "Conclusões Importantes": the summary, the radars and the
@@ -403,7 +599,11 @@ pub(crate) fn parse_conclusions(texts: &[Element]) -> Value {
 /// pieces).
 pub fn data_hub_read(arguments: &Value) -> ToolResult {
     let root = open_data_hub()?;
-    read_tab(&root, tab_arg(arguments), parse_conclusions)
+    read_tab(
+        ReportRoot::DataHub(&root),
+        tab_arg(arguments),
+        parse_conclusions,
+    )
 }
 
 #[cfg(test)]
