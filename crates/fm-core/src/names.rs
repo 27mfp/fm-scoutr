@@ -108,6 +108,15 @@ impl CompetitionNames {
         self.names.get(&database_id).map(String::as_str)
     }
 
+    /// Every editor database ID with this exact name (case-insensitive).
+    /// Names need not be unique across nations, divisions or genders.
+    pub fn matching_ids(&self, name: &str) -> impl Iterator<Item = u32> + '_ {
+        let name = name.trim().to_lowercase();
+        self.names
+            .iter()
+            .filter_map(move |(&id, listed)| (listed.to_lowercase() == name).then_some(id))
+    }
+
     /// How many ids the map names.
     pub fn len(&self) -> usize {
         self.names.len()

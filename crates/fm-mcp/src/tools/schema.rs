@@ -2120,9 +2120,9 @@ pub fn list() -> Vec<Value> {
         tool(
             "save_transfers_search",
             "Search for players the club could sign, filtered by name, position, age, fee, \
-             current ability and nationality. Players of clubs of the other gender are left out, \
-             and the strongest are returned first. Every filter is optional and combines with \
-             the others.",
+             current ability, nationality, league and contract expiry. Players of clubs of the \
+             other gender are left out, and the strongest are returned first. Every filter is \
+             optional and combines with the others.",
             json!({
                 "name": {
                     "type": "string",
@@ -2148,6 +2148,10 @@ pub fn list() -> Vec<Value> {
                 "domestic_only": {
                     "type": "boolean",
                     "description": "Only players with the nationality of the club's country (first or second nationality), who take no international roster slot."
+                },
+                "league": {
+                    "type": "string", "minLength": 1,
+                    "description": "Exact case-insensitive division name, unique in FM_SCOUTR_NAMES or the app's names.csv (database_id,name). Only other clubs with confirmed first-team membership in the active season. Requires dated fixtures and promotion/relegation rules; closed leagues such as MLS, off-season and ambiguous data are unsupported. Combines with contract_expiry_months; requires fog of war off."
                 },
                 "contract_expiry_months": {
                     "type": "integer", "minimum": 1, "maximum": 24,
@@ -4535,6 +4539,12 @@ pub fn output(name: &str) -> Value {
         })),
         "save_transfers_search" => json!({
             "save": {"type": "string"},
+            "filters": {"type": "object", "properties": {
+                "league": {"type": "string"},
+                "contract_expiry_months": {"type": "integer", "minimum": 1, "maximum": 24}
+            }},
+            "league_database_id": {"type": "integer", "description": "Editor database ID, only when league was supplied."},
+            "matched": {"type": "integer"},
             "returned": {"type": "integer"},
             "players": {"type": "array", "items": {"type": "object"}}
         }),

@@ -4,7 +4,8 @@
 //! whole search is a filtered scan — no game, reproducible (ADR 0001). The club's own players
 //! are not transfer targets for themselves and are excluded.
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use crate::reply::{Backend, Code, ToolError};
 use crate::save::saves::save_failed;
@@ -102,7 +103,85 @@ pub struct Search<'a> {
     pub domestic_only: bool,
     /// Restrict to another club's active, verified contract ending in this window.
     pub contract_expiry_months: Option<u32>,
+    pub league: Option<League>,
     pub limit: usize,
+}
+
+/// A league is a name in the configured editor-ID map, not a club name or
+/// a save-local competition ID. No map is consulted on an unfiltered call.
+pub struct League {
+    name: String,
+    database_id: u32,
+}
+
+impl League {
+    pub fn resolve(raw: &Value) -> Result<Self, ToolError> {
+        let query = raw
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    "league must be a non-empty name",
+                    "Pass a division name or omit league.",
+                )
+            })?;
+        // Same sources as the desktop importer. Never accept a file path from
+        // a tool call or fall back from an invalid explicit map to another one.
+        let path = fm_core::paths::env_override("FM_SCOUTR_NAMES", "FM_SCOUT_NAMES")
+            .map(PathBuf::from)
+            .or_else(|| {
+                let base = std::env::var_os("XDG_DATA_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        std::env::var_os("HOME")
+                            .map(|home| PathBuf::from(home).join(".local/share"))
+                    })?;
+                Some(fm_core::paths::data_path(&base, "names.csv"))
+            });
+        let names = path
+            .and_then(|path| fm_core::names::CompetitionNames::read(path).ok())
+            .ok_or_else(|| {
+                ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::SaveReader,
+                    "league requires a readable competition name map",
+                    "Set FM_SCOUTR_NAMES to a valid database_id,name CSV or install the app's names.csv.",
+                )
+            })?;
+        let mut ids = names.matching_ids(query);
+        let database_id = ids.next().ok_or_else(|| {
+            ToolError::new(
+                Code::NotFound,
+                Backend::SaveReader,
+                "league is not in the competition name map",
+                "Use the full division name in the configured database_id,name CSV.",
+            )
+        })?;
+        if ids.next().is_some() {
+            return Err(ToolError::invalid(
+                "league matches multiple competition database IDs",
+                "Use a unique division name in the configured database_id,name CSV.",
+            ));
+        }
+        Ok(Self {
+            name: query.to_owned(),
+            database_id,
+        })
+    }
+
+    fn clubs(&self, save: &fm_core::SaveFile) -> Result<HashSet<u32>, ToolError> {
+        fm_core::competition_rules::current_division_clubs(&save.session(), self.database_id)
+            .map_err(save_failed)?
+            .ok_or_else(|| {
+                ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::SaveReader,
+                    "current first-team division membership is not verified for this league",
+                    "Choose an in-season division with fixtures and promotion/relegation rules, or omit league.",
+                )
+            })
+    }
 }
 
 /// The inclusive expiry window starts on the in-game save date, not the host date.
@@ -149,27 +228,9 @@ fn current_contract_end(
 
 /// Run one search against one save and return the reply object.
 pub fn search_json(path: &Path, search: &Search) -> Result<Value, ToolError> {
-    let Search {
-        position,
-        name,
-        max_age,
-        max_fee,
-        min_ability,
-        domestic_only,
-        contract_expiry_months,
-        limit,
-    } = *search;
-    let position_code = position.and_then(position_code);
-    let filters = Filters {
-        name,
-        position_code,
-        max_age,
-        max_fee,
-        min_ability,
-    };
-
     let save = fm_core::SaveFile::open(path).map_err(save_failed)?;
-    let expiry_window = contract_expiry_months
+    let expiry_window = search
+        .contract_expiry_months
         .map(|months| {
             let from = save.info().game_date.ok_or_else(|| {
                 ToolError::new(
@@ -187,9 +248,14 @@ pub fn search_json(path: &Path, search: &Search) -> Result<Value, ToolError> {
             })
         })
         .transpose()?;
+    let league_clubs = search
+        .league
+        .as_ref()
+        .map(|league| league.clubs(&save))
+        .transpose()?;
     let table = fm_core::players::read_table(save.container(), save.info()).map_err(save_failed)?;
     let managed = fm_core::managed_clubs::read(save.container(), save.info());
-    let managed = if expiry_window.is_some() {
+    let managed = if expiry_window.is_some() || league_clubs.is_some() {
         let managed = managed.map_err(save_failed)?;
         match managed.clubs.as_slice() {
             [club] => Some(club.club_uid),
@@ -197,8 +263,8 @@ pub fn search_json(path: &Path, search: &Search) -> Result<Value, ToolError> {
                 return Err(ToolError::new(
                     Code::PreconditionFailed,
                     Backend::SaveReader,
-                    "no unique managed club for an expiry search that excludes its own players",
-                    "Choose a save with one managed club or omit contract_expiry_months.",
+                    "no unique managed club for a search that excludes its own players",
+                    "Choose a save with one managed club or omit league and contract_expiry_months.",
                 ));
             }
         }
@@ -221,13 +287,94 @@ pub fn search_json(path: &Path, search: &Search) -> Result<Value, ToolError> {
         .find(|player| managed.is_some() && player.club_uid == managed)
         .and_then(|player| player.club_nation_id);
 
+    let candidates = table.players.iter().map(|player| {
+        let contract = player.contract.as_deref();
+        Candidate {
+            uid: player.uid,
+            name: player.full_name.as_deref().or(player.name.as_deref()),
+            age: player.age,
+            positions: &player.natural_positions,
+            club_uid: player.club_uid,
+            club_name: player.club_name.as_deref(),
+            gender: gender_of(player.club_uid),
+            domestic: own_nation.is_some_and(|nation| {
+                player.nation_id == Some(nation) || player.second_nation_ids.contains(&nation)
+            }),
+            ability: player.ability.current,
+            potential: player.ability.potential,
+            transfer_value: player.transfer_value,
+            transfer_value_state: player.transfer_value_state,
+            selected: contract.and_then(|c| c.selected_registration()),
+            on_loan: contract.and_then(|c| c.loan.on_loan),
+        }
+    });
+    Ok(scan(
+        path,
+        search,
+        managed,
+        own_gender,
+        expiry_window,
+        league_clubs.as_ref(),
+        candidates,
+    ))
+}
+
+// The scan only needs this view of each decoded record. No copying the player
+// table or constructing entire saves for tests of the combined filters.
+#[derive(Default)]
+struct Candidate<'a> {
+    uid: u32,
+    name: Option<&'a str>,
+    age: Option<u32>,
+    positions: &'a [&'a str],
+    club_uid: Option<u32>,
+    club_name: Option<&'a str>,
+    gender: Option<u32>,
+    domestic: bool,
+    ability: u32,
+    potential: Option<u32>,
+    transfer_value: Option<u32>,
+    transfer_value_state: &'a str,
+    selected: Option<&'a fm_core::contracts::Registration>,
+    on_loan: Option<bool>,
+}
+
+fn scan<'a>(
+    path: &Path,
+    search: &Search,
+    managed: Option<u32>,
+    own_gender: Option<u32>,
+    expiry_window: Option<ExpiryWindow>,
+    league_clubs: Option<&HashSet<u32>>,
+    candidates: impl IntoIterator<Item = Candidate<'a>>,
+) -> Value {
+    let Search {
+        position,
+        name,
+        max_age,
+        max_fee,
+        min_ability,
+        domestic_only,
+        contract_expiry_months,
+        ref league,
+        limit,
+    } = *search;
+    let position_code = position.and_then(position_code);
+    let filters = Filters {
+        name,
+        position_code,
+        max_age,
+        max_fee,
+        min_ability,
+    };
+
     let mut scanned = 0usize;
     let mut own_club_players = 0usize;
     let mut other_gender = 0usize;
     let mut unknown_value = 0usize;
     let mut unresolved_expiry = 0usize;
     let mut targets: Vec<Value> = Vec::new();
-    for player in &table.players {
+    for player in candidates {
         scanned += 1;
         if let Some(uid) = managed
             && player.club_uid == Some(uid)
@@ -235,25 +382,26 @@ pub fn search_json(path: &Path, search: &Search) -> Result<Value, ToolError> {
             own_club_players += 1;
             continue;
         }
-        if let (Some(own), Some(theirs)) = (own_gender, gender_of(player.club_uid))
+        if let (Some(own), Some(theirs)) = (own_gender, player.gender)
             && own != theirs
         {
             other_gender += 1;
             continue;
         }
-        if domestic_only
-            && !own_nation.is_some_and(|nation| {
-                player.nation_id == Some(nation) || player.second_nation_ids.contains(&nation)
-            })
+        if let Some(clubs) = league_clubs
+            && !player.club_uid.is_some_and(|uid| clubs.contains(&uid))
         {
+            continue;
+        }
+        if domestic_only && !player.domestic {
             continue;
         }
         if !matches(
             name,
-            player.full_name.as_deref().or(player.name.as_deref()),
-            &player.natural_positions,
+            player.name,
+            player.positions,
             player.age,
-            Some(player.ability.current),
+            Some(player.ability),
             player.transfer_value,
             &filters,
             &mut unknown_value,
@@ -261,14 +409,12 @@ pub fn search_json(path: &Path, search: &Search) -> Result<Value, ToolError> {
             continue;
         }
         let contract_end = if let Some(window) = expiry_window {
-            let end = player.contract.as_ref().and_then(|contract| {
-                current_contract_end(
-                    player.club_uid,
-                    contract.selected_registration(),
-                    contract.loan.on_loan,
-                    window.from,
-                )
-            });
+            let end = current_contract_end(
+                player.club_uid,
+                player.selected,
+                player.on_loan,
+                window.from,
+            );
             match end {
                 Some(end) if (window.from..=window.through).contains(&end) => Some(end),
                 Some(_) => continue,
@@ -282,17 +428,15 @@ pub fn search_json(path: &Path, search: &Search) -> Result<Value, ToolError> {
         };
         let mut row = json!({
             "uid": player.uid,
-            "name": player.full_name.as_deref().or(player.name.as_deref()),
+            "name": player.name,
             "age": player.age,
-            "positions": player.natural_positions,
+            "positions": player.positions,
             "club": player.club_name,
-            "ability": Some(player.ability.current),
-            "potential": Some(player.ability.potential),
+            "ability": Some(player.ability),
+            "potential": Some(player.potential),
             "transfer_value": player.transfer_value,
             "transfer_value_state": player.transfer_value_state,
-            "wage": player.contract.as_ref().and_then(|contract| {
-                contract.selected_registration().map(|registration| registration.wage)
-            }),
+            "wage": player.selected.map(|registration| registration.wage),
         });
         if let Some(end) = contract_end {
             row["contract_end"] = json!(end.to_string());
@@ -333,7 +477,11 @@ pub fn search_json(path: &Path, search: &Search) -> Result<Value, ToolError> {
             json!({"from": window.from.to_string(), "through": window.through.to_string()});
         reply["skipped_unresolved_contract_expiry"] = json!(unresolved_expiry);
     }
-    Ok(reply)
+    if let Some(league) = league {
+        reply["filters"]["league"] = json!(league.name);
+        reply["league_database_id"] = json!(league.database_id);
+    }
+    reply
 }
 
 #[cfg(test)]
@@ -461,6 +609,92 @@ mod tests {
     }
     fn date(year: u16, month: u8, day: u8) -> Date {
         Date { year, month, day }
+    }
+
+    #[test]
+    fn league_and_expiry_filter_before_ranking_without_exposing_other_players() {
+        let now = date(2027, 1, 31);
+        let window = ExpiryWindow::new(now, 1).unwrap();
+        let deal = |uid, end| fm_core::contracts::Registration {
+            club_uid: Some(uid),
+            club_name: None,
+            team_id: 3,
+            wage: 128,
+            start: Some(now),
+            end: Some(end),
+            has_terms: true,
+        };
+        let contracts = [
+            deal(1, now),
+            deal(2, window.through),
+            deal(3, now),
+            deal(2, date(2027, 3, 1)),
+        ];
+        let row = |uid, ability, index: usize| Candidate {
+            uid,
+            ability,
+            club_uid: contracts[index].club_uid,
+            gender: Some(0),
+            selected: Some(&contracts[index]),
+            on_loan: Some(false),
+            ..Candidate::default()
+        };
+        let candidates = [
+            row(11, 199, 0), // managed
+            row(12, 120, 1),
+            row(13, 178, 2), // outside this league
+            row(14, 190, 3), // too late
+            Candidate {
+                on_loan: Some(true),
+                ..row(15, 195, 1)
+            },
+            Candidate {
+                gender: Some(1),
+                ..row(16, 200, 1)
+            },
+            Candidate {
+                club_uid: None,
+                ..row(17, 198, 1)
+            },
+            row(18, 152, 1), // better match after the limit
+        ];
+        let search = Search {
+            league: Some(League {
+                name: "Liga Única".into(),
+                database_id: 101,
+            }),
+            contract_expiry_months: Some(1),
+            limit: 1,
+            position: None,
+            name: None,
+            domestic_only: false,
+            max_age: None,
+            max_fee: None,
+            min_ability: None,
+        };
+        let reply = scan(
+            Path::new("synthetic.fm"),
+            &search,
+            Some(1),
+            Some(0),
+            Some(window),
+            Some(&HashSet::from([1, 2])),
+            candidates,
+        );
+        assert_eq!(reply["scanned"], 8);
+        assert_eq!(reply["matched"], 2);
+        assert_eq!(reply["returned"], 1);
+        assert_eq!(reply["own_club_players_excluded"], 1);
+        assert_eq!(reply["other_gender_excluded"], 1);
+        assert_eq!(reply["skipped_unresolved_contract_expiry"], 1);
+        assert_eq!(reply["players"][0]["uid"], 18);
+        assert_eq!(
+            reply["players"][0]["contract_end"],
+            window.through.to_string()
+        );
+        assert_eq!(reply["players"][0]["wage"], 128);
+        assert_eq!(reply["filters"]["league"], "Liga Única");
+        assert_eq!(reply["league_database_id"], 101);
     }
 
     #[test]
