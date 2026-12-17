@@ -139,6 +139,11 @@ impl SavedPreset {
         for entry in &self.fields {
             let field = Field::named(&entry.field)
                 .ok_or_else(|| format!("unknown writable field {:?}", entry.field))?;
+            if matches!(field, Field::Name(_)) {
+                return Err(format!(
+                    "save-local name references cannot be stored in preset {name:?}"
+                ));
+            }
             fields.push(PresetField {
                 field,
                 op: entry.op.into(),
@@ -345,6 +350,9 @@ mod tests {
             }],
         };
         assert!(unknown_field.to_core_preset().is_err());
+        let mut name_field = unknown_field;
+        name_field.fields[0].field = String::from("first_name_id");
+        assert!(name_field.to_core_preset().is_err());
     }
 
     #[test]

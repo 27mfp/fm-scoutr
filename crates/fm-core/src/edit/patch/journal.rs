@@ -17,7 +17,10 @@ use sha2::{Digest, Sha256};
 use crate::container::{Container, Error, Result};
 use crate::rewrite::{self, EditRange, Existing, SectionEdit};
 
-use super::{Edit, Field, FieldValue, SECTION};
+use crate::info::SaveInfo;
+use crate::scan::MISSING_REFERENCE;
+
+use super::{Edit, Field, FieldValue, GameDb, SECTION};
 
 /// The `kind` word on the first line.
 pub const HEADER_KIND: &str = "patch";
@@ -141,6 +144,19 @@ impl Journal {
 
     /// Write the journal atomically: a temporary file beside it, then a rename into place.
     pub fn write(&self, path: &Path) -> Result<()> {
+        let mode = if self
+            .edits
+            .iter()
+            .any(|e| matches!(Field::named(&e.field), Some(Field::Name(_))))
+        {
+            Existing::Refuse
+        } else {
+            Existing::Replace
+        };
+        self.write_as(path, mode)
+    }
+
+    pub(super) fn write_as(&self, path: &Path, mode: Existing) -> Result<()> {
         let folder = match path.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => parent,
             _ => Path::new("."),
@@ -155,9 +171,11 @@ impl Journal {
         }
         staging.flush()?;
         staging.as_file().sync_all()?;
-        staging
-            .persist(path)
-            .map_err(|error| Error::Io(error.error))?;
+        match mode {
+            Existing::Refuse => staging.persist_noclobber(path),
+            Existing::Replace => staging.persist(path),
+        }
+        .map_err(|error| Error::Io(error.error))?;
         Ok(())
     }
 
@@ -268,8 +286,7 @@ impl Journal {
                 output.display()
             )));
         }
-        let before = container.section(SECTION)?;
-        let mut edited = before.clone();
+        let mut edited = checked_section(&container, &self.edits, false)?;
         let mut ranges = Vec::with_capacity(self.edits.len());
         for edit in &self.edits {
             let at = usize::try_from(edit.offset).map_err(|_| {
@@ -381,6 +398,22 @@ pub fn undo(journal: &Path, out: &Path, force: bool) -> Result<UndoReport> {
     Journal::read(journal)?.undo(out, force)
 }
 
+/// Refuse existing entries (including hard links and dangling symlinks) and compare
+/// canonical parent directories even while both new destinations are absent.
+pub(super) fn require_new_journal(output: &Path, path: &Path) -> Result<()> {
+    match path.symlink_metadata() {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(Error::Io(err)),
+        Ok(_) => return Err(Error::Patch("name edits require a new journal file".into())),
+    }
+    if rewrite::same_file(output, path).map_err(writing)? {
+        return Err(Error::Patch(
+            "journal must be distinct from the output".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The SHA-256 of a whole file, streamed so a 160 MB save is not held twice.
 pub fn sha256_file(path: &Path) -> Result<String> {
     let mut file = File::open(path)
@@ -397,9 +430,57 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     Ok(hex(&hasher.finalize()))
 }
 
+/// Name references are bound to a specific person and pool, not just four bytes.
+/// Repeat the lookup on both the journaled file and the proposed restored copy.
+/// An absent reference is valid only on the restored side.
+fn checked_section(container: &Container, edits: &[EditRecord], restored: bool) -> Result<Vec<u8>> {
+    let mut names = Vec::new();
+    for edit in edits {
+        edit.validate()?;
+        if let Some(Field::Name(field)) = Field::named(&edit.field) {
+            names.push((edit, field));
+        }
+    }
+    if names.is_empty() {
+        return container.section(SECTION);
+    }
+    let targets: Vec<_> = names
+        .iter()
+        .map(|(edit, field)| (edit.uid, *field))
+        .collect();
+    let info = SaveInfo::read(container)?;
+    let db = GameDb::read_targets(container, &info, &[], &targets)?;
+    for (edit, field) in names {
+        if field.offset(&db, edit.uid)? as u64 != edit.offset {
+            return Err(Error::Patch(format!(
+                "the journal's offset {} does not match uid {} {}",
+                edit.offset, edit.uid, edit.field
+            )));
+        }
+        let current = field.read_id(&db, edit.uid)?;
+        if !restored {
+            if current == MISSING_REFERENCE {
+                return Err(Error::Patch(
+                    "a name edit cannot target a missing ID".into(),
+                ));
+            }
+            let prior = u32::from_le_bytes(
+                edit.before
+                    .as_slice()
+                    .try_into()
+                    .expect("validated name ID width"),
+            );
+            if prior != MISSING_REFERENCE {
+                field.validate_id(&db, prior)?;
+            }
+        }
+    }
+    Ok(db.into_bytes())
+}
+
 fn readback(candidate: &Path, edits: &[EditRecord]) -> Result<Vec<Restored>> {
     let container = Container::open(candidate)?;
-    let bytes = container.section(SECTION)?;
+    let bytes = checked_section(&container, edits, true)?;
     let mut restored = Vec::with_capacity(edits.len());
     for edit in edits {
         let at = usize::try_from(edit.offset).map_err(|_| {
@@ -515,7 +596,7 @@ fn parse_edit(value: &Value, path: &Path, line: usize) -> Result<EditRecord> {
     let uid_raw = number("uid")?;
     let uid = u32::try_from(uid_raw).map_err(|_| {
         Error::Patch(format!(
-            "the journal {} line {line} names uid {uid_raw}, which is not a player uid",
+            "the journal {} line {line} names uid {uid_raw}, which is not a person uid",
             path.display()
         ))
     })?;

@@ -147,6 +147,16 @@ pub fn apply_preset_with_progress(
             preset.name
         )));
     }
+    if preset
+        .fields
+        .iter()
+        .any(|entry| matches!(entry.field, Field::Name(_)))
+    {
+        return Err(Error::Patch(
+            "save-local name references are not bulk preset fields; use an explicit uid and field"
+                .into(),
+        ));
+    }
     progress(Phase::ReadingPlayers);
     let container = Container::open(save)?;
     let info = SaveInfo::read(&container)?;

@@ -154,12 +154,24 @@ fn write_save(path: &Path, build: &str) {
 
 /// A save file whose `game_db` is the caller's own bytes, before the section header is added.
 pub(crate) fn write_save_with_game_db(path: &Path, build: &str, game_db: &[u8]) {
-    let game_db = section(4001, game_db);
-    let sections: [(&str, Vec<u8>); 3] = [
+    write_sections(path, build, game_db, 4001, false);
+}
+
+pub(crate) fn write_sections(
+    path: &Path,
+    build: &str,
+    game_db: &[u8],
+    schema: u16,
+    with_humans: bool,
+) {
+    let mut sections = vec![
         ("game_info", game_info(build)),
         ("save_game_summary", save_game_summary(build)),
-        ("game_db", game_db),
+        ("game_db", section(schema, game_db)),
     ];
+    if with_humans {
+        sections.push(("humans", section(24, &[0, 0])));
+    }
 
     let mut file = Vec::new();
     file.extend_from_slice(FILE_MAGIC);
