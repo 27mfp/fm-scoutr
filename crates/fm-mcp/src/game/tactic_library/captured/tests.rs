@@ -743,6 +743,10 @@ fn slot_actions_execute_once_and_only_succeed_after_the_picker_changes() {
                     }
                     fake::find(&xs, &q)
                 }
+                "ui_press_copy_tactic_source" if q["probe"] == true => {
+                    assert!(duplicate && phase == 0);
+                    json!({"capability": COPY_SOURCE_CAPABILITY, "supported": true})
+                }
                 "ui_bindings" => json!({"items":[]}),
                 "ui_press" => {
                     if delayed && phase == 2 {
@@ -1201,7 +1205,18 @@ fn copy_source_submenu_requires_one_exact_current_typed_row() {
     for (case, expected_presses) in [
         ("ok pt", 3),
         ("ok en", 3),
-        ("two occupied sources en", 2),
+        ("ok two en source is first rendered", 3),
+        ("ok two en source is second rendered", 3),
+        ("two legacy bridge", 0),
+        ("two wrong capability", 0),
+        ("two missing sibling", 2),
+        ("two duplicate caption", 2),
+        ("two unrelated second list", 2),
+        ("two peer drift", 2),
+        ("two native refused", 3),
+        ("two native receipt stays on source", 3),
+        ("two native receipt lacks copy title", 3),
+        ("two wrong native row receipt", 3),
         ("ok captured hidden child", 3),
         ("hidden child visible", 2),
         ("hidden child wrong name", 2),
@@ -1229,7 +1244,14 @@ fn copy_source_submenu_requires_one_exact_current_typed_row() {
     ] {
         let mut stage = if case == "pre-existing submenu" { 2 } else { 0 };
         let mut child_reads = 0;
-        let en = matches!(case, "ok en" | "two occupied sources en");
+        let multi = case.contains("two ");
+        let en = multi || case == "ok en";
+        let initial_slot = if case == "ok two en source is first rendered" {
+            2
+        } else {
+            1
+        };
+        let row_index = u8::from(multi) * u8::from(initial_slot == 1);
         let srv = ScriptedServer::start(move |s| {
             let q: Value = serde_json::from_str(s).unwrap();
             let source = if en {
@@ -1256,24 +1278,28 @@ fn copy_source_submenu_requires_one_exact_current_typed_row() {
                         )
                     };
                     let pt_copy_active = stage == 3 && case == "ok captured hidden child";
-                    let en_copy_active = stage == 3 && case == "ok en";
+                    let en_copy_active =
+                        stage == 3 && en && case != "two native receipt stays on source";
+                    let active = if en_copy_active {
+                        3
+                    } else if (case == "active changed" && stage == 2) || pt_copy_active {
+                        2
+                    } else {
+                        initial_slot
+                    };
                     let copied = format!("{}: {source}", if en { "Copy of" } else { "Cópia de" });
                     let mut xs = vec![
                         el(picker, "tactics-picker", "Panel", None),
                         el_text(
                             "0",
-                            if en_copy_active {
-                                "3"
-                            } else if (case == "active changed" && stage == 2) || pt_copy_active {
-                                "2"
-                            } else {
-                                "1"
-                            },
+                            &active.to_string(),
                             &["number", "active", "tactics-picker"],
                         ),
                         el_text(
                             "1",
-                            if pt_copy_active || en_copy_active {
+                            if (pt_copy_active || en_copy_active)
+                                && case != "two native receipt lacks copy title"
+                            {
                                 &copied
                             } else {
                                 source
@@ -1288,10 +1314,18 @@ fn copy_source_submenu_requires_one_exact_current_typed_row() {
                             &["dropdown", "tactics-picker", "Header"],
                         ),
                     ];
-                    if case == "two occupied sources en" {
-                        xs.push(el_text("6", "2", &["tactics-picker"]));
-                    }
-                    if stage == 3 && case != "uncertain dispatch" {
+                    if multi {
+                        for i in [1, 2].into_iter().filter(|slot| *slot != active) {
+                            xs.push(el_text(
+                                &format!("6/{i}"),
+                                &i.to_string(),
+                                &["tactics-picker"],
+                            ));
+                        }
+                        if stage == 3 && active != 3 {
+                            xs.push(el_text("6/3", "3", &["tactics-picker"]));
+                        }
+                    } else if stage == 3 && case != "uncertain dispatch" {
                         xs.push(el_text(
                             "6",
                             if pt_copy_active || en_copy_active {
@@ -1336,10 +1370,11 @@ fn copy_source_submenu_requires_one_exact_current_typed_row() {
                             "MainUIDocument-container",
                             "DefaultLayerSettings",
                         ];
-                        let captured_hidden =
-                            case == "ok captured hidden child" || case.starts_with("hidden child ");
-                        let row = |i: u8, caption| {
-                            let path = format!("{child}/{i}");
+                        let captured_hidden = multi
+                            || case == "ok captured hidden child"
+                            || case.starts_with("hidden child ");
+                        let row = |parent: &str, i: u8, caption| {
+                            let path = format!("{parent}/{i}");
                             let mut root =
                                 fake::element(&path, None, "DropdownRow", None, &ancestors);
                             let mut label_ancestors = vec!["BindingExpect"];
@@ -1378,13 +1413,13 @@ fn copy_source_submenu_requires_one_exact_current_typed_row() {
                             }
                             [root, caption_node]
                         };
-                        let index = u8::from(moved);
+                        let index = if multi { row_index } else { u8::from(moved) };
                         let caption = if case == "wrong caption" {
                             "Gegenpress other"
                         } else {
                             source
                         };
-                        xs.extend(row(index, caption));
+                        xs.extend(row(&child, index, caption));
                         if captured_hidden && !(case == "hidden child drift" && child_reads >= 3) {
                             let slot = if case == "hidden child wrong path" {
                                 "4"
@@ -1436,10 +1471,22 @@ fn copy_source_submenu_requires_one_exact_current_typed_row() {
                             }
                         }
                         if case == "duplicate" {
-                            xs.extend(row(2, source));
+                            xs.extend(row(&child, 2, source));
                         }
-                        if case == "two occupied sources en" {
-                            xs.extend(row(1, "Copy of: 4-3-3 DM Wide - Gegenpress"));
+                        if multi && case != "two missing sibling" {
+                            let other_parent = if case == "two unrelated second list" {
+                                "0/22/1/1/1/0/0/0/0"
+                            } else {
+                                &child
+                            };
+                            let other_caption = if case == "two duplicate caption" {
+                                source
+                            } else if case == "two peer drift" && child_reads >= 3 {
+                                "Recycled sibling"
+                            } else {
+                                "Another named tactic"
+                            };
+                            xs.extend(row(other_parent, 1 - index, other_caption));
                         }
                         if case == "unexpected dialog" {
                             xs.push(el("0/3", "GenericModalDialog", "Panel", None));
@@ -1464,12 +1511,50 @@ fn copy_source_submenu_requires_one_exact_current_typed_row() {
                     reply
                 }
                 "ui_bindings" => json!({"items":[]}),
+                "ui_press_copy_tactic_source" if q["probe"] == true => {
+                    assert!(multi && stage == 0, "probe must precede all menu dispatch");
+                    if case == "two legacy bridge" {
+                        return json!({"id":id_of(s),"ok":false,"error":"unknown op"}).to_string();
+                    }
+                    json!({"supported":true,"capability":if case == "two wrong capability" {
+                        "other-protocol"
+                    } else {
+                        COPY_SOURCE_CAPABILITY
+                    }})
+                }
+                "ui_press_copy_tactic_source" => {
+                    assert!(multi && stage == 2, "one two-source native dispatch only");
+                    assert_eq!(q["picker_path"], "0/2");
+                    assert_eq!(q["menu_path"], "0/22");
+                    assert_eq!(q["view_path"], "0/22/1/0/1/0/0/0/0");
+                    assert_eq!(q["source"], source);
+                    assert_eq!(q["slots"], json!([1, 2]));
+                    assert_eq!(q["active_slot"], initial_slot);
+                    let rows = q["rows"].as_array().unwrap();
+                    assert_eq!(rows.len(), 2);
+                    let matching: Vec<_> =
+                        rows.iter().filter(|row| row["caption"] == source).collect();
+                    assert_eq!(matching.len(), 1);
+                    let row_path = format!("0/22/1/0/1/0/0/0/0/{row_index}");
+                    assert_eq!(matching[0]["path"], row_path);
+                    assert_eq!(matching[0]["label_path"], format!("{row_path}/1/0/0/0/0/1"));
+                    stage += 1;
+                    if case == "two native refused" {
+                        return json!({"id":id_of(s),"ok":false,"error":"exact raw caption changed"}).to_string();
+                    }
+                    json!({"capability":COPY_SOURCE_CAPABILITY, "via":"NavigationSubmitEvent",
+                        "control":"self", "row_path":if case == "two wrong native row receipt" { "0/23" } else { &row_path }})
+                }
                 "ui_press" => {
                     assert!(stage < 3, "{case}: never resend");
                     match stage {
                         0 => assert_eq!(q["path"], "0/2/4"),
                         1 => assert_eq!(q["exact_text"], copy),
                         2 => {
+                            assert!(
+                                !multi,
+                                "never press two-source text or row through generic UI"
+                            );
                             assert_eq!(q["path"], "0/22/1/0/1/0/0/0/0/0");
                             assert_eq!(q["expect_type"], "DropdownRow");
                             assert_eq!(q["under_named"], "floating-element-root");
@@ -1493,19 +1578,26 @@ fn copy_source_submenu_requires_one_exact_current_typed_row() {
         let reply = engine::execute(
             "game_tactic_slot_manage",
             &json!({
-                "action":"duplicate","slot":1,"apply":true
+                "action":"duplicate","slot":initial_slot,"apply":true
             }),
         );
         if case.starts_with("ok ") {
             let data = reply.unwrap_or_else(|err| panic!("{case}: {err:?}"));
-            assert_eq!(data["before"]["slots"], json!([1]));
             assert_eq!(
-                data["destination_slot"],
-                if case == "ok en" { 3 } else { 2 }
+                data["before"]["slots"],
+                if multi { json!([1, 2]) } else { json!([1]) }
             );
+            assert_eq!(data["destination_slot"], if en { 3 } else { 2 });
             assert_eq!(data["verified"], true);
-            if case == "ok en" {
-                assert_eq!(data["after"]["slots"], json!([1, 3]));
+            if en {
+                assert_eq!(
+                    data["after"]["slots"],
+                    if multi {
+                        json!([1, 2, 3])
+                    } else {
+                        json!([1, 3])
+                    }
+                );
                 assert_eq!(data["after"]["slot"], 3);
                 assert_eq!(
                     data["destination_name"],
@@ -1528,7 +1620,9 @@ fn copy_source_submenu_requires_one_exact_current_typed_row() {
         assert_eq!(
             srv.requests()
                 .iter()
-                .filter(|q| q["op"] == "ui_press")
+                .filter(
+                    |q| q["op"] == "ui_press" || (q["op"] == COPY_SOURCE_OP && q["probe"] != true)
+                )
                 .count(),
             expected_presses,
             "{case}"

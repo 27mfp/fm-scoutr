@@ -167,6 +167,34 @@ pub(super) struct CopySource {
     pub(super) row: ui::Element,
     pub(super) label: ui::Element,
     hidden_template: Option<ui::Element>,
+    submenu: Vec<(ui::Element, ui::Element)>,
+    view: String,
+}
+
+impl CopySource {
+    pub(super) fn two_sources(&self) -> bool {
+        self.submenu.len() == 2
+    }
+}
+
+const COPY_SOURCE_OP: &str = "ui_press_copy_tactic_source";
+const COPY_SOURCE_CAPABILITY: &str = "copy-tactic-source-v1";
+
+pub(super) fn require_two_source_copy_capability() -> R<()> {
+    let absent = || {
+        unavailable(
+            "two occupied slots require the guarded Copy Tactic bridge; rebuild and load the matching FmAgent.dll before opening the menu",
+        )
+    };
+    let probe = bridge::request(
+        COPY_SOURCE_OP,
+        json!({"probe":true}).as_object().unwrap().clone(),
+    )
+    .map_err(|_| absent())?;
+    if probe["supported"] != true || probe["capability"] != COPY_SOURCE_CAPABILITY {
+        return Err(absent());
+    }
+    Ok(())
 }
 
 fn outside_main(menu: &ui::Element, node: &ui::Element) -> bool {
@@ -185,15 +213,18 @@ pub(super) fn require_unexpanded_copy_menu(menu: &ui::Element) -> R<()> {
     Ok(())
 }
 
-/// The captured copy submenu has one real dropdown row for the one tactic.
-/// Its exact caption is evidence only when the parent menu, rendered row and
-/// current picker independently identify the same source.
-pub(super) fn copy_source(menu: &ui::Element, source: &str, sole: bool) -> R<Option<CopySource>> {
+/// Resolve the exact active name in the captured Copy Tactic child list;
+/// visual order is not authority, and every occupied slot needs one row.
+pub(super) fn copy_source(
+    menu: &ui::Element,
+    source: &str,
+    occupied: usize,
+) -> R<Option<CopySource>> {
     let labels: Vec<_> = texts(menu)?
         .into_iter()
         .filter(|n| outside_main(menu, n) && !n.under("TooltipLabel") && ui::plain(n).is_some())
         .collect();
-    let rows: Vec<_> = visible(json!({"under":menu.path,"type":"DropdownRow"}))?
+    let mut rows: Vec<_> = visible(json!({"under":menu.path,"type":"DropdownRow"}))?
         .into_iter()
         .filter(|n| outside_main(menu, n))
         .collect();
@@ -201,26 +232,19 @@ pub(super) fn copy_source(menu: &ui::Element, source: &str, sole: bool) -> R<Opt
         return Ok(None);
     }
     let parent = level(menu, 0)?;
-    if !sole
+    if !(1..=2).contains(&occupied)
         || parent.len() != 3
         || one(&parent, CREATE_TACTIC)?.is_none()
         || one(&parent, LOAD_TACTIC)?.is_none()
         || one(&parent, COPY_TACTIC)?.is_none()
-        || rows.len() != 1
-        || labels.len() != 1
+        || rows.len() != occupied
+        || labels.len() != occupied
     {
         return Err(unavailable(
             "Copy Tactic source submenu is incomplete or ambiguous",
         ));
     }
-    let row = unique(rows, "Copy Tactic source DropdownRow")?;
-    let label = unique(labels, "Copy Tactic source label")?;
     let child = format!("{}/1/", menu.path);
-    if !row.path.starts_with(&child) || !label.path.starts_with(&child) {
-        return Err(unavailable(
-            "Copy Tactic source is not under the captured child menu",
-        ));
-    }
     let expected_chain = [
         "View",
         "unity-content-container",
@@ -229,22 +253,46 @@ pub(super) fn copy_source(menu: &ui::Element, source: &str, sole: bool) -> R<Opt
         "floating-element-root",
         "FloatingElement",
     ];
-    if !row.enabled
-        || !label.enabled
-        || !row
-            .ancestors
-            .iter()
-            .map(String::as_str)
-            .take(expected_chain.len())
-            .eq(expected_chain)
-        || !row.contains(&label)
-        || label.name.as_deref() != Some("text")
-        || ui::plain(&label).as_deref() != Some(source)
-    {
-        return Err(unavailable(
-            "Copy Tactic source is not the unique active tactic's row",
-        ));
+    rows.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    let view = rows[0]
+        .path
+        .rsplit_once('/')
+        .map(|(p, _)| p.to_owned())
+        .unwrap_or_default();
+    let mut matches = Vec::new();
+    let mut submenu = Vec::new();
+    for row in rows {
+        if !row.path.starts_with(&child)
+            || row.path.rsplit_once('/').map(|(parent, _)| parent) != Some(view.as_str())
+            || !row.enabled
+            || !row
+                .ancestors
+                .iter()
+                .map(String::as_str)
+                .take(expected_chain.len())
+                .eq(expected_chain)
+        {
+            return Err(unavailable(
+                "Copy Tactic source is not in the same captured child list",
+            ));
+        }
+        let label = unique(
+            labels.iter().filter(|n| row.contains(n)).collect(),
+            "one exact label per Copy Tactic row",
+        )?;
+        if !label.enabled
+            || label.name.as_deref() != Some("text")
+            || !label.path.starts_with(&child)
+            || (occupied == 2 && label.path != format!("{}/1/0/0/0/0/1", row.path))
+        {
+            return Err(unavailable("Copy Tactic row label changed or is disabled"));
+        }
+        if ui::plain(label).as_deref() == Some(source) {
+            matches.push((row.clone(), label.clone()));
+        }
+        submenu.push((row, label.clone()));
     }
+    let (row, label) = unique(matches, "unique Copy Tactic row matching the active name")?;
     let q = json!({"under":row.path,"limit":ui::FIND_LIMIT});
     let tree = bridge::ui_find(q.as_object().unwrap().clone())?;
     let nodes = tree["matches"]
@@ -319,10 +367,39 @@ pub(super) fn copy_source(menu: &ui::Element, source: &str, sole: bool) -> R<Opt
         row,
         label,
         hidden_template: placeholder.map(ui::Element::parse),
+        submenu,
+        view,
     }))
 }
 
-pub(super) fn press_copy_source(source: &CopySource) -> R<()> {
+pub(super) fn press_copy_source(
+    source: &CopySource,
+    picker: &ui::Element,
+    menu: &ui::Element,
+    before: &Value,
+) -> R<()> {
+    if source.two_sources() {
+        let rows: Vec<_> = source.submenu.iter().map(|(row, label)| {
+            json!({"path":row.path, "label_path":label.path, "caption":label.text})
+        }).collect();
+        let q = json!({"picker_path":picker.path, "menu_path":menu.path, "view_path":source.view,
+            "source":before["tactic"], "active_slot":before["slot"], "slots":before["slots"], "rows":rows});
+        let pressed = bridge::request(COPY_SOURCE_OP, q.as_object().unwrap().clone())?;
+        if pressed["capability"] != COPY_SOURCE_CAPABILITY
+            || pressed["row_path"] != source.row.path
+            || pressed["control"] != "self"
+            || !matches!(
+                pressed["via"].as_str(),
+                Some("NavigatableVisualElement.Submit" | "NavigationSubmitEvent")
+            )
+        {
+            return Err(unavailable(
+                "guarded Copy Tactic dispatch did not verify the exact native row",
+            ));
+        }
+        return Ok(());
+    }
+    // The existing one-source path uses the original DLL's native row press.
     // Caption and owner were re-read above this dispatch. On the game
     // thread recheck the typed row/visibility; do not press a descendant or
     // force a fallback submit on an element with no native row control.

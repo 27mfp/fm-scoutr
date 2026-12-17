@@ -37,7 +37,7 @@ namespace FmAgent;
 /// lists them, so it is good until the screen changes; the reply is the dispatch, and the caller
 /// reads the effect back.
 /// </summary>
-internal static class UiControl
+internal static partial class UiControl
 {
     private const int MaxNodes = 40000;
     private const int MaxDepth = 64;
@@ -58,6 +58,8 @@ internal static class UiControl
                     ? PressLink(Str("path"), Str("expect"), link.GetValue<int>())
                     : Press(Str("path"), Str("expect"), request["submit_event"]?.GetValue<bool>() ?? false,
                         request["toggle"]?.GetValue<bool>() ?? false, Str("exact_text"), Str("expect_type"), Str("under_named"));
+            case "ui_press_copy_tactic_source":
+                return PressCopyTacticSource(request);
             case "ui_hover":
                 return Hover(Str("path"), Str("expect"));
             case "ui_pointer" when Str("action") is "down" or "move" or "up":
