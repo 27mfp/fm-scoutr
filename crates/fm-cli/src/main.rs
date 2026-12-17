@@ -205,6 +205,11 @@ Backups and edits:
                                   reputation.home/current/world, left_foot, right_foot,
                                   contract.wage, contract.start, contract.end,
                                   contract.squad_status or loan.end (dates as YYYY-MM-DD);
+                                  first_name_id, surname_id or common_name_id take an
+                                  existing ID or unique exact name in the matching table;
+                                  prefix with staff. for a non-human staff UID. Requires
+                                  a registered build and game_db schema 4000 even with
+                                  --allow-borrowed-layout. Inline legal name is unchanged;
                                   the copy is verified against the source and read back
                                   before fm exits; --out must not already exist unless
                                   --force is passed; --journal records every edit and both

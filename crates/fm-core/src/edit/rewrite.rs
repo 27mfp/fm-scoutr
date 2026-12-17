@@ -828,7 +828,7 @@ fn staging_file(out: &Path) -> Result<tempfile::NamedTempFile> {
 
 /// Whether two paths name one file, resolving an output that does not exist yet against the
 /// folder it would be made in.
-fn same_file(source: &Path, out: &Path) -> Result<bool> {
+pub(super) fn same_file(source: &Path, out: &Path) -> Result<bool> {
     Ok(resolve(source)? == resolve(out)?)
 }
 

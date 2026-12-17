@@ -15,8 +15,8 @@ use std::time::Instant;
 use fm_core::Container;
 use fm_core::SaveInfo;
 use fm_core::patch::{
-    Edit, Field, GameDb, Preset, PresetField, PresetOp, SECTION, apply_preset, builtin_preset,
-    builtin_presets, undo as core_undo,
+    Edit, Field, GameDb, PatchValue, Preset, PresetField, PresetOp, SECTION, apply_preset,
+    builtin_preset, builtin_presets, undo as core_undo,
 };
 use fm_store::custom_presets::{self, CustomOp, SavedPreset, SavedPresetField};
 
@@ -24,7 +24,7 @@ use fm_store::custom_presets::{self, CustomOp, SavedPreset, SavedPresetField};
 struct Set {
     uid: u32,
     field: Field,
-    value: u32,
+    value: PatchValue,
 }
 
 /// What one `fm patch` invocation asks for.
@@ -453,21 +453,19 @@ fn bulk_plan(preset: &Preset, uids: &[u32], save: &str) -> Vec<String> {
 /// this build writes.
 fn parse_set(text: &str) -> Result<Set, String> {
     let (target, raw_value) = text
-        .rsplit_once('=')
+        .split_once('=')
         .ok_or_else(|| format!("{text:?} is not UID.FIELD=VALUE"))?;
     let (uid, field) = target
         .split_once('.')
         .ok_or_else(|| format!("{target:?} is not UID.FIELD"))?;
-    let uid: u32 = uid
-        .parse()
-        .map_err(|_| format!("{uid:?} is not a player uid"))?;
+    let uid: u32 = uid.parse().map_err(|_| format!("{uid:?} is not a uid"))?;
     let field = Field::named(field).ok_or_else(|| {
         format!(
             "{field:?} is not a field this build writes; it writes {}",
             fm_core::patch::field_names()
         )
     })?;
-    let value = field.parse_value(raw_value)?;
+    let value = field.parse_input(raw_value)?;
     Ok(Set { uid, field, value })
 }
 
@@ -496,6 +494,13 @@ fn major(game: &str) -> u16 {
         .unwrap_or(27)
 }
 
+fn check_name_layout(info: &SaveInfo, sets: &[Set]) -> Result<(), String> {
+    if sets.iter().any(|set| matches!(set.field, Field::Name(_))) {
+        fm_core::patch::NameField::check_layout(info).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 fn patch(request: &Request) -> Result<(), String> {
     let Request {
         save,
@@ -520,6 +525,7 @@ fn patch(request: &Request) -> Result<(), String> {
     // apply below owns the write itself.
     let container = Container::open(save).map_err(|error| error.to_string())?;
     let info = SaveInfo::read(&container).map_err(|error| error.to_string())?;
+    check_name_layout(&info, sets)?;
     if gate(&info, allow_borrowed_layout, false)?.is_none() {
         crate::warn_unregistered_build(&info);
     }
@@ -533,11 +539,11 @@ fn patch(request: &Request) -> Result<(), String> {
     }
     crate::prompt::confirm_write(out, yes)?;
 
-    let edits: Vec<(u32, Field, u32)> = sets
+    let edits: Vec<_> = sets
         .iter()
-        .map(|set| (set.uid, set.field.clone(), set.value))
+        .map(|set| (set.uid, set.field.clone(), set.value.clone()))
         .collect();
-    let report = fm_core::patch::apply(
+    let report = fm_core::patch::apply_values(
         save,
         out,
         &edits,
@@ -598,6 +604,7 @@ fn preview(
 ) -> Result<(), String> {
     let container = Container::open(save).map_err(|error| error.to_string())?;
     let info = SaveInfo::read(&container).map_err(|error| error.to_string())?;
+    check_name_layout(&info, sets)?;
     let gate = gate(&info, allow_borrowed_layout, true)?;
     if gate.is_none() {
         crate::warn_unregistered_build(&info);
@@ -635,13 +642,12 @@ struct Described {
 
 /// Apply `sets` to an in-memory copy of the save and say what each one does. Nothing is written.
 fn describe(container: &Container, info: &SaveInfo, sets: &[Set]) -> Result<Described, String> {
-    let contract_uids: Vec<u32> = sets
-        .iter()
-        .filter(|set| set.field.needs_contracts())
-        .map(|set| set.uid)
-        .collect();
-    let mut db =
-        GameDb::read_for(container, info, &contract_uids).map_err(|error| error.to_string())?;
+    let mut db = GameDb::read_for_patch(
+        container,
+        info,
+        sets.iter().map(|set| (set.uid, &set.field)),
+    )
+    .map_err(|error| error.to_string())?;
     let mut described = Described {
         lines: Vec::new(),
         unchanged: 0,
@@ -649,7 +655,7 @@ fn describe(container: &Container, info: &SaveInfo, sets: &[Set]) -> Result<Desc
     for set in sets {
         let edit = set
             .field
-            .write(&mut db, set.uid, set.value)
+            .write_input(&mut db, set.uid, &set.value)
             .map_err(|error| error.to_string())?;
         let shown = render(&set.field, &edit);
         if edit.before == edit.after {
@@ -784,6 +790,17 @@ mod tests {
     #[test]
     fn a_field_name_that_this_build_does_not_write_is_refused() {
         assert!(parse_set("1.something.else=5").is_err());
+    }
+
+    #[test]
+    fn a_name_reference_accepts_an_existing_id_or_a_literal_to_resolve_at_apply() {
+        let player = parse_set("1000.first_name_id=0").unwrap();
+        assert_eq!(player.value, PatchValue::Number(0));
+        let staff = parse_set("1000.staff.surname_id=De Sá").unwrap();
+        assert_eq!(staff.field.name(), "staff.surname_id");
+        assert_eq!(staff.value, PatchValue::Name("De Sá".into()));
+        assert!(parse_set("1000.common_name_id= ").is_err());
+        assert!(parse_set("1000.staff.legal_name=Other").is_err());
     }
 
     #[test]

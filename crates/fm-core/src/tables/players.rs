@@ -292,7 +292,7 @@ impl<'a> PlayerDecoder<'a> {
             .map(|(player, _)| player)
     }
 
-    fn decode_record(
+    pub(crate) fn decode_record(
         &self,
         buf: &[u8],
         record_offset: u64,
@@ -551,7 +551,7 @@ pub(crate) struct PlayerIndex {
     pub record_layout: &'static PlayerRecordLayout,
     pub locate_ms: f64,
     major: u16,
-    person_layout: &'static PersonBlockLayout,
+    pub person_layout: &'static PersonBlockLayout,
 }
 
 impl PlayerIndex {
