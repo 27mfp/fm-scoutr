@@ -12,7 +12,7 @@ use crate::container::{Container, Error, Result};
 use crate::info::{FM26_REGISTERED_BUILD, FM27_REGISTERED_BUILD, SaveInfo};
 use crate::rewrite::{self, EditRange, Existing, SectionEdit};
 
-use super::{EditRecord, Field, FieldValue, GameDb, Journal, SECTION};
+use super::{EditRecord, Field, FieldValue, GameDb, Journal, PatchValue, SECTION};
 
 /// One field as an apply wrote it, with the values the reader would show either side.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,12 +100,32 @@ pub fn apply(
     )
 }
 
+/// As [`apply`], accepting exact existing names as well as numeric values.
+pub fn apply_values(
+    save: &Path,
+    output: &Path,
+    edits: &[(u32, Field, PatchValue)],
+    force: bool,
+    journal: Option<&Path>,
+    allow_borrowed_layout: bool,
+) -> Result<ApplyReport> {
+    apply_with_progress(
+        save,
+        output,
+        edits,
+        force,
+        journal,
+        allow_borrowed_layout,
+        &mut |_| {},
+    )
+}
+
 /// [`apply`], naming each [`Phase`] to `progress` as it starts. A phase is named once, in the
 /// order the enum lists them; an apply that fails stops naming phases where it failed.
 pub fn apply_with_progress(
     save: &Path,
     output: &Path,
-    edits: &[(u32, Field, u32)],
+    edits: &[(u32, Field, impl Clone + Into<PatchValue>)],
     force: bool,
     journal: Option<&Path>,
     allow_borrowed_layout: bool,
@@ -119,20 +139,37 @@ pub fn apply_with_progress(
     progress(Phase::ReadingPlayers);
     let container = Container::open(save)?;
     let info = SaveInfo::read(&container)?;
-    gate(&info, allow_borrowed_layout)?;
-    let contract_uids: Vec<u32> = edits
+    let names = edits
         .iter()
-        .filter(|(_, field, _)| field.needs_contracts())
-        .map(|(uid, _, _)| *uid)
-        .collect();
-    let mut db = GameDb::read_for(&container, &info, &contract_uids)?;
+        .any(|(_, field, _)| matches!(field, Field::Name(_)));
+    if names {
+        super::NameField::check_layout(&info)?;
+        if let Some(path) = journal {
+            super::journal::require_new_journal(output, path)?;
+        }
+    }
+    gate(&info, allow_borrowed_layout)?;
+    let mut seen = std::collections::HashSet::new();
+    for (uid, field, _) in edits {
+        if !seen.insert((*uid, field.name())) {
+            return Err(Error::Patch(format!(
+                "uid {uid} {} is named twice",
+                field.name()
+            )));
+        }
+    }
+    let mut db = GameDb::read_for_patch(
+        &container,
+        &info,
+        edits.iter().map(|(uid, field, _)| (*uid, field)),
+    )?;
 
     let mut applied = Vec::with_capacity(edits.len());
     let mut records = Vec::with_capacity(edits.len());
     let mut changed = Vec::with_capacity(edits.len());
     let mut ranges: Vec<EditRange> = Vec::new();
     for (uid, field, value) in edits {
-        let edit = field.write(&mut db, *uid, *value)?;
+        let edit = field.write_input(&mut db, *uid, &value.clone().into())?;
         let before = field.value_from_bytes(&edit.before)?;
         let after = field.value_from_bytes(&edit.after)?;
         let moved = edit.before != edit.after;
@@ -151,7 +188,7 @@ pub fn apply_with_progress(
             continue;
         }
         records.push(EditRecord::new(*uid, &field.name(), &edit));
-        changed.push((*uid, field.clone(), after));
+        changed.push((*uid, field.clone(), after, edit.offset));
         // One entry per section, not one per edit: a verification names a section once and
         // allows several ranges inside it, because two fields of one section are one replacement.
         match ranges.iter_mut().find(|range| range.name == SECTION) {
@@ -207,7 +244,12 @@ pub fn apply_with_progress(
     let journal = match journal {
         Some(path) => {
             let journal = Journal::for_patch(save, output, records)?;
-            journal.write(path)?;
+            let mode = if names {
+                Existing::Refuse
+            } else {
+                Existing::Replace
+            };
+            journal.write_as(path, mode)?;
             Some(path.to_path_buf())
         }
         None => None,
@@ -249,16 +291,23 @@ pub(super) fn gate(info: &SaveInfo, allow: bool) -> Result<()> {
 
 /// Read the written save back through the same reader that decoded it, so the last word on an
 /// edit is the reader's and not the writer's.
-fn reread(candidate: &Path, changed: &[(u32, Field, FieldValue)]) -> Result<()> {
+fn reread(candidate: &Path, changed: &[(u32, Field, FieldValue, u64)]) -> Result<()> {
     let container = Container::open(candidate)?;
     let info = SaveInfo::read(&container)?;
-    let contract_uids: Vec<u32> = changed
-        .iter()
-        .filter(|(_, field, _)| field.needs_contracts())
-        .map(|(uid, _, _)| *uid)
-        .collect();
-    let db = GameDb::read_for(&container, &info, &contract_uids)?;
-    for (uid, field, expected) in changed {
+    let db = GameDb::read_for_patch(
+        &container,
+        &info,
+        changed.iter().map(|(uid, field, _, _)| (*uid, field)),
+    )?;
+    for (uid, field, expected, offset) in changed {
+        if let Field::Name(name) = field
+            && name.offset(&db, *uid)? as u64 != *offset
+        {
+            return Err(Error::Patch(format!(
+                "the written save no longer binds uid {uid} {} to offset {offset}",
+                field.name()
+            )));
+        }
         let read_back = field.read(&db, *uid)?;
         if read_back != *expected {
             return Err(Error::Patch(format!(

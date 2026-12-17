@@ -267,8 +267,8 @@ fn journal_destination(args: &Value) -> Result<&Path, ToolError> {
     Ok(journal)
 }
 
-pub fn patch_fields(args: &Value) -> ToolResult {
-    let edits = args["edits"]
+fn patch_edits(args: &Value) -> Result<Vec<(u32, patch::Field, patch::PatchValue)>, ToolError> {
+    args["edits"]
         .as_array()
         .unwrap()
         .iter()
@@ -288,17 +288,17 @@ pub fn patch_fields(args: &Value) -> ToolResult {
                             "Pass a non-negative integer or a formatted string (e.g. YYYY-MM-DD for date fields).",
                         )
                     })?;
-                    u32::try_from(raw).map_err(|_| {
+                    u32::try_from(raw).map(patch::PatchValue::Number).map_err(|_| {
                         ToolError::invalid(
                             format!("value {raw} for {name} exceeds u32"),
                             "Pass a value within the field's range.",
                         )
                     })?
                 }
-                Value::String(text) => field.parse_value(text).map_err(|message| {
+                Value::String(text) => field.parse_input(text).map_err(|message| {
                     ToolError::invalid(
                         message,
-                        "Pass a valid value for this field (e.g. YYYY-MM-DD for contract.start/end/loan.end, or a squad status name/code).",
+                        "Pass a valid value (e.g. YYYY-MM-DD for dates, a squad status name/code, or an exact name or ID in the matching name table).",
                     )
                 })?,
                 other => {
@@ -308,10 +308,17 @@ pub fn patch_fields(args: &Value) -> ToolResult {
                     ));
                 }
             };
-            Ok((edit["uid"].as_u64().unwrap() as u32, field, value))
+            let uid = edit["uid"].as_u64().and_then(|u| u32::try_from(u).ok()).ok_or_else(|| {
+                ToolError::invalid("invalid person UID", "Pass a UID in the u32 range.")
+            })?;
+            Ok((uid, field, value))
         })
-        .collect::<Result<Vec<_>, ToolError>>()?;
-    let report = patch::apply(
+        .collect()
+}
+
+pub fn patch_fields(args: &Value) -> ToolResult {
+    let edits = patch_edits(args)?;
+    let report = patch::apply_values(
         path(args, "save"),
         path(args, "output"),
         &edits,
@@ -361,6 +368,36 @@ pub fn patch_undo(args: &Value) -> ToolResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_patch_keeps_name_inputs_typed_and_never_wraps_uids_or_ids() {
+        let edits = patch_edits(&json!({"edits":[
+            {"uid":1000,"field":"first_name_id","value":"Jane"},
+            {"uid":2000,"field":"staff.surname_id","value":"De Sá"},
+            {"uid":2000,"field":"staff.common_name_id","value":0}
+        ]}))
+        .unwrap();
+        assert_eq!(edits[0].2, patch::PatchValue::Name("Jane".into()));
+        assert_eq!(edits[1].1.name(), "staff.surname_id");
+        assert_eq!(edits[1].2, patch::PatchValue::Name("De Sá".into()));
+        assert_eq!(edits[2].2, patch::PatchValue::Number(0));
+        assert!(
+            presets(&Value::Null).unwrap()["fields"]
+                .as_str()
+                .unwrap()
+                .contains("staff.common_name_id")
+        );
+        for (uid, value) in [
+            (json!(4_294_967_296u64), json!(1)),
+            (json!(1), json!(4_294_967_296u64)),
+            (json!(1), json!(" ")),
+        ] {
+            assert!(
+                patch_edits(&json!({"edits":[{"uid":uid,"field":"surname_id","value":value}]}))
+                    .is_err()
+            );
+        }
+    }
 
     #[test]
     fn a_table_page_offers_an_offset_only_when_more_rows_exist() {

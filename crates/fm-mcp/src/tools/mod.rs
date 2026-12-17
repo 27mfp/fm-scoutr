@@ -1622,7 +1622,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "save_patch",
-        title: "Patch player fields",
+        title: "Patch player fields and staff name references",
         backend: Backend::SaveReader,
         read_only: false,
         destructive: false,
