@@ -209,6 +209,11 @@ pub(crate) fn trial(v: &Value) -> ToolResult {
 
 const SHORTLIST: &[&str] = &["RecruitmentShortlistTool"];
 const SELECT: &[&str] = &["EventFmxSetActiveShortlist"];
+const SELECTION_DROPDOWN: &str = "shortlist-selection-dropdown";
+const MODAL_LAYER: &str = "ModalDialog";
+const GENERIC_MODAL: &str = "GenericModalDialog";
+const FLOATING_LAYER: &str = "FloatingElement";
+const DROPDOWN_ROW: &str = "DropdownRow";
 // A recycled UI path is not a stable owner. Ignore purely visual state (hover,
 // child counts), but compare the whole ordered ancestry reported by the bridge.
 fn same_source(a: &Element, b: &Element) -> bool {
@@ -223,8 +228,24 @@ fn active_title(r: &Element) -> R<(String, Element)> {
     let name = known(&n).ok_or_else(|| unavailable("active shortlist name not bound"))?;
     Ok((name, n))
 }
-fn active(r: &Element) -> R<String> {
-    Ok(active_title(r)?.0)
+fn require_unobscured_shortlist() -> R<()> {
+    if maybe_panel(&[GENERIC_MODAL])?.is_some() {
+        return Err(unavailable("a modal obscures the shortlist view")
+            .with_details(json!({"blocking_dialog": GENERIC_MODAL}))
+            .next("Inspect the dialog in FM. Only retry after it is closed."));
+    }
+    for layer in visible(json!({"name": MODAL_LAYER}))? {
+        if let Some(dialog) = visible(json!({"under": layer.path, "type": "Panel"}))?
+            .into_iter()
+            .find(|p| layer.contains(p))
+        {
+            let name = dialog.name.as_deref().unwrap_or(MODAL_LAYER);
+            return Err(unavailable("a modal obscures the shortlist view")
+                .with_details(json!({"blocking_dialog": name}))
+                .next("Inspect the dialog in FM. Only retry after it is closed."));
+        }
+    }
+    Ok(())
 }
 
 struct Selector {
@@ -233,14 +254,52 @@ struct Selector {
     caption: Element,
 }
 
+fn same_selector(a: &Selector, b: &Selector) -> bool {
+    a.label == b.label && same_source(&a.button, &b.button) && same_source(&a.caption, &b.caption)
+}
+
+/// Require one exact EventFmxSetActiveShortlist binding per selector button.
+/// A button carrying multiple events or incomplete binding metadata is refused.
+fn selector_buttons(r: &Element) -> R<Vec<Element>> {
+    let bad = || unavailable("ambiguous or incomplete shortlist selector bindings");
+    let buttons = visible(json!({"under": r.path, "type": "SIButton"}))?;
+    if buttons.iter().any(|b| !r.contains(b)) {
+        return Err(unavailable("shortlist selector outside shortlist panel"));
+    }
+    let mut found = Vec::new();
+    for chunk in buttons.chunks(64) {
+        let paths: Vec<_> = chunk.iter().map(|b| b.path.clone()).collect();
+        let Some(reply) = super::bridge::ui_bindings(&paths, false)? else {
+            return Ok(Vec::new());
+        };
+        let items = reply["items"].as_array().ok_or_else(bad)?.as_slice();
+        if items
+            .iter()
+            .any(|it| !paths.iter().any(|p| it["path"] == *p))
+        {
+            return Err(bad());
+        }
+        for b in chunk.iter().filter(|b| b.enabled) {
+            let mut matching = items.iter().filter(|it| it["path"] == b.path);
+            let item = matching.next().ok_or_else(bad)?;
+            if matching.next().is_some() {
+                return Err(bad());
+            }
+            match item["events"].as_array().ok_or_else(bad)?.as_slice() {
+                [event] if event["event_name"] == SELECT[0] => found.push(b.clone()),
+                _ if matches_event(item, SELECT) => return Err(bad()),
+                _ => {}
+            }
+        }
+    }
+    Ok(found)
+}
+
 fn options(r: &Element) -> R<Vec<Selector>> {
     let mut found = vec![];
     // Resolve by exact event on an enabled button in the shortlist panel, never by an
     // arbitrary piece of text in a global floating menu or by its list index.
-    for button in controls(r, SELECT, &[])? {
-        if !r.contains(&button) {
-            return Err(unavailable("shortlist selector outside shortlist panel"));
-        }
+    for button in selector_buttons(r)? {
         let (label, caption) = if let Some(s) = known(&button) {
             (s, button.clone())
         } else {
@@ -262,53 +321,335 @@ fn options(r: &Element) -> R<Vec<Selector>> {
     }
     Ok(found)
 }
+fn selection_dropdown(root: &Element, title: &Element) -> R<Option<Element>> {
+    let containers = named(root, &[SELECTION_DROPDOWN])?;
+    if containers.is_empty() {
+        return Ok(None);
+    }
+    let container = unique(containers, "shortlist selection dropdown container")?;
+    let dropdowns = visible(json!({"under": container.path, "type": "SIDropdown"}))?
+        .into_iter()
+        .filter(|d| root.contains(d) && container.contains(d) && d.contains(title))
+        .collect();
+    let dropdown = unique(dropdowns, "shortlist selection dropdown")?;
+    if !dropdown.enabled {
+        return Err(unavailable("shortlist selection dropdown is disabled"));
+    }
+    Ok(Some(dropdown))
+}
+
+fn visible_dropdown_rows() -> R<Vec<Element>> {
+    visible(json!({"type": DROPDOWN_ROW}))
+}
+
+/// Live FM27 renders shortlist choices as FloatingElement DropdownRows whose
+/// caption is a uniquely named `shortlist-name` SIText (distinguishing them
+/// from the gear options menu and other dropdowns).
+fn parse_shortlist_dropdown_rows(rows: Vec<Element>) -> R<Vec<Selector>> {
+    if rows.is_empty() {
+        return Err(unavailable("shortlist dropdown has no rendered options"));
+    }
+    let mut found = Vec::with_capacity(rows.len());
+    for row in rows {
+        if !row.under(FLOATING_LAYER) {
+            return Err(unavailable("dropdown row outside floating menu layer"));
+        }
+        if !row.enabled {
+            return Err(unavailable("shortlist dropdown option is disabled"));
+        }
+        let titles = named(&row, &["shortlist-name"])?
+            .into_iter()
+            .filter_map(|n| known(&n).map(|s| (s, n)))
+            .collect();
+        let (label, caption) = unique(titles, "shortlist dropdown option name")?;
+        if !row.contains(&caption) {
+            return Err(unavailable("caption outside shortlist dropdown row"));
+        }
+        found.push(Selector {
+            label,
+            button: row,
+            caption,
+        });
+    }
+    Ok(found)
+}
+
+fn close_selection_dropdown(dropdown: &Element) -> R<()> {
+    if visible_dropdown_rows()?.is_empty() {
+        return Ok(());
+    }
+    click(dropdown)?;
+    ui::poll_for(ui::READ_BACK_TRIES, || {
+        Ok(visible_dropdown_rows()?.is_empty().then_some(()))
+    })?
+    .ok_or_else(|| unavailable("shortlist selection dropdown did not close"))
+}
+
+fn ensure_selection_dropdown_open(
+    root: &Element,
+    title: &Element,
+    prev: &str,
+    dropdown: &Element,
+) -> R<bool> {
+    let existing = visible_dropdown_rows()?;
+    if !existing.is_empty() {
+        parse_shortlist_dropdown_rows(existing)?;
+        return Ok(false);
+    }
+    require_unobscured_shortlist()?;
+    let now = panel(SHORTLIST)?;
+    let (cur, cur_title) = active_title(&now)?;
+    let cur_dd = selection_dropdown(&now, &cur_title)?
+        .ok_or_else(|| unavailable("shortlist selection dropdown disappeared"))?;
+    if !same_source(root, &now)
+        || cur != prev
+        || !same_source(title, &cur_title)
+        || !same_source(dropdown, &cur_dd)
+    {
+        return Err(unavailable(
+            "shortlist panel, active title or dropdown changed before opening",
+        ));
+    }
+    require_unobscured_shortlist()?;
+    click(&cur_dd)?;
+    let opened = ui::poll_for(ui::READ_BACK_TRIES, || {
+        require_unobscured_shortlist()?;
+        let rows = visible_dropdown_rows()?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        parse_shortlist_dropdown_rows(rows)?;
+        Ok(Some(()))
+    })?;
+    if opened.is_none() {
+        let _ = close_selection_dropdown(&cur_dd);
+        return Err(unavailable(
+            "shortlist selection dropdown did not render selectable rows",
+        ));
+    }
+    Ok(true)
+}
+
+fn confirm_shortlist_active(
+    root: &Element,
+    title: &Element,
+    want: &str,
+    expect_dropdown_closed: bool,
+) -> R<()> {
+    const INSPECT: &str = "Do not repeat shortlist selection. Inspect the active shortlist title and any open dialog with game_ui_find.";
+    let mut previous = None;
+    verified("selected shortlist", || {
+        require_unobscured_shortlist()?;
+        if expect_dropdown_closed && !visible_dropdown_rows()?.is_empty() {
+            previous = None;
+            return Ok(None);
+        }
+        let now = panel(SHORTLIST)?;
+        if !same_source(root, &now) {
+            return Err(unavailable("shortlist panel changed during read-back"));
+        }
+        let (cur, cur_title) = active_title(&now)?;
+        if !same_source(title, &cur_title) {
+            return Err(unavailable(
+                "shortlist title element changed during read-back",
+            ));
+        }
+        if !same_source(root, &panel(SHORTLIST)?) {
+            return Err(unavailable("shortlist panel changed during read-back"));
+        }
+        require_unobscured_shortlist()?;
+        let matched = (cur == want).then_some(cur);
+        let stable = matched.is_some() && previous == matched;
+        previous = matched;
+        Ok(stable.then_some(()))
+    })
+    .map_err(|e| e.next(INSPECT))
+}
+
 pub(crate) fn lists(_: &Value) -> ToolResult {
+    require_unobscured_shortlist()?;
     let root = panel(SHORTLIST)?;
     let (name, title) = active_title(&root)?;
-    let choices = options(&root)?;
-    // Buttons, bound events and labels are separate bridge reads. Re-resolve
-    // them all, then check the title and panel enclosing both reads.
+    let direct = options(&root)?;
+    if !direct.is_empty() {
+        // Buttons, bound events and labels are separate bridge reads. Re-resolve
+        // them all, then check the title and panel enclosing both reads.
+        let check = options(&root)?;
+        let (after, end_title) = active_title(&root)?;
+        if !same_source(&root, &panel(SHORTLIST)?)
+            || name != after
+            || !same_source(&title, &end_title)
+            || direct.len() != check.len()
+            || direct.iter().zip(&check).any(|(a, b)| !same_selector(a, b))
+        {
+            return Err(unavailable(
+                "shortlist panel, active title or selectors changed during read",
+            ));
+        }
+        require_unobscured_shortlist()?;
+        let selectable = direct.into_iter().map(|c| c.label).collect::<Vec<_>>();
+        return Ok(
+            json!({"active":name,"selectable":selectable,"scope":"currently_rendered_selectors"}),
+        );
+    }
+    if let Some(dropdown) = selection_dropdown(&root, &title)? {
+        let opened_here = ensure_selection_dropdown_open(&root, &title, &name, &dropdown)?;
+        let read = (|| -> R<Vec<String>> {
+            require_unobscured_shortlist()?;
+            let first = parse_shortlist_dropdown_rows(visible_dropdown_rows()?)?;
+            let second = parse_shortlist_dropdown_rows(visible_dropdown_rows()?)?;
+            let (after, end_title) = active_title(&root)?;
+            if !same_source(&root, &panel(SHORTLIST)?)
+                || name != after
+                || !same_source(&title, &end_title)
+                || first.len() != second.len()
+                || first.iter().zip(&second).any(|(a, b)| !same_selector(a, b))
+            {
+                return Err(unavailable(
+                    "shortlist panel, active title or selectors changed during read",
+                ));
+            }
+            require_unobscured_shortlist()?;
+            Ok(first.into_iter().map(|c| c.label).collect())
+        })();
+        if opened_here {
+            let close_res = close_selection_dropdown(&dropdown);
+            let selectable = read?;
+            close_res?;
+            return Ok(
+                json!({"active":name,"selectable":selectable,"scope":"currently_rendered_selectors"}),
+            );
+        }
+        let selectable = read?;
+        return Ok(
+            json!({"active":name,"selectable":selectable,"scope":"currently_rendered_selectors"}),
+        );
+    }
     let check = options(&root)?;
     let (after, end_title) = active_title(&root)?;
     if !same_source(&root, &panel(SHORTLIST)?)
         || name != after
         || !same_source(&title, &end_title)
-        || choices.len() != check.len()
-        || choices.iter().zip(&check).any(|(a, b)| {
-            a.label != b.label
-                || !same_source(&a.button, &b.button)
-                || !same_source(&a.caption, &b.caption)
-        })
+        || !check.is_empty()
     {
         return Err(unavailable(
             "shortlist panel, active title or selectors changed during read",
         ));
     }
-    let selectable = choices.into_iter().map(|c| c.label).collect::<Vec<_>>();
-    Ok(json!({"active":name,"selectable":selectable,"scope":"currently_rendered_selectors"}))
+    require_unobscured_shortlist()?;
+    Ok(json!({"active":name,"selectable":[],"scope":"currently_rendered_selectors"}))
 }
 pub(crate) fn select(v: &Value) -> ToolResult {
     let want = required(v, "name")?;
-    let prev = active(&panel(SHORTLIST)?)?;
+    require_unobscured_shortlist()?;
+    let root = panel(SHORTLIST)?;
+    let (prev, title) = active_title(&root)?;
     if prev == want {
+        let (after, end_title) = active_title(&root)?;
+        if !same_source(&root, &panel(SHORTLIST)?)
+            || after != prev
+            || !same_source(&title, &end_title)
+        {
+            return Err(unavailable(
+                "shortlist panel or active title changed during verification",
+            ));
+        }
+        require_unobscured_shortlist()?;
         return Ok(json!({"active":prev,"changed":false,"verified":true}));
     }
-    checked_click(|| {
-        let r = panel(SHORTLIST)?;
-        if active(&r)? != prev {
+    if let Some(dropdown) = selection_dropdown(&root, &title)?
+        && options(&root)?.is_empty()
+    {
+        let opened_here = ensure_selection_dropdown_open(&root, &title, &prev, &dropdown)?;
+        let resolve_row = || -> R<Selector> {
+            require_unobscured_shortlist()?;
+            let now = panel(SHORTLIST)?;
+            if !same_source(&root, &now) {
+                return Err(unavailable("shortlist panel changed before dispatch"));
+            }
+            let (cur, cur_title) = active_title(&now)?;
+            if cur != prev || !same_source(&title, &cur_title) {
+                return Err(unavailable("active shortlist changed before dispatch"));
+            }
+            let choice = unique(
+                parse_shortlist_dropdown_rows(visible_dropdown_rows()?)?
+                    .into_iter()
+                    .filter(|choice| choice.label == want)
+                    .collect(),
+                "uniquely named shortlist selector",
+            )?;
+            let (check_cur, check_title) = active_title(&now)?;
+            if !same_source(&root, &panel(SHORTLIST)?)
+                || check_cur != prev
+                || !same_source(&title, &check_title)
+            {
+                return Err(unavailable(
+                    "shortlist panel or active title changed before dispatch",
+                ));
+            }
+            require_unobscured_shortlist()?;
+            Ok(choice)
+        };
+        let resolved = (|| -> R<Selector> {
+            let first = resolve_row()?;
+            let second = resolve_row()?;
+            if !same_selector(&first, &second) {
+                return Err(unavailable(
+                    "shortlist selector or caption changed before dispatch",
+                ));
+            }
+            Ok(second)
+        })();
+        let chosen = match resolved {
+            Ok(choice) => choice,
+            Err(err) => {
+                if opened_here {
+                    let _ = close_selection_dropdown(&dropdown);
+                }
+                return Err(err);
+            }
+        };
+        click(&chosen.button)?;
+        confirm_shortlist_active(&root, &title, want, true)?;
+        return Ok(json!({"previous":prev,"active":want,"changed":true,"verified":true}));
+    }
+    let resolve = || -> R<Selector> {
+        require_unobscured_shortlist()?;
+        let now = panel(SHORTLIST)?;
+        if !same_source(&root, &now) {
+            return Err(unavailable("shortlist panel changed before dispatch"));
+        }
+        let (cur, cur_title) = active_title(&now)?;
+        if cur != prev || !same_source(&title, &cur_title) {
             return Err(unavailable("active shortlist changed before dispatch"));
         }
-        unique(
-            options(&r)?
+        let choice = unique(
+            options(&now)?
                 .into_iter()
                 .filter(|choice| choice.label == want)
-                .map(|choice| choice.button)
                 .collect(),
             "uniquely named shortlist selector",
-        )
-    })?;
-    verified("selected shortlist", || {
-        Ok((active(&panel(SHORTLIST)?)? == want).then_some(()))
-    })?;
+        )?;
+        let (check_cur, check_title) = active_title(&now)?;
+        if !same_source(&root, &panel(SHORTLIST)?)
+            || check_cur != prev
+            || !same_source(&title, &check_title)
+        {
+            return Err(unavailable(
+                "shortlist panel or active title changed before dispatch",
+            ));
+        }
+        require_unobscured_shortlist()?;
+        Ok(choice)
+    };
+    let first = resolve()?;
+    let second = resolve()?;
+    if !same_selector(&first, &second) {
+        return Err(unavailable(
+            "shortlist selector or caption changed before dispatch",
+        ));
+    }
+    click(&second.button)?;
+    confirm_shortlist_active(&root, &title, want, false)?;
     Ok(json!({"previous":prev,"active":want,"changed":true,"verified":true}))
 }
