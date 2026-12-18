@@ -2519,13 +2519,13 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "game_shortlists_list",
-            "Read current shortlist name and the visible named selectors bound to FM’s set-active-shortlist event. A closed picker does not enumerate saved lists.",
+            "Read the active shortlist name and selectable named shortlists from RecruitmentShortlistTool’s shortlist-selection-dropdown picker (or directly rendered EventFmxSetActiveShortlist buttons).",
             json!({}),
             json!([]),
         ),
         tool_requiring(
             "game_shortlist_select",
-            "Switch to a uniquely named, already-rendered shortlist selector and verify the active title. Open the picker on the Shortlists screen first.",
+            "Switch to a uniquely named shortlist via RecruitmentShortlistTool’s shortlist-selection-dropdown picker (or directly rendered EventFmxSetActiveShortlist button) and verify the active title.",
             json!({"name": {"type": "string", "description": "Exact visible name from game_shortlists_list.", "minLength": 1, "maxLength": 200}}),
             json!(["name"]),
         ),
