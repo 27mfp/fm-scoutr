@@ -129,7 +129,7 @@ fn capture() -> R<Option<Capture>> {
 /// Never enters this surface, or uses its count as the own-club list's total.
 pub(super) fn read_visible(panels: &[String]) -> R<Option<Value>> {
     let has = |id| panels.iter().any(|name| name == id);
-    if !has("ClubScreen") || !has(REPORT) {
+    if !(has("ClubScreen") || has("RecruitmentScreen")) || !has(REPORT) {
         return Ok(None);
     }
     if has("GenericModalDialog") {
