@@ -1668,4 +1668,439 @@ fn localized_copy_caption_verifies_only_new_active_slot_with_exact_source_title(
     }
 }
 
+#[test]
+fn clear_slot_generic_modal_confirms_captured_en_and_pt_and_refuses_unknown_modal() {
+    for (lang, menu_labels, title, desc, confirm_lbl, cancel_lbl, should_confirm) in [
+        (
+            "en",
+            vec!["Save", "Load...", "Clear Slot"],
+            "Are you sure you want to delete this tactic?",
+            "Deleting a tactic is irreversible.",
+            "Confirm",
+            "Cancel",
+            true,
+        ),
+        (
+            "pt",
+            vec!["Gravar", "Carregar...", "Limpar espaço"],
+            "Tem a certeza que quer eliminar esta táctica?",
+            "Não pode anular a acção de eliminação de uma táctica.",
+            "Confirmar",
+            "Cancelar",
+            true,
+        ),
+        (
+            "wrong title",
+            vec!["Save", "Load...", "Clear Slot"],
+            "Overwrite existing tactic file?",
+            "Deleting a tactic is irreversible.",
+            "Confirm",
+            "Cancel",
+            false,
+        ),
+        (
+            "mixed locale",
+            vec!["Save", "Load...", "Clear Slot"],
+            "Are you sure you want to delete this tactic?",
+            "Não pode anular a acção de eliminação de uma táctica.",
+            "Confirm",
+            "Cancel",
+            false,
+        ),
+    ] {
+        let mut phase = 0u8;
+        let srv = ScriptedServer::start(move |s| {
+            let q: Value = serde_json::from_str(s).unwrap();
+            let result = match q["op"].as_str().unwrap() {
+                "game_state" => json!({"is_live_match": false}),
+                "ui_bindings" => json!({"items": []}),
+                "ui_find" => {
+                    let deleted = phase >= 3;
+                    let mut xs = vec![
+                        el("0/2", "tactics-picker", "TemplateContainer", None),
+                        fake::element(
+                            "0/2/0",
+                            None,
+                            "SIText",
+                            Some(if deleted { "2" } else { "3" }),
+                            &["number", "active", "tactics-picker"],
+                        ),
+                        fake::element(
+                            "0/2/1",
+                            Some("text"),
+                            "SIText",
+                            Some(if deleted { "4-3-3" } else { "4-4-2" }),
+                            &["text-icon", "active", "tactics-picker"],
+                        ),
+                        fake::element("0/2/2", None, "SIText", Some("1"), &["tactics-picker"]),
+                        fake::element(
+                            "0/2/3",
+                            Some("dropdown"),
+                            "SIDropdown",
+                            None,
+                            &["tactics-picker-focusser", "active", "tactics-picker"],
+                        ),
+                    ];
+                    if !deleted {
+                        xs.push(fake::element(
+                            "0/2/4",
+                            None,
+                            "SIText",
+                            Some("2"),
+                            &["tactics-picker"],
+                        ));
+                    }
+                    if phase == 1 {
+                        xs.push(el("0/22", "FloatingElement", "VisualElement", None));
+                        rows(&mut xs, 0, &menu_labels);
+                    }
+                    if phase == 2 {
+                        xs.extend([
+                            el("0/15/0", "GenericModalDialog", "Panel", None),
+                            el("0/15/0/0", "dialog-title", "SIText", Some(title)),
+                            el("0/15/0/1", "dialog-description", "SIText", Some(desc)),
+                            el("0/15/0/2", "si-visible-secondary", "VisualElement", None),
+                            el(
+                                "0/15/0/2/0",
+                                "buttons-button-secondary-default",
+                                "SIButton",
+                                None,
+                            ),
+                            el("0/15/0/2/0/0", "text", "SIText", Some(cancel_lbl)),
+                            el("0/15/0/3", "si-visible-primary", "VisualElement", None),
+                            el(
+                                "0/15/0/3/0",
+                                "buttons-button-primary-default",
+                                "SIButton",
+                                None,
+                            ),
+                            el("0/15/0/3/0/0", "text", "SIText", Some(confirm_lbl)),
+                        ]);
+                    }
+                    fake::find(&xs, &q)
+                }
+                "ui_press" => {
+                    match phase {
+                        0 => assert_eq!(q["path"], "0/2/3"),
+                        1 => {
+                            assert_eq!(q["under_named"], "FloatingElement");
+                            assert_eq!(q["expect_type"], "SIText");
+                        }
+                        2 => {
+                            assert!(should_confirm, "must not confirm unknown modal ({lang})");
+                            assert_eq!(q["path"], "0/15/0/3/0");
+                            assert_eq!(q["under_named"], "si-visible-primary");
+                            assert_eq!(q["expect_type"], "SIButton");
+                        }
+                        _ => panic!("unexpected ui_press in phase {phase}"),
+                    }
+                    phase += 1;
+                    json!({})
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({"id": id_of(s), "ok": true, "result": result}).to_string()
+        });
+        let _guard = BridgeEnv::set(srv.addr());
+        let res = engine::execute(
+            "game_tactic_slot_manage",
+            &json!({"slot": 3, "action": "delete", "apply": true}),
+        );
+        if should_confirm {
+            let v = res.unwrap_or_else(|e| panic!("{lang}: {e:?}"));
+            assert_eq!(v["verified"], true, "{lang}");
+            assert_eq!(v["changed"], true, "{lang}");
+            assert_eq!(v["after"]["slots"], json!([1, 2]), "{lang}");
+            assert_eq!(
+                srv.requests()
+                    .iter()
+                    .filter(|q| q["op"] == "ui_press")
+                    .count(),
+                3,
+                "{lang}"
+            );
+        } else {
+            let e = res.unwrap_err();
+            assert_eq!(e.code, crate::reply::Code::NotConfirmed, "{lang}: {e:?}");
+            assert_eq!(
+                e.details.as_ref().unwrap()["confirmation_sent"],
+                false,
+                "{lang}"
+            );
+            assert_eq!(
+                srv.requests()
+                    .iter()
+                    .filter(|q| q["op"] == "ui_press")
+                    .count(),
+                2,
+                "{lang}"
+            );
+        }
+    }
+}
+
+#[test]
+fn captured_manager_rename_updates_name_and_closes_in_en_and_pt() {
+    for (lang, manage_line, save_xi, manage_xi, mgr_title, ren_btn, ren_title, cancel_lbl) in [
+        (
+            "en",
+            "Manage Team Line-up",
+            "Save Team Selection",
+            "Manage Selection",
+            "Manage Team Selection",
+            "Rename",
+            "Rename Team Selection",
+            "Cancel",
+        ),
+        (
+            "pt",
+            "Gerir formação inicial da equipa",
+            "Gravar selecção da equipa",
+            "Gerir selecção",
+            "Gerir selecção da equipa",
+            "Renomear",
+            "Renomear selecção da equipa",
+            "Cancelar",
+        ),
+    ] {
+        // phase: 0=sheet, 1=QP menu, 2=Manage submenu, 3=MTS open (unselected),
+        // 4=row selected (Rename enabled), 5=Rename modal open, 6=renamed in MTS, 7=MTS closed
+        let mut phase = 0u8;
+        let mut field_val = "Old XI".to_string();
+        let srv = ScriptedServer::start(move |s| {
+            let q: Value = serde_json::from_str(s).unwrap();
+            let result = match q["op"].as_str().unwrap() {
+                "game_state" => json!({"is_live_match": false}),
+                "ui_set_value" => {
+                    assert_eq!(phase, 5);
+                    assert_eq!(q["path"], "0/15/1/2/0");
+                    field_val = q["value"].as_str().unwrap().to_owned();
+                    json!({})
+                }
+                "ui_find" => {
+                    let mut xs = vec![
+                        el("0/2", "FullScreenTeamSelection", "Panel", None),
+                        fake::element(
+                            "0/2/0",
+                            Some("dropdown-base-no-background"),
+                            "SIDropdown",
+                            None,
+                            &[
+                                "dropdown",
+                                "DropdownMode",
+                                "SpeakToActionsVisible-QuickPick",
+                            ],
+                        ),
+                    ];
+                    if phase == 1 || phase == 2 {
+                        xs.push(el("0/22", "FloatingElement", "VisualElement", None));
+                        rows(&mut xs, 0, &[manage_line]);
+                    }
+                    if phase == 2 {
+                        rows(&mut xs, 1, &[save_xi, manage_xi]);
+                    }
+                    if matches!(phase, 3..=6) {
+                        let scroll = [
+                            "unity-content-container",
+                            "unity-content-viewport",
+                            "unity-content-and-vertical-scroll-container",
+                        ];
+                        xs.extend([
+                            el("0/15/0", "TacticsManageTeamSelection", "Panel", None),
+                            el("0/15/0/0", "text", "SIText", Some(mgr_title)),
+                            fake::element("0/15/0/1", Some("View"), "VisualElement", None, &scroll),
+                            fake::element(
+                                "0/15/0/1/0",
+                                Some("text"),
+                                "SIText",
+                                Some(if phase == 6 { "New XI" } else { "Old XI" }),
+                                &[
+                                    "View",
+                                    "unity-content-container",
+                                    "unity-content-viewport",
+                                    "unity-content-and-vertical-scroll-container",
+                                ],
+                            ),
+                            el("0/15/0/2", "button-primary-label", "SIButton", None),
+                            el("0/15/0/2/0", "label", "SIText", Some("Ok")),
+                        ]);
+                        let mut rename_b = el(
+                            "0/15/0/3",
+                            "button-secondary-leading-icon-label",
+                            "SIButton",
+                            None,
+                        );
+                        rename_b["enabled"] = json!(phase >= 4);
+                        xs.push(rename_b);
+                        xs.push(el("0/15/0/3/0", "label", "SIText", Some(ren_btn)));
+                    }
+                    if phase == 5 {
+                        let mut tf = el("0/15/1/2/0", "name", "TextField", None);
+                        tf["value"] = json!(field_val);
+                        xs.extend([
+                            el("0/15/1", "GenericModalDialog", "Panel", None),
+                            el("0/15/1/0", "dialog-title", "SIText", Some(ren_title)),
+                            el("0/15/1/2", "editor", "BindableTextEditBox", None),
+                            tf,
+                            el("0/15/1/3", "si-visible-secondary", "VisualElement", None),
+                            el(
+                                "0/15/1/3/0",
+                                "buttons-button-secondary-default",
+                                "SIButton",
+                                None,
+                            ),
+                            el("0/15/1/3/0/0", "text", "SIText", Some(cancel_lbl)),
+                            el("0/15/1/4", "si-visible-primary", "VisualElement", None),
+                            el(
+                                "0/15/1/4/0",
+                                "buttons-button-primary-default",
+                                "SIButton",
+                                None,
+                            ),
+                            el("0/15/1/4/0/0", "text", "SIText", Some("Ok")),
+                        ]);
+                    }
+                    fake::find(&xs, &q)
+                }
+                "ui_press" => {
+                    match phase {
+                        0 => assert_eq!(q["path"], "0/2/0"),
+                        1 => assert_eq!(q["exact_text"], manage_line),
+                        2 => assert_eq!(q["exact_text"], manage_xi),
+                        3 => {
+                            assert_eq!(q["path"], "0/15/0/1/0");
+                            assert_eq!(q["exact_text"], "Old XI");
+                        }
+                        4 => assert_eq!(q["path"], "0/15/0/3"),
+                        5 => {
+                            assert_eq!(q["path"], "0/15/1/4/0");
+                            assert_eq!(q["under_named"], "si-visible-primary");
+                        }
+                        6 => assert_eq!(q["path"], "0/15/0/2"),
+                        _ => panic!("unexpected ui_press in phase {phase}"),
+                    }
+                    phase += 1;
+                    json!({})
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({"id": id_of(s), "ok": true, "result": result}).to_string()
+        });
+        let _guard = BridgeEnv::set(srv.addr());
+        let res = engine::execute(
+            "game_team_selection_preset",
+            &json!({"action": "rename", "name": "Old XI", "new_name": "New XI", "apply": true}),
+        )
+        .unwrap_or_else(|e| panic!("{lang}: {e:?}"));
+        assert_eq!(res["verified"], true, "{lang}");
+        assert_eq!(res["changed"], true, "{lang}");
+        assert_eq!(res["previous"], "Old XI", "{lang}");
+        assert_eq!(res["name"], "New XI", "{lang}");
+        assert_eq!(res["manager_closed"], true, "{lang}");
+    }
+}
+
+#[test]
+fn use_selection_submenu_load_verifies_lineup_readback_in_en_and_pt() {
+    for (lang, manage_line, save_xi, manage_xi, use_row, changed) in [
+        (
+            "en changed",
+            "Manage Team Line-up",
+            "Save Team Selection",
+            "Manage Selection",
+            "Use Selection First XI",
+            true,
+        ),
+        (
+            "pt changed",
+            "Gerir formação inicial da equipa",
+            "Gravar selecção da equipa",
+            "Gerir selecção",
+            "Usar selecção First XI",
+            true,
+        ),
+        (
+            "en idempotent",
+            "Manage Team Line-up",
+            "Save Team Selection",
+            "Manage Selection",
+            "Use Selection First XI",
+            false,
+        ),
+    ] {
+        let mut phase = 0u8;
+        let srv = ScriptedServer::start(move |s| {
+            let q: Value = serde_json::from_str(s).unwrap();
+            let result = match q["op"].as_str().unwrap() {
+                "game_state" => json!({"is_live_match": false}),
+                "squad_read" => {
+                    let mut people = Vec::new();
+                    let start = if changed && phase < 3 { 1 } else { 0 };
+                    for i in start..11 {
+                        people.push(json!({"selection_index": i, "person": format!("p:{i}")}));
+                    }
+                    json!({"people": people})
+                }
+                "ui_find" => {
+                    let mut xs = vec![
+                        el("0/2", "FullScreenTeamSelection", "Panel", None),
+                        fake::element(
+                            "0/2/0",
+                            Some("dropdown-base-no-background"),
+                            "SIDropdown",
+                            None,
+                            &[
+                                "dropdown",
+                                "DropdownMode",
+                                "SpeakToActionsVisible-QuickPick",
+                            ],
+                        ),
+                    ];
+                    if phase == 1 || phase == 2 {
+                        xs.push(el("0/22", "FloatingElement", "VisualElement", None));
+                        rows(&mut xs, 0, &[manage_line]);
+                    }
+                    if phase == 2 {
+                        rows(&mut xs, 1, &[save_xi, manage_xi]);
+                        xs.push(el("0/22/1/2/1/0/0/0/0/0", "", "DropdownRow", None));
+                        xs.push(fake::element(
+                            "0/22/1/2/1/0/0/0/0/0/1/0/0/0",
+                            Some("text"),
+                            "SIText",
+                            Some(use_row),
+                            &["DropdownRow", "FloatingElement"],
+                        ));
+                    }
+                    fake::find(&xs, &q)
+                }
+                "ui_press" => {
+                    match phase {
+                        0 => assert_eq!(q["path"], "0/2/0"),
+                        1 => assert_eq!(q["exact_text"], manage_line),
+                        2 => {
+                            assert_eq!(q["exact_text"], use_row);
+                            assert_eq!(q["under_named"], "FloatingElement");
+                        }
+                        _ => panic!("unexpected ui_press in phase {phase}"),
+                    }
+                    phase += 1;
+                    json!({})
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({"id": id_of(s), "ok": true, "result": result}).to_string()
+        });
+        let _guard = BridgeEnv::set(srv.addr());
+        let res = engine::execute(
+            "game_team_selection_preset",
+            &json!({"action": "load", "name": "First XI", "apply": true}),
+        )
+        .unwrap_or_else(|e| panic!("{lang}: {e:?}"));
+        assert_eq!(res["verified"], true, "{lang}");
+        assert_eq!(res["changed"], changed, "{lang}");
+        assert_eq!(res["lineup_changed"], changed, "{lang}");
+        assert_eq!(res["pitch_filled"], 11, "{lang}");
+    }
+}
+
 mod rename_guards;
