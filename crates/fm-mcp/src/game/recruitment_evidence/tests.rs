@@ -678,3 +678,246 @@ fn contracts_recheck_the_report_and_table_even_on_empty_pages() {
         }
     }
 }
+
+#[test]
+fn shortlist_selectors_refuse_mixed_events_and_incomplete_bindings() {
+    use crate::reply::Code;
+    for case in ["mixed", "missing", "duplicate", "foreign"] {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let pressed = hits.clone();
+        let s = ScriptedServer::start(move |line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            let result = match q["op"].as_str().unwrap() {
+                "game_state" => json!({"is_live_match":false}),
+                "ui_find" => fake::find(
+                    &[
+                        el(
+                            "0",
+                            "RecruitmentShortlistTool",
+                            None,
+                            &["RecruitmentScreen"],
+                        ),
+                        el("0/0", "shortlist-name", Some("Principal"), &[]),
+                        b("0/1"),
+                        el("0/1/0", "caption", Some("Youth targets"), &[]),
+                    ],
+                    &q,
+                ),
+                "ui_bindings" => match case {
+                    "mixed" => json!({"items":[{"path":"0/1","events":[
+                        {"event_name":SELECT[0]},
+                        {"event_name":"EventFmxDeleteShortlistConfirmed"}
+                    ]}]}),
+                    "missing" => json!({"items":[]}),
+                    "duplicate" => json!({"items":[
+                        {"path":"0/1","events":[{"event_name":SELECT[0]}]},
+                        {"path":"0/1","events":[{"event_name":SELECT[0]}]}
+                    ]}),
+                    "foreign" => json!({"items":[
+                        {"path":"0/1","events":[{"event_name":SELECT[0]}]},
+                        {"path":"9/9","events":[{"event_name":SELECT[0]}]}
+                    ]}),
+                    _ => unreachable!(),
+                },
+                "ui_press" => {
+                    pressed.fetch_add(1, Ordering::SeqCst);
+                    json!({})
+                }
+                op => panic!("unexpected op: {op}"),
+            };
+            json!({"id":id_of(line),"ok":true,"result":result}).to_string()
+        });
+        let _e = BridgeEnv::set(s.addr());
+        let list_err = engine::execute("game_shortlists_list", &json!({})).unwrap_err();
+        assert_eq!(list_err.code, Code::PreconditionFailed, "{case}");
+        let select_err = engine::execute(
+            "game_shortlist_select",
+            &json!({"name":"Youth targets","apply":true}),
+        )
+        .unwrap_err();
+        assert_eq!(select_err.code, Code::PreconditionFailed, "{case}");
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "{case} dispatched ui_press");
+    }
+}
+
+#[test]
+fn shortlist_select_refuses_modal_and_lineage_drift_before_dispatch() {
+    use crate::reply::Code;
+    for case in [
+        "repaint",
+        "initial_modal",
+        "mid_modal",
+        "panel",
+        "title",
+        "button",
+        "caption",
+        "active",
+        "idempotent_modal",
+        "idempotent_panel",
+    ] {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let pressed = hits.clone();
+        let mut saw_caption = false;
+        let mut saw_title = false;
+        let s = ScriptedServer::start(move |line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            let result = match q["op"].as_str().unwrap() {
+                "game_state" => json!({"is_live_match":false}),
+                "ui_find" => {
+                    let switched = pressed.load(Ordering::SeqCst) > 0;
+                    let active_name =
+                        if switched || matches!(case, "idempotent_modal" | "idempotent_panel") {
+                            "Formação"
+                        } else {
+                            "Equipa A"
+                        };
+                    let mut nodes = vec![
+                        el(
+                            "0",
+                            "RecruitmentShortlistTool",
+                            None,
+                            &["RecruitmentScreen"],
+                        ),
+                        el("0/0", "shortlist-name", Some(active_name), &[]),
+                        b("0/1"),
+                        el("0/1/0", "caption", Some("Formação"), &[]),
+                    ];
+                    if case == "initial_modal" {
+                        nodes.push(el("5", "GenericModalDialog", None, &[]));
+                    }
+                    if saw_title && case == "idempotent_modal" {
+                        nodes.push(el("5", "GenericModalDialog", None, &[]));
+                    }
+                    if saw_title && case == "idempotent_panel" {
+                        nodes[0]["ancestors"] = json!(["NationalPoolScreen"]);
+                    }
+                    if saw_caption && !switched {
+                        match case {
+                            "repaint" => {
+                                nodes[0]["children"] = json!(8);
+                                nodes[2]["classes"] = json!(["hover"]);
+                            }
+                            "mid_modal" => nodes.push(el("5", "GenericModalDialog", None, &[])),
+                            "panel" => nodes[0]["ancestors"] = json!(["NationalPoolScreen"]),
+                            "title" => nodes[1]["path"] = json!("0/2"),
+                            "button" => nodes[2]["ancestors"] = json!(["OtherPicker"]),
+                            "caption" => nodes[3]["path"] = json!("0/1/1"),
+                            "active" => nodes[1]["text"] = json!("Outra"),
+                            _ => {}
+                        }
+                    }
+                    saw_title |= q["name"] == "shortlist-name";
+                    saw_caption |= q["type"] == "SIText";
+                    fake::find(&nodes, &q)
+                }
+                "ui_bindings" => {
+                    json!({"items":[{"path":"0/1","events":[{"event_name":SELECT[0]}]}]})
+                }
+                "ui_press" => {
+                    pressed.fetch_add(1, Ordering::SeqCst);
+                    json!({})
+                }
+                op => panic!("unexpected op: {op}"),
+            };
+            json!({"id":id_of(line),"ok":true,"result":result}).to_string()
+        });
+        let _e = BridgeEnv::set(s.addr());
+        let reply = engine::execute(
+            "game_shortlist_select",
+            &json!({"name":"Formação","apply":true}),
+        );
+        if case == "repaint" {
+            let out = reply.unwrap();
+            assert_eq!(out["verified"], true);
+            assert_eq!(out["changed"], true);
+            assert_eq!(hits.load(Ordering::SeqCst), 1);
+        } else {
+            let err = reply.unwrap_err();
+            assert_eq!(err.code, Code::PreconditionFailed, "{case}: {err:?}");
+            assert_eq!(hits.load(Ordering::SeqCst), 0, "{case} dispatched ui_press");
+        }
+    }
+}
+
+#[test]
+fn shortlist_select_requires_two_stable_reads_on_same_panel_without_modal() {
+    use crate::reply::Code;
+    for case in ["late_stable", "transient", "panel", "title", "modal"] {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let pressed = hits.clone();
+        let mut post_title_reads = 0usize;
+        let s = ScriptedServer::start(move |line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            let result = match q["op"].as_str().unwrap() {
+                "game_state" => json!({"is_live_match":false}),
+                "ui_find" => {
+                    let switched = pressed.load(Ordering::SeqCst) > 0;
+                    if switched && q["name"] == "shortlist-name" {
+                        post_title_reads += 1;
+                    }
+                    let active_name = if !switched {
+                        "First team"
+                    } else {
+                        match case {
+                            "late_stable" if post_title_reads <= 1 => "First team",
+                            "transient" if post_title_reads == 1 => "Youth targets",
+                            "transient" => "First team",
+                            _ => "Youth targets",
+                        }
+                    };
+                    let mut nodes = vec![
+                        el(
+                            "0",
+                            "RecruitmentShortlistTool",
+                            None,
+                            &["RecruitmentScreen"],
+                        ),
+                        el("0/0", "shortlist-name", Some(active_name), &[]),
+                        b("0/1"),
+                        el("0/1/0", "caption", Some("Youth targets"), &[]),
+                    ];
+                    if switched {
+                        match case {
+                            "panel" => nodes[0]["ancestors"] = json!(["NationalPoolScreen"]),
+                            "title" => nodes[1]["path"] = json!("0/9"),
+                            "modal" => nodes.push(el("5", "GenericModalDialog", None, &[])),
+                            _ => {}
+                        }
+                    }
+                    fake::find(&nodes, &q)
+                }
+                "ui_bindings" => {
+                    json!({"items":[{"path":"0/1","events":[{"event_name":SELECT[0]}]}]})
+                }
+                "ui_press" => {
+                    pressed.fetch_add(1, Ordering::SeqCst);
+                    json!({})
+                }
+                op => panic!("unexpected op: {op}"),
+            };
+            json!({"id":id_of(line),"ok":true,"result":result}).to_string()
+        });
+        let _e = BridgeEnv::set(s.addr());
+        let reply = engine::execute(
+            "game_shortlist_select",
+            &json!({"name":"Youth targets","apply":true}),
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "{case} press count");
+        if case == "late_stable" {
+            let out = reply.unwrap();
+            assert_eq!(out["verified"], true);
+            assert_eq!(out["changed"], true);
+            assert_eq!(out["previous"], "First team");
+            assert_eq!(out["active"], "Youth targets");
+        } else {
+            let err = reply.unwrap_err();
+            assert_eq!(err.code, Code::NotConfirmed, "{case}: {err:?}");
+            assert!(!err.retryable, "{case} must not be retryable");
+            assert!(
+                err.next_step.contains("Do not repeat"),
+                "{case}: {}",
+                err.next_step
+            );
+        }
+    }
+}
