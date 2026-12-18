@@ -21,6 +21,113 @@ const SAVE_XI: &[&str] = &[
 const MANAGE_XI: &[&str] = &["Manage Selection", "Gerir seleção", "Gerir selecção"];
 const SAVE: &[&str] = &["Save", "Guardar", "Gravar"];
 const CANCEL: &[&str] = &["Cancel", "Cancelar"];
+const OK_LABEL: &[&str] = &["Ok", "OK"];
+const RENAME_BUTTON: &[&str] = &["Rename", "Renomear"];
+const RENAME_MODAL_TITLE: &[&str] = &[
+    "Rename Team Selection",
+    "Renomear selecção da equipa",
+    "Renomear seleção da equipa",
+];
+const USE_SELECTION_PREFIXES: &[&str] = &["Use Selection ", "Usar selecção ", "Usar seleção "];
+
+struct ClearModalLocale {
+    title: &'static str,
+    description: &'static str,
+    confirm: &'static str,
+    cancel: &'static str,
+}
+
+const CLEAR_MODAL_LOCALES: [ClearModalLocale; 2] = [
+    ClearModalLocale {
+        title: "Are you sure you want to delete this tactic?",
+        description: "Deleting a tactic is irreversible.",
+        confirm: "Confirm",
+        cancel: "Cancel",
+    },
+    ClearModalLocale {
+        title: "Tem a certeza que quer eliminar esta táctica?",
+        description: "Não pode anular a acção de eliminação de uma táctica.",
+        confirm: "Confirmar",
+        cancel: "Cancelar",
+    },
+];
+
+fn clear_modal_locale(modal: &ui::Element) -> R<Option<&'static ClearModalLocale>> {
+    let titles = named(modal, &["dialog-title"])?;
+    let descs = named(modal, &["dialog-description"])?;
+    if titles.len() != 1 || descs.len() != 1 {
+        return Ok(None);
+    }
+    let Some(title) = ui::plain(&titles[0]) else {
+        return Ok(None);
+    };
+    let Some(desc) = ui::plain(&descs[0]) else {
+        return Ok(None);
+    };
+    Ok(CLEAR_MODAL_LOCALES
+        .iter()
+        .find(|loc| loc.title == title && loc.description == desc))
+}
+
+pub(super) fn is_clear_slot_modal(modal: &ui::Element) -> R<bool> {
+    Ok(clear_modal_locale(modal)?.is_some())
+}
+
+pub(super) fn confirm_clear_slot_modal(
+    modal: &ui::Element,
+    owner: &ui::Element,
+    before: &Value,
+) -> R<()> {
+    let resolve = || -> R<ui::Element> {
+        let current = maybe_panel(&["GenericModalDialog"])?
+            .filter(|m| m.path == modal.path)
+            .ok_or_else(|| unavailable("unknown confirmation left untouched"))?;
+        let Some(locale) = clear_modal_locale(&current)? else {
+            return Err(unavailable("unknown confirmation left untouched"));
+        };
+        if current_slot(owner)?.as_ref() != Some(before) {
+            return Err(unavailable(
+                "cannot verify the tactic and picker in this delete dialog",
+            ));
+        }
+        let primary_boxes = named(&current, &["si-visible-primary"])?;
+        let mut primaries = Vec::new();
+        for b in modal_buttons(&current, "buttons-button-primary-default")? {
+            if b.enabled
+                && primary_boxes.iter().any(|c| c.contains(&b))
+                && caption(&b, &[locale.confirm])?
+            {
+                primaries.push(b);
+            }
+        }
+        let primary = unique(primaries, "Confirm button on Clear Slot modal")
+            .map_err(|_| unavailable("unknown confirmation left untouched"))?;
+        let cancel = unique(
+            modal_buttons(&current, "buttons-button-secondary-default")?,
+            "Cancel button on Clear Slot modal",
+        )
+        .map_err(|_| unavailable("unknown confirmation left untouched"))?;
+        if !caption(&cancel, &[locale.cancel])? {
+            return Err(unavailable("unknown confirmation left untouched"));
+        }
+        Ok(primary)
+    };
+    let first = resolve()?;
+    let second = resolve()?;
+    if first != second {
+        return Err(unavailable(
+            "Clear Slot confirmation button changed; nothing confirmed",
+        ));
+    }
+    let guard = json!({
+        "path": second.path,
+        "expect": "buttons-button-primary-default",
+        "expect_type": "SIButton",
+        "under_named": "si-visible-primary",
+    });
+    bridge::request("ui_press", guard.as_object().unwrap().clone())?;
+    Ok(())
+}
 
 pub(super) fn slot_opener(picker: &ui::Element, action: &str) -> R<ui::Element> {
     let dropdowns = visible(json!({"under":picker.path, "type":"SIDropdown"}))?;
@@ -857,8 +964,19 @@ pub(super) fn preset_from_sheet(
     }
     let menu = submenu(sheet, opener)?;
     let rows = level(&menu, 1)?;
-    if action != "save" {
+    if action == "load" {
+        if let Some(target) = use_selection_row(&rows, name)? {
+            return load_from_submenu(sheet, &menu, target, name);
+        }
         let (root, _) = manager(&menu, sheet, false)?;
+        return named_preset(args, action, name, &root);
+    }
+    if action == "rename" {
+        let new_name = required(args, "new_name")?;
+        let (root, title) = manager(&menu, sheet, true)?;
+        if root.name.as_deref() == Some(CAPTURED_MANAGER) {
+            return rename_in_captured_manager(sheet, &root, title.as_deref(), name, new_name);
+        }
         return named_preset(args, action, name, &root);
     }
     refuse_visible_duplicate(&rows, name)?;
@@ -940,9 +1058,15 @@ pub(super) fn preset_from_sheet(
             Ok(unique_label(&manager_names(&current)?, name).then_some(()))
         })
         .map_err(saved_once)?;
-        return Ok(
-            json!({"action":"save","name":name,"verified":true,"changed":true,"left_open":"Manage Selection"}),
-        );
+        let closed = close_captured_manager(sheet, &r, owner_title.as_deref());
+        return Ok(json!({
+            "action": "save",
+            "name": name,
+            "verified": true,
+            "changed": true,
+            "left_open": if closed { Value::Null } else { json!("Manage Selection") },
+            "manager_closed": closed
+        }));
     }
     // Restore the sheet after inspecting the submenu; never toggle a replacement
     // popup. The save is already independently verified if cleanup is unavailable.
@@ -960,6 +1084,379 @@ pub(super) fn preset_from_sheet(
         })
         .is_ok();
     Ok(json!({"action":"save","name":name,"verified":true,"changed":true,"menu_closed":closed}))
+}
+
+fn use_selection_row<'a>(rows: &'a [Row], name: &str) -> R<Option<&'a Row>> {
+    let matches: Vec<&Row> = rows
+        .iter()
+        .filter(|r| {
+            r.typed_row
+                && r.row.name.as_deref() == Some("text")
+                && USE_SELECTION_PREFIXES
+                    .iter()
+                    .filter_map(|prefix| r.label.strip_prefix(prefix))
+                    .any(|visible_name| visible_name.eq_ignore_ascii_case(name))
+        })
+        .collect();
+    if matches.is_empty() {
+        Ok(None)
+    } else {
+        unique(matches, "unique Use Selection preset row").map(Some)
+    }
+}
+
+fn squad_selection_snapshot() -> R<Vec<(i64, String)>> {
+    let data = bridge::request("squad_read", Default::default())?;
+    let people = data["people"]
+        .as_array()
+        .ok_or_else(|| unavailable("squad_read returned no people array"))?;
+    let mut slots: Vec<(i64, String)> = people
+        .iter()
+        .filter_map(|p| {
+            let idx = p["selection_index"].as_i64()?;
+            let id = p["person"].as_str()?.trim();
+            (!id.is_empty()).then(|| (idx, id.to_owned()))
+        })
+        .collect();
+    slots.sort_unstable();
+    Ok(slots)
+}
+
+fn load_from_submenu(
+    sheet: &ui::Element,
+    menu: &ui::Element,
+    initial: &Row,
+    name: &str,
+) -> ToolResult {
+    let before = squad_selection_snapshot()?;
+    let expected_label = initial.label.clone();
+    press_item(|| {
+        require_sheet(sheet)?;
+        let rows = level(&current_menu(menu)?, 1)?;
+        let row = use_selection_row(&rows, name)?
+            .ok_or_else(|| unavailable("Use Selection preset row disappeared before load"))?;
+        if row.label != expected_label {
+            return Err(unavailable("Use Selection preset row changed before load"));
+        }
+        Ok(row.row.clone())
+    })?;
+    let loaded_once = |mut err: crate::reply::ToolError| {
+        err.retryable = false;
+        err.next("Do not repeat preset load. Inspect FullScreenTeamSelection with game_team_sheet or game_lineup_read.")
+    };
+    verified("close Quick Pick menu after Use Selection", || {
+        require_sheet(sheet)?;
+        if maybe_panel(&["GenericModalDialog"])?.is_some() || captured_manager()?.is_some() {
+            return Err(unavailable(
+                "unexpected dialog opened while loading team selection preset",
+            ));
+        }
+        Ok(floating_menu()?.is_none().then_some(()))
+    })
+    .map_err(loaded_once)?;
+    let mut previous: Option<Vec<(i64, String)>> = None;
+    let after = verified("read back stable lineup after Use Selection", || {
+        require_sheet(sheet)?;
+        let now = squad_selection_snapshot()?;
+        if previous.as_ref() == Some(&now) {
+            Ok(Some(now))
+        } else {
+            previous = Some(now);
+            Ok(None)
+        }
+    })
+    .map_err(loaded_once)?;
+    let pitch_filled = after
+        .iter()
+        .filter(|(idx, _)| (0..11).contains(idx))
+        .count();
+    let bench_filled = after.iter().filter(|(idx, _)| *idx >= 11).count();
+    let lineup_changed = before != after;
+    Ok(json!({
+        "action": "load",
+        "name": name,
+        "verified": true,
+        "changed": lineup_changed,
+        "lineup_changed": lineup_changed,
+        "pitch_filled": pitch_filled,
+        "bench_filled": bench_filled,
+        "verification_scope": "submenu_dispatch_and_squad_read"
+    }))
+}
+
+fn captured_manager_button(
+    root: &ui::Element,
+    name: &str,
+    labels: &[&str],
+) -> R<Option<ui::Element>> {
+    let mut found = Vec::new();
+    for b in visible(json!({"under": root.path, "type": "SIButton", "name": name}))? {
+        if root.contains(&b) && caption(&b, labels)? {
+            found.push(b);
+        }
+    }
+    if found.is_empty() {
+        Ok(None)
+    } else {
+        unique(found, "TacticsManageTeamSelection action button").map(Some)
+    }
+}
+
+fn close_captured_manager(sheet: &ui::Element, root: &ui::Element, title: Option<&str>) -> bool {
+    let Ok(Some(current)) = current_manager(root, title) else {
+        return false;
+    };
+    let Ok(Some(ok_btn)) = captured_manager_button(&current, "button-primary-label", OK_LABEL)
+    else {
+        return false;
+    };
+    if !ok_btn.enabled {
+        return false;
+    }
+    let guard = json!({
+        "path": ok_btn.path,
+        "expect": "button-primary-label",
+        "expect_type": "SIButton",
+    });
+    if bridge::request("ui_press", guard.as_object().unwrap().clone()).is_err() {
+        return false;
+    }
+    verified("close TacticsManageTeamSelection", || {
+        require_sheet(sheet)?;
+        Ok(captured_manager()?.is_none().then_some(()))
+    })
+    .is_ok()
+}
+
+fn captured_row_label(root: &ui::Element, name: &str) -> R<ui::Element> {
+    let view = captured_view(root)?
+        .ok_or_else(|| unavailable("TacticsManageTeamSelection preset list missing"))?;
+    let matches: Vec<ui::Element> = texts(root)?
+        .into_iter()
+        .filter(|n| {
+            view.contains(n)
+                && n.ancestors
+                    .iter()
+                    .map(String::as_str)
+                    .take(MANAGER_SCROLL.len() + 1)
+                    .eq(std::iter::once("View").chain(MANAGER_SCROLL.iter().copied()))
+                && n.name.as_deref() != Some("TooltipLabel")
+                && ui::plain(n).as_deref() == Some(name)
+        })
+        .collect();
+    unique(matches, "exact preset row in TacticsManageTeamSelection")
+}
+
+fn rename_form() -> R<Option<(ui::Element, ui::Element)>> {
+    let Some(root) = maybe_panel(&["GenericModalDialog"])? else {
+        return Ok(None);
+    };
+    let titles = named(&root, &["dialog-title"])?;
+    if titles.is_empty() {
+        return Ok(None);
+    }
+    if titles.len() != 1
+        || !ui::plain(&titles[0]).is_some_and(|t| ui::matches_any(&t, RENAME_MODAL_TITLE))
+    {
+        return Err(unavailable("a different modal is open; not confirming"));
+    }
+    let editors = visible(json!({"under": root.path, "type": "BindableTextEditBox"}))?;
+    let fields: Vec<_> = visible(json!({"under": root.path, "type": "TextField"}))?
+        .into_iter()
+        .filter(|n| {
+            n.enabled && (n.under("BindableTextEditBox") || editors.iter().any(|e| e.contains(n)))
+        })
+        .collect();
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    let field = unique(fields, "rename selection BindableTextEditBox/TextField")?;
+    Ok(Some((root, field)))
+}
+
+fn modal_ok(root: &ui::Element) -> R<Option<ui::Element>> {
+    let containers = named(root, &["si-visible-primary"])?;
+    let mut matches = Vec::new();
+    for b in modal_buttons(root, "buttons-button-primary-default")? {
+        if b.enabled && containers.iter().any(|c| c.contains(&b)) && caption(&b, OK_LABEL)? {
+            matches.push(b);
+        }
+    }
+    if matches.is_empty() {
+        Ok(None)
+    } else {
+        unique(
+            matches,
+            "Ok button inside this modal's visible primary branch",
+        )
+        .map(Some)
+    }
+}
+
+fn rename_in_captured_manager(
+    sheet: &ui::Element,
+    root: &ui::Element,
+    title: Option<&str>,
+    name: &str,
+    new_name: &str,
+) -> ToolResult {
+    let before = manager_names(root)?;
+    if before.iter().any(|n| n.eq_ignore_ascii_case(new_name)) {
+        close_captured_manager(sheet, root, title);
+        return Err(unavailable("the requested new name is in use"));
+    }
+    if !unique_label(&before, name) {
+        close_captured_manager(sheet, root, title);
+        return Err(unavailable("preset missing or ambiguous"));
+    }
+    // Select the target row in TacticsManageTeamSelection.
+    let row = captured_row_label(root, name)?;
+    let select_req = json!({
+        "path": row.path,
+        "exact_text": row.text,
+        "expect_type": "SIText",
+    });
+    bridge::request("ui_press", select_req.as_object().unwrap().clone())?;
+
+    // Wait for Rename button to become enabled, then double-check and press it once.
+    let rename_btn = verified("enable Rename button in TacticsManageTeamSelection", || {
+        require_sheet(sheet)?;
+        let Some(cur) = current_manager(root, title)? else {
+            return Err(unavailable(
+                "TacticsManageTeamSelection closed before rename",
+            ));
+        };
+        if manager_names(&cur)? != before {
+            return Err(unavailable("preset list changed before rename"));
+        }
+        Ok(
+            captured_manager_button(&cur, "button-secondary-leading-icon-label", RENAME_BUTTON)?
+                .filter(|b| b.enabled),
+        )
+    })?;
+    let resolve_rename = || -> R<ui::Element> {
+        require_sheet(sheet)?;
+        let cur = current_manager(root, title)?
+            .ok_or_else(|| unavailable("TacticsManageTeamSelection closed before rename"))?;
+        if manager_names(&cur)? != before {
+            return Err(unavailable("preset list changed before rename"));
+        }
+        captured_manager_button(&cur, "button-secondary-leading-icon-label", RENAME_BUTTON)?
+            .filter(|b| b.enabled && b.path == rename_btn.path)
+            .ok_or_else(|| unavailable("Rename button changed or disabled"))
+    };
+    let r1 = resolve_rename()?;
+    let r2 = resolve_rename()?;
+    if r1 != r2 {
+        return Err(unavailable("Rename button changed before dispatch"));
+    }
+    bridge::request(
+        "ui_press",
+        json!({
+            "path": r2.path,
+            "expect": "button-secondary-leading-icon-label",
+            "expect_type": "SIButton",
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    )?;
+
+    // Fill Rename Team Selection modal.
+    let (modal, field) = verified("Rename Team Selection editor", rename_form)?;
+    bridge::ui_set_value(&field.path, json!(new_name))?;
+    verified("bind new preset name and enable Ok", || {
+        let Some((m, f)) = rename_form()? else {
+            return Ok(None);
+        };
+        if m.path != modal.path || f.path != field.path {
+            return Err(unavailable("rename form replaced"));
+        }
+        Ok((f.value.as_deref() == Some(new_name) && modal_ok(&m)?.is_some()).then_some(()))
+    })?;
+    let resolve_ok = || -> R<ui::Element> {
+        require_sheet(sheet)?;
+        let (m, f) = rename_form()?.ok_or_else(|| unavailable("rename editor closed"))?;
+        if m.path != modal.path || f.path != field.path || f.value.as_deref() != Some(new_name) {
+            return Err(unavailable("renamed value not bound to the same editor"));
+        }
+        let primary =
+            modal_ok(&m)?.ok_or_else(|| unavailable("no enabled primary Ok in rename modal"))?;
+        let cancel = unique(
+            modal_buttons(&m, "buttons-button-secondary-default")?,
+            "Cancel button on the Rename Team Selection modal",
+        )?;
+        if !caption(&cancel, CANCEL)? {
+            return Err(unavailable(
+                "not the Rename Ok/Cancel form; nothing confirmed",
+            ));
+        }
+        Ok(primary)
+    };
+    let ok1 = resolve_ok()?;
+    let ok2 = resolve_ok()?;
+    if ok1 != ok2 {
+        return Err(unavailable("primary Ok button changed; nothing confirmed"));
+    }
+    let renamed_once = |mut err: crate::reply::ToolError| {
+        err.retryable = false;
+        err.next(
+            "Do not send Rename again. Inspect TacticsManageTeamSelection for the updated name.",
+        )
+    };
+    bridge::request(
+        "ui_press",
+        json!({
+            "path": ok2.path,
+            "expect": "buttons-button-primary-default",
+            "expect_type": "SIButton",
+            "under_named": "si-visible-primary",
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    )
+    .map_err(renamed_once)?;
+
+    // Wait for modal close and two stable reads of TacticsManageTeamSelection with exact updated multiset.
+    let mut expected = before;
+    expected.retain(|n| n != name);
+    expected.push(new_name.to_owned());
+    expected.sort_unstable();
+    let mut stable = false;
+    verified("renamed preset in TacticsManageTeamSelection", || {
+        require_sheet(sheet)?;
+        if maybe_panel(&["GenericModalDialog"])?.is_some() {
+            stable = false;
+            return Ok(None);
+        }
+        let Some(cur) = current_manager(root, title)? else {
+            return Err(unavailable(
+                "TacticsManageTeamSelection closed before read-back",
+            ));
+        };
+        let mut xs = manager_names(&cur)?;
+        xs.sort_unstable();
+        if xs == expected {
+            if stable {
+                return Ok(Some(()));
+            }
+            stable = true;
+            return Ok(None);
+        }
+        stable = false;
+        Ok(None)
+    })
+    .map_err(renamed_once)?;
+    let closed = close_captured_manager(sheet, root, title);
+    Ok(json!({
+        "action": "rename",
+        "previous": name,
+        "name": new_name,
+        "verified": true,
+        "changed": true,
+        "manager_closed": closed
+    }))
 }
 
 #[cfg(test)]

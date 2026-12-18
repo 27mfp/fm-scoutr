@@ -251,9 +251,18 @@ fn clear_receipt(owner: &ui::Element, before: &Value) -> ToolResult {
     let mut confirmed = false;
     let mut blocked_by = None;
     let after = verified(STEP, || {
-        if maybe_panel(&["GenericModalDialog"])?.is_some() {
+        if let Some(modal) = maybe_panel(&["GenericModalDialog"])? {
+            previous = None;
             blocked_by = Some("GenericModalDialog");
-            return Err(unavailable("unknown confirmation left untouched"));
+            if confirmed {
+                if captured::is_clear_slot_modal(&modal)? {
+                    return Ok(None);
+                }
+                return Err(unavailable("unknown confirmation left untouched"));
+            }
+            captured::confirm_clear_slot_modal(&modal, owner, before)?;
+            confirmed = true;
+            return Ok(None);
         }
         let dialogs = visible(json!({"name":"DeleteTacticDialog"}))?;
         if !dialogs.is_empty() {
