@@ -277,3 +277,33 @@ fn leaves_centre_and_removal_paths_untouched() {
         .is_err()
     );
 }
+
+#[test]
+fn reads_visible_job_board_under_recruitment_screen_in_en_and_pt() {
+    for (nodes, expected_total) in [(evidence(), 210), (english_evidence(), 67)] {
+        let srv = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let reply = match req["op"].as_str().unwrap() {
+                "game_state" => json!({
+                    "open_panels": ["RecruitmentScreen", REPORT, "OverviewTitleBar"],
+                    "is_live_match": false
+                }),
+                "ui_find" => find(&nodes, &req),
+                other => panic!("unexpected op {other}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": reply}).to_string()
+        });
+        let _env = BridgeEnv::set(srv.addr());
+        let result = engine::execute("game_staff_adverts_manage", &json!({})).unwrap();
+        assert_eq!(
+            result,
+            json!({
+                "scope": "visible_job_board_summary",
+                "panel": REPORT,
+                "summary": {"created": 0, "total_listings": expected_total, "owner_verified": false},
+                "total": null,
+                "verified": false
+            })
+        );
+    }
+}
