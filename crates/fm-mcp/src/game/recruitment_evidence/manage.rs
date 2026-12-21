@@ -1,7 +1,9 @@
-//! Create and delete named shortlists on RecruitmentShortlistTool (#164).
-//! Both operations require RecruitmentShortlistTool open and unobscured, verify
-//! every modal/button before dispatch, and confirm the resulting shortlist list
+//! Create, clear, and delete named shortlists on RecruitmentShortlistTool (#164).
+//! All operations require RecruitmentShortlistTool open and unobscured, verify
+//! every modal/button before dispatch, and confirm the resulting shortlist state
 //! across independent stable read-backs.
+//! Note: FM27 build 27314995's shortlist-options-dropdown exposes Save/Load/Load
+//! into Current/Clear/Delete (no Rename Shortlist UI option).
 use super::super::{bridge, ui, visible_actions::*};
 use super::{
     DROPDOWN_ROW, FLOATING_LAYER, GENERIC_MODAL, MODAL_LAYER, SHORTLIST, active_title, known,
@@ -16,14 +18,116 @@ const CREATE_DIALOG: &str = "CreateShortlistDialog";
 const OPTIONS_DROPDOWN: &str = "shortlist-options-dropdown";
 const CREATE_CONFIRM_BTN: &str = "button-primary-label";
 const CREATE_CANCEL_BTN: &str = "button-secondary-label";
-const DELETE_CONFIRM_BTN: &str = "buttons-button-primary-default";
+const MODAL_CONFIRM_BTN: &str = "buttons-button-primary-default";
+const SHORTLIST_TABLE: &str = "playertableshortlist";
 const DELETE_LABELS: &[&str] = &["Delete Shortlist", "Apagar Lista Preferencial"];
+const CLEAR_LABELS: &[&str] = &["Clear Shortlist", "Limpar Lista Preferencial"];
 
 fn is_delete_label(text: &str) -> bool {
     let trimmed = text.trim();
     DELETE_LABELS
         .iter()
         .any(|label| trimmed.eq_ignore_ascii_case(label))
+}
+
+fn is_clear_label(text: &str) -> bool {
+    let trimmed = text.trim();
+    CLEAR_LABELS
+        .iter()
+        .any(|label| trimmed.eq_ignore_ascii_case(label))
+}
+
+fn is_clear_modal_title(text: &str) -> bool {
+    let trimmed = text.trim();
+    let stripped = trimmed.strip_suffix('?').unwrap_or(trimmed).trim();
+    CLEAR_LABELS
+        .iter()
+        .any(|label| stripped.eq_ignore_ascii_case(label))
+}
+
+fn leading_count(text: &str) -> Option<u64> {
+    let start = text.find(|c: char| c.is_ascii_digit())?;
+    let digits: String = text[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse().ok()
+}
+
+fn shortlist_table_empty(p: &ui::Element) -> R<bool> {
+    let mut saw_zero_count = false;
+    for num_el in named(p, &["shortlist-numbers"])? {
+        if let Some(txt) = known(&num_el)
+            && let Some(count) = leading_count(&txt)
+        {
+            if count != 0 {
+                return Ok(false);
+            }
+            saw_zero_count = true;
+        }
+    }
+
+    let tables = named(p, &[SHORTLIST_TABLE])?;
+    if tables.len() > 1 {
+        return Err(unavailable("ambiguous visible playertableshortlist"));
+    }
+    if let Some(tbl) = tables.into_iter().next() {
+        let mut q = serde_json::Map::new();
+        q.insert("under".into(), json!(tbl.path));
+        q.insert("type".into(), json!("SIText"));
+        q.insert("limit".into(), json!(ui::FIND_LIMIT));
+        let raw = bridge::ui_find(q)?;
+        if raw["complete"].as_bool() != Some(true) {
+            return Ok(false);
+        }
+        let elems: Vec<ui::Element> = raw["matches"]
+            .as_array()
+            .ok_or_else(|| unavailable("UI traversal returned no matches field"))?
+            .iter()
+            .map(ui::Element::parse)
+            .filter(|e| e.shown && !e.path.is_empty() && tbl.contains(e))
+            .collect();
+        if !crate::game::scouting::parse_shortlist_rows(&tbl.path, &elems).is_empty() {
+            return Ok(false);
+        }
+        if elems.iter().any(|e| {
+            e.name.as_deref() == Some("primary-text")
+                && e.under("player-name-button-template")
+                && !e.under("column-headers")
+                && known(e).is_some()
+        }) {
+            return Ok(false);
+        }
+        return Ok(true);
+    }
+
+    if !saw_zero_count {
+        return Ok(false);
+    }
+
+    let mut q = serde_json::Map::new();
+    q.insert("under".into(), json!(p.path));
+    q.insert("name".into(), json!("primary-text"));
+    q.insert("type".into(), json!("SIText"));
+    q.insert("limit".into(), json!(ui::FIND_LIMIT));
+    let raw = bridge::ui_find(q)?;
+    if raw["complete"].as_bool() != Some(true) {
+        return Ok(false);
+    }
+    let has_rows = raw["matches"]
+        .as_array()
+        .ok_or_else(|| unavailable("UI traversal returned no matches field"))?
+        .iter()
+        .map(ui::Element::parse)
+        .any(|e| {
+            e.shown
+                && !e.path.is_empty()
+                && p.contains(&e)
+                && e.under("player-name-button-template")
+                && !e.under("column-headers")
+                && known(&e).is_some()
+        });
+    Ok(!has_rows)
 }
 
 fn same_multiset(mut a: Vec<String>, mut b: Vec<String>) -> bool {
@@ -275,7 +379,16 @@ fn create(name: &str) -> ToolResult {
     }))
 }
 
-fn find_delete_option_row() -> R<Option<ui::Element>> {
+struct OptionsActionSpec {
+    action_verb: &'static str,
+    option_name: &'static str,
+    missing_option_error: &'static str,
+    confirm_label: &'static str,
+    match_row: fn(&str) -> bool,
+    match_modal_title: fn(&str) -> bool,
+}
+
+fn find_option_row(match_row: fn(&str) -> bool, option_name: &str) -> R<Option<ui::Element>> {
     let rows = visible_dropdown_rows()?;
     if rows.is_empty() {
         return Err(unavailable(
@@ -292,9 +405,9 @@ fn find_delete_option_row() -> R<Option<ui::Element>> {
             .filter(|el| row.contains(el))
             .filter_map(|el| known(&el))
             .collect();
-        if row_texts.iter().any(|t| is_delete_label(t)) {
+        if row_texts.iter().any(|t| match_row(t)) {
             if !row.enabled {
-                return Err(unavailable("Delete Shortlist option is disabled"));
+                return Err(unavailable(format!("{option_name} option is disabled")));
             }
             matches.push(row);
         }
@@ -303,17 +416,15 @@ fn find_delete_option_row() -> R<Option<ui::Element>> {
         0 => Ok(None),
         1 => Ok(matches.pop()),
         n => Err(unavailable(format!(
-            "expected one visible Delete Shortlist option; found {n}"
+            "expected one visible {option_name} option; found {n}"
         ))),
     }
 }
 
-fn delete(name: &str, confirm_delete: bool) -> ToolResult {
-    if !confirm_delete {
-        return Err(unavailable(
-            "confirm_delete:true required to delete a named shortlist",
-        ));
-    }
+fn confirm_options_action(
+    name: &str,
+    spec: &OptionsActionSpec,
+) -> R<(ui::Element, String, Vec<String>)> {
     require_unobscured_shortlist()?;
     let root = panel(SHORTLIST)?;
     let (before_active, before_selectable) = read_lists_snapshot()?;
@@ -342,9 +453,10 @@ fn delete(name: &str, confirm_delete: bool) -> ToolResult {
         let now = panel(SHORTLIST)?;
         let (cur_active, _) = active_title(&now)?;
         if !same_source(&root, &now) || cur_active != name {
-            return Err(unavailable(
-                "target shortlist was not confirmed active before delete",
-            ));
+            return Err(unavailable(format!(
+                "target shortlist was not confirmed active before {}",
+                spec.action_verb
+            )));
         }
         if !visible_dropdown_rows()?.is_empty() {
             return Err(unavailable(
@@ -372,39 +484,41 @@ fn delete(name: &str, confirm_delete: bool) -> ToolResult {
         return Err(unavailable("shortlist options dropdown did not open"));
     }
 
-    let resolve_delete_row = || -> R<Option<ui::Element>> {
+    let resolve_row = || -> R<Option<ui::Element>> {
         require_unobscured_shortlist()?;
         let p = panel(SHORTLIST)?;
         let (active_now, _) = active_title(&p)?;
         if !same_source(&root, &p) || active_now != name {
-            return Err(unavailable("active shortlist changed before delete"));
+            return Err(unavailable(format!(
+                "active shortlist changed before {}",
+                spec.action_verb
+            )));
         }
-        find_delete_option_row()
+        find_option_row(spec.match_row, spec.option_name)
     };
     let cleanup_pre_click = || {
         let _ = close_options_dropdown(&dropdown);
         restore_if_switched();
     };
-    let del_first = match resolve_delete_row() {
+    let first = match resolve_row() {
         Ok(row) => row,
         Err(err) => {
             cleanup_pre_click();
             return Err(err);
         }
     };
-    let Some(row_a) = del_first else {
+    let Some(row_a) = first else {
         cleanup_pre_click();
-        return Err(unavailable(
-            "cannot delete this shortlist: Delete Shortlist option is not offered (default shortlists cannot be deleted)",
-        ));
+        return Err(unavailable(spec.missing_option_error));
     };
-    let row_b = match resolve_delete_row() {
+    let row_b = match resolve_row() {
         Ok(Some(row)) => row,
         Ok(None) => {
             cleanup_pre_click();
-            return Err(unavailable(
-                "Delete Shortlist option disappeared before press",
-            ));
+            return Err(unavailable(format!(
+                "{} option disappeared before press",
+                spec.option_name
+            )));
         }
         Err(err) => {
             cleanup_pre_click();
@@ -413,7 +527,10 @@ fn delete(name: &str, confirm_delete: bool) -> ToolResult {
     };
     if !same_source(&row_a, &row_b) {
         cleanup_pre_click();
-        return Err(unavailable("Delete Shortlist option moved before press"));
+        return Err(unavailable(format!(
+            "{} option moved before press",
+            spec.option_name
+        )));
     }
     click(&row_b)?;
 
@@ -423,19 +540,39 @@ fn delete(name: &str, confirm_delete: bool) -> ToolResult {
         .filter(|el| modal.contains(el))
         .filter_map(|el| known(&el))
         .collect();
-    if titles.len() != 1 || !is_delete_label(&titles[0]) {
+    if titles.len() != 1 || !(spec.match_modal_title)(&titles[0]) {
         return Err(unavailable(format!(
-            "unexpected confirmation dialog after Delete Shortlist ({titles:?}); refusing to confirm"
+            "unexpected confirmation dialog after {} ({titles:?}); refusing to confirm",
+            spec.option_name
         )));
     }
-    let yes_a = dialog_button(&modal, DELETE_CONFIRM_BTN, "delete shortlist confirm")?;
-    let yes_b = dialog_button(&modal, DELETE_CONFIRM_BTN, "delete shortlist confirm")?;
+    let yes_a = dialog_button(&modal, MODAL_CONFIRM_BTN, spec.confirm_label)?;
+    let yes_b = dialog_button(&modal, MODAL_CONFIRM_BTN, spec.confirm_label)?;
     if !same_source(&yes_a, &yes_b) {
-        return Err(unavailable(
-            "delete shortlist confirm button moved before press",
-        ));
+        return Err(unavailable(format!(
+            "{} button moved before press",
+            spec.confirm_label
+        )));
     }
     click(&yes_b)?;
+    Ok((root, before_active, before_selectable))
+}
+
+fn delete(name: &str, confirm_delete: bool) -> ToolResult {
+    if !confirm_delete {
+        return Err(unavailable(
+            "confirm_delete:true required to delete a named shortlist",
+        ));
+    }
+    const SPEC: OptionsActionSpec = OptionsActionSpec {
+        action_verb: "delete",
+        option_name: "Delete Shortlist",
+        missing_option_error: "cannot delete this shortlist: Delete Shortlist option is not offered (default shortlists cannot be deleted)",
+        confirm_label: "delete shortlist confirm",
+        match_row: is_delete_label,
+        match_modal_title: is_delete_label,
+    };
+    let (root, before_active, before_selectable) = confirm_options_action(name, &SPEC)?;
 
     let mut previous = None;
     verified("delete named shortlist", || {
@@ -483,12 +620,73 @@ fn delete(name: &str, confirm_delete: bool) -> ToolResult {
     }))
 }
 
+fn clear(name: &str, confirm_clear: bool) -> ToolResult {
+    if !confirm_clear {
+        return Err(unavailable(
+            "confirm_clear:true required to clear a named shortlist",
+        ));
+    }
+    const SPEC: OptionsActionSpec = OptionsActionSpec {
+        action_verb: "clear",
+        option_name: "Clear Shortlist",
+        missing_option_error: "cannot clear this shortlist: Clear Shortlist option is not offered",
+        confirm_label: "clear shortlist confirm",
+        match_row: is_clear_label,
+        match_modal_title: is_clear_modal_title,
+    };
+    let (root, before_active, before_selectable) = confirm_options_action(name, &SPEC)?;
+
+    let mut previous = None;
+    verified("clear named shortlist", || {
+        if maybe_panel(&[GENERIC_MODAL])?.is_some() {
+            previous = None;
+            return Ok(None);
+        }
+        require_unobscured_shortlist()?;
+        let p = panel(SHORTLIST)?;
+        if !same_source(&root, &p) {
+            return Err(unavailable(
+                "shortlist panel changed during clear read-back",
+            ));
+        }
+        let (cur, _) = active_title(&p)?;
+        let empty = cur == name && shortlist_table_empty(&p)?;
+        let matched = empty.then_some(cur);
+        let stable = matched.is_some() && previous == matched;
+        previous = matched;
+        Ok(stable.then_some(()))
+    })?;
+
+    let (after_active, after_selectable) = read_lists_snapshot()?;
+    if after_active != name || !same_multiset(before_selectable, after_selectable.clone()) {
+        return Err(ui::not_confirmed(
+            "clear named shortlist",
+            format!(
+                "cleared shortlist {name:?} was not confirmed active in the resulting list (active={after_active:?})"
+            ),
+        ));
+    }
+
+    Ok(json!({
+        "action": "clear",
+        "name": name,
+        "previous": before_active,
+        "active": after_active,
+        "selectable": after_selectable,
+        "cleared": true,
+        "changed": true,
+        "verified": true,
+        "scope": "recruitment_shortlist_tool"
+    }))
+}
+
 pub(crate) fn run(v: &Value) -> ToolResult {
     let action = required(v, "action")?;
     let name = required(v, "name")?;
     match action {
         "create" => create(name),
         "delete" => delete(name, v["confirm_delete"].as_bool().unwrap_or(false)),
+        "clear" => clear(name, v["confirm_clear"].as_bool().unwrap_or(false)),
         _ => Err(unavailable(format!("unknown shortlist action {action:?}"))),
     }
 }

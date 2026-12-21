@@ -609,9 +609,10 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "game_shortlist_manage",
-            "Add or remove a player from the club's shortlist via PlayerReport -> Transferência -> \
-             Juntar à Lista Preferencial (expanding its ChildDropdown duration submenu) or Retirar \
-             da Lista Preferencial.",
+            "Add, move, or remove a player on the club's shortlists via PlayerReport -> Transfer / \
+             Transferência. When multiple shortlists exist, pass `shortlist` to pick the target list \
+             for `add` or `remove`, and pass `shortlist` as the destination list for `action: \"move\"` \
+             (Move To Shortlist / Mover Para Lista Preferencial).",
             json!({
                 "player": {
                     "type": "string",
@@ -619,14 +620,18 @@ pub fn list() -> Vec<Value> {
                 },
                 "action": {
                     "type": "string",
-                    "enum": ["add", "remove"],
+                    "enum": ["add", "remove", "move"],
                     "default": "add",
-                    "description": "Whether to add the player to or remove them from the shortlist."
+                    "description": "Whether to add the player to, remove them from, or move them to a shortlist."
+                },
+                "shortlist": {
+                    "type": "string",
+                    "description": "Target shortlist name (required for action=move; required for action=add or action=remove when multiple shortlists are listed in the Transfer submenu; omit when only a single unnamed shortlist exists)."
                 },
                 "duration": {
                     "type": "string",
                     "default": "indefinitely",
-                    "description": "For action=add, shortlist duration (e.g. indefinitely, 1 month, 3 months, 6 months, 1 year, or exact localized label)."
+                    "description": "For action=add or action=move, shortlist duration (e.g. indefinitely, 1 month, 3 months, 6 months, 1 year, or exact localized label)."
                 }
             }),
             json!(["player"]),
@@ -2531,11 +2536,12 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "game_shortlists_manage",
-            "Create or delete a named shortlist on an open, unobscured RecruitmentShortlistTool. Create presses create-shortlist-button, sets the CreateShortlistDialog TextField with read-back, confirms Ok, and verifies the new active shortlist and selectable list. Delete selects the target custom shortlist if needed, chooses Delete Shortlist / Apagar Lista Preferencial in shortlist-options-dropdown, confirms GenericModalDialog (requires confirm_delete: true in addition to apply: true), and verifies removal.",
+            "Create, clear, or delete a named shortlist on an open, unobscured RecruitmentShortlistTool. Create presses create-shortlist-button, sets the CreateShortlistDialog TextField with read-back, confirms Ok, and verifies the new active shortlist and selectable list. Clear selects the target shortlist if needed, chooses Clear Shortlist / Limpar Lista Preferencial in shortlist-options-dropdown, confirms GenericModalDialog (requires confirm_clear: true in addition to apply: true), and verifies zero rendered player rows. Delete selects the target custom shortlist if needed, chooses Delete Shortlist / Apagar Lista Preferencial in shortlist-options-dropdown, confirms GenericModalDialog (requires confirm_delete: true in addition to apply: true), and verifies removal. Note: FM27 build 27314995's shortlist-options-dropdown exposes Save/Load/Load into Current/Clear/Delete (no Rename Shortlist UI option).",
             json!({
-                "action": {"type": "string", "enum": ["create", "delete"], "description": "Operation to perform on named shortlists."},
-                "name": {"type": "string", "description": "Exact name of the shortlist to create or delete.", "minLength": 1, "maxLength": 200},
-                "confirm_delete": {"type": "boolean", "description": "Separate irreversible deletion acknowledgement required for action=delete in addition to apply:true."}
+                "action": {"type": "string", "enum": ["create", "delete", "clear"], "description": "Operation to perform on named shortlists."},
+                "name": {"type": "string", "description": "Exact name of the shortlist to create, clear, or delete.", "minLength": 1, "maxLength": 200},
+                "confirm_delete": {"type": "boolean", "description": "Separate irreversible deletion acknowledgement required for action=delete in addition to apply:true."},
+                "confirm_clear": {"type": "boolean", "description": "Separate irreversible clear acknowledgement required for action=clear in addition to apply:true."}
             }),
             json!(["action", "name"]),
         ),
@@ -4215,7 +4221,12 @@ pub fn output(name: &str) -> Value {
         "game_shortlist_manage" => json!({
             "changed": {"type": "boolean"},
             "action": {"type": "string"},
-            "player": {"type": "string"}
+            "player": {"type": "string"},
+            "shortlist": {"type": "string"},
+            "duration": {"type": ["string", "null"]},
+            "already_shortlisted": {"type": "boolean"},
+            "entry": {"type": "string"},
+            "dialog_confirmed": {"type": "boolean"}
         }),
         "game_agent_offers_read" => json!({
             "count": {"type": "integer"},
@@ -4341,7 +4352,7 @@ pub fn output(name: &str) -> Value {
             json!({"active":{"type":"string"},"previous":{"type":"string"},"selectable":{"type":"array","items":{"type":"string"}},"changed":{"type":"boolean"},"verified":{"type":"boolean"},"scope":{"type":"string"}})
         }
         "game_shortlists_manage" => {
-            json!({"action":{"type":"string"},"name":{"type":"string"},"active":{"type":"string"},"previous":{"type":"string"},"selectable":{"type":"array","items":{"type":"string"}},"changed":{"type":"boolean"},"verified":{"type":"boolean"},"scope":{"type":"string"}})
+            json!({"action":{"type":"string"},"name":{"type":"string"},"active":{"type":"string"},"previous":{"type":"string"},"selectable":{"type":"array","items":{"type":"string"}},"changed":{"type":"boolean"},"cleared":{"type":"boolean"},"verified":{"type":"boolean"},"scope":{"type":"string"}})
         }
         "game_opponent_report_read" => {
             json!({"sections":{"type":"object"},"overview":{"type":"object"},"analysis_tab":{"type":"string"},"analysis_status":{"type":"string"},"analysis_texts":{"type":"array","items":{"type":"string"}},"analysis_formation_tables":{"type":"array","items":{"type":"object","properties":{"phase":{"type":"string","enum":["in_possession","out_of_possession"]},"headers":{"type":"array","items":{"type":"string"}},"rows":{"type":"array","items":{"type":"object","properties":{"formation":{"type":"string"},"frequency":{"type":"string"},"starts":{"type":"string"},"opportunities":{"type":"string"}}}}}}},"analysis_radars":{"type":"array","items":{"type":"object","properties":{"metrics":{"type":"array","items":{"type":"object","properties":{"label":{"type":"string"},"value":{"type":"string"}}}}}}},"analysis_position_panels":{"type":"array","items":{"type":"object","properties":{"heading":{"type":"string"},"positions":{"type":"array","items":{"type":"object","properties":{"label":{"type":"string"},"count":{"type":"integer","minimum":0}}}}}}},"analysis_goal_timing_panels":{"type":"array","items":{"type":"object","properties":{"heading":{"type":"string"},"times":{"type":"array","items":{"type":"object","properties":{"range":{"type":"string"},"count":{"type":"integer","minimum":0}}}}}}},"analysis_assist_panels":{"type":"array","items":{"type":"object","properties":{"heading":{"type":"string"},"types":{"type":"array","items":{"type":"object","properties":{"label":{"type":"string"},"count":{"type":"integer"}}}},"summary":{"type":"array","items":{"type":"string"}}}}},"analysis_subtab":{"type":"string"},"analysis_expected_tactic":{"type":"object","properties":{"formation":{"type":"string"},"tactical_note":{"type":"string"},"lineup":{"type":"array","items":{"type":"object","properties":{"slot":{"type":"string"},"displayed_player":{"type":"string"},"displayed_position":{"type":"string"}}}}}},"analysis_expected_tactical_style":{"type":"object","properties":{"style":{"type":"string"},"description":{"type":"string"},"instruction_groups":{"type":"array","items":{"type":"object","properties":{"heading":{"type":"string"},"instructions":{"type":"array","items":{"type":"string"}}}}}}},"not_rendered":{"type":"array","items":{"type":"string"},"description":"Canonical sections not read in this response. Focused tab data may be returned separately."},"set_piece_preferences":{"type":"array","items":{"type":"object","properties":{"label":{"type":"string"},"value":{"type":"string"}}}},"set_piece_insights":{"type":"object","properties":{"attacking":{"type":"array","items":{"type":"string"}},"defensive":{"type":"array","items":{"type":"string"}}}},"scope":{"type":"string"}})
