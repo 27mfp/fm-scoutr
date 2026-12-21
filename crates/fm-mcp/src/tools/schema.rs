@@ -609,20 +609,31 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "game_shortlist_manage",
-            "Add, move, or remove a player on the club's shortlists via PlayerReport -> Transfer / \
-             Transferência. When multiple shortlists exist, pass `shortlist` to pick the target list \
-             for `add` or `remove`, and pass `shortlist` as the destination list for `action: \"move\"` \
-             (Move To Shortlist / Mover Para Lista Preferencial).",
+            "Add, move, or remove one player (`player`) or a batch of 1–25 distinct players \
+             (`players`) on the club's shortlists via PlayerReport -> Transfer / Transferência. \
+             Pass either `player` or `players`, not both. When multiple shortlists exist, pass \
+             `shortlist` to pick the target list for `add` or `remove`, and pass `shortlist` as \
+             the destination list for `action: \"move\"` (Move To Shortlist / Mover Para Lista \
+             Preferencial). For batch calls, preview with `apply: false` to obtain `planned_count`, \
+             then call with `apply: true` and `expect: planned_count`.",
             json!({
                 "player": {
                     "type": "string",
-                    "description": "Player name as the game shows it (full or short)."
+                    "minLength": 1,
+                    "description": "Single player name as the game shows it (full or short). Pass either `player` or `players`, not both."
+                },
+                "players": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 25,
+                    "items": {"type": "string", "minLength": 1},
+                    "description": "Batch of 1–25 distinct player names to process in sequence. Pass either `player` or `players`, not both. Preview with apply: false to get planned_count, then pass apply: true and expect: planned_count."
                 },
                 "action": {
                     "type": "string",
                     "enum": ["add", "remove", "move"],
                     "default": "add",
-                    "description": "Whether to add the player to, remove them from, or move them to a shortlist."
+                    "description": "Whether to add the player(s) to, remove them from, or move them to a shortlist."
                 },
                 "shortlist": {
                     "type": "string",
@@ -634,7 +645,7 @@ pub fn list() -> Vec<Value> {
                     "description": "For action=add or action=move, shortlist duration (e.g. indefinitely, 1 month, 3 months, 6 months, 1 year, or exact localized label)."
                 }
             }),
-            json!(["player"]),
+            json!([]),
         ),
         tool(
             "game_squad_planner_read",
@@ -4279,7 +4290,18 @@ pub fn output(name: &str) -> Value {
             "duration": {"type": ["string", "null"]},
             "already_shortlisted": {"type": "boolean"},
             "entry": {"type": "string"},
-            "dialog_confirmed": {"type": "boolean"}
+            "dialog_confirmed": {"type": "boolean"},
+            "batch": {"type": "boolean"},
+            "applied": {"type": "boolean"},
+            "dry_run": {"type": "boolean"},
+            "tool": {"type": "string"},
+            "players": {"type": "array", "items": {"type": "string"}},
+            "planned_count": {"type": "integer"},
+            "requested_count": {"type": "integer"},
+            "changed_count": {"type": "integer"},
+            "unchanged_count": {"type": "integer"},
+            "results": {"type": "array", "items": {"type": "object"}},
+            "next_step": {"type": "string"}
         }),
         "game_agent_offers_read" => json!({
             "count": {"type": "integer"},
