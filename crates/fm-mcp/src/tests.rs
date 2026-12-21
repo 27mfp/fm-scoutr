@@ -205,6 +205,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_expiring_contracts_read",
             "game_shortlists_list",
             "game_shortlist_select",
+            "game_shortlists_manage",
             "game_opponent_report_read",
             "game_finances_projection_read",
             "game_affiliates_manage",
@@ -391,6 +392,7 @@ fn every_tool_carries_a_title_and_read_only_hints() {
         // registration sent, the calendar moved on, a save file overwritten.
         let destructive = [
             "game_affiliates_manage",
+            "game_shortlists_manage",
             "game_national_squad_manage",
             "game_tactic_slot_manage",
             "game_staff_adverts_manage",

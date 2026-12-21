@@ -7,7 +7,9 @@ use super::{
 use crate::reply::ToolResult;
 use serde_json::{Value, json};
 mod expiry;
+mod manage;
 pub(crate) use expiry::run as expiring;
+pub(crate) use manage::run as manage_lists;
 #[cfg(test)]
 mod tests;
 const PERMIT: &[(&str, &[&str])] = &[
@@ -32,7 +34,7 @@ const TRIAL: &[(&str, &[&str])] = &[
     ("terms", &["TrialTerms"]),
     ("offer_status", &["TrialOfferStatus"]),
 ];
-fn known(n: &Element) -> Option<String> {
+pub(super) fn known(n: &Element) -> Option<String> {
     if !n.shown || n.under("column-headers") {
         return None;
     }
@@ -207,20 +209,20 @@ pub(crate) fn trial(v: &Value) -> ToolResult {
     profile(v, TRIAL)
 }
 
-const SHORTLIST: &[&str] = &["RecruitmentShortlistTool"];
+pub(super) const SHORTLIST: &[&str] = &["RecruitmentShortlistTool"];
 const SELECT: &[&str] = &["EventFmxSetActiveShortlist"];
 const SELECTION_DROPDOWN: &str = "shortlist-selection-dropdown";
-const MODAL_LAYER: &str = "ModalDialog";
-const GENERIC_MODAL: &str = "GenericModalDialog";
-const FLOATING_LAYER: &str = "FloatingElement";
-const DROPDOWN_ROW: &str = "DropdownRow";
+pub(super) const MODAL_LAYER: &str = "ModalDialog";
+pub(super) const GENERIC_MODAL: &str = "GenericModalDialog";
+pub(super) const FLOATING_LAYER: &str = "FloatingElement";
+pub(super) const DROPDOWN_ROW: &str = "DropdownRow";
 // A recycled UI path is not a stable owner. Ignore purely visual state (hover,
 // child counts), but compare the whole ordered ancestry reported by the bridge.
-fn same_source(a: &Element, b: &Element) -> bool {
+pub(super) fn same_source(a: &Element, b: &Element) -> bool {
     a.path == b.path && a.name == b.name && a.ancestors == b.ancestors
 }
 
-fn active_title(r: &Element) -> R<(String, Element)> {
+pub(super) fn active_title(r: &Element) -> R<(String, Element)> {
     let n = unique(
         named(r, &["shortlist-name"])?,
         "bound active shortlist name",
@@ -228,7 +230,7 @@ fn active_title(r: &Element) -> R<(String, Element)> {
     let name = known(&n).ok_or_else(|| unavailable("active shortlist name not bound"))?;
     Ok((name, n))
 }
-fn require_unobscured_shortlist() -> R<()> {
+pub(super) fn require_unobscured_shortlist() -> R<()> {
     if maybe_panel(&[GENERIC_MODAL])?.is_some() {
         return Err(unavailable("a modal obscures the shortlist view")
             .with_details(json!({"blocking_dialog": GENERIC_MODAL}))

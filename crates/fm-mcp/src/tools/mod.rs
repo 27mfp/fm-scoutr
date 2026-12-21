@@ -844,6 +844,14 @@ pub const TOOLS: &[Tool] = &[
         run: crate::game::recruitment_evidence::select,
     },
     Tool {
+        name: "game_shortlists_manage",
+        title: "Create or delete a named shortlist",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: crate::game::recruitment_evidence::manage_lists,
+    },
+    Tool {
         name: "game_opponent_report_read",
         title: "Read the visible opponent report",
         backend: Backend::GameBridge,
