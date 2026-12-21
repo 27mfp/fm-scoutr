@@ -186,6 +186,14 @@ fn list(fixture: Fixture) -> (ToolResult, Vec<&'static str>, usize) {
                 find(&nodes, &q)
             }
             "ui_bindings" => json!({"items":[]}),
+            "staff_adverts_list" => {
+                return json!({
+                    "id": id_of(line),
+                    "ok": false,
+                    "error": "NotSupportedException: unknown op 'staff_adverts_list'"
+                })
+                .to_string();
+            }
             op => panic!("list unexpectedly dispatched {op}"),
         };
         json!({"id":id_of(line),"ok":true,"result":reply}).to_string()

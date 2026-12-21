@@ -113,7 +113,7 @@ fn exchange(addr: &str, op: &str, request: &str) -> Result<Value, ToolError> {
 }
 
 /// The ops that only read: repeating one after a timeout cannot change the game.
-const READ_ONLY_OPS: [&str; 12] = [
+const READ_ONLY_OPS: [&str; 13] = [
     "club_values",
     "ping",
     "game_state",
@@ -125,6 +125,7 @@ const READ_ONLY_OPS: [&str; 12] = [
     "board_requests",
     "lineup_read",
     "squad_read",
+    "staff_adverts_list",
     "ui_find",
 ];
 
@@ -637,6 +638,22 @@ pub fn ui_bindings(paths: &[String], subtabs: bool) -> Result<Option<Value>, Too
         Err(error)
             if error.code == Code::BackendError
                 && error.message == "NotSupportedException: unknown op 'ui_bindings'" =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Read-only native Job Centre staff adverts query (`HumanJobCentreCreatedAdvertsCount`,
+/// `HumanJobCentreCurrentAdvertsCount`, `HumanJobCentreCurrentAdverts` filtered to the managed
+/// club). Returns `Ok(None)` on an older bridge that predates `staff_adverts_list` (#296).
+pub fn staff_adverts_list() -> Result<Option<Value>, ToolError> {
+    match request("staff_adverts_list", Map::new()) {
+        Ok(reply) => Ok(Some(reply)),
+        Err(error)
+            if error.code == Code::BackendError
+                && error.message == "NotSupportedException: unknown op 'staff_adverts_list'" =>
         {
             Ok(None)
         }

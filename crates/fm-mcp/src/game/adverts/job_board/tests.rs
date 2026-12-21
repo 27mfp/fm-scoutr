@@ -181,7 +181,8 @@ fn rejects_mixed_locales_competing_titles_and_unobserved_english_labels() {
         }
     }
     for (idx, wording) in [
-        (2, "1 Job advert created"),
+        (2, "1 Job adverts created"),
+        (2, "0 Job advert created"),
         (2, "0 job adverts created"),
         (3, "67 Job adverts in total"),
         (4, "BACKROOM STAFF JOB ADVERTS"),
@@ -197,7 +198,8 @@ fn refuses_missing_imported_ambiguous_moved_or_unobserved_counters() {
     let nodes = evidence();
     let mut fixtures = vec![];
     for (idx, field, wrong) in [
-        (2, "text", json!("1 anúncio de emprego criado")),
+        (2, "text", json!("1 anúncios de emprego criados")),
+        (2, "text", json!("0 anúncio de emprego criado")),
         (2, "text", json!("0 job adverts created")),
         (2, "text", json!("-1 anúncios de emprego criados")),
         (
@@ -306,4 +308,29 @@ fn reads_visible_job_board_under_recruitment_screen_in_en_and_pt() {
             })
         );
     }
+}
+
+#[test]
+fn reads_singular_created_and_overall_counters_and_refuses_number_mismatch() {
+    let mut en_one = english_evidence();
+    en_one[2]["text"] = json!("1 Job advert created");
+    en_one[3]["text"] = json!("14 Job adverts overall");
+    let got_en = run_case("normal", en_one, json!({})).unwrap();
+    assert_eq!(got_en["summary"]["created"], 1);
+    assert_eq!(got_en["summary"]["total_listings"], 14);
+
+    let mut pt_one = evidence();
+    pt_one[2]["text"] = json!("1 anúncio de emprego criado");
+    pt_one[3]["text"] = json!("1 anúncio de emprego no total");
+    let got_pt = run_case("normal", pt_one, json!({})).unwrap();
+    assert_eq!(got_pt["summary"]["created"], 1);
+    assert_eq!(got_pt["summary"]["total_listings"], 1);
+
+    let mut bad_en = english_evidence();
+    bad_en[2]["text"] = json!("1 Job adverts created");
+    assert!(run_case("invalid", bad_en, json!({})).is_err());
+
+    let mut bad_zero = english_evidence();
+    bad_zero[2]["text"] = json!("0 Job advert created");
+    assert!(run_case("invalid", bad_zero, json!({})).is_err());
 }

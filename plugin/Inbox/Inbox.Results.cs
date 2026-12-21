@@ -91,6 +91,15 @@ internal static partial class Inbox
             return;
         }
 
+        if (job.Mode == Mode.Adverts)
+        {
+            // Fail closed: a partial staff-adverts read must never fall through to BuildFieldsReply.
+            job.Reply = null;
+            job.ReplyError = new TimeoutException("the staff adverts read did not finish in time");
+            job.Step = Step.Cleanup;
+            return;
+        }
+
         if (job.Mode == Mode.Respond)
         {
             if (job.DispatchSent)
@@ -267,6 +276,12 @@ internal static partial class Inbox
     /// </summary>
     private static void ContinueCleanup(Job job)
     {
+        if (job.Adverts?.Pending != null)
+        {
+            if (!job.Sweep.Contains(job.Adverts.Pending))
+                job.Sweep.Add(job.Adverts.Pending);
+            job.Adverts.Pending = null;
+        }
         var budget = MaxActionsPerTick;
         var stopAt = Environment.TickCount64 + MaxMillisecondsPerTick;
         // Sweep normally holds a subset of Owned, but channels taken over from a stale job are

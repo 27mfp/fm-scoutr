@@ -494,6 +494,8 @@ internal static class Ops
                 return ReferenceFields.Capture(request.TypeName);
             case "board_requests":
                 return Inbox.BeginBoard();
+            case "staff_adverts_list":
+                return Inbox.BeginStaffAdvertsList();
             case "club_values":
                 return Inbox.BeginValues(request.Properties);
             case "load_last_save":
