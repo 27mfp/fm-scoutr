@@ -1220,10 +1220,15 @@ promoting these rows in the coverage matrix.
   This checks the visible rows up to and including 30 April. It excludes the given club and
   reports how many rows could not be classified. It will not reinterpret a loan expiry,
   guess a date format, change the current search or claim to have searched the whole league.
-- Open Shortlists and its named-list selector. `game_shortlists_list {}` returns the active
-  name and only currently bound choices. `game_shortlist_select {"name":"Portugal U21"}`
-  previews a switch; add `"apply":true` to apply it once. Read-back checks the active name.
-  This is a list **switch**, not a player move, batch add, or create/rename/delete operation.
+- Open Shortlists (`RecruitmentShortlistTool`). `game_shortlists_list {}` returns the active
+  name and currently bound choices. `game_shortlist_select {"name":"Portugal U21"}` previews a
+  switch (add `"apply":true` to apply once and verify the active title). `game_shortlists_manage`
+  creates (`action:"create"`, `name`, `apply:true`) via `create-shortlist-button` →
+  `CreateShortlistDialog` (`TextField` read-back + `Ok`, refusing duplicates) or deletes
+  (`action:"delete"`, `name`, `confirm_delete:true`, `apply:true`) via `shortlist-options-dropdown`
+  (`Delete Shortlist` / `Apagar Lista Preferencial`) → `GenericModalDialog` confirmation (refusing
+  default shortlists and unexpected dialog titles), confirming the resulting active title and full
+  list on independent read-backs. FM27 exposes no shortlist rename control on `RecruitmentShortlistTool`.
 
 Issue [#164](https://github.com/27mfp/fm-scoutr/issues/164) records binding/property names,
 not a PT/EN live capture for each layout. These tools are covered by synthetic tests; on an

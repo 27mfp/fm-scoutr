@@ -284,6 +284,19 @@ pub(crate) fn validate_mode(name: &str, v: &Value) -> R<()> {
                 return Err(unavailable("new_name is only valid for rename"));
             }
         }
+        "game_shortlists_manage" => {
+            let action = required(v, "action")?;
+            if !matches!(action, "create" | "delete") {
+                return Err(unavailable(format!("unknown shortlist action {action:?}")));
+            }
+            required(v, "name")?;
+            if action != "delete" && v.get("confirm_delete").is_some_and(|x| !x.is_null()) {
+                return Err(unavailable("confirm_delete is only valid for deletion"));
+            }
+            if action == "delete" && v["apply"] == true && v["confirm_delete"] != true {
+                return Err(unavailable("confirm_delete:true required for deletion"));
+            }
+        }
         _ => {}
     }
     Ok(())

@@ -306,6 +306,7 @@ pub fn domain_for(name: &str) -> ActionDomain {
         | "game_expiring_contracts_read"
         | "game_shortlists_list"
         | "game_shortlist_select"
+        | "game_shortlists_manage"
         | "game_player_search"
         | "game_transferroom_read"
         | "game_scout_reports_read"
