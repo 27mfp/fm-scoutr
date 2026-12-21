@@ -8,19 +8,22 @@ const TILE: &str = "JobBoard";
 // A title and both counters must agree on one captured locale.
 struct Labels {
     title: &'static str,
-    created: &'static str,
-    global: &'static str,
+    created: (&'static str, &'static str),
+    global: (&'static str, &'static str),
 }
 const LABELS: [Labels; 2] = [
     Labels {
         title: "ANÚNCIOS PARA ELEMENTOS DA EQUIPA TÉCNICA",
-        created: " anúncios de emprego criados",
-        global: " anúncios de emprego no total",
+        created: (" anúncio de emprego criado", " anúncios de emprego criados"),
+        global: (
+            " anúncio de emprego no total",
+            " anúncios de emprego no total",
+        ),
     },
     Labels {
         title: "BACKROOM STAFF ADVERTS",
-        created: " Job adverts created",
-        global: " Job adverts overall",
+        created: (" Job advert created", " Job adverts created"),
+        global: (" Job advert overall", " Job adverts overall"),
     },
 ];
 
@@ -36,7 +39,7 @@ struct Capture {
 fn counter(
     labels: &[ui::Element],
     locale: &Labels,
-    suffix: fn(&Labels) -> &'static str,
+    suffix: fn(&Labels) -> (&'static str, &'static str),
     slot: &str,
 ) -> R<(ui::Element, u64)> {
     let bad = || unavailable("JobBoard counter has an unknown text or position");
@@ -47,13 +50,23 @@ fn counter(
                 let text = ui::plain(el)?;
                 LABELS
                     .iter()
-                    .any(|known| text.ends_with(suffix(known)))
+                    .any(|known| {
+                        let (singular, plural) = suffix(known);
+                        text.ends_with(singular) || text.ends_with(plural)
+                    })
                     .then_some((el, text))
             })
             .collect(),
         "JobBoard counter for one observed locale",
     )?;
-    let digits = text.strip_suffix(suffix(locale)).ok_or_else(bad)?;
+    let (singular, plural) = suffix(locale);
+    let (digits, is_singular) = if let Some(digits) = text.strip_suffix(singular) {
+        (digits, true)
+    } else if let Some(digits) = text.strip_suffix(plural) {
+        (digits, false)
+    } else {
+        return Err(bad());
+    };
     if label.name.is_some()
         || !label.under(TILE)
         || !label.under("tile-templates-4x2-template-1")
@@ -65,7 +78,11 @@ fn counter(
     {
         return Err(bad());
     }
-    Ok((label.clone(), digits.parse().map_err(|_| bad())?))
+    let value: u64 = digits.parse().map_err(|_| bad())?;
+    if is_singular != (value == 1) {
+        return Err(bad());
+    }
+    Ok((label.clone(), value))
 }
 
 fn capture() -> R<Option<Capture>> {

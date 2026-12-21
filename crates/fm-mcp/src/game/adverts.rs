@@ -341,6 +341,97 @@ fn list_response((ads, count): Snapshot) -> Value {
     json!({"adverts":ads,"total":count,"scope":"visible_rows"})
 }
 
+/// Read active club adverts directly from `HumanJobCentreCurrentAdverts` filtered by the
+/// managed club (`staff_adverts_list`), cross-checking against `HumanJobCentreCreatedAdvertsCount`.
+/// Returns `Ok(None)` on an older plugin so callers fall back cleanly to `vacancy_board_only`.
+fn native_list(centre: &ui::Element) -> R<Option<Value>> {
+    let Some(data) = super::bridge::staff_adverts_list()? else {
+        return Ok(None);
+    };
+    if !same_job_centre_lineage(centre, &panel(&["JobCentreCard"])?) {
+        return Err(unavailable(
+            "Job Centre changed while reading native adverts",
+        ));
+    }
+    require_current_unobscured_list()?;
+    let complete = data["complete"].as_bool().unwrap_or(false);
+    let unresolved = data["unresolved_rows"].as_u64().unwrap_or(u64::MAX);
+    let owner = data["human_club_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let created = data["created_count"].as_u64();
+    let current = data["current_count"].as_u64();
+    let observed = data["observed_rows"].as_u64();
+    let own_rows = data["own_adverts"].as_array();
+    let (Some(_owner), Some(created), Some(current), Some(observed), Some(own_rows)) =
+        (owner, created, current, observed, own_rows)
+    else {
+        return Err(unavailable(
+            "native staff adverts response was incomplete or lacked a verified club owner",
+        )
+        .with_details(json!({
+            "scope": "native_job_centre",
+            "panel": "JobCentreCard",
+            "total": null,
+            "verified": false
+        })));
+    };
+    if !complete
+        || unresolved != 0
+        || observed != current
+        || created > current
+        || own_rows.len() as u64 != created
+    {
+        return Err(
+            unavailable("native staff adverts rows and created count did not agree").with_details(
+                json!({
+                    "scope": "native_job_centre",
+                    "panel": "JobCentreCard",
+                    "complete": complete,
+                    "unresolved_rows": unresolved,
+                    "created_count": created,
+                    "current_count": current,
+                    "observed_rows": observed,
+                    "matched_own_rows": own_rows.len(),
+                    "total": null,
+                    "verified": false
+                }),
+            ),
+        );
+    }
+    let mut adverts = Vec::with_capacity(own_rows.len());
+    for row in own_rows {
+        let role = row["role"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                unavailable("native staff advert row had no readable role title").with_details(
+                    json!({
+                        "scope": "native_job_centre",
+                        "panel": "JobCentreCard",
+                        "total": null,
+                        "verified": false
+                    }),
+                )
+            })?;
+        adverts.push(role.to_string());
+    }
+    Ok(Some(json!({
+        "adverts": adverts,
+        "total": created,
+        "verified": true,
+        "scope": "native_job_centre",
+        "panel": "JobCentreCard",
+        "summary": {
+            "created": created,
+            "total_listings": current,
+            "owner_verified": true
+        }
+    })))
+}
+
 pub(crate) fn list() -> ToolResult {
     let panels = ui::open_panels()?;
     require_unobscured_list(&panels)?;
@@ -385,6 +476,9 @@ pub(crate) fn list() -> ToolResult {
     }
     if phase != ListPhase::VacancyBoard {
         return Err(unbound_adverts());
+    }
+    if let Some(native) = native_list(&centre)? {
+        return Ok(native);
     }
     Err(unavailable(
         "Job Centre shows vacancies, not a verified list of the managed club's adverts; total unknown",
@@ -811,6 +905,14 @@ mod tests {
                         fake::find(&nodes, &req)
                     }
                     "ui_bindings" => json!({"items":[]}),
+                    "staff_adverts_list" => {
+                        return json!({
+                            "id": id_of(line),
+                            "ok": false,
+                            "error": "NotSupportedException: unknown op 'staff_adverts_list'"
+                        })
+                        .to_string();
+                    }
                     op => panic!("read-only list attempted {op}"),
                 };
                 json!({"id":id_of(line),"ok":true,"result":reply}).to_string()
@@ -1027,6 +1129,259 @@ mod tests {
                     assert!(result.is_err());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn native_staff_adverts_list_verifies_zero_and_active_club_adverts_and_refuses_mismatches() {
+        let vacancy_nodes = || {
+            vec![
+                fake::element("0", Some("JobCentreCard"), "VisualElement", None, &[]),
+                fake::element(
+                    "0/0",
+                    Some("CellText"),
+                    "SIText",
+                    Some("Managerial Vacancies"),
+                    &["OpenCardButton"],
+                ),
+                fake::element(
+                    "0/1",
+                    Some("text"),
+                    "SIText",
+                    Some("Team"),
+                    &["TIFO-TableHeaderTemplate"],
+                ),
+                fake::element(
+                    "0/2",
+                    Some("primary-text"),
+                    "SIText",
+                    Some("ENG"),
+                    &["NationLink"],
+                ),
+                fake::element(
+                    "0/3",
+                    Some("Position"),
+                    "SIText",
+                    Some("11th"),
+                    &["PositionValid-Switch"],
+                ),
+            ]
+        };
+        for (case, payload, expected_ads, expected_total) in [
+            (
+                "zero_verified",
+                json!({
+                    "complete": true,
+                    "human_club_id": "club:50331973",
+                    "human_team_id": "team:402653640",
+                    "created_count": 0,
+                    "current_count": 13,
+                    "observed_rows": 13,
+                    "unresolved_rows": 0,
+                    "own_adverts": []
+                }),
+                Some(json!([])),
+                Some(0),
+            ),
+            (
+                "one_active_scout",
+                json!({
+                    "complete": true,
+                    "human_club_id": "club:50331973",
+                    "human_team_id": "team:402653640",
+                    "created_count": 1,
+                    "current_count": 14,
+                    "observed_rows": 14,
+                    "unresolved_rows": 0,
+                    "own_adverts": [{"role": "Scout", "team": "Arsenal", "job_type": 14}]
+                }),
+                Some(json!(["Scout"])),
+                Some(1),
+            ),
+            (
+                "count_mismatch_refused",
+                json!({
+                    "complete": true,
+                    "human_club_id": "club:50331973",
+                    "created_count": 1,
+                    "current_count": 14,
+                    "observed_rows": 14,
+                    "unresolved_rows": 0,
+                    "own_adverts": []
+                }),
+                None,
+                None,
+            ),
+            (
+                "created_gt_current_refused",
+                json!({
+                    "complete": true,
+                    "human_club_id": "club:50331973",
+                    "created_count": 2,
+                    "current_count": 1,
+                    "observed_rows": 1,
+                    "unresolved_rows": 0,
+                    "own_adverts": [
+                        {"role": "Scout", "team": "Arsenal", "job_type": 14},
+                        {"role": "Coach", "team": "Arsenal", "job_type": 3}
+                    ]
+                }),
+                None,
+                None,
+            ),
+            (
+                "observed_rows_mismatch_refused",
+                json!({
+                    "complete": true,
+                    "human_club_id": "club:50331973",
+                    "created_count": 0,
+                    "current_count": 14,
+                    "observed_rows": 13,
+                    "unresolved_rows": 0,
+                    "own_adverts": []
+                }),
+                None,
+                None,
+            ),
+            (
+                "empty_role_refused",
+                json!({
+                    "complete": true,
+                    "human_club_id": "club:50331973",
+                    "created_count": 1,
+                    "current_count": 14,
+                    "observed_rows": 14,
+                    "unresolved_rows": 0,
+                    "own_adverts": [{"role": "   ", "team": "Arsenal", "job_type": 14}]
+                }),
+                None,
+                None,
+            ),
+            (
+                "incomplete_refused",
+                json!({
+                    "complete": false,
+                    "human_club_id": "club:50331973",
+                    "created_count": 0,
+                    "current_count": 300,
+                    "observed_rows": 300,
+                    "unresolved_rows": 0,
+                    "own_adverts": []
+                }),
+                None,
+                None,
+            ),
+            (
+                "unresolved_rows_refused",
+                json!({
+                    "complete": true,
+                    "human_club_id": "club:50331973",
+                    "created_count": 0,
+                    "current_count": 14,
+                    "observed_rows": 14,
+                    "unresolved_rows": 1,
+                    "own_adverts": []
+                }),
+                None,
+                None,
+            ),
+            (
+                "missing_club_owner_refused",
+                json!({
+                    "complete": true,
+                    "human_club_id": null,
+                    "created_count": 0,
+                    "current_count": 14,
+                    "observed_rows": 14,
+                    "unresolved_rows": 0,
+                    "own_adverts": []
+                }),
+                None,
+                None,
+            ),
+        ] {
+            let nodes = vacancy_nodes();
+            let payload = payload.clone();
+            let srv = ScriptedServer::start(move |line| {
+                let req: Value = serde_json::from_str(line).unwrap();
+                let reply = match req["op"].as_str().unwrap() {
+                    "game_state" => {
+                        json!({"is_live_match": false, "open_panels": ["RecruitmentScreen", "JobCentreCard"]})
+                    }
+                    "ui_find" => fake::find(&nodes, &req),
+                    "ui_bindings" => json!({"items": []}),
+                    "staff_adverts_list" => payload.clone(),
+                    op => panic!("{case}: unexpected op {op}"),
+                };
+                json!({"id": id_of(line), "ok": true, "result": reply}).to_string()
+            });
+            let _env = BridgeEnv::set(srv.addr());
+            let got = engine::execute("game_staff_adverts_manage", &json!({}));
+            match (expected_ads, expected_total) {
+                (Some(ads), Some(total)) => {
+                    let val = got.expect(case);
+                    crate::tools::assert_reply_declared("game_staff_adverts_manage", &val);
+                    assert_eq!(val["adverts"], ads, "{case}");
+                    assert_eq!(val["total"], total, "{case}");
+                    assert_eq!(val["verified"], true, "{case}");
+                    assert_eq!(val["scope"], "native_job_centre", "{case}");
+                    assert_eq!(val["summary"]["owner_verified"], true, "{case}");
+                }
+                _ => assert!(got.is_err(), "{case} should fail closed"),
+            }
+        }
+
+        // Mid-call GenericModalDialog and JobCentreCard lineage change must both fail closed.
+        for mode in ["modal_mid_call", "lineage_changed_mid_call"] {
+            let after_native = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = after_native.clone();
+            let base_nodes = vacancy_nodes();
+            let moved_nodes = vec![fake::element(
+                "9/0",
+                Some("JobCentreCard"),
+                "VisualElement",
+                None,
+                &[],
+            )];
+            let srv = ScriptedServer::start(move |line| {
+                let req: Value = serde_json::from_str(line).unwrap();
+                let changed = flag.load(std::sync::atomic::Ordering::SeqCst);
+                let reply = match req["op"].as_str().unwrap() {
+                    "game_state" => {
+                        let panels = if mode == "modal_mid_call" && changed {
+                            json!(["RecruitmentScreen", "JobCentreCard", "GenericModalDialog"])
+                        } else {
+                            json!(["RecruitmentScreen", "JobCentreCard"])
+                        };
+                        json!({"is_live_match": false, "open_panels": panels})
+                    }
+                    "ui_find" => {
+                        if mode == "lineage_changed_mid_call" && changed {
+                            fake::find(&moved_nodes, &req)
+                        } else {
+                            fake::find(&base_nodes, &req)
+                        }
+                    }
+                    "ui_bindings" => json!({"items": []}),
+                    "staff_adverts_list" => {
+                        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                        json!({
+                            "complete": true,
+                            "human_club_id": "club:50331973",
+                            "created_count": 0,
+                            "current_count": 13,
+                            "observed_rows": 13,
+                            "unresolved_rows": 0,
+                            "own_adverts": []
+                        })
+                    }
+                    op => panic!("{mode}: unexpected op {op}"),
+                };
+                json!({"id": id_of(line), "ok": true, "result": reply}).to_string()
+            });
+            let _env = BridgeEnv::set(srv.addr());
+            let got = engine::execute("game_staff_adverts_manage", &json!({}));
+            assert!(got.is_err(), "{mode} must fail closed");
         }
     }
 }

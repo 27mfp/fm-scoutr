@@ -68,3 +68,29 @@ copy, record the game build, plugin revision, language and view separately:
 3. Check that the already-true case is a no-op, other messages and the read
    flag are unchanged, and an unverified result never triggers an automatic
    retry. Keep identifiers, contents and saves private.
+
+## 2026-12-21 IL2CPP and `PortalMessagesTool` audit (FM27 build `27314995`)
+
+A combined IL2CPP metadata inspection and isolated 1920×1080 live audit on FM27
+build `27314995` (disposable copy) established why `important` cannot be toggled:
+
+- **No native event in `FM.GamePlugin.dll`:** `InteropEventIDs` defines
+  `EventFmxMarkPortalMessageAsRead = 75`, `EventFmxMarkPortalMessageAsUnread = 138`,
+  `EventFmxMarkAllHumanMessagesAsRead = 99`, and
+  `EventFmxMarkAllHumanMessagesAsUnread = 877224244`, with zero events or
+  `HumanCanMark*` capability properties for `Important`, `Star`, or `Pin`.
+- **No per-message UI toggle in `PortalMessagesTool`:** An exhaustive live scan
+  of visible elements found 32 `SIButton`s, 0 `Toggle`s, 1 `SIDropdown`
+  (`dropdown-icon-base`, containing only `Mark All Items as Read`,
+  `Mark All Items as Unread`, and `Open next priority message`), 4 filter tabs
+  (`All`, `Unread`, `New`, `Tasks`), and `NewsItemButton` rows bound only to
+  `SetNewsActionDataOnPanelEventContext`.
+- **Engine-assigned flag:** Live `game_inbox_list` observed `important: true,
+  priority: false` assigned automatically by the engine on specific message
+  categories (5 of 28 messages in the inspected inbox), while
+  `UpdateChannelData` on `NewsItemIsImportant` left the flag `false` across all
+  three independent read leaves.
+
+Per-message `important` mutation is therefore explicitly scoped out of #285 on
+FM27 build `27314995`. Revisit only if a future FM27 build adds a native event
+or visible per-message control.

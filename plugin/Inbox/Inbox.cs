@@ -152,6 +152,7 @@ internal static partial class Inbox
         Values,
         Tactics,
         Lineup,
+        Adverts,
     }
 
     private enum Step
@@ -190,6 +191,7 @@ internal static partial class Inbox
         LineupLists,
         LineupScalars,
         LineupPitch,
+        Adverts,
     }
 
     /// <summary>One private root node plus its bound property leaf.</summary>
@@ -227,6 +229,7 @@ internal static partial class Inbox
     {
         public Mode Mode;
         public MarkState Mark;
+        public AdvertsState Adverts;
         public bool IncludeSender;
         public bool IncludeDetail;
         public TaskCompletionSource<object> Completion;
@@ -701,6 +704,7 @@ internal static partial class Inbox
                 case Step.LineupLists: progressed = LineupListsStep(job); break;
                 case Step.LineupScalars: progressed = LineupScalarsStep(job); break;
                 case Step.LineupPitch: progressed = LineupPitchStep(job, stopAt); break;
+                case Step.Adverts: progressed = AdvertsStep(job); break;
                 default: progressed = false; break;
             }
             if (!progressed)
@@ -752,7 +756,7 @@ internal static partial class Inbox
             }
             if (job.TeamChannel == null)
             {
-                job.Step = Step.List;
+                job.Step = job.Mode == Mode.Adverts ? Step.Adverts : Step.List;
             }
             return true;
         }
@@ -768,7 +772,7 @@ internal static partial class Inbox
                 job.Team = ReferenceOf(job.TeamChannel)
                     ?? throw new InvalidOperationException("the manager's Team was not a reference");
             }
-            job.Step = Step.List;
+            job.Step = job.Mode == Mode.Adverts ? Step.Adverts : Step.List;
             return true;
         }
 
@@ -780,7 +784,7 @@ internal static partial class Inbox
                 job.Sweep.Add(job.TeamChannel);
                 job.TeamChannel = null;
             }
-            job.Step = Step.List;
+            job.Step = job.Mode == Mode.Adverts ? Step.Adverts : Step.List;
             return true;
         }
 
