@@ -204,6 +204,12 @@ impl Catalog {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
+        connection.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA cache_size=-16000;
+             PRAGMA temp_store=MEMORY;",
+        )?;
         schema::initialize(&mut connection)?;
         Ok(Self { connection })
     }
@@ -211,6 +217,10 @@ impl Catalog {
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.busy_timeout(Duration::from_secs(5))?;
+        connection.execute_batch(
+            "PRAGMA cache_size=-16000;
+             PRAGMA temp_store=MEMORY;",
+        )?;
         schema::check(&connection)?;
         Ok(Self { connection })
     }

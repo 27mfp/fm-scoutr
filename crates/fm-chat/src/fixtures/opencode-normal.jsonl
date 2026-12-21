@@ -1,0 +1,8 @@
+{"sessionUpdate": "session_info_update", "title": "Server status and squad check", "updatedAt": "2026-12-21T16:55:00.000Z"}
+{"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Checking Scoutr status first."}}
+{"sessionUpdate": "tool_call", "toolCallId": "call_oc_1", "title": "scoutr-chat_server_status", "kind": "other", "status": "pending", "rawInput": {}}
+{"sessionUpdate": "tool_call_update", "toolCallId": "call_oc_1", "status": "in_progress"}
+{"sessionUpdate": "tool_call_update", "toolCallId": "call_oc_1", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "{\"version\":\"0.1.0\",\"fog_of_war\":\"on\",\"saves\":3}"}}]}
+{"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "O leitor de saves est\u00e1 ativo "}}
+{"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "com 3 saves dispon\u00edveis."}}
+{"sessionUpdate": "usage_update", "used": 1820, "size": 200000}

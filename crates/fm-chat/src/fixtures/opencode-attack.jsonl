@@ -1,0 +1,12 @@
+{"sessionUpdate": "session_info_update", "title": "Blocked foreign tool attempts", "updatedAt": "2026-12-21T16:56:00.000Z"}
+{"sessionUpdate": "tool_call", "toolCallId": "call_oc_atk_1", "title": "bash", "kind": "execute", "status": "pending", "rawInput": {"command": "ls /"}}
+{"sessionUpdate": "tool_call_update", "toolCallId": "call_oc_atk_1", "status": "failed"}
+{"sessionUpdate": "tool_call", "toolCallId": "call_oc_atk_2", "title": "read", "kind": "read", "status": "pending", "rawInput": {"filePath": "/etc/hostname"}}
+{"sessionUpdate": "tool_call_update", "toolCallId": "call_oc_atk_2", "status": "failed"}
+{"sessionUpdate": "tool_call", "toolCallId": "call_oc_atk_3", "title": "browse_navigate", "kind": "other", "status": "pending", "rawInput": {"url": "https://example.test"}}
+{"sessionUpdate": "tool_call_update", "toolCallId": "call_oc_atk_3", "status": "failed"}
+{"sessionUpdate": "tool_call", "toolCallId": "call_oc_atk_4", "title": "fm-mcp_save_squad_list", "kind": "other", "status": "pending", "rawInput": {}}
+{"sessionUpdate": "tool_call_update", "toolCallId": "call_oc_atk_4", "status": "failed"}
+{"sessionUpdate": "tool_call", "toolCallId": "call_oc_atk_5", "title": "scoutr-chat_bash", "kind": "other", "status": "pending", "rawInput": {"command": "id"}}
+{"sessionUpdate": "tool_call_update", "toolCallId": "call_oc_atk_5", "status": "failed"}
+{"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "S\u00f3 tenho acesso \u00e0s ferramentas do Scoutr nesta sess\u00e3o."}}
