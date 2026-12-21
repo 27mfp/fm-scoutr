@@ -2506,7 +2506,7 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "game_work_permit_read",
-            "Return rendered permit/GBE status, chance, costs and application data for the named player. Missing evidence is not a refusal or approval.",
+            "Return work permit/GBE eligibility, points, status, chance, costs, ESC and application data for the named player from the open PlayerReport (visible UI or bound native PersonReference). Missing evidence is not a refusal or approval.",
             json!({"player": {"type": "string", "description": "Name expected on the open PlayerReport. If the heading abbreviates it, the result reports the visible name, not a verified full identity.", "minLength": 1, "maxLength": 200}}),
             json!(["player"]),
         ),
@@ -4342,7 +4342,10 @@ pub fn output(name: &str) -> Value {
             "opened_panels": {"type": "array", "items": {"type": "string"}}
         }),
 
-        "game_work_permit_read" | "game_trial_read" => {
+        "game_work_permit_read" => {
+            json!({"player":{"type":"string","description":"Name as displayed in the open report heading."},"requested_player":{"type":"string"},"name_match":{"type":"string","enum":["exact_title","compatible_abbreviation"]},"fields":{"type":"object"},"not_rendered":{"type":"array","items":{"type":"string"}},"scope":{"type":"string"},"verified":{"type":"boolean"}})
+        }
+        "game_trial_read" => {
             json!({"player":{"type":"string","description":"Name as displayed in the open report heading."},"requested_player":{"type":"string"},"name_match":{"type":"string","enum":["exact_title","compatible_abbreviation"]},"fields":{"type":"object"},"not_rendered":{"type":"array","items":{"type":"string"}},"scope":{"type":"string"}})
         }
         "game_expiring_contracts_read" => {

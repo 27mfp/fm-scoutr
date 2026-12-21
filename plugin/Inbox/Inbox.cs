@@ -153,6 +153,7 @@ internal static partial class Inbox
         Tactics,
         Lineup,
         Adverts,
+        WorkPermit,
     }
 
     private enum Step
@@ -192,6 +193,7 @@ internal static partial class Inbox
         LineupScalars,
         LineupPitch,
         Adverts,
+        WorkPermit,
     }
 
     /// <summary>One private root node plus its bound property leaf.</summary>
@@ -230,6 +232,7 @@ internal static partial class Inbox
         public Mode Mode;
         public MarkState Mark;
         public AdvertsState Adverts;
+        public WorkPermitState WorkPermit;
         public bool IncludeSender;
         public bool IncludeDetail;
         public TaskCompletionSource<object> Completion;
@@ -575,6 +578,22 @@ internal static partial class Inbox
                         job.Sweep.Add(channel);
                     }
                 }
+                if (takeOver.WorkPermit != null)
+                {
+                    foreach (var entry in takeOver.WorkPermit.PendingChunk)
+                    {
+                        if (entry.Channel != null && handed.Add(entry.Channel))
+                        {
+                            job.Sweep.Add(entry.Channel);
+                        }
+                    }
+                    takeOver.WorkPermit.PendingChunk.Clear();
+                    foreach (var value in takeOver.WorkPermit.RetainedValues)
+                    {
+                        try { value?.Dispose(); } catch { }
+                    }
+                    takeOver.WorkPermit.RetainedValues.Clear();
+                }
                 takeOver.Owned.Clear();
                 takeOver.Sweep.Clear();
             }
@@ -705,6 +724,7 @@ internal static partial class Inbox
                 case Step.LineupScalars: progressed = LineupScalarsStep(job); break;
                 case Step.LineupPitch: progressed = LineupPitchStep(job, stopAt); break;
                 case Step.Adverts: progressed = AdvertsStep(job); break;
+                case Step.WorkPermit: progressed = WorkPermitStep(job); break;
                 default: progressed = false; break;
             }
             if (!progressed)
@@ -742,6 +762,13 @@ internal static partial class Inbox
         return true;
     }
 
+    private static Step AfterTeamStep(Mode mode) => mode switch
+    {
+        Mode.Adverts => Step.Adverts,
+        Mode.WorkPermit => Step.WorkPermit,
+        _ => Step.List,
+    };
+
     private static bool TeamStep(Job job)
     {
         if (!job.TeamTried)
@@ -756,7 +783,7 @@ internal static partial class Inbox
             }
             if (job.TeamChannel == null)
             {
-                job.Step = job.Mode == Mode.Adverts ? Step.Adverts : Step.List;
+                job.Step = AfterTeamStep(job.Mode);
             }
             return true;
         }
@@ -772,7 +799,7 @@ internal static partial class Inbox
                 job.Team = ReferenceOf(job.TeamChannel)
                     ?? throw new InvalidOperationException("the manager's Team was not a reference");
             }
-            job.Step = job.Mode == Mode.Adverts ? Step.Adverts : Step.List;
+            job.Step = AfterTeamStep(job.Mode);
             return true;
         }
 
@@ -784,7 +811,7 @@ internal static partial class Inbox
                 job.Sweep.Add(job.TeamChannel);
                 job.TeamChannel = null;
             }
-            job.Step = job.Mode == Mode.Adverts ? Step.Adverts : Step.List;
+            job.Step = AfterTeamStep(job.Mode);
             return true;
         }
 

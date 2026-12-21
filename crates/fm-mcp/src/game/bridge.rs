@@ -113,7 +113,7 @@ fn exchange(addr: &str, op: &str, request: &str) -> Result<Value, ToolError> {
 }
 
 /// The ops that only read: repeating one after a timeout cannot change the game.
-const READ_ONLY_OPS: [&str; 13] = [
+const READ_ONLY_OPS: [&str; 14] = [
     "club_values",
     "ping",
     "game_state",
@@ -127,6 +127,7 @@ const READ_ONLY_OPS: [&str; 13] = [
     "squad_read",
     "staff_adverts_list",
     "ui_find",
+    "work_permit_read",
 ];
 
 /// A reply that did not come in time. A read is safe to repeat; a write may have run in the game
@@ -654,6 +655,22 @@ pub fn staff_adverts_list() -> Result<Option<Value>, ToolError> {
         Err(error)
             if error.code == Code::BackendError
                 && error.message == "NotSupportedException: unknown op 'staff_adverts_list'" =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Read-only native work-permit / GBE query on the active `PlayerReport`'s uniquely bound
+/// `FM.UI.PersonReference` (and nested `FM.UI.WorkPermitReference`, if exposed). Returns
+/// `Ok(None)` on an older bridge that predates `work_permit_read` (#164).
+pub(crate) fn work_permit_read() -> Result<Option<Value>, ToolError> {
+    match request("work_permit_read", Map::new()) {
+        Ok(reply) => Ok(Some(reply)),
+        Err(error)
+            if error.code == Code::BackendError
+                && error.message == "NotSupportedException: unknown op 'work_permit_read'" =>
         {
             Ok(None)
         }
