@@ -286,7 +286,7 @@ pub(crate) fn validate_mode(name: &str, v: &Value) -> R<()> {
         }
         "game_shortlists_manage" => {
             let action = required(v, "action")?;
-            if !matches!(action, "create" | "delete") {
+            if !matches!(action, "create" | "delete" | "clear") {
                 return Err(unavailable(format!("unknown shortlist action {action:?}")));
             }
             required(v, "name")?;
@@ -295,6 +295,20 @@ pub(crate) fn validate_mode(name: &str, v: &Value) -> R<()> {
             }
             if action == "delete" && v["apply"] == true && v["confirm_delete"] != true {
                 return Err(unavailable("confirm_delete:true required for deletion"));
+            }
+            if action != "clear" && v.get("confirm_clear").is_some_and(|x| !x.is_null()) {
+                return Err(unavailable("confirm_clear is only valid for clearing"));
+            }
+            if action == "clear" && v["apply"] == true && v["confirm_clear"] != true {
+                return Err(unavailable("confirm_clear:true required for clearing"));
+            }
+        }
+        "game_shortlist_manage" => {
+            let action = v["action"].as_str().map(str::trim).unwrap_or("add");
+            if action.eq_ignore_ascii_case("move")
+                || v.get("shortlist").is_some_and(|x| !x.is_null())
+            {
+                required(v, "shortlist")?;
             }
         }
         _ => {}

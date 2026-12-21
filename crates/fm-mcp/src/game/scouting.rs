@@ -733,10 +733,11 @@ const SHORTLIST_TOOL: &str = "RecruitmentShortlistTool";
 const SHORTLIST_TABLE: &str = "playertableshortlist";
 /// Mapped `label_ids.rs` keys.
 const SHORTLIST_ENTRY: [&str; 1] = ["listas preferenciais"];
-const TRANSFER_TAB: [&str; 1] = ["transferência"];
-const ADD_SHORTLIST_KEY: [&str; 1] = ["juntar à lista preferencial"];
-const REMOVE_SHORTLIST_KEY: [&str; 1] = ["retirar da lista preferencial"];
-const TRANSFER_STATUS_KEY: [&str; 1] = ["situação de transferência"];
+const TRANSFER_TAB: [&str; 2] = ["transferência", "transfer"];
+const ADD_SHORTLIST_KEY: [&str; 2] = ["juntar à lista preferencial", "add to shortlist"];
+const REMOVE_SHORTLIST_KEY: [&str; 2] = ["retirar da lista preferencial", "remove from shortlist"];
+const MOVE_SHORTLIST_KEY: [&str; 2] = ["mover para lista preferencial", "move to shortlist"];
+const TRANSFER_STATUS_KEY: [&str; 2] = ["situação de transferência", "transfer status"];
 /// Fixed 5-option shortlist duration submenu: Indefinitely (0), 1 Month (1), 3 Months (2),
 /// 6 Months (3), 1 Year (4).
 const SHORTLIST_DURATION_COUNT: usize = 5;
@@ -926,9 +927,264 @@ fn pick_shortlist_duration(options: &[String], want: &str) -> Option<usize> {
         .position(|l| l.trim().to_lowercase().contains(&w))
 }
 
-/// The `game_shortlist_manage` tool: add or remove a player from the club's shortlist via
-/// `PlayerReport` -> "Transferência" -> "Juntar à Lista Preferencial" (with `ChildDropdown`
-/// duration submenu) or "Retirar da Lista Preferencial".
+/// Unicode case-folding shortlist name comparison (trim + full Unicode lowercase).
+fn same_shortlist_name(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// Extract the parenthesized shortlist name from a single-list remove label, e.g.
+/// `"Remove From Shortlist (Alpha)"` -> `Some("Alpha")`,
+/// `"Remove From Shortlist ((Default))"` -> `Some("(Default)")`,
+/// `"Retirar da Lista Preferencial ((Predefinida))"` -> `Some("(Predefinida)")`.
+fn extract_remove_shortlist(label: &str) -> Option<&str> {
+    let trimmed = label.trim();
+    let inner = trimmed.strip_suffix(')')?;
+    let open = inner.find('(')?;
+    let name = inner[open + 1..].trim();
+    (!name.is_empty()).then_some(name)
+}
+
+#[derive(Clone, Debug)]
+struct SubmenuRow {
+    label: String,
+    label_el: Element,
+    child_dd: Option<Element>,
+    enabled: bool,
+}
+
+fn transfer_menu_open() -> bool {
+    find(json!({ "name": MENU, "limit": 3 }))
+        .ok()
+        .is_some_and(|ms| ms.into_iter().any(|el| el.shown && el.children > 0))
+}
+
+fn dismiss_transfer_menu(transfer_tab: &Element) {
+    if !transfer_menu_open() {
+        return;
+    }
+    if press(transfer_tab).is_ok() {
+        let _ = poll_for(MENU_TRIES, || Ok((!transfer_menu_open()).then_some(())));
+    }
+}
+
+fn open_transfer_menu(transfer_tab: &Element) -> Result<String, ToolError> {
+    press(transfer_tab)?;
+    let menu = wait_for("shortlist", "the Transfer dropdown opening", || {
+        let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.children > 0)
+        else {
+            return Ok(None);
+        };
+        let has_transfer_entry =
+            shown(json!({ "type": "SIText", "under": format!("{}/0", m.path), "limit": 30 }))?
+                .into_iter()
+                .filter_map(|el| plain(&el))
+                .any(|s| {
+                    labels::contains_label(&s, &ADD_SHORTLIST_KEY)
+                        || labels::contains_label(&s, &MOVE_SHORTLIST_KEY)
+                        || labels::contains_label(&s, &REMOVE_SHORTLIST_KEY)
+                        || labels::contains_label(&s, &TRANSFER_STATUS_KEY)
+                });
+        Ok(has_transfer_entry.then_some(m))
+    })?;
+    Ok(format!("{}/0", menu.path))
+}
+
+fn wait_submenu_level(min_children: usize, description: &str) -> Result<String, ToolError> {
+    wait_for("shortlist", description, || {
+        let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown)
+        else {
+            return Ok(None);
+        };
+        if m.children >= min_children {
+            Ok(Some(format!("{}/{}", m.path, min_children - 1)))
+        } else {
+            Ok(None)
+        }
+    })
+}
+
+fn read_submenu_rows(level_path: &str) -> Result<Vec<SubmenuRow>, ToolError> {
+    let rows: Vec<Element> = find(json!({
+        "type": "DropdownRow",
+        "under": level_path,
+        "limit": 50,
+    }))?
+    .into_iter()
+    .filter(|row| row.shown)
+    .collect();
+    if !rows.is_empty() {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Some(label_el) =
+                shown(json!({ "type": "SIText", "under": row.path, "limit": 10 }))?
+                    .into_iter()
+                    .find(|t| t.name.as_deref() != Some("TooltipLabel") && plain(t).is_some())
+            else {
+                continue;
+            };
+            let Some(text) = plain(&label_el) else {
+                continue;
+            };
+            let child_dd = find(json!({
+                "name": CHILD_DROPDOWN,
+                "under": row.path,
+                "limit": 3,
+            }))?
+            .into_iter()
+            .find(|el| el.shown);
+            let enabled = row.enabled && label_el.enabled;
+            out.push(SubmenuRow {
+                label: text,
+                label_el,
+                child_dd,
+                enabled,
+            });
+        }
+        return Ok(out);
+    }
+    Ok(
+        shown(json!({ "type": "SIText", "under": level_path, "limit": 50 }))?
+            .into_iter()
+            .filter(|t| t.name.as_deref() != Some("TooltipLabel"))
+            .filter_map(|t| {
+                let enabled = t.enabled;
+                plain(&t).map(|label| SubmenuRow {
+                    label,
+                    label_el: t,
+                    child_dd: None,
+                    enabled,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn pick_unique_shortlist<'a>(
+    rows: &'a [SubmenuRow],
+    want: &str,
+    context: &str,
+) -> Result<&'a SubmenuRow, ToolError> {
+    let matches: Vec<&SubmenuRow> = rows
+        .iter()
+        .filter(|row| same_shortlist_name(&row.label, want))
+        .collect();
+    let names: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+    match matches.len() {
+        1 => {
+            if !matches[0].enabled {
+                return Err(not_confirmed(
+                    "shortlist",
+                    format!(
+                        "shortlist option {:?} in {context} is disabled",
+                        matches[0].label
+                    ),
+                ));
+            }
+            Ok(matches[0])
+        }
+        0 => Err(ToolError::invalid(
+            format!("shortlist {want:?} not found in {context}"),
+            format!("Available shortlists: {}", names.join(", ")),
+        )
+        .with_details(json!({ "available_shortlists": names }))),
+        _ => Err(ToolError::invalid(
+            format!("multiple shortlists match {want:?} in {context}"),
+            format!("Available shortlists: {}", names.join(", ")),
+        )
+        .with_details(json!({ "available_shortlists": names }))),
+    }
+}
+
+fn select_duration_in_submenu(level_path: &str, duration: &str) -> Result<String, ToolError> {
+    let sub_texts = shown(json!({ "type": "SIText", "under": level_path, "limit": 30 }))?;
+    let options: Vec<(String, Element)> = sub_texts
+        .into_iter()
+        .filter(|t| t.name.as_deref() != Some("TooltipLabel"))
+        .filter_map(|t| plain(&t).map(|s| (s, t)))
+        .collect();
+    let option_labels: Vec<String> = options.iter().map(|(s, _)| s.clone()).collect();
+    let Some((matched_dur, dur_el)) = pick_shortlist_duration(&option_labels, duration)
+        .and_then(|idx| options.get(idx))
+        .cloned()
+    else {
+        let names = options
+            .iter()
+            .map(|(s, _)| s.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(ToolError::invalid(
+            format!("unknown shortlist duration {duration:?}"),
+            format!("Available durations: {names}"),
+        ));
+    };
+    if !dur_el.enabled {
+        return Err(not_confirmed(
+            "shortlist",
+            format!("shortlist duration option {matched_dur:?} is disabled"),
+        ));
+    }
+    press(&dur_el)?;
+    pause();
+    Ok(matched_dur)
+}
+
+fn confirm_shortlist_remove_modal() -> Result<bool, ToolError> {
+    let mut dialog_confirmed = false;
+    if panel_open("GenericModalDialog")?
+        && let Some(modal) = find(json!({ "name": "GenericModalDialog", "limit": 3 }))?
+            .into_iter()
+            .next()
+    {
+        let modal_texts = shown(json!({ "type": "SIText", "under": modal.path, "limit": 30 }))?;
+        if let Some(confirm_btn) = crate::game::career::dialog_button(&modal_texts, true) {
+            press(&confirm_btn)?;
+            dialog_confirmed = panel_closes("GenericModalDialog", MODAL_TRIES)?;
+        }
+    }
+    Ok(dialog_confirmed)
+}
+
+/// Inspect `Remove From Shortlist`'s SUB1 submenu to check whether `want` is among the shortlists
+/// the player is already on. Returns `Ok(Some(matched_label))` if uniquely present, `Ok(None)` if
+/// absent, or `Err` on ambiguity/empty submenu.
+fn find_in_remove_submenu(
+    rem_dd: &Element,
+    want: &str,
+) -> Result<Option<(String, Vec<String>)>, ToolError> {
+    press(rem_dd)?;
+    let rem_sub1 = wait_submenu_level(2, "shortlist remove submenu opening")?;
+    let rem_rows = read_submenu_rows(&rem_sub1)?;
+    if rem_rows.is_empty() {
+        return Err(not_confirmed(
+            "shortlist",
+            "Remove From Shortlist submenu has no shortlists",
+        ));
+    }
+    let names: Vec<String> = rem_rows.iter().map(|r| r.label.clone()).collect();
+    let matches: Vec<&SubmenuRow> = rem_rows
+        .iter()
+        .filter(|r| same_shortlist_name(&r.label, want))
+        .collect();
+    match matches.len() {
+        1 => Ok(Some((matches[0].label.clone(), names))),
+        0 => Ok(None),
+        _ => Err(ToolError::invalid(
+            format!("multiple shortlists match {want:?} in Remove From Shortlist submenu"),
+            format!("Current shortlists: {}", names.join(", ")),
+        )
+        .with_details(json!({ "available_shortlists": names }))),
+    }
+}
+
+/// The `game_shortlist_manage` tool: add, move, or remove a player on the club's shortlists via
+/// `PlayerReport` -> "Transfer" / "Transferência" -> "Add To Shortlist" / "Juntar à Lista
+/// Preferencial" (single-shortlist duration submenu or multi-shortlist target -> duration submenu),
+/// "Move To Shortlist" / "Mover Para Lista Preferencial", or "Remove From Shortlist" / "Retirar
+/// da Lista Preferencial".
 pub fn shortlist_manage(arguments: &Value) -> ToolResult {
     let player = arguments
         .get("player")
@@ -947,10 +1203,32 @@ pub fn shortlist_manage(arguments: &Value) -> ToolResult {
         .map(str::trim)
         .map(str::to_lowercase)
         .unwrap_or_else(|| "add".to_string());
-    if action != "add" && action != "remove" {
+    if !matches!(action.as_str(), "add" | "remove" | "move") {
         return Err(ToolError::invalid(
             format!("unknown action {action:?}"),
-            "Pass action as \"add\" or \"remove\".",
+            "Pass action as \"add\", \"remove\", or \"move\".",
+        ));
+    }
+    let shortlist = match arguments.get("shortlist") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let s = v
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ToolError::invalid(
+                        "shortlist must be a non-empty string",
+                        "Pass the target shortlist name or omit shortlist.",
+                    )
+                })?;
+            Some(s)
+        }
+    };
+    if action == "move" && shortlist.is_none() {
+        return Err(ToolError::invalid(
+            "shortlist is required for action=\"move\"",
+            "Pass the destination shortlist name (for example from game_shortlists_list).",
         ));
     }
     let duration = arguments
@@ -968,164 +1246,426 @@ pub fn shortlist_manage(arguments: &Value) -> ToolResult {
             .into_iter()
             .find(|el| el.under(SECONDARY_TABS)))
     })?;
-    press(&transfer_tab)?;
-    let menu = wait_for("shortlist", "the Transfer dropdown opening", || {
-        let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-            .into_iter()
-            .find(|el| el.shown && el.children > 0)
-        else {
-            return Ok(None);
-        };
-        let has_transfer_entry =
-            shown(json!({ "type": "SIText", "under": format!("{}/0", m.path), "limit": 30 }))?
-                .into_iter()
-                .filter_map(|el| plain(&el))
-                .any(|s| {
-                    labels::contains_label(&s, &ADD_SHORTLIST_KEY)
-                        || labels::contains_label(&s, &REMOVE_SHORTLIST_KEY)
-                        || labels::contains_label(&s, &TRANSFER_STATUS_KEY)
-                });
-        Ok(has_transfer_entry.then_some(m))
-    })?;
-    let root_menu = format!("{}/0", menu.path);
-    let rows = find(json!({ "type": "DropdownRow", "under": root_menu, "limit": 30 }))?;
 
-    let mut add_row: Option<(String, Element, Option<Element>)> = None;
-    let mut remove_row: Option<(String, Element)> = None;
-    for row in rows {
-        if !row.shown {
-            continue;
-        }
-        let Some(label_el) = shown(json!({ "type": "SIText", "under": row.path, "limit": 10 }))?
-            .into_iter()
-            .find(|t| t.name.as_deref() != Some("TooltipLabel") && plain(t).is_some())
-        else {
-            continue;
-        };
-        let Some(text) = plain(&label_el) else {
-            continue;
-        };
-        if labels::contains_label(&text, &ADD_SHORTLIST_KEY) {
-            let child_dd = find(json!({
-                "name": CHILD_DROPDOWN,
-                "under": row.path,
-                "limit": 3,
-            }))?
-            .into_iter()
-            .find(|el| el.shown);
-            add_row = Some((text, label_el, child_dd));
-        } else if labels::contains_label(&text, &REMOVE_SHORTLIST_KEY) {
-            remove_row = Some((text, label_el));
-        }
-    }
+    let result = (|| -> ToolResult {
+        let root_menu = open_transfer_menu(&transfer_tab)?;
 
-    if action == "add" {
-        if remove_row.is_some() && add_row.is_none() {
-            return Ok(json!({
-                "changed": false,
-                "already_shortlisted": true,
-                "action": "add",
-                "player": shown_name,
-            }));
-        }
-        let Some((_, add_el, child_dd)) = add_row else {
-            return Err(not_confirmed(
-                "shortlist",
-                format!("Transfer menu for {shown_name} has no Add to Shortlist entry"),
-            ));
-        };
-        if let Some(dd) = child_dd {
-            press(&dd)?;
-            let sub_menu = wait_for("shortlist", "shortlist duration submenu opening", || {
-                let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                    .into_iter()
-                    .find(|el| el.shown)
-                else {
-                    return Ok(None);
-                };
-                if m.children >= 2 {
-                    Ok(Some(format!("{}/{}", m.path, m.children - 1)))
-                } else {
-                    Ok(None)
-                }
-            })?;
-            let sub_texts = shown(json!({ "type": "SIText", "under": sub_menu, "limit": 30 }))?;
-            let options: Vec<(String, Element)> = sub_texts
-                .into_iter()
-                .filter(|t| t.name.as_deref() != Some("TooltipLabel"))
-                .filter_map(|t| plain(&t).map(|s| (s, t)))
-                .collect();
-            let option_labels: Vec<String> = options.iter().map(|(s, _)| s.clone()).collect();
-            let Some((matched_dur, dur_el)) = pick_shortlist_duration(&option_labels, duration)
-                .and_then(|idx| options.get(idx))
-                .cloned()
-            else {
-                let names = options
-                    .iter()
-                    .map(|(s, _)| s.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                return Err(ToolError::invalid(
-                    format!("unknown shortlist duration {duration:?}"),
-                    format!("Available durations: {names}"),
-                ));
-            };
-            press(&dur_el)?;
-            pause();
-            return Ok(json!({
-                "changed": true,
-                "action": "add",
-                "player": shown_name,
-                "duration": matched_dur,
-            }));
-        }
-        press(&add_el)?;
-        pause();
-        Ok(json!({
-            "changed": true,
-            "action": "add",
-            "player": shown_name,
-            "duration": null,
-        }))
-    } else {
-        if add_row.is_some() && remove_row.is_none() {
-            return Ok(json!({
-                "changed": false,
-                "already_shortlisted": false,
-                "action": "remove",
-                "player": shown_name,
-            }));
-        }
-        let Some((matched_label, rem_el)) = remove_row else {
-            return Err(not_confirmed(
-                "shortlist",
-                format!("Transfer menu for {shown_name} has no Remove from Shortlist entry"),
-            ));
-        };
-        press(&rem_el)?;
-        pause();
-        let mut dialog_confirmed = false;
-        if panel_open("GenericModalDialog")? {
-            if let Some(modal) = find(json!({ "name": "GenericModalDialog", "limit": 3 }))?
-                .into_iter()
-                .next()
-            {
-                let modal_texts =
-                    shown(json!({ "type": "SIText", "under": modal.path, "limit": 30 }))?;
-                if let Some(confirm_btn) = crate::game::career::dialog_button(&modal_texts, true) {
-                    press(&confirm_btn)?;
-                    dialog_confirmed = panel_closes("GenericModalDialog", MODAL_TRIES)?;
-                }
+        let mut add_row: Option<SubmenuRow> = None;
+        let mut move_row: Option<SubmenuRow> = None;
+        let mut remove_row: Option<SubmenuRow> = None;
+        for row in read_submenu_rows(&root_menu)? {
+            if labels::contains_label(&row.label, &ADD_SHORTLIST_KEY) {
+                add_row = Some(row);
+            } else if labels::contains_label(&row.label, &MOVE_SHORTLIST_KEY) {
+                move_row = Some(row);
+            } else if labels::contains_label(&row.label, &REMOVE_SHORTLIST_KEY) {
+                remove_row = Some(row);
             }
         }
-        Ok(json!({
-            "changed": true,
-            "action": "remove",
-            "player": shown_name,
-            "entry": matched_label,
-            "dialog_confirmed": dialog_confirmed,
-        }))
+
+        match action.as_str() {
+            "add" => {
+                if let Some(ref rem_row) = remove_row
+                    && add_row.is_none()
+                {
+                    if let Some(want) = shortlist {
+                        if let Some(ref rem_dd) = rem_row.child_dd {
+                            if let Some((matched, _)) = find_in_remove_submenu(rem_dd, want)? {
+                                return Ok(json!({
+                                    "changed": false,
+                                    "already_shortlisted": true,
+                                    "action": "add",
+                                    "player": shown_name,
+                                    "shortlist": matched,
+                                }));
+                            }
+                            return Err(ToolError::invalid(
+                                format!(
+                                    "shortlist {want:?} is not available to add; {shown_name} is already on all other shortlists"
+                                ),
+                                "Check available shortlists with game_shortlists_list.",
+                            ));
+                        }
+                        match extract_remove_shortlist(&rem_row.label) {
+                            Some(existing) if same_shortlist_name(existing, want) => {
+                                return Ok(json!({
+                                    "changed": false,
+                                    "already_shortlisted": true,
+                                    "action": "add",
+                                    "player": shown_name,
+                                    "shortlist": existing,
+                                }));
+                            }
+                            Some(existing) => {
+                                return Err(ToolError::invalid(
+                                    format!(
+                                        "shortlist {want:?} is not available to add; {shown_name} is already on {existing:?}"
+                                    ),
+                                    "Check available shortlists with game_shortlists_list or omit shortlist.",
+                                ));
+                            }
+                            None => {
+                                return Err(ToolError::invalid(
+                                    format!(
+                                        "cannot verify target shortlist {want:?}: Remove From Shortlist entry ({:?}) does not name a shortlist",
+                                        rem_row.label
+                                    ),
+                                    "Omit `shortlist` when only one unnamed shortlist exists, or check existing shortlists with game_shortlists_list.",
+                                ));
+                            }
+                        }
+                    }
+                    let mut reply = json!({
+                        "changed": false,
+                        "already_shortlisted": true,
+                        "action": "add",
+                        "player": shown_name,
+                    });
+                    if rem_row.child_dd.is_none()
+                        && let Some(existing) = extract_remove_shortlist(&rem_row.label)
+                    {
+                        reply["shortlist"] = json!(existing);
+                    }
+                    return Ok(reply);
+                }
+
+                // Fast path: player is already on the requested single shortlist while other
+                // shortlists remain available in Add To Shortlist.
+                if let Some(want) = shortlist
+                    && let Some(ref rem_row) = remove_row
+                    && rem_row.child_dd.is_none()
+                    && let Some(existing) = extract_remove_shortlist(&rem_row.label)
+                    && same_shortlist_name(existing, want)
+                {
+                    return Ok(json!({
+                        "changed": false,
+                        "already_shortlisted": true,
+                        "action": "add",
+                        "player": shown_name,
+                        "shortlist": existing,
+                    }));
+                }
+
+                let Some(add_row) = add_row else {
+                    return Err(not_confirmed(
+                        "shortlist",
+                        format!("Transfer menu for {shown_name} has no Add to Shortlist entry"),
+                    ));
+                };
+                if !add_row.enabled {
+                    return Err(not_confirmed(
+                        "shortlist",
+                        format!("Add To Shortlist entry for {shown_name} is disabled"),
+                    ));
+                }
+                if let Some(dd) = add_row.child_dd {
+                    press(&dd)?;
+                    let sub1 = wait_submenu_level(2, "shortlist submenu opening")?;
+                    let sub1_rows = read_submenu_rows(&sub1)?;
+                    if sub1_rows.is_empty() {
+                        return Err(not_confirmed(
+                            "shortlist",
+                            "Add To Shortlist submenu has no options",
+                        ));
+                    }
+                    let is_multi_shortlist = sub1_rows.iter().any(|r| r.child_dd.is_some());
+                    if is_multi_shortlist {
+                        let chosen = if let Some(want) = shortlist {
+                            match pick_unique_shortlist(
+                                &sub1_rows,
+                                want,
+                                "Add To Shortlist submenu",
+                            ) {
+                                Ok(row) => row,
+                                Err(err) => {
+                                    // If `want` was absent from Add SUB1 and Remove has a submenu,
+                                    // check whether the player is already on `want`.
+                                    let missing_from_add = !sub1_rows
+                                        .iter()
+                                        .any(|r| same_shortlist_name(&r.label, want));
+                                    if missing_from_add
+                                        && remove_row.as_ref().is_some_and(|r| r.child_dd.is_some())
+                                    {
+                                        dismiss_transfer_menu(&transfer_tab);
+                                        let reopened = open_transfer_menu(&transfer_tab)?;
+                                        let fresh_rem_dd = read_submenu_rows(&reopened)?
+                                            .into_iter()
+                                            .find(|r| {
+                                                labels::contains_label(
+                                                    &r.label,
+                                                    &REMOVE_SHORTLIST_KEY,
+                                                )
+                                            })
+                                            .and_then(|r| r.child_dd);
+                                        if let Some(rem_dd) = fresh_rem_dd
+                                            && let Some((matched, _)) =
+                                                find_in_remove_submenu(&rem_dd, want)?
+                                        {
+                                            return Ok(json!({
+                                                "changed": false,
+                                                "already_shortlisted": true,
+                                                "action": "add",
+                                                "player": shown_name,
+                                                "shortlist": matched,
+                                            }));
+                                        }
+                                    }
+                                    return Err(err);
+                                }
+                            }
+                        } else if sub1_rows.len() == 1 {
+                            if !sub1_rows[0].enabled {
+                                return Err(not_confirmed(
+                                    "shortlist",
+                                    format!(
+                                        "shortlist option {:?} in Add To Shortlist submenu is disabled",
+                                        sub1_rows[0].label
+                                    ),
+                                ));
+                            }
+                            &sub1_rows[0]
+                        } else {
+                            let names: Vec<&str> =
+                                sub1_rows.iter().map(|r| r.label.as_str()).collect();
+                            return Err(ToolError::invalid(
+                                "multiple shortlists are available; pass `shortlist` to choose which shortlist to add the player to",
+                                format!("Available shortlists: {}", names.join(", ")),
+                            )
+                            .with_details(json!({ "available_shortlists": names })));
+                        };
+                        if let Some(ref dd2) = chosen.child_dd {
+                            press(dd2)?;
+                            let sub2 = wait_submenu_level(3, "shortlist duration submenu opening")?;
+                            let matched_dur = select_duration_in_submenu(&sub2, duration)?;
+                            return Ok(json!({
+                                "changed": true,
+                                "action": "add",
+                                "player": shown_name,
+                                "shortlist": chosen.label,
+                                "duration": matched_dur,
+                            }));
+                        }
+                        press(&chosen.label_el)?;
+                        pause();
+                        return Ok(json!({
+                            "changed": true,
+                            "action": "add",
+                            "player": shown_name,
+                            "shortlist": chosen.label,
+                            "duration": null,
+                        }));
+                    }
+                    if let Some(want) = shortlist {
+                        return Err(ToolError::invalid(
+                            format!(
+                                "cannot verify target shortlist {want:?}: only one shortlist exists and its name is not shown in the Transfer submenu"
+                            ),
+                            "Omit `shortlist` when only one shortlist exists, or check existing shortlists with game_shortlists_list.",
+                        ));
+                    }
+                    let matched_dur = select_duration_in_submenu(&sub1, duration)?;
+                    return Ok(json!({
+                        "changed": true,
+                        "action": "add",
+                        "player": shown_name,
+                        "duration": matched_dur,
+                    }));
+                }
+                if let Some(want) = shortlist {
+                    return Err(ToolError::invalid(
+                        format!(
+                            "cannot verify target shortlist {want:?}: Add To Shortlist has no shortlist submenu"
+                        ),
+                        "Omit `shortlist` or check existing shortlists with game_shortlists_list.",
+                    ));
+                }
+                press(&add_row.label_el)?;
+                pause();
+                Ok(json!({
+                    "changed": true,
+                    "action": "add",
+                    "player": shown_name,
+                    "duration": null,
+                }))
+            }
+            "move" => {
+                let want = shortlist.expect("move requires shortlist");
+                let Some(move_row) = move_row else {
+                    let why = if remove_row.is_none() {
+                        format!(
+                            "Transfer menu for {shown_name} has no Move To Shortlist entry (player is not currently shortlisted)"
+                        )
+                    } else {
+                        format!(
+                            "Transfer menu for {shown_name} has no Move To Shortlist entry (another destination shortlist must exist)"
+                        )
+                    };
+                    return Err(not_confirmed("shortlist", why));
+                };
+                if !move_row.enabled {
+                    return Err(not_confirmed(
+                        "shortlist",
+                        format!("Move To Shortlist entry for {shown_name} is disabled"),
+                    ));
+                }
+                let Some(dd) = move_row.child_dd else {
+                    return Err(not_confirmed(
+                        "shortlist",
+                        format!(
+                            "Move To Shortlist entry for {shown_name} has no destination submenu"
+                        ),
+                    ));
+                };
+                press(&dd)?;
+                let sub1 = wait_submenu_level(2, "shortlist move destination submenu opening")?;
+                let sub1_rows = read_submenu_rows(&sub1)?;
+                if sub1_rows.is_empty() {
+                    return Err(not_confirmed(
+                        "shortlist",
+                        "Move To Shortlist submenu has no destination shortlists",
+                    ));
+                }
+                let chosen = pick_unique_shortlist(&sub1_rows, want, "Move To Shortlist submenu")?;
+                if let Some(ref dd2) = chosen.child_dd {
+                    press(dd2)?;
+                    let sub2 = wait_submenu_level(3, "shortlist move duration submenu opening")?;
+                    let matched_dur = select_duration_in_submenu(&sub2, duration)?;
+                    return Ok(json!({
+                        "changed": true,
+                        "action": "move",
+                        "player": shown_name,
+                        "shortlist": chosen.label,
+                        "duration": matched_dur,
+                    }));
+                }
+                press(&chosen.label_el)?;
+                pause();
+                Ok(json!({
+                    "changed": true,
+                    "action": "move",
+                    "player": shown_name,
+                    "shortlist": chosen.label,
+                    "duration": null,
+                }))
+            }
+            "remove" => {
+                if add_row.is_some() && remove_row.is_none() {
+                    return Ok(json!({
+                        "changed": false,
+                        "already_shortlisted": false,
+                        "action": "remove",
+                        "player": shown_name,
+                    }));
+                }
+                let Some(rem_row) = remove_row else {
+                    return Err(not_confirmed(
+                        "shortlist",
+                        format!(
+                            "Transfer menu for {shown_name} has no Remove from Shortlist entry"
+                        ),
+                    ));
+                };
+                if !rem_row.enabled {
+                    return Err(not_confirmed(
+                        "shortlist",
+                        format!("Remove From Shortlist entry for {shown_name} is disabled"),
+                    ));
+                }
+                if let Some(dd) = rem_row.child_dd {
+                    press(&dd)?;
+                    let sub1 = wait_submenu_level(2, "shortlist remove submenu opening")?;
+                    let sub1_rows = read_submenu_rows(&sub1)?;
+                    if sub1_rows.is_empty() {
+                        return Err(not_confirmed(
+                            "shortlist",
+                            "Remove From Shortlist submenu has no shortlists",
+                        ));
+                    }
+                    let chosen = if let Some(want) = shortlist {
+                        pick_unique_shortlist(&sub1_rows, want, "Remove From Shortlist submenu")?
+                    } else if sub1_rows.len() == 1 {
+                        if !sub1_rows[0].enabled {
+                            return Err(not_confirmed(
+                                "shortlist",
+                                format!(
+                                    "shortlist option {:?} in Remove From Shortlist submenu is disabled",
+                                    sub1_rows[0].label
+                                ),
+                            ));
+                        }
+                        &sub1_rows[0]
+                    } else {
+                        let names: Vec<&str> = sub1_rows.iter().map(|r| r.label.as_str()).collect();
+                        return Err(ToolError::invalid(
+                            "player is on multiple shortlists; pass `shortlist` to choose which shortlist to remove them from",
+                            format!("Available shortlists: {}", names.join(", ")),
+                        )
+                        .with_details(json!({ "available_shortlists": names })));
+                    };
+                    press(&chosen.label_el)?;
+                    pause();
+                    let dialog_confirmed = confirm_shortlist_remove_modal()?;
+                    return Ok(json!({
+                        "changed": true,
+                        "action": "remove",
+                        "player": shown_name,
+                        "shortlist": chosen.label,
+                        "entry": rem_row.label,
+                        "dialog_confirmed": dialog_confirmed,
+                    }));
+                }
+                let named_list = extract_remove_shortlist(&rem_row.label);
+                if let Some(want) = shortlist {
+                    match named_list {
+                        Some(actual) if same_shortlist_name(actual, want) => {}
+                        Some(actual) => {
+                            return Err(ToolError::invalid(
+                                format!(
+                                    "refusing to remove {shown_name} from wrong shortlist: menu targets {actual:?}, requested {want:?}"
+                                ),
+                                format!(
+                                    "Pass shortlist: {actual:?} or omit shortlist to remove from {actual:?}."
+                                ),
+                            )
+                            .with_details(json!({
+                                "actual_shortlist": actual,
+                                "requested_shortlist": want,
+                            })));
+                        }
+                        None => {
+                            return Err(ToolError::invalid(
+                                format!(
+                                    "cannot verify target shortlist {want:?}: Remove From Shortlist entry ({:?}) does not name a shortlist",
+                                    rem_row.label
+                                ),
+                                "Omit `shortlist` when only one unnamed shortlist exists, or check existing shortlists with game_shortlists_list.",
+                            ));
+                        }
+                    }
+                }
+                press(&rem_row.label_el)?;
+                pause();
+                let dialog_confirmed = confirm_shortlist_remove_modal()?;
+                let mut reply = json!({
+                    "changed": true,
+                    "action": "remove",
+                    "player": shown_name,
+                    "entry": rem_row.label,
+                    "dialog_confirmed": dialog_confirmed,
+                });
+                if let Some(actual) = named_list {
+                    reply["shortlist"] = json!(actual);
+                }
+                Ok(reply)
+            }
+            _ => unreachable!(),
+        }
+    })();
+
+    if result.is_err() || matches!(&result, Ok(v) if v["changed"] == false) {
+        dismiss_transfer_menu(&transfer_tab);
     }
+    result
 }
 
 const FOCUS_DIALOG: &str = "RecruitmentFocusDialogStepOne";
@@ -3961,6 +4501,1121 @@ mod tests {
         assert_eq!(pick_shortlist_duration(&fr, "1 year"), Some(4));
         assert_eq!(pick_shortlist_duration(&fr, "3 mois"), Some(2));
         assert_eq!(pick_shortlist_duration(&fr, "unknown"), None);
+    }
+
+    #[test]
+    fn extract_remove_shortlist_handles_plain_and_nested_parentheses() {
+        assert_eq!(
+            extract_remove_shortlist("Remove From Shortlist (AlphaList)"),
+            Some("AlphaList")
+        );
+        assert_eq!(
+            extract_remove_shortlist("Remove From Shortlist ((Default))"),
+            Some("(Default)")
+        );
+        assert_eq!(
+            extract_remove_shortlist("Retirar da Lista Preferencial ((Predefinida))"),
+            Some("(Predefinida)")
+        );
+        assert_eq!(
+            extract_remove_shortlist("Remove From Shortlist (Squad (U21))"),
+            Some("Squad (U21)")
+        );
+        assert_eq!(extract_remove_shortlist("Remove From Shortlist"), None);
+        assert_eq!(extract_remove_shortlist("Remove From Shortlist ()"), None);
+    }
+
+    #[test]
+    fn shortlist_manage_validates_action_and_move_shortlist_before_bridge() {
+        let err = shortlist_manage(&json!({ "player": "Synthetic Player", "action": "bogus" }))
+            .unwrap_err();
+        assert_eq!(err.code, Code::InvalidArgument);
+
+        let err = shortlist_manage(&json!({ "player": "Synthetic Player", "action": "move" }))
+            .unwrap_err();
+        assert_eq!(err.code, Code::InvalidArgument);
+
+        let err = shortlist_manage(&json!({
+            "player": "Synthetic Player",
+            "action": "add",
+            "shortlist": "   ",
+        }))
+        .unwrap_err();
+        assert_eq!(err.code, Code::InvalidArgument);
+
+        // Engine dry-run also rejects action=move without shortlist before bridge.
+        let err = crate::engine::execute(
+            "game_shortlist_manage",
+            &json!({ "player": "Synthetic Player", "action": "move" }),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, Code::InvalidArgument);
+    }
+
+    struct ShortlistMenuMock {
+        pt: bool,
+        player: String,
+        /// SUB0 entries:
+        /// - add_lists: Some(vec![]) => single-shortlist mode (SUB1 is durations)
+        /// - add_lists: Some(vec!["Alpha", "(Default)"]) => multi-shortlist mode (SUB1 -> SUB2)
+        /// - add_lists: None => no Add To Shortlist entry
+        add_lists: Option<Vec<String>>,
+        /// Move destination entries: Some(vec![(name, has_duration_submenu)])
+        move_lists: Option<Vec<(String, bool)>>,
+        /// Remove entry:
+        /// - None => no Remove From Shortlist entry
+        /// - Some((label, vec![])) => direct row without ChildDropdown
+        /// - Some((label, vec!["Alpha", "(Default)"])) => multi-shortlist remove submenu
+        remove_entry: Option<(String, Vec<String>)>,
+        remove_triggers_modal: bool,
+        menu_open: bool,
+        sub1_kind: Option<&'static str>, // "add" | "move" | "remove"
+        sub2_open: bool,
+        modal_open: bool,
+        pressed: Vec<String>,
+    }
+
+    impl ShortlistMenuMock {
+        fn durations(&self) -> [&'static str; 5] {
+            if self.pt {
+                ["Indefinidamente", "1 Mês", "3 Meses", "6 Meses", "1 Ano"]
+            } else {
+                ["Indefinitely", "1 Month", "3 Months", "6 Months", "1 Year"]
+            }
+        }
+
+        fn elements(&self) -> Vec<Value> {
+            use crate::game::ui::fake;
+            let transfer_label = if self.pt {
+                "Transferência"
+            } else {
+                "Transfer"
+            };
+            let add_label = if self.pt {
+                "Juntar à Lista Preferencial"
+            } else {
+                "Add To Shortlist"
+            };
+            let move_label = if self.pt {
+                "Mover Para Lista Preferencial"
+            } else {
+                "Move To Shortlist"
+            };
+            let mut nodes = vec![
+                fake::element("0/report", Some("PlayerReport"), "Panel", None, &[]),
+                fake::element(
+                    "0/report/name",
+                    Some("PlayerName"),
+                    "SIText",
+                    Some(&self.player),
+                    &["PlayerReport"],
+                ),
+                fake::element(
+                    "0/report/tabs/transfer",
+                    Some("TabLabel"),
+                    "SIText",
+                    Some(transfer_label),
+                    &["SecondaryTabsList", "PlayerReport"],
+                ),
+            ];
+
+            if self.menu_open {
+                let children = if self.sub2_open {
+                    3
+                } else if self.sub1_kind.is_some() {
+                    2
+                } else {
+                    1
+                };
+                let mut fe =
+                    fake::element("0/fe", Some("FloatingElement"), "VisualElement", None, &[]);
+                fe["children"] = json!(children);
+                nodes.push(fe);
+
+                let mut row_idx = 0usize;
+                if self.add_lists.is_some() {
+                    let rp = format!("0/fe/0/{row_idx}");
+                    nodes.push(fake::element(
+                        &rp,
+                        None,
+                        "DropdownRow",
+                        None,
+                        &["FloatingElement"],
+                    ));
+                    nodes.push(fake::element(
+                        &format!("{rp}/label"),
+                        Some("text"),
+                        "SIText",
+                        Some(add_label),
+                        &["DropdownRow", "FloatingElement"],
+                    ));
+                    nodes.push(fake::element(
+                        &format!("{rp}/child"),
+                        Some("ChildDropdown"),
+                        "VisualElement",
+                        None,
+                        &["DropdownRow", "FloatingElement"],
+                    ));
+                    row_idx += 1;
+                }
+                if self.move_lists.is_some() {
+                    let rp = format!("0/fe/0/{row_idx}");
+                    nodes.push(fake::element(
+                        &rp,
+                        None,
+                        "DropdownRow",
+                        None,
+                        &["FloatingElement"],
+                    ));
+                    nodes.push(fake::element(
+                        &format!("{rp}/label"),
+                        Some("text"),
+                        "SIText",
+                        Some(move_label),
+                        &["DropdownRow", "FloatingElement"],
+                    ));
+                    nodes.push(fake::element(
+                        &format!("{rp}/child"),
+                        Some("ChildDropdown"),
+                        "VisualElement",
+                        None,
+                        &["DropdownRow", "FloatingElement"],
+                    ));
+                    row_idx += 1;
+                }
+                if let Some((ref rem_label, ref rem_lists)) = self.remove_entry {
+                    let rp = format!("0/fe/0/{row_idx}");
+                    nodes.push(fake::element(
+                        &rp,
+                        None,
+                        "DropdownRow",
+                        None,
+                        &["FloatingElement"],
+                    ));
+                    nodes.push(fake::element(
+                        &format!("{rp}/label"),
+                        Some("text"),
+                        "SIText",
+                        Some(rem_label),
+                        &["DropdownRow", "FloatingElement"],
+                    ));
+                    if !rem_lists.is_empty() {
+                        nodes.push(fake::element(
+                            &format!("{rp}/child"),
+                            Some("ChildDropdown"),
+                            "VisualElement",
+                            None,
+                            &["DropdownRow", "FloatingElement"],
+                        ));
+                    }
+                }
+
+                match self.sub1_kind {
+                    Some("add") => {
+                        if let Some(ref lists) = self.add_lists {
+                            if lists.is_empty() {
+                                for (i, dur) in self.durations().iter().enumerate() {
+                                    let rp = format!("0/fe/1/{i}");
+                                    nodes.push(fake::element(
+                                        &rp,
+                                        None,
+                                        "DropdownRow",
+                                        None,
+                                        &["FloatingElement"],
+                                    ));
+                                    nodes.push(fake::element(
+                                        &format!("{rp}/label"),
+                                        Some("text"),
+                                        "SIText",
+                                        Some(dur),
+                                        &["DropdownRow", "FloatingElement"],
+                                    ));
+                                }
+                            } else {
+                                for (i, name) in lists.iter().enumerate() {
+                                    let rp = format!("0/fe/1/{i}");
+                                    nodes.push(fake::element(
+                                        &rp,
+                                        None,
+                                        "DropdownRow",
+                                        None,
+                                        &["FloatingElement"],
+                                    ));
+                                    nodes.push(fake::element(
+                                        &format!("{rp}/label"),
+                                        Some("text"),
+                                        "SIText",
+                                        Some(name),
+                                        &["DropdownRow", "FloatingElement"],
+                                    ));
+                                    nodes.push(fake::element(
+                                        &format!("{rp}/child"),
+                                        Some("ChildDropdown"),
+                                        "VisualElement",
+                                        None,
+                                        &["DropdownRow", "FloatingElement"],
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    Some("move") => {
+                        if let Some(ref dests) = self.move_lists {
+                            for (i, (name, has_sub)) in dests.iter().enumerate() {
+                                let rp = format!("0/fe/1/{i}");
+                                nodes.push(fake::element(
+                                    &rp,
+                                    None,
+                                    "DropdownRow",
+                                    None,
+                                    &["FloatingElement"],
+                                ));
+                                nodes.push(fake::element(
+                                    &format!("{rp}/label"),
+                                    Some("text"),
+                                    "SIText",
+                                    Some(name),
+                                    &["DropdownRow", "FloatingElement"],
+                                ));
+                                if *has_sub {
+                                    nodes.push(fake::element(
+                                        &format!("{rp}/child"),
+                                        Some("ChildDropdown"),
+                                        "VisualElement",
+                                        None,
+                                        &["DropdownRow", "FloatingElement"],
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    Some("remove") => {
+                        if let Some((_, ref rem_lists)) = self.remove_entry {
+                            for (i, name) in rem_lists.iter().enumerate() {
+                                let rp = format!("0/fe/1/{i}");
+                                nodes.push(fake::element(
+                                    &rp,
+                                    None,
+                                    "DropdownRow",
+                                    None,
+                                    &["FloatingElement"],
+                                ));
+                                nodes.push(fake::element(
+                                    &format!("{rp}/label"),
+                                    Some("text"),
+                                    "SIText",
+                                    Some(name),
+                                    &["DropdownRow", "FloatingElement"],
+                                ));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+
+                if self.sub2_open {
+                    for (i, dur) in self.durations().iter().enumerate() {
+                        let rp = format!("0/fe/2/{i}");
+                        nodes.push(fake::element(
+                            &rp,
+                            None,
+                            "DropdownRow",
+                            None,
+                            &["FloatingElement"],
+                        ));
+                        nodes.push(fake::element(
+                            &format!("{rp}/label"),
+                            Some("text"),
+                            "SIText",
+                            Some(dur),
+                            &["DropdownRow", "FloatingElement"],
+                        ));
+                    }
+                }
+            }
+
+            if self.modal_open {
+                nodes.push(fake::element(
+                    "0/modal",
+                    Some("GenericModalDialog"),
+                    "Panel",
+                    None,
+                    &[],
+                ));
+                nodes.push(fake::element(
+                    "0/modal/yes",
+                    Some("label"),
+                    "SIText",
+                    Some(if self.pt { "Sim" } else { "Yes" }),
+                    &["GenericModalDialog"],
+                ));
+            }
+            nodes
+        }
+    }
+
+    fn start_shortlist_menu_server(
+        state: std::sync::Arc<std::sync::Mutex<ShortlistMenuMock>>,
+    ) -> crate::game::bridge::tests::ScriptedServer {
+        use crate::game::bridge::tests::{ScriptedServer, id_of};
+        use crate::game::ui::fake;
+        ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let op = req["op"].as_str().unwrap();
+            let reply = match op {
+                "game_state" => {
+                    let st = state.lock().unwrap();
+                    let mut panels = vec!["PlayerReport"];
+                    if st.modal_open {
+                        panels.push("GenericModalDialog");
+                    }
+                    json!({ "is_live_match": false, "open_panels": panels })
+                }
+                "ui_find" => {
+                    let nodes = state.lock().unwrap().elements();
+                    fake::find(&nodes, &req)
+                }
+                "ui_press" => {
+                    let mut st = state.lock().unwrap();
+                    let path = req["path"].as_str().unwrap().to_string();
+                    st.pressed.push(path.clone());
+                    if path == "0/report/tabs/transfer" {
+                        st.menu_open = !st.menu_open;
+                        st.sub1_kind = None;
+                        st.sub2_open = false;
+                    } else if path.starts_with("0/fe/0/") && path.ends_with("/child") {
+                        let idx: usize = path
+                            .strip_prefix("0/fe/0/")
+                            .unwrap()
+                            .strip_suffix("/child")
+                            .unwrap()
+                            .parse()
+                            .unwrap();
+                        let mut kinds = Vec::new();
+                        if st.add_lists.is_some() {
+                            kinds.push("add");
+                        }
+                        if st.move_lists.is_some() {
+                            kinds.push("move");
+                        }
+                        if st
+                            .remove_entry
+                            .as_ref()
+                            .is_some_and(|(_, ls)| !ls.is_empty())
+                        {
+                            kinds.push("remove");
+                        }
+                        st.sub1_kind = kinds.get(idx).copied();
+                        st.sub2_open = false;
+                    } else if path.starts_with("0/fe/0/") && path.ends_with("/label") {
+                        st.menu_open = false;
+                        if st.remove_triggers_modal {
+                            st.modal_open = true;
+                        }
+                    } else if path.starts_with("0/fe/1/") && path.ends_with("/child") {
+                        st.sub2_open = true;
+                    } else if path.starts_with("0/fe/1/") && path.ends_with("/label") {
+                        let was_remove = st.sub1_kind == Some("remove");
+                        st.menu_open = false;
+                        st.sub1_kind = None;
+                        if was_remove && st.remove_triggers_modal {
+                            st.modal_open = true;
+                        }
+                    } else if path.starts_with("0/fe/2/") {
+                        st.menu_open = false;
+                        st.sub1_kind = None;
+                        st.sub2_open = false;
+                    } else if path == "0/modal/yes" {
+                        st.modal_open = false;
+                    }
+                    json!({ "pressed": true })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id_of(line), "ok": true, "result": reply }).to_string()
+        })
+    }
+
+    #[test]
+    fn shortlist_manage_single_shortlist_add_and_rejects_explicit_shortlist() {
+        use crate::game::bridge::tests::BridgeEnv;
+        use std::sync::{Arc, Mutex};
+
+        for (pt, player, dur_in, dur_out) in [
+            (false, "Synthetic Forward", "3 months", "3 Months"),
+            (true, "Jogador Sintetico", "3 meses", "3 Meses"),
+        ] {
+            let state = Arc::new(Mutex::new(ShortlistMenuMock {
+                pt,
+                player: player.to_string(),
+                add_lists: Some(vec![]),
+                move_lists: None,
+                remove_entry: None,
+                remove_triggers_modal: false,
+                menu_open: false,
+                sub1_kind: None,
+                sub2_open: false,
+                modal_open: false,
+                pressed: Vec::new(),
+            }));
+            let srv = start_shortlist_menu_server(state.clone());
+            let _env = BridgeEnv::set(srv.addr());
+
+            // Explicit shortlist fails closed in single-shortlist mode without pressing any duration.
+            let err = crate::engine::execute(
+                "game_shortlist_manage",
+                &json!({
+                    "player": player,
+                    "action": "add",
+                    "shortlist": "AlphaList",
+                    "apply": true,
+                }),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, Code::InvalidArgument);
+            assert!(
+                !state
+                    .lock()
+                    .unwrap()
+                    .pressed
+                    .iter()
+                    .any(|p| p.starts_with("0/fe/1/"))
+            );
+
+            // Omitting shortlist picks the duration in SUB1 as before.
+            let reply = crate::engine::execute(
+                "game_shortlist_manage",
+                &json!({
+                    "player": player,
+                    "action": "add",
+                    "duration": dur_in,
+                    "apply": true,
+                }),
+            )
+            .unwrap();
+            crate::tools::assert_reply_declared("game_shortlist_manage", &reply);
+            assert_eq!(reply["changed"], true);
+            assert_eq!(reply["action"], "add");
+            assert_eq!(reply["player"], player);
+            assert_eq!(reply["duration"], dur_out);
+            assert!(reply.get("shortlist").is_none());
+        }
+    }
+
+    #[test]
+    fn shortlist_manage_multi_shortlist_add_in_en_and_pt_and_fail_closed_guards() {
+        use crate::game::bridge::tests::BridgeEnv;
+        use std::sync::{Arc, Mutex};
+
+        for (pt, player, list_a, list_b, dur_in, dur_out) in [
+            (
+                false,
+                "Synthetic Winger",
+                "AlphaList",
+                "(Default)",
+                "6 months",
+                "6 Months",
+            ),
+            (
+                true,
+                "Extremo Sintetico",
+                "ListaBeta",
+                "(Predefinida)",
+                "6 meses",
+                "6 Meses",
+            ),
+        ] {
+            let state = Arc::new(Mutex::new(ShortlistMenuMock {
+                pt,
+                player: player.to_string(),
+                add_lists: Some(vec![list_a.to_string(), list_b.to_string()]),
+                move_lists: None,
+                remove_entry: None,
+                remove_triggers_modal: false,
+                menu_open: false,
+                sub1_kind: None,
+                sub2_open: false,
+                modal_open: false,
+                pressed: Vec::new(),
+            }));
+            let srv = start_shortlist_menu_server(state.clone());
+            let _env = BridgeEnv::set(srv.addr());
+
+            // 1. Omitting shortlist with >1 shortlist fails closed listing available shortlists.
+            let err = crate::engine::execute(
+                "game_shortlist_manage",
+                &json!({ "player": player, "action": "add", "apply": true }),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, Code::InvalidArgument);
+            assert!(err.next_step.contains(list_a));
+            assert!(err.next_step.contains(list_b));
+            assert!(!state.lock().unwrap().sub2_open);
+
+            // 2. Unknown shortlist fails closed listing available shortlists.
+            let err = crate::engine::execute(
+                "game_shortlist_manage",
+                &json!({
+                    "player": player,
+                    "action": "add",
+                    "shortlist": "MissingList",
+                    "apply": true,
+                }),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, Code::InvalidArgument);
+            assert!(err.next_step.contains(list_a));
+
+            // 3. Matching target shortlist (case-insensitive) opens SUB2 and selects duration.
+            let reply = crate::engine::execute(
+                "game_shortlist_manage",
+                &json!({
+                    "player": player,
+                    "action": "add",
+                    "shortlist": list_a.to_lowercase(),
+                    "duration": dur_in,
+                    "apply": true,
+                }),
+            )
+            .unwrap();
+            crate::tools::assert_reply_declared("game_shortlist_manage", &reply);
+            assert_eq!(reply["changed"], true);
+            assert_eq!(reply["action"], "add");
+            assert_eq!(reply["player"], player);
+            assert_eq!(reply["shortlist"], list_a);
+            assert_eq!(reply["duration"], dur_out);
+
+            // 4. Exactly 1 shortlist row in SUB1 (e.g. player already on others) works when shortlist omitted.
+            state.lock().unwrap().add_lists = Some(vec![list_b.to_string()]);
+            let reply = crate::engine::execute(
+                "game_shortlist_manage",
+                &json!({
+                    "player": player,
+                    "action": "add",
+                    "apply": true,
+                }),
+            )
+            .unwrap();
+            crate::tools::assert_reply_declared("game_shortlist_manage", &reply);
+            assert_eq!(reply["changed"], true);
+            assert_eq!(reply["shortlist"], list_b);
+            assert_eq!(
+                reply["duration"],
+                if pt {
+                    "Indefinidamente"
+                } else {
+                    "Indefinitely"
+                }
+            );
+
+            // 5. Ambiguous duplicate case-insensitive shortlists fail closed.
+            state.lock().unwrap().add_lists = Some(vec!["DupList".into(), "duplist".into()]);
+            let err = crate::engine::execute(
+                "game_shortlist_manage",
+                &json!({
+                    "player": player,
+                    "action": "add",
+                    "shortlist": "DupList",
+                    "apply": true,
+                }),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, Code::InvalidArgument);
+        }
+    }
+
+    #[test]
+    fn shortlist_manage_move_with_duration_submenu_and_direct_row_in_en_and_pt() {
+        use crate::game::bridge::tests::BridgeEnv;
+        use std::sync::{Arc, Mutex};
+
+        for (pt, player, dest_sub, dest_direct, dur_in, dur_out) in [
+            (
+                false,
+                "Synthetic Defender",
+                "(Default)",
+                "DirectList",
+                "1 year",
+                "1 Year",
+            ),
+            (
+                true,
+                "Defesa Sintetico",
+                "(Predefinida)",
+                "ListaDireta",
+                "1 ano",
+                "1 Ano",
+            ),
+        ] {
+            let state = Arc::new(Mutex::new(ShortlistMenuMock {
+                pt,
+                player: player.to_string(),
+                add_lists: None,
+                move_lists: Some(vec![
+                    (dest_sub.to_string(), true),
+                    (dest_direct.to_string(), false),
+                ]),
+                remove_entry: Some((
+                    if pt {
+                        "Retirar da Lista Preferencial (AlphaList)".to_string()
+                    } else {
+                        "Remove From Shortlist (AlphaList)".to_string()
+                    },
+                    vec![],
+                )),
+                remove_triggers_modal: false,
+                menu_open: false,
+                sub1_kind: None,
+                sub2_open: false,
+                modal_open: false,
+                pressed: Vec::new(),
+            }));
+            let srv = start_shortlist_menu_server(state.clone());
+            let _env = BridgeEnv::set(srv.addr());
+
+            // 1. Move with duration submenu (SUB1 -> SUB2).
+            let reply = crate::engine::execute(
+                "game_shortlist_manage",
+                &json!({
+                    "player": player,
+                    "action": "move",
+                    "shortlist": dest_sub.to_lowercase(),
+                    "duration": dur_in,
+                    "apply": true,
+                }),
+            )
+            .unwrap();
+            crate::tools::assert_reply_declared("game_shortlist_manage", &reply);
+            assert_eq!(reply["changed"], true);
+            assert_eq!(reply["action"], "move");
+            assert_eq!(reply["player"], player);
+            assert_eq!(reply["shortlist"], dest_sub);
+            assert_eq!(reply["duration"], dur_out);
+
+            // 2. Move when destination row has no ChildDropdown clicks row directly.
+            let reply = crate::engine::execute(
+                "game_shortlist_manage",
+                &json!({
+                    "player": player,
+                    "action": "move",
+                    "shortlist": dest_direct,
+                    "apply": true,
+                }),
+            )
+            .unwrap();
+            crate::tools::assert_reply_declared("game_shortlist_manage", &reply);
+            assert_eq!(reply["changed"], true);
+            assert_eq!(reply["action"], "move");
+            assert_eq!(reply["shortlist"], dest_direct);
+            assert_eq!(reply["duration"], Value::Null);
+
+            // 3. Unknown destination shortlist fails closed listing destinations.
+            let err = crate::engine::execute(
+                "game_shortlist_manage",
+                &json!({
+                    "player": player,
+                    "action": "move",
+                    "shortlist": "UnknownDest",
+                    "apply": true,
+                }),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, Code::InvalidArgument);
+            assert!(err.next_step.contains(dest_sub));
+
+            // 4. No Move To Shortlist row (player not shortlisted) returns NotConfirmed.
+            {
+                let mut st = state.lock().unwrap();
+                st.move_lists = None;
+                st.remove_entry = None;
+                st.add_lists = Some(vec![dest_sub.to_string()]);
+            }
+            let err = crate::engine::execute(
+                "game_shortlist_manage",
+                &json!({
+                    "player": player,
+                    "action": "move",
+                    "shortlist": dest_sub,
+                    "apply": true,
+                }),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, Code::NotConfirmed);
+        }
+    }
+
+    #[test]
+    fn shortlist_manage_remove_single_row_and_multi_shortlist_submenu_with_guards() {
+        use crate::game::bridge::tests::BridgeEnv;
+        use std::sync::{Arc, Mutex};
+
+        // 1. Direct remove row naming a single shortlist: refuses wrong shortlist, allows matching.
+        for (pt, player, label, actual_list) in [
+            (
+                false,
+                "Synthetic Keeper",
+                "Remove From Shortlist (AlphaList)",
+                "AlphaList",
+            ),
+            (
+                true,
+                "Guardiao Sintetico",
+                "Retirar da Lista Preferencial ((Predefinida))",
+                "(Predefinida)",
+            ),
+        ] {
+            let state = Arc::new(Mutex::new(ShortlistMenuMock {
+                pt,
+                player: player.to_string(),
+                add_lists: None,
+                move_lists: None,
+                remove_entry: Some((label.to_string(), vec![])),
+                remove_triggers_modal: true,
+                menu_open: false,
+                sub1_kind: None,
+                sub2_open: false,
+                modal_open: false,
+                pressed: Vec::new(),
+            }));
+            let srv = start_shortlist_menu_server(state.clone());
+            let _env = BridgeEnv::set(srv.addr());
+
+            let err = crate::engine::execute(
+                "game_shortlist_manage",
+                &json!({
+                    "player": player,
+                    "action": "remove",
+                    "shortlist": "DifferentList",
+                    "apply": true,
+                }),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, Code::InvalidArgument);
+            assert!(
+                !state
+                    .lock()
+                    .unwrap()
+                    .pressed
+                    .iter()
+                    .any(|p| p.starts_with("0/fe/0/"))
+            );
+
+            let reply = crate::engine::execute(
+                "game_shortlist_manage",
+                &json!({
+                    "player": player,
+                    "action": "remove",
+                    "shortlist": actual_list.to_lowercase(),
+                    "apply": true,
+                }),
+            )
+            .unwrap();
+            crate::tools::assert_reply_declared("game_shortlist_manage", &reply);
+            assert_eq!(reply["changed"], true);
+            assert_eq!(reply["action"], "remove");
+            assert_eq!(reply["shortlist"], actual_list);
+            assert_eq!(reply["entry"], label);
+            assert_eq!(reply["dialog_confirmed"], true);
+        }
+
+        // 2. Multi-shortlist remove row (ChildDropdown=True): fails closed if omitted with >1,
+        //    succeeds with explicit target or when 1 row listed, and confirms GenericModalDialog.
+        let state = Arc::new(Mutex::new(ShortlistMenuMock {
+            pt: false,
+            player: "Synthetic Midfielder".to_string(),
+            add_lists: None,
+            move_lists: None,
+            remove_entry: Some((
+                "Remove From Shortlist".to_string(),
+                vec!["AlphaList".to_string(), "(Default)".to_string()],
+            )),
+            remove_triggers_modal: true,
+            menu_open: false,
+            sub1_kind: None,
+            sub2_open: false,
+            modal_open: false,
+            pressed: Vec::new(),
+        }));
+        let srv = start_shortlist_menu_server(state.clone());
+        let _env = BridgeEnv::set(srv.addr());
+
+        let err = crate::engine::execute(
+            "game_shortlist_manage",
+            &json!({ "player": "Synthetic Midfielder", "action": "remove", "apply": true }),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, Code::InvalidArgument);
+        assert!(err.next_step.contains("AlphaList"));
+        assert!(err.next_step.contains("(Default)"));
+
+        let reply = crate::engine::execute(
+            "game_shortlist_manage",
+            &json!({
+                "player": "Synthetic Midfielder",
+                "action": "remove",
+                "shortlist": "(default)",
+                "apply": true,
+            }),
+        )
+        .unwrap();
+        crate::tools::assert_reply_declared("game_shortlist_manage", &reply);
+        assert_eq!(reply["changed"], true);
+        assert_eq!(reply["action"], "remove");
+        assert_eq!(reply["shortlist"], "(Default)");
+        assert_eq!(reply["dialog_confirmed"], true);
+
+        // Single row in SUB1 remove submenu succeeds even with shortlist omitted.
+        state.lock().unwrap().remove_entry = Some((
+            "Remove From Shortlist".to_string(),
+            vec!["AlphaList".to_string()],
+        ));
+        let reply = crate::engine::execute(
+            "game_shortlist_manage",
+            &json!({ "player": "Synthetic Midfielder", "action": "remove", "apply": true }),
+        )
+        .unwrap();
+        crate::tools::assert_reply_declared("game_shortlist_manage", &reply);
+        assert_eq!(reply["changed"], true);
+        assert_eq!(reply["shortlist"], "AlphaList");
+        assert_eq!(reply["dialog_confirmed"], true);
+    }
+
+    #[test]
+    fn shortlist_manage_rejects_whitespace_shortlist_in_dry_run_on_all_actions() {
+        for action in ["add", "remove", "move"] {
+            let err = crate::engine::execute(
+                "game_shortlist_manage",
+                &json!({
+                    "player": "Synthetic Player",
+                    "action": action,
+                    "shortlist": "   ",
+                }),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, Code::InvalidArgument, "action={action}");
+        }
+    }
+
+    #[test]
+    fn shortlist_manage_unnamed_remove_and_add_fail_closed_and_dismiss_menu() {
+        use crate::game::bridge::tests::BridgeEnv;
+        use std::sync::{Arc, Mutex};
+
+        // 1. Unnamed single remove row ("Remove From Shortlist") rejects explicit shortlist on both remove and add.
+        let state = Arc::new(Mutex::new(ShortlistMenuMock {
+            pt: false,
+            player: "Synthetic Player".to_string(),
+            add_lists: None,
+            move_lists: None,
+            remove_entry: Some(("Remove From Shortlist".to_string(), vec![])),
+            remove_triggers_modal: true,
+            menu_open: false,
+            sub1_kind: None,
+            sub2_open: false,
+            modal_open: false,
+            pressed: Vec::new(),
+        }));
+        let srv = start_shortlist_menu_server(state.clone());
+        let _env = BridgeEnv::set(srv.addr());
+
+        let err = crate::engine::execute(
+            "game_shortlist_manage",
+            &json!({
+                "player": "Synthetic Player",
+                "action": "remove",
+                "shortlist": "AlphaList",
+                "apply": true,
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, Code::InvalidArgument);
+        assert!(
+            !state.lock().unwrap().menu_open,
+            "menu must be dismissed on error"
+        );
+        assert!(
+            !state
+                .lock()
+                .unwrap()
+                .pressed
+                .iter()
+                .any(|p| p.starts_with("0/fe/0/")),
+            "must not press unnamed remove row when shortlist was explicitly requested"
+        );
+
+        let err = crate::engine::execute(
+            "game_shortlist_manage",
+            &json!({
+                "player": "Synthetic Player",
+                "action": "add",
+                "shortlist": "AlphaList",
+                "apply": true,
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, Code::InvalidArgument);
+        assert!(
+            !state.lock().unwrap().menu_open,
+            "menu must be dismissed on error"
+        );
+
+        // Next call without shortlist succeeds cleanly because the menu was dismissed!
+        let reply = crate::engine::execute(
+            "game_shortlist_manage",
+            &json!({
+                "player": "Synthetic Player",
+                "action": "add",
+                "apply": true,
+            }),
+        )
+        .unwrap();
+        crate::tools::assert_reply_declared("game_shortlist_manage", &reply);
+        assert_eq!(reply["changed"], false);
+        assert_eq!(reply["already_shortlisted"], true);
+        assert!(
+            !state.lock().unwrap().menu_open,
+            "menu must be dismissed on no-op"
+        );
+    }
+
+    #[test]
+    fn shortlist_manage_add_returns_already_shortlisted_when_on_target_and_other_lists_exist_and_unicode_folds()
+     {
+        use crate::game::bridge::tests::BridgeEnv;
+        use std::sync::{Arc, Mutex};
+
+        // 1. Player is already on "Época" (single remove row) while "ListaB" is available in Add.
+        let state = Arc::new(Mutex::new(ShortlistMenuMock {
+            pt: true,
+            player: "Jogador Sintetico".to_string(),
+            add_lists: Some(vec!["ListaB".to_string()]),
+            move_lists: Some(vec![("ListaB".to_string(), true)]),
+            remove_entry: Some(("Retirar da Lista Preferencial (Época)".to_string(), vec![])),
+            remove_triggers_modal: false,
+            menu_open: false,
+            sub1_kind: None,
+            sub2_open: false,
+            modal_open: false,
+            pressed: Vec::new(),
+        }));
+        let srv = start_shortlist_menu_server(state.clone());
+        let _env = BridgeEnv::set(srv.addr());
+
+        let reply = crate::engine::execute(
+            "game_shortlist_manage",
+            &json!({
+                "player": "Jogador Sintetico",
+                "action": "add",
+                "shortlist": "época",
+                "apply": true,
+            }),
+        )
+        .unwrap();
+        crate::tools::assert_reply_declared("game_shortlist_manage", &reply);
+        assert_eq!(reply["changed"], false);
+        assert_eq!(reply["already_shortlisted"], true);
+        assert_eq!(reply["shortlist"], "Época");
+        assert!(
+            !state.lock().unwrap().menu_open,
+            "menu must be dismissed on no-op"
+        );
+
+        // Follow-up remove with Unicode-folded "época" matches "Época" cleanly.
+        let rem = crate::engine::execute(
+            "game_shortlist_manage",
+            &json!({
+                "player": "Jogador Sintetico",
+                "action": "remove",
+                "shortlist": "época",
+                "apply": true,
+            }),
+        )
+        .unwrap();
+        crate::tools::assert_reply_declared("game_shortlist_manage", &rem);
+        assert_eq!(rem["changed"], true);
+        assert_eq!(rem["shortlist"], "Época");
+
+        // 2. Player is already on multiple shortlists ["Época", "ListaC"] while "ListaB" is in Add.
+        {
+            let mut st = state.lock().unwrap();
+            st.add_lists = Some(vec!["ListaB".to_string()]);
+            st.remove_entry = Some((
+                "Retirar da Lista Preferencial".to_string(),
+                vec!["Época".to_string(), "ListaC".to_string()],
+            ));
+        }
+        let reply = crate::engine::execute(
+            "game_shortlist_manage",
+            &json!({
+                "player": "Jogador Sintetico",
+                "action": "add",
+                "shortlist": "época",
+                "apply": true,
+            }),
+        )
+        .unwrap();
+        crate::tools::assert_reply_declared("game_shortlist_manage", &reply);
+        assert_eq!(reply["changed"], false);
+        assert_eq!(reply["already_shortlisted"], true);
+        assert_eq!(reply["shortlist"], "Época");
+        assert!(
+            !state.lock().unwrap().menu_open,
+            "menu must be dismissed after multi-remove check"
+        );
+
+        // 3. Player is on ALL shortlists (add_lists = None, multi-remove SUB1):
+        //    add("época") -> already_shortlisted: true; add("Missing") -> InvalidArgument!
+        state.lock().unwrap().add_lists = None;
+        let reply = crate::engine::execute(
+            "game_shortlist_manage",
+            &json!({
+                "player": "Jogador Sintetico",
+                "action": "add",
+                "shortlist": "época",
+                "apply": true,
+            }),
+        )
+        .unwrap();
+        crate::tools::assert_reply_declared("game_shortlist_manage", &reply);
+        assert_eq!(reply["changed"], false);
+        assert_eq!(reply["already_shortlisted"], true);
+        assert_eq!(reply["shortlist"], "Época");
+        assert!(!state.lock().unwrap().menu_open);
+
+        let err = crate::engine::execute(
+            "game_shortlist_manage",
+            &json!({
+                "player": "Jogador Sintetico",
+                "action": "add",
+                "shortlist": "NaoExiste",
+                "apply": true,
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, Code::InvalidArgument);
+        assert!(!state.lock().unwrap().menu_open);
+    }
+
+    #[test]
+    fn pick_unique_shortlist_refuses_disabled_row_and_folds_unicode() {
+        let mk = |label: &str, enabled: bool| SubmenuRow {
+            label: label.to_string(),
+            label_el: Element::parse(&json!({
+                "path": "0/fe/1/0/label",
+                "name": "text",
+                "text": label,
+                "shown": true,
+                "enabled": enabled,
+            })),
+            child_dd: None,
+            enabled,
+        };
+        let rows = vec![mk("Época 27", true), mk("Bloqueada", false)];
+        let matched = pick_unique_shortlist(&rows, "época 27", "test").unwrap();
+        assert_eq!(matched.label, "Época 27");
+
+        let err = pick_unique_shortlist(&rows, "bloqueada", "test").unwrap_err();
+        assert_eq!(err.code, Code::NotConfirmed);
     }
 
     #[test]

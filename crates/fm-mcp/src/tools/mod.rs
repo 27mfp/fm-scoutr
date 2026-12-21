@@ -229,7 +229,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "game_shortlist_manage",
-        title: "Add or remove player from shortlist",
+        title: "Add, move or remove player on shortlists",
         backend: Backend::GameBridge,
         read_only: false,
         destructive: false,
@@ -845,7 +845,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "game_shortlists_manage",
-        title: "Create or delete a named shortlist",
+        title: "Create, clear or delete a named shortlist",
         backend: Backend::GameBridge,
         read_only: false,
         destructive: true,

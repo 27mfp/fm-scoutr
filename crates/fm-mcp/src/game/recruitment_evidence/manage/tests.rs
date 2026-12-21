@@ -2,6 +2,7 @@ use crate::engine;
 use crate::game::bridge::tests::{BridgeEnv, ScriptedServer};
 use crate::game::ui::fake;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, PartialEq)]
@@ -12,9 +13,11 @@ enum Menu {
 }
 
 struct MockState {
+    pt: bool,
     default_name: String,
     active: String,
     lists: Vec<String>,
+    players: BTreeMap<String, Vec<String>>,
     menu: Menu,
     create_dialog: bool,
     create_text: String,
@@ -23,6 +26,14 @@ struct MockState {
     delete_modal: bool,
     delete_label: String,
     delete_modal_title: String,
+    clear_modal: bool,
+    clear_label: String,
+    clear_modal_title: String,
+    offer_clear_option: bool,
+    disable_clear_option: bool,
+    fail_clear_mutation: bool,
+    render_table: bool,
+    render_count_label: bool,
     obscured_by_generic_modal: bool,
     presses: Vec<String>,
 }
@@ -36,9 +47,18 @@ impl MockState {
             "Delete Shortlist"
         }
         .to_string();
+        let clear_label = if pt {
+            "Limpar Lista Preferencial"
+        } else {
+            "Clear Shortlist"
+        }
+        .to_string();
+        let clear_modal_title = format!("{clear_label}?");
         Self {
+            pt,
             active: default_name.clone(),
             lists: vec![default_name.clone()],
+            players: BTreeMap::new(),
             default_name,
             menu: Menu::None,
             create_dialog: false,
@@ -48,6 +68,14 @@ impl MockState {
             delete_modal: false,
             delete_label: delete_label.clone(),
             delete_modal_title: delete_label,
+            clear_modal: false,
+            clear_label,
+            clear_modal_title,
+            offer_clear_option: true,
+            disable_clear_option: false,
+            fail_clear_mutation: false,
+            render_table: true,
+            render_count_label: true,
             obscured_by_generic_modal: false,
             presses: Vec::new(),
         }
@@ -121,6 +149,44 @@ impl MockState {
             ),
         ];
 
+        let active_players = self.players.get(&self.active).cloned().unwrap_or_default();
+        if self.render_count_label {
+            let count_label = if self.pt {
+                format!("{} Jogadores", active_players.len())
+            } else {
+                format!("{} Players", active_players.len())
+            };
+            nodes.push(fake::element(
+                "0/7/0/1/2",
+                Some("shortlist-numbers"),
+                "SIText",
+                Some(&count_label),
+                &["shortlist-title-and-options", "RecruitmentShortlistTool"],
+            ));
+        }
+        if self.render_table {
+            nodes.push(fake::element(
+                "0/7/0/3",
+                Some("playertableshortlist"),
+                "VisualElement",
+                None,
+                &["RecruitmentShortlistTool"],
+            ));
+            for (row_idx, player_name) in active_players.iter().enumerate() {
+                nodes.push(fake::element(
+                    &format!("0/7/0/3/2/0/0/{row_idx}/2/0"),
+                    Some("primary-text"),
+                    "SIText",
+                    Some(player_name),
+                    &[
+                        "player-name-button-template",
+                        "playertableshortlist",
+                        "RecruitmentShortlistTool",
+                    ],
+                ));
+            }
+        }
+
         match self.menu {
             Menu::Selection => {
                 for (i, label) in self.lists.iter().enumerate() {
@@ -142,19 +208,25 @@ impl MockState {
                 }
             }
             Menu::Options => {
-                let mut opts = vec!["Save Shortlist...", "Load Shortlist...", "Clear Shortlist"];
-                if self.active != self.default_name {
-                    opts.push(&self.delete_label);
+                let mut opts: Vec<(&str, bool)> = vec![
+                    ("Save Shortlist...", true),
+                    ("Load Shortlist...", true),
+                    ("Load Into Current Shortlist...", true),
+                ];
+                if self.offer_clear_option {
+                    opts.push((&self.clear_label, !self.disable_clear_option));
                 }
-                for (i, label) in opts.iter().enumerate() {
+                if self.active != self.default_name {
+                    opts.push((&self.delete_label, true));
+                }
+                for (i, (label, enabled)) in opts.iter().enumerate() {
                     let rp = format!("0/22/0/{i}");
-                    nodes.push(fake::element(
-                        &rp,
-                        None,
-                        "DropdownRow",
-                        None,
-                        &["FloatingElement"],
-                    ));
+                    let mut row =
+                        fake::element(&rp, None, "DropdownRow", None, &["FloatingElement"]);
+                    if !*enabled {
+                        row["enabled"] = json!(false);
+                    }
+                    nodes.push(row);
                     nodes.push(fake::element(
                         &format!("{rp}/0"),
                         Some("text"),
@@ -211,7 +283,12 @@ impl MockState {
             nodes.push(ok);
         }
 
-        if self.delete_modal || self.obscured_by_generic_modal {
+        if self.delete_modal || self.clear_modal || self.obscured_by_generic_modal {
+            let modal_title = if self.clear_modal {
+                &self.clear_modal_title
+            } else {
+                &self.delete_modal_title
+            };
             nodes.push(fake::element(
                 "0/15/0",
                 Some("GenericModalDialog"),
@@ -223,7 +300,7 @@ impl MockState {
                 "0/15/0/0",
                 Some("dialog-title"),
                 "SIText",
-                Some(&self.delete_modal_title),
+                Some(modal_title),
                 &["GenericModalDialog", "ModalDialog"],
             ));
             nodes.push(fake::element(
@@ -306,6 +383,7 @@ fn start_server(state: Arc<Mutex<MockState>>) -> ScriptedServer {
                     "0/15/0/2" => {
                         st.create_dialog = false;
                         st.delete_modal = false;
+                        st.clear_modal = false;
                     }
                     "0/15/0/3" => {
                         if st.create_dialog {
@@ -316,8 +394,15 @@ fn start_server(state: Arc<Mutex<MockState>>) -> ScriptedServer {
                         } else if st.delete_modal {
                             let doomed = st.active.clone();
                             st.lists.retain(|s| s != &doomed);
+                            st.players.remove(&doomed);
                             st.active = st.default_name.clone();
                             st.delete_modal = false;
+                        } else if st.clear_modal {
+                            if !st.fail_clear_mutation {
+                                let target = st.active.clone();
+                                st.players.insert(target, Vec::new());
+                            }
+                            st.clear_modal = false;
                         }
                     }
                     p if p.starts_with("0/22/0/") => {
@@ -330,7 +415,15 @@ fn start_server(state: Arc<Mutex<MockState>>) -> ScriptedServer {
                                 st.menu = Menu::None;
                             }
                             Menu::Options => {
-                                if idx == 3 && st.active != st.default_name {
+                                let clear_idx = if st.offer_clear_option { Some(3) } else { None };
+                                let delete_idx = if st.active != st.default_name {
+                                    Some(if st.offer_clear_option { 4 } else { 3 })
+                                } else {
+                                    None
+                                };
+                                if clear_idx == Some(idx) {
+                                    st.clear_modal = true;
+                                } else if delete_idx == Some(idx) {
                                     st.delete_modal = true;
                                 }
                                 st.menu = Menu::None;
@@ -591,5 +684,248 @@ fn refuses_obscured_modal_unexpected_delete_title_and_cancels_create_dialog_on_f
             .is_err()
         );
         assert!(state3.lock().unwrap().lists.contains(&"Custom".to_string()));
+    }
+}
+
+#[test]
+fn clear_named_shortlist_works_in_en_and_pt_switches_if_needed_and_verifies_empty_table() {
+    for (pt, target, trim_q) in [
+        (false, "Synthetic Targets", false),
+        (true, "Alvos Sinteticos", false),
+        (false, "Synthetic NoQ", true),
+    ] {
+        let state = Arc::new(Mutex::new(MockState::new(pt)));
+        let def = {
+            let mut st = state.lock().unwrap();
+            let def = st.default_name.clone();
+            st.lists.push(target.to_string());
+            st.players.insert(
+                target.to_string(),
+                vec![
+                    "Synthetic Striker".to_string(),
+                    "Synthetic Midfielder".to_string(),
+                ],
+            );
+            st.players
+                .insert(def.clone(), vec!["Synthetic Keeper".to_string()]);
+            if trim_q {
+                st.clear_modal_title = st.clear_label.clone();
+            }
+            def
+        };
+        let srv = start_server(state.clone());
+        let _env = BridgeEnv::set(srv.addr());
+
+        // Dry-run previews without pressing anything.
+        let preview = engine::execute(
+            "game_shortlists_manage",
+            &json!({"action": "clear", "name": target}),
+        )
+        .unwrap();
+        assert_eq!(preview["dry_run"], true);
+        assert!(state.lock().unwrap().presses.is_empty());
+
+        // apply:true without confirm_clear or with confirm_clear:false fails closed.
+        assert!(
+            engine::execute(
+                "game_shortlists_manage",
+                &json!({"action": "clear", "name": target, "apply": true}),
+            )
+            .is_err()
+        );
+        assert!(
+            engine::execute(
+                "game_shortlists_manage",
+                &json!({"action": "clear", "name": target, "confirm_clear": false, "apply": true}),
+            )
+            .is_err()
+        );
+        assert!(state.lock().unwrap().presses.is_empty());
+
+        // Confirmed clear switches from default to target, confirms modal, and verifies 0 rows.
+        let cleared = engine::execute(
+            "game_shortlists_manage",
+            &json!({"action": "clear", "name": target, "confirm_clear": true, "apply": true}),
+        )
+        .unwrap();
+        crate::tools::assert_reply_declared("game_shortlists_manage", &cleared);
+        assert_eq!(cleared["action"], "clear");
+        assert_eq!(cleared["name"], target);
+        assert_eq!(cleared["previous"], def);
+        assert_eq!(cleared["active"], target);
+        assert_eq!(cleared["cleared"], true);
+        assert_eq!(cleared["changed"], true);
+        assert_eq!(cleared["verified"], true);
+        assert_eq!(cleared["scope"], "recruitment_shortlist_tool");
+        assert_eq!(cleared["selectable"].as_array().unwrap().len(), 2);
+        assert!(state.lock().unwrap().players[target].is_empty());
+        assert_eq!(state.lock().unwrap().players[&def].len(), 1);
+    }
+}
+
+#[test]
+fn clear_refuses_invalid_flags_missing_or_disabled_option_wrong_modal_and_unconfirmed_rows() {
+    // confirm_clear is rejected on create/delete unless null; confirm_delete rejected on clear.
+    assert!(
+        engine::execute(
+            "game_shortlists_manage",
+            &json!({"action": "create", "name": "Foo", "confirm_clear": true}),
+        )
+        .is_err()
+    );
+    assert!(
+        engine::execute(
+            "game_shortlists_manage",
+            &json!({"action": "delete", "name": "Foo", "confirm_clear": false}),
+        )
+        .is_err()
+    );
+    assert!(
+        engine::execute(
+            "game_shortlists_manage",
+            &json!({"action": "clear", "name": "Foo", "confirm_delete": true}),
+        )
+        .is_err()
+    );
+    assert!(
+        crate::game::visible_actions::validate_mode(
+            "game_shortlists_manage",
+            &json!({"action": "create", "name": "Foo", "confirm_clear": null}),
+        )
+        .is_ok()
+    );
+
+    // 1. Missing Clear Shortlist option closes dropdown and restores previous active shortlist.
+    {
+        let state = Arc::new(Mutex::new(MockState::new(false)));
+        {
+            let mut s = state.lock().unwrap();
+            s.lists.push("Custom".into());
+            s.active = "Custom".into();
+            s.offer_clear_option = false;
+        }
+        let srv = start_server(state.clone());
+        let _env = BridgeEnv::set(srv.addr());
+        assert!(
+            engine::execute(
+                "game_shortlists_manage",
+                &json!({"action": "clear", "name": "(Default)", "confirm_clear": true, "apply": true}),
+            )
+            .is_err()
+        );
+        let st = state.lock().unwrap();
+        assert!(st.menu == Menu::None, "dropdown must be closed");
+        assert_eq!(st.active, "Custom", "previous active shortlist restored");
+    }
+
+    // 2. Disabled Clear Shortlist option closes dropdown and restores previous active shortlist.
+    {
+        let state = Arc::new(Mutex::new(MockState::new(false)));
+        {
+            let mut s = state.lock().unwrap();
+            s.lists.push("Custom".into());
+            s.active = "Custom".into();
+            s.disable_clear_option = true;
+        }
+        let srv = start_server(state.clone());
+        let _env = BridgeEnv::set(srv.addr());
+        assert!(
+            engine::execute(
+                "game_shortlists_manage",
+                &json!({"action": "clear", "name": "(Default)", "confirm_clear": true, "apply": true}),
+            )
+            .is_err()
+        );
+        let st = state.lock().unwrap();
+        assert!(st.menu == Menu::None, "dropdown must be closed");
+        assert_eq!(st.active, "Custom", "previous active shortlist restored");
+    }
+
+    // 3. Unexpected modal title refuses to press Yes and preserves rows.
+    {
+        let state = Arc::new(Mutex::new(MockState::new(false)));
+        {
+            let mut s = state.lock().unwrap();
+            s.lists.push("Custom".into());
+            s.active = "Custom".into();
+            s.players
+                .insert("Custom".into(), vec!["Synthetic Forward".into()]);
+            s.clear_modal_title = "Delete Shortlist".into();
+        }
+        let srv = start_server(state.clone());
+        let _env = BridgeEnv::set(srv.addr());
+        assert!(
+            engine::execute(
+                "game_shortlists_manage",
+                &json!({"action": "clear", "name": "Custom", "confirm_clear": true, "apply": true}),
+            )
+            .is_err()
+        );
+        assert_eq!(state.lock().unwrap().players["Custom"].len(), 1);
+    }
+
+    // 4. Unconfirmed clear (rows stay rendered after modal closes) returns NotConfirmed.
+    {
+        let state = Arc::new(Mutex::new(MockState::new(false)));
+        {
+            let mut s = state.lock().unwrap();
+            s.lists.push("Custom".into());
+            s.active = "Custom".into();
+            s.players
+                .insert("Custom".into(), vec!["Synthetic Forward".into()]);
+            s.fail_clear_mutation = true;
+        }
+        let srv = start_server(state.clone());
+        let _env = BridgeEnv::set(srv.addr());
+        let err = engine::execute(
+            "game_shortlists_manage",
+            &json!({"action": "clear", "name": "Custom", "confirm_clear": true, "apply": true}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, crate::reply::Code::NotConfirmed);
+    }
+
+    // 5. Missing playertableshortlist without positive zero shortlist-numbers fails closed.
+    {
+        let state = Arc::new(Mutex::new(MockState::new(false)));
+        {
+            let mut s = state.lock().unwrap();
+            s.lists.push("Custom".into());
+            s.active = "Custom".into();
+            s.render_table = false;
+            s.render_count_label = false;
+        }
+        let srv = start_server(state.clone());
+        let _env = BridgeEnv::set(srv.addr());
+        let err = engine::execute(
+            "game_shortlists_manage",
+            &json!({"action": "clear", "name": "Custom", "confirm_clear": true, "apply": true}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, crate::reply::Code::NotConfirmed);
+    }
+
+    // 6. Missing playertableshortlist WITH positive zero shortlist-numbers confirms empty.
+    {
+        let state = Arc::new(Mutex::new(MockState::new(false)));
+        {
+            let mut s = state.lock().unwrap();
+            s.lists.push("Custom".into());
+            s.active = "Custom".into();
+            s.players
+                .insert("Custom".into(), vec!["Synthetic Forward".into()]);
+            s.render_table = false;
+            s.render_count_label = true;
+        }
+        let srv = start_server(state.clone());
+        let _env = BridgeEnv::set(srv.addr());
+        let cleared = engine::execute(
+            "game_shortlists_manage",
+            &json!({"action": "clear", "name": "Custom", "confirm_clear": true, "apply": true}),
+        )
+        .unwrap();
+        crate::tools::assert_reply_declared("game_shortlists_manage", &cleared);
+        assert_eq!(cleared["cleared"], true);
+        assert_eq!(cleared["verified"], true);
     }
 }
