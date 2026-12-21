@@ -14,10 +14,9 @@ after adding a flow that matches a new label.
 
 ## Regenerating
 
-1. Run the game in the isolated session ([live test rules](../../docs/game/README.md#isolated-desktop-for-live-tests))
-   with the plugin built from this checkout.
-2. Before the main menu builds, switch ShowIDs on:
-   `python3 tools/live/bridge.py '{"op":"translations","show_ids":true}'`.
+1. Run the game in an isolated session with the plugin built from this checkout.
+2. Before the main menu builds, switch ShowIDs on with the bridge request
+   `{"op":"translations","show_ids":true}`.
    Labels built earlier keep their plain text.
 3. Load a career and capture:
    - `crawl_menus.py` for the screens' tabs and menus;

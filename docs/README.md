@@ -59,6 +59,5 @@ These stay beside the code they describe, because they change with it:
 | [`game/injection-spike.md`](game/injection-spike.md) | The retired DLL injection spike, and why it was retired (ADR 0008) |
 | [`../plugin/README.md`](../plugin/README.md) | The FmAgent plugin: bridge ops and what was observed live |
 | [`game/INBOX-PLAN.md`](game/INBOX-PLAN.md) | What the inbox exposes in-process, and what is native-only |
-| [`tools/live/`](../tools/live/README.md) | Launch isolated live tests and exercise the bridge and MCP server |
 | [`tools/lang/`](../tools/lang/README.md) | Capture labels and regenerate label IDs |
 | [`tools/rea/`](../tools/rea/README.md) | Query the game's IL2CPP metadata |

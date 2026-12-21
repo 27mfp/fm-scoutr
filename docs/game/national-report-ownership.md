@@ -31,7 +31,7 @@ cargo test --locked -p fm-mcp --lib managed_squad_report_readback
 cargo build --locked --bins -p fm-cli -p fm-mcp
 ```
 
-In the [isolated desktop](README.md#isolated-desktop-for-live-tests) at
+In an isolated desktop session at
 1920×1080 with a disposable copy, test one reader at a time in PT and EN,
 returning to national management between checks:
 

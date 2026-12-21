@@ -98,7 +98,7 @@ this build or is bound by this screen.
 2. On the machine where the game is installed, build the plugin using
    `FM_GAME_DIR=/path/to/Football-Manager-27 ./plugin/build.sh`. Load the
    resulting DLL only in a separate test installation and disposable
-   career/save, following the [1920×1080 fullscreen isolated desktop rules](game/README.md#isolated-desktop-for-live-tests).
+   career/save, in an isolated desktop session at 1920×1080 fullscreen.
    If a separate test installation is unavailable, stop before deploying.
    Do not interrupt a personal game session or replace its plugin. Record the
    save build and Steam build ID.

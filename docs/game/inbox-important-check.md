@@ -29,7 +29,7 @@ or read-only. The minimum evidence needed is a real, visible per-message
 control with the owning view, UI type, label and enabled state, or documented
 native metadata proving the supported action and target semantics.
 
-For an optional bounded **read only** in the [isolated desktop](README.md#isolated-desktop-for-live-tests),
+For an optional bounded **read only** in an isolated desktop session,
 with PortalMessagesTool already visible on a disposable copy, this stem is
 shared by English and Portuguese. Run once; do not act on a text match:
 

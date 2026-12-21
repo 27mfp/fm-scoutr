@@ -207,7 +207,7 @@ per option, so the cheaper path is this:
   presses "Posição".
 - Another slot changing is reported in `also_changed`.
 
-### Live check (isolated session, `tools/live/mcp-call.sh`)
+### Live check (isolated session)
 
 1. `game_roles_read` on tactics 1, 2 and 3 matches `game_people` and the table cells' text.
 2. On tactic 1, `game_role_set` sets a role on every pitch slot in both phases, then sets the

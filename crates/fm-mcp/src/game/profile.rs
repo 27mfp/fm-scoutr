@@ -4631,7 +4631,7 @@ mod tests {
     fn parse_advanced_args_validates_types_and_conflicts() {
         use advanced_setup::parse_advanced_args;
         let parsed = parse_advanced_args(&json!({
-            "profile": "Miguel",
+            "profile": "Alex",
             "database_version": "Football Manager 27.1",
             "game_mode": "Real World",
             "nations": ["Portugal", "England"],
@@ -4642,7 +4642,7 @@ mod tests {
             "confirm": true,
         }))
         .unwrap();
-        assert_eq!(parsed.profile.as_deref(), Some("Miguel"));
+        assert_eq!(parsed.profile.as_deref(), Some("Alex"));
         assert_eq!(
             parsed.database_version.as_deref(),
             Some("Football Manager 27.1")

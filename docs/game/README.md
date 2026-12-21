@@ -335,8 +335,8 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   Lawrence Ennali cancelado" arrived on top, and the injury the advance had named as message 0
   was message 1.
 - A day that outlasts the server's wait ends the run with `stopped: busy`; it is not a decision.
-  Wait until `game_state` reads `is_processing: false` and advance again by the days left
-  (`tools/live/career-smoke.py` does). Live (2026-12-07), two runs with `answer: press_conference`
+  Wait until `game_state` reads `is_processing: false` and advance again by the days left.
+  Live (2026-12-07), two runs with `answer: press_conference`
   ended in errors rather than a stop: after "Participar" on "Prazo-limite para transferências é
   hoje" the next advance failed with "the complete inbox was not delivered by the game", and a
   later one, after two matches, with "the game did not finish the request in time". Both are the
@@ -1083,89 +1083,6 @@ cc -O2 -o vptr vptr.c vptr-protocol.c $(pkg-config --cflags --libs wayland-clien
 
 The driver refuses to act unless the window is visible on its monitor and the point is inside it.
 Use it only for what neither the save nor the bridge can do.
-
-### Isolated desktop for live tests
-
-Run live tests in a dedicated nested Hyprland session. On this host, `~/.config/hypr/fm-agent.lua`
-places the nested compositor's `aquamarine` window on `fm-agent`. Its four settings keep the
-session usable in the background at full 1920×1080 resolution.
-
-Exercise lineup operations through MCP and verify the result with structured game data from the
-bridge. An action's dispatch only confirms it was sent. Use a second MCP read to confirm the
-affected slots.
-
-- `workspace = "name:fm-agent silent"` on a workspace that belongs to the second monitor, so the
-  game never opens on a workspace in use and the host's view does not switch when it starts.
-- `render_unfocused = true`, because a compositor whose window is not visible stops producing
-  frames. Without it `grim` against the nested socket blocks forever waiting for a frame.
-- `no_initial_focus = true` keeps focus on the user's current window when the compositor starts.
-- `fullscreen = true` keeps the nested `aquamarine` compositor at true 1920×1080 fullscreen with no
-  gaps or borders, preventing XWayland from exposing a smaller tiled viewport.
-
-**Display rule (1920×1080 fullscreen):** Always run the isolated session and Football Manager 27 at
-**1920×1080 fullscreen** (`monitor = , 1920x1080@60, 0x0, 1`, zero gaps/borders,
-`xwayland.force_zero_scaling = true`, Steam and BepInEx routed silently to workspace 2, and
-`Football Manager*` forced fullscreen on workspace 1). Never tile the game window beside Steam or
-the BepInEx console — half-tiling drops the Unity viewport to ~941×1030 and triggers narrow-window
-overflow menus.
-
-1. Use `hyprctl instances` to identify the nested Wayland socket and instance signature. Use the
-   nested compositor's Xwayland display for Steam. Confirm that the parent `aquamarine` window is
-   on `fm-agent` before launching Steam in the nested session. A Steam client already running on
-   the host can reuse the host display, so verify game placement independently.
-2. Run `fm-mcp` and direct desktop driver calls with the nested `DISPLAY`, `WAYLAND_DISPLAY`
-   and `HYPRLAND_INSTANCE_SIGNATURE`. Launch the test game with `FM_BRIDGE_PORT=27128` and set
-   `FM_BRIDGE_ADDR=127.0.0.1:27128` on the MCP server.
-3. Before using `desktop_*` or calling a live game action, confirm that `desktop_window_list` finds Football
-   Manager under the nested instance and that `game_state` reaches its test bridge. Use
-   `desktop_capture`, `vptr` and `wtype` through the nested socket. If isolation is unavailable,
-   pause the live test and continue any checks that can run without the game.
-
-`tools/live/isolated-session.sh` does all of this: it refuses while the host's Steam is running,
-starts `Hyprland` with a generated Lua config, `hyprland.lua` (Hyprland 0.57 reads Lua and silently
-ignores a hyprlang `.conf`; Xwayland on, a `hyprland.start` hook that writes the session's
-variables to `$FM_LIVE_DIR/session/mcp-env.sh`, default `~/.local/state/fm-scoutr/live`), then
-starts Steam inside it with `FM_BRIDGE_PORT=27128`, `WINEDLLOVERRIDES="winhttp=n,b"`, and
-`FM_AGENT_SKIP_INTRO=1` (opt-in `SkipIntro` to fast-forward splash videos and skip startup pauses;
-override with `FM_AGENT_SKIP_INTRO=0` when testing startup itself). The
-override lives only in that Steam's environment, so the host's Steam launches the game without
-BepInEx and no launch option is needed. The script strips Electron's Ozone variables and sets
-`TMPDIR=/tmp` for that Steam, then waits for the Steam client process and exits 1 if it never
-appears (`steam.log` stays empty even for a healthy Steam; Steam logs to
-`~/.local/share/Steam/logs/console-linux.txt`). When `game_launch` has to start Steam itself, it
-does the same: no Electron variables, `TMPDIR=/tmp`, its own process group. An agent harness's
-per-run `TMPDIR` made `steamwebhelper` crash every 10 s and the game never started (#165).
-`tools/live/mcp-call.sh` finds the session through `/tmp/fm-scoutr-isolated-current`.
-
-The launcher also supports a nested window initially placed on Omarchy's hidden
-`special:ghost` workspace. It moves only the compositor it just launched to `fm-agent`
-and verifies its placement before starting Steam.
-
-Run live action proofs through `tools/live/experiment-session.py`. Give it the source save,
-the local Documents game directory and the active preference version directory. The source can
-come from Steam Cloud or another folder. The experiment save lives in the local game directory
-and Steam is launched offline inside the nested session.
-
-```sh
-tools/live/experiment-session.py --games "$FM_LOCAL_GAMES" \
-  --preferences "$FM_PREFERENCES" career.fm -- tools/live/mcp-call.sh game_lineup_read
-```
-
-The runner backs up the last-saved preferences and loads the experiment save from the main
-menu using the game's own load record. It checks the name the game records after loading before
-running the probe. It closes the isolated game, removes the copy and restores the preferences when
-the probe exits. Use `--language english` or
-`--language portuguese` for language proofs and `--plugin /path/to/FmAgent.dll` with
-`FM_GAME_DIR` to test a candidate plugin. These overrides are also restored after the run.
-
-If the runner was forcibly stopped, close the isolated game and Steam before running
-`tools/live/experiment-session.py --recover <experiment-directory>` with the directory it reports.
-The recovery uses the originals kept in that directory.
-
-Focus inside the nested session is asked for twice — `hyprctl dispatch focuswindow address:…`
-(what a plain `.conf` nested session answers) and `hyprctl eval 'hl.dispatch(hl.dsp.focus(…))'`
-(what a Lua-config session answers); each refuses the other's form, and `linux_ui.py` sends both.
-Keyboard input uses `wtype` on the nested session's Wayland socket.
 
 ## Reference
 

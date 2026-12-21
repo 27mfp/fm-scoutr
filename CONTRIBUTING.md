@@ -20,9 +20,9 @@ issue first for anything larger than a small fix, so the design can be agreed be
 - A change to a decoder or the writer needs the differential harness in
   [`docs/verification.md`](docs/verification.md) run against a real save, and the result quoted in
   the pull request.
-- A change to the game bridge must be tested live in an isolated session
-  ([`docs/game/README.md`](docs/game/README.md#isolated-desktop-for-live-tests)), with the evidence
-  in the pull request. Never send the game an event whose payload has not been observed.
+- A change to the game bridge must be tested live by the maintainer in the isolated session,
+  with the evidence in the pull request. Never send the game an event whose payload has not been
+  observed.
 - Commit subjects describe what the change does for the user, in the imperative ("Clear a team
   selection slot through MCP"); the body says why and how it was verified.
 

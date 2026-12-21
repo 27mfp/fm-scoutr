@@ -14,7 +14,7 @@ national pool. A pool Overview with no table is not proof of an empty pool.
 
 Run `dotnet run --project plugin/tests/NationalPeopleTests` (.NET 6).
 This exercises the actual reader against doubles. It cannot certify the FM ABI.
-For an isolated live run see [the desktop rules](README.md#isolated-desktop-for-live-tests).
+For an isolated live run, use a separate test installation and an isolated desktop session.
 With the test game stopped, set `FM_GAME_DIR` to the isolated install and
 run `./plugin/build.sh`. Keep the old DLL for rollback and use the new
 `plugin/dist/FmAgent.dll` in the isolated BepInEx instance only. Restart

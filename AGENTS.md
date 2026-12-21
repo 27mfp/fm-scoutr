@@ -7,8 +7,8 @@ that runs inside the game.
 
 `fm-core` save reader and writer · `fm-store` SQLite catalog · `fm-cli` (the `fm` binary) ·
 `fm-app` (the GPUI window, `fm-scoutr`) · `fm-mcp` MCP server. Beside them: `plugin/` the C#
-plugin · `desktop/` the desktop fallback driver · `tools/` harnesses, generators and live-test
-scripts · `vendor/xattr` a patched dependency. The component diagram and the boundary rules for
+plugin · `desktop/` the desktop fallback driver · `tools/` harnesses and generators · `vendor/xattr` a
+patched dependency. The component diagram and the boundary rules for
 choosing a backend are in `docs/architecture.md`; `docs/README.md` maps every doc.
 
 ## Before you build, test, or read a save
@@ -16,9 +16,9 @@ choosing a backend are in `docs/architecture.md`; `docs/README.md` maps every do
 Environment variables, save roots, the `fmsave` virtualenv and the plugin build live in
 `docs/developing.md`. Read it on the first turn that runs anything.
 
-Live game tests must use an isolated desktop session at 1920×1080 fullscreen. Read
-[the live test rules](docs/game/README.md#isolated-desktop-for-live-tests)
-before launching the game or using the desktop fallback.
+Live game tests run on the maintainer's machine in an isolated desktop session; that harness is
+not part of this repository. The desktop fallback (`desktop/linux_ui.py`) is only a fallback for
+what the save reader and the bridge cannot answer.
 
 ## Verifying a change
 

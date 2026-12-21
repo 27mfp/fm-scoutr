@@ -57,12 +57,11 @@ const ELECTRON_VARIABLES: [&str; 4] = [
 ///
 /// When this call is what starts Steam, Steam and its `steamwebhelper` inherit this server's
 /// environment. Started from an agent harness, that environment carries Electron's Ozone variables
-/// and a private `TMPDIR` deep in the harness's data folder; with such a `TMPDIR`
-/// (`~/.t3/userdata/antigravity-tmp/<id>/run-<id>`, 66 bytes) `steamwebhelper` crashed and restarted
-/// every 10 s and the game never started (live 2026-12-09, #165). So the Electron variables are
-/// removed and `TMPDIR` is `/tmp`, as `tools/live/isolated-session.sh` does for its Steam. Steam
-/// also gets its own process group, so a harness or `timeout` that kills the caller's group when
-/// the call ends does not take Steam and the game with it.
+/// and a private `TMPDIR` deep in the harness's data folder; with such a `TMPDIR` (a 66-byte path)
+/// `steamwebhelper` crashed and restarted every 10 s and the game never started (live 2026-12-09,
+/// #165). So the Electron variables are removed and `TMPDIR` is `/tmp`. Steam also gets its own
+/// process group, so a harness or `timeout` that kills the caller's group when the call ends does
+/// not take Steam and the game with it.
 pub(crate) fn steam_command(app_id: &str) -> std::process::Command {
     let mut command = std::process::Command::new("steam");
     command

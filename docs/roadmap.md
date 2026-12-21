@@ -163,7 +163,7 @@ The checklist of what the agent surface covers in the live game, and its coverag
       (`RecruitmentAgentOffersCard` listing and single/`dismiss_all` dismissal),
       `game_player_search` (fog-of-war-safe live `PlayerSearchReport` with all 15 quick-filter
       slots), `game_budget_adjust` `kind: "scouting"` (scouting/transfer slider with clamped max
-      probing), 1920×1080 fullscreen isolated-session rule (`tools/live/isolated-session.sh`), and
+      probing), the 1920×1080 fullscreen isolated-session rule, and
       8 live-caught fixes (`PortalScreen` `ResultContainer` score read-back beyond 12 ancestors and
       stale-path skip during post-match UI rebind, `create-focus-small-res-button`, virtualised
       `playertable` scroll in `open_squad_player_report`, `game_advance` `all_read_already`
@@ -237,9 +237,8 @@ The checklist of what the agent surface covers in the live game, and its coverag
 
 28. **Done — Desktop write previews and incoming offers.** Apply matches the current form's
     preview. The app keeps pending actions visible until they finish. An incoming offer that
-    blocks Advance opens directly from Home or Manage by its inbox message ID. The
-    [career smoke test](../tools/live/README.md#career-smoke-test) exercises the offer and
-    verifies the experiment save.
+    blocks Advance opens directly from Home or Manage by its inbox message ID. A live career
+    smoke run exercises the offer and verifies the experiment save.
 
 29. **Done — Plugin release companion.** The [packaging command](install.md#packaging-the-plugin-for-a-release)
     builds a ZIP with the DLL and Steam build ID for installation alongside the Rust binaries.
