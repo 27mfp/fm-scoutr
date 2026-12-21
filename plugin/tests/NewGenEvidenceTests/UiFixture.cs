@@ -65,14 +65,18 @@ namespace SI.Core
     internal class TypedValue
     {
         public Il2CppSystem.Object Raw { get; }
-        public bool IsNull => Raw == null;
+        private readonly string _text;
+        public bool IsNull => Raw == null && _text == null;
         public Il2CppSystem.AbiType DataType { get; }
 
-        public TypedValue(object value, string declared = null)
+        public TypedValue(object value, string declared = null, string text = null)
         {
+            _text = text;
             Raw = value as Il2CppSystem.Object ?? (value == null ? null : new Il2CppSystem.Object(value));
             DataType = new(declared ?? Raw?.GetIl2CppType().FullName);
         }
+
+        public string AsString() => _text;
     }
 
     internal class Record : Il2CppSystem.Object
@@ -131,6 +135,19 @@ namespace SI.Bindable
 
     internal sealed record Property(string Name, ValueBox Value);
     internal sealed record ValueBox(TypedValue TypedValue);
+
+    internal sealed class IReadOnlyNode
+    {
+        public string Name { get; set; }
+        public TypedValue Value { get; set; }
+        public IReadOnlyNode FirstChild { get; set; }
+        public IReadOnlyNode NextSibling { get; set; }
+    }
+
+    internal sealed class BindingsTree
+    {
+        public IReadOnlyNode RootNode { get; set; }
+    }
 }
 
 namespace FmAgent
@@ -144,8 +161,11 @@ namespace FmAgent
     internal static class Inbox
     {
         internal static Dictionary<uint, string> Names = new();
+        internal static BindingsTree Tree = new();
+        internal static BindingsTree BindingsInstance() => Tree;
         internal static string PropertyName(uint key) => Names.GetValueOrDefault(key);
-        internal static Il2CppSystem.Object Raw(TypedValue cell) => cell?.Raw;
+        internal static Il2CppSystem.Object Raw(TypedValue cell) =>
+            cell?.DataType?.FullName == "SI.Core.DynamicNumber" ? null : cell?.Raw;
     }
 
     internal static class UiControl

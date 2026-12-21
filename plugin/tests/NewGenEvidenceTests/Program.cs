@@ -7,6 +7,7 @@ using UnityEngine.UIElements;
 
 static TypedValue Flag(bool value) => new(value);
 static TypedValue Person(string id) => new(new FM.UI.PersonReference(id));
+static TypedValue DynNumber(string text) => new(null, "SI.Core.DynamicNumber", text);
 static void Put(BindingRoot root, string name, TypedValue value) => root.m_core.ValueProperties.Add(new(name, new(value)));
 static VisualElement Attach(VisualElement node, VisualElement parent, string path)
 {
@@ -15,11 +16,39 @@ static VisualElement Attach(VisualElement node, VisualElement parent, string pat
     return node;
 }
 
+static IReadOnlyNode Chain(TypedValue leaf, params string[] names)
+{
+    IReadOnlyNode node = null;
+    for (var i = names.Length - 1; i >= 0; i--)
+    {
+        node = new IReadOnlyNode
+        {
+            Name = names[i],
+            Value = i == names.Length - 1 ? leaf : null,
+            FirstChild = node,
+        };
+    }
+    return node;
+}
+
+static Record PortraitRecord(TypedValue uid, TypedValue regen, TypedValue female)
+{
+    Inbox.Names[10] = "UniqueId";
+    Inbox.Names[11] = "Regenerated";
+    Inbox.Names[12] = "IsPersonFemale";
+    var rec = new Record();
+    if (uid != null) rec.Add(10, uid);
+    if (regen != null) rec.Add(11, regen);
+    if (female != null) rec.Add(12, female);
+    return rec;
+}
+
 static (BindingRoot Header, BindingRoot Name) Profile()
 {
     UiControl.Elements.Clear();
     UiControl.Complete = true;
     Inbox.Names.Clear();
+    Inbox.Tree.RootNode = null;
     GameState.Panels = new() { "PlayerReport" };
     var top = Attach(new VisualElement("Root"), null, "0");
     var report = Attach(new VisualElement("PlayerReport"), top, "0/2");
@@ -183,6 +212,13 @@ foreach (var nested in new[] { true, false })
         Put(name, "Pending", new TypedValue(pending));
     }
     else Put(name, "Person", unresolved);
+    // Even if a valid RootNode portrait record exists, an unresolved direct PersonReference fails closed.
+    var rec = PortraitRecord(new TypedValue(2_000_000_101), Flag(true), Flag(false));
+    Inbox.Tree.RootNode = new IReadOnlyNode
+    {
+        FirstChild = Chain(new TypedValue(rec), "report_root_unresolved",
+            "PlayerReportHeaderRemapperA", "newgen-portrait-source2", "person-portrait1", "personBind")
+    };
     foreach (var expected in new[] { null, "person:first" })
     {
         response = Call(expected);
@@ -192,3 +228,164 @@ foreach (var nested in new[] { true, false })
             $"unresolved {(nested ? "record" : "direct")} person cannot inherit another scope's identity");
     }
 }
+
+// FM27 build 27314995: PlayerReportHeaderRemapper*.newgen-portrait-source*.person-portrait*.personBind
+(header, name) = Profile();
+var portalBg = PortraitRecord(new TypedValue(10_001), Flag(false), Flag(false));
+var activeNewgen = PortraitRecord(DynNumber("2000000202"), Flag(true), Flag(true));
+var portalNode = Chain(new TypedValue(portalBg), "PortalScreen42", "BindingVariables0",
+    "newgen-portrait-source2", "person-portrait1", "personBind");
+var reportNode = Chain(new TypedValue(activeNewgen), "report_root_01",
+    "ComponentElement4", "SpeakToVariables3", "BindingVariables4", "PlayerReportHeaderRemapperA",
+    "PictureTeamRemapper3", "newgen-portrait-source2", "person-portrait1", "personBind");
+portalNode.NextSibling = reportNode;
+Inbox.Tree.RootNode = new IReadOnlyNode { FirstChild = portalNode };
+
+var firstStep = Call(null);
+var scopedPerson = firstStep.GetProperty("person").GetString();
+var secondFirstStep = Call(null).GetProperty("person").GetString();
+Assert(GetStatus(firstStep) == "subject_only"
+    && scopedPerson != null
+    && scopedPerson.StartsWith("player_report_portrait:", StringComparison.Ordinal)
+    && scopedPerson == secondFirstStep
+    && !scopedPerson.Contains("2000000202", StringComparison.Ordinal)
+    && !scopedPerson.Contains("report_root_01", StringComparison.Ordinal)
+    && Value(firstStep, "is_newgen_binding").ValueKind == JsonValueKind.Null
+    && Value(firstStep, "candidate_graphic_id").ValueKind == JsonValueKind.Null,
+    "FM27 portrait record requires two-step opaque handshake without leaking UniqueId and ignores PortalScreen records");
+
+response = Call("player_report_portrait:other:1");
+Assert(GetStatus(response) == "person_binding_mismatch",
+    "FM27 portrait record rejects mismatched expected identity");
+
+response = Call(scopedPerson);
+Assert(GetStatus(response) == "subject_bound"
+    && Value(response, "candidate_graphic_id").GetUInt32() == 2_000_000_202u
+    && Value(response, "is_newgen_binding").GetBoolean()
+    && response.GetProperty("is_newgen_binding").GetProperty("source").GetString() == "Regenerated"
+    && Value(response, "is_person_female_binding").GetBoolean()
+    && !response.GetProperty("calibrated").GetBoolean()
+    && !response.GetProperty("eligible_for_manifest").GetBoolean(),
+    "FM27 portrait record reads DynamicNumber UniqueId, Regenerated=true and IsPersonFemale=true");
+
+// Real player control with >2B UniqueId preserves explicit false on Regenerated & IsPersonFemale.
+(header, name) = Profile();
+var realHighId = PortraitRecord(new TypedValue(2_000_000_303), Flag(false), Flag(false));
+Inbox.Tree.RootNode = new IReadOnlyNode
+{
+    FirstChild = Chain(new TypedValue(realHighId), "report_root_02",
+        "PlayerReportHeaderRemapperB", "newgen-portrait-source2", "person-portrait1", "personBind")
+};
+scopedPerson = Call(null).GetProperty("person").GetString();
+response = Call(scopedPerson);
+Assert(GetStatus(response) == "subject_bound"
+    && Value(response, "candidate_graphic_id").GetUInt32() == 2_000_000_303u
+    && Value(response, "is_newgen_binding").ValueKind == JsonValueKind.False
+    && Value(response, "is_person_female_binding").ValueKind == JsonValueKind.False,
+    "real player with >2B UniqueId yields explicit Regenerated=false and IsPersonFemale=false");
+
+// PortalScreen subtrees are explicitly excluded even if they contain a PlayerReportHeaderRemapper branch.
+(header, name) = Profile();
+Inbox.Tree.RootNode = new IReadOnlyNode
+{
+    FirstChild = Chain(new TypedValue(portalBg), "PortalScreen42",
+        "PlayerReportHeaderRemapperA", "newgen-portrait-source2", "person-portrait1", "personBind")
+};
+Assert(GetStatus(Call(null)) == "person_binding_unavailable",
+    "PortalScreen subtree is explicitly skipped even with PlayerReportHeaderRemapper descendant");
+
+// Duplicate PlayerReportHeaderRemapper personBind records (even if second is null) fail closed as ambiguous.
+(header, name) = Profile();
+var dupA = Chain(new TypedValue(realHighId), "report_root_02",
+    "PlayerReportHeaderRemapperA", "newgen-portrait-source2", "person-portrait1", "personBind");
+var dupB = Chain(null, "report_root_03",
+    "PlayerReportHeaderRemapperB", "newgen-portrait-source2", "person-portrait1", "personBind");
+dupA.NextSibling = dupB;
+Inbox.Tree.RootNode = new IReadOnlyNode { FirstChild = dupA };
+Assert(GetStatus(Call(null)) == "person_binding_ambiguous",
+    "two PlayerReportHeaderRemapper portrait records fail closed as ambiguous");
+
+// Null or non-Record personBind value fails closed as person_binding_unavailable.
+foreach (var badLeaf in new[] { null, new TypedValue("not-a-record") })
+{
+    (header, name) = Profile();
+    Inbox.Tree.RootNode = new IReadOnlyNode
+    {
+        FirstChild = Chain(badLeaf, "report_root_bad_leaf",
+            "PlayerReportHeaderRemapperA", "newgen-portrait-source2", "person-portrait1", "personBind")
+    };
+    Assert(GetStatus(Call(null)) == "person_binding_unavailable",
+        "null or non-Record personBind fails closed");
+}
+
+// Non-boolean Regenerated & mismatched declared type rejected; System.Object declared bool accepted.
+(header, name) = Profile();
+var objAndMismatch = PortraitRecord(
+    new TypedValue(42_001),
+    new TypedValue(true, "System.Object"),
+    new TypedValue(false, "System.String"));
+Inbox.Tree.RootNode = new IReadOnlyNode
+{
+    FirstChild = Chain(new TypedValue(objAndMismatch), "report_root_04",
+        "PlayerReportHeaderRemapperA", "newgen-portrait-source2", "person-portrait1", "personBind")
+};
+scopedPerson = Call(null).GetProperty("person").GetString();
+response = Call(scopedPerson);
+Assert(Value(response, "is_newgen_binding").GetBoolean()
+    && response.GetProperty("is_person_female_binding").GetProperty("status").GetString() == "wrong_type_or_value"
+    && Value(response, "is_person_female_binding").ValueKind == JsonValueKind.Null,
+    "System.Object declared bool is accepted while mismatched declared type is rejected");
+
+// Portrait record with objectID only (missing UniqueId) fails closed.
+(header, name) = Profile();
+Inbox.Names[20] = "objectID";
+Inbox.Names[21] = "Regenerated";
+var objectIdOnly = new Record();
+objectIdOnly.Add(20, new TypedValue(42_002));
+objectIdOnly.Add(21, Flag(true));
+Inbox.Tree.RootNode = new IReadOnlyNode
+{
+    FirstChild = Chain(new TypedValue(objectIdOnly), "report_root_05",
+        "PlayerReportHeaderRemapperA", "newgen-portrait-source2", "person-portrait1", "personBind")
+};
+Assert(GetStatus(Call(null)) == "person_binding_unavailable",
+    "portrait record with objectID only and missing UniqueId fails closed");
+
+// Invalid DynamicNumber strings fail closed.
+foreach (var badDyn in new[] { "0", "-1", " 42", "4294967296", "abc", "" })
+{
+    (header, name) = Profile();
+    var badUidRec = PortraitRecord(DynNumber(badDyn), Flag(true), Flag(false));
+    Inbox.Tree.RootNode = new IReadOnlyNode
+    {
+        FirstChild = Chain(new TypedValue(badUidRec), "report_root_dyn",
+            "PlayerReportHeaderRemapperA", "newgen-portrait-source2", "person-portrait1", "personBind")
+    };
+    Assert(GetStatus(Call(null)) == "person_binding_unavailable",
+        $"invalid DynamicNumber '{badDyn}' fails closed");
+}
+
+// Portrait record exceeding MaxProperties (65 keys) fails closed with binding_budget_exceeded.
+(header, name) = Profile();
+var hugeRec = new Record();
+for (uint k = 0; k < 65; k++)
+{
+    Inbox.Names[100 + k] = k == 0 ? "UniqueId" : $"Extra{k}";
+    hugeRec.Add(100 + k, new TypedValue(42_003));
+}
+Inbox.Tree.RootNode = new IReadOnlyNode
+{
+    FirstChild = Chain(new TypedValue(hugeRec), "report_root_huge",
+        "PlayerReportHeaderRemapperA", "newgen-portrait-source2", "person-portrait1", "personBind")
+};
+Assert(GetStatus(Call(null)) == "binding_budget_exceeded",
+    "portrait record past MaxProperties budget fails closed");
+
+// Exceeding MaxTreeNodes returns binding_budget_exceeded.
+(header, name) = Profile();
+IReadOnlyNode tail = null;
+for (var i = 0; i < 40005; i++)
+    tail = new IReadOnlyNode { Name = "n", NextSibling = tail };
+Inbox.Tree.RootNode = new IReadOnlyNode { FirstChild = tail };
+Assert(GetStatus(Call(null)) == "binding_budget_exceeded",
+    "bindings tree walk past budget fails closed with binding_budget_exceeded");
