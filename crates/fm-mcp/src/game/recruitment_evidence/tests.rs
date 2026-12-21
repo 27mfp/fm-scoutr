@@ -45,6 +45,9 @@ fn fixture(
                     n.fetch_add(1, Ordering::SeqCst);
                     json!({})
                 }
+                "work_permit_read" => {
+                    return json!({"id":id_of(line),"ok":false,"error":"NotSupportedException: unknown op 'work_permit_read'"}).to_string();
+                }
                 op => panic!("unexpected operation (no raw records or invisible data): {op}"),
             };
             json!({"id":id_of(line),"ok":true,"result":result}).to_string()
@@ -1206,5 +1209,407 @@ fn shortlist_dropdown_refuses_foreign_menu_modal_layer_and_unclosed_popup() {
                 );
             }
         }
+    }
+}
+#[test]
+fn work_permit_native_fallback_reads_typed_fields_in_en_and_pt() {
+    for (want, heading, expected_match, native_name, status) in [
+        (
+            "Test Midfielder",
+            "Test Midfielder",
+            "exact_title",
+            Some("Test Midfielder"),
+            "Granted",
+        ),
+        (
+            "Synthetic Striker",
+            "<link=\"0\">S. Striker</link>",
+            "compatible_abbreviation",
+            Some("Synthetic Striker"),
+            "Necessita de licença",
+        ),
+        (
+            "S. Striker",
+            "S. Striker",
+            "compatible_abbreviation",
+            Some("Synthetic Middle Striker"),
+            "Em análise",
+        ),
+        (
+            "Synthetic Striker",
+            "Synthetic Striker",
+            "exact_title",
+            Some("Synthetic Middle Striker"),
+            "Work Permit likely",
+        ),
+        (
+            "Jose Pereira",
+            "Jose Pereira",
+            "exact_title",
+            Some("<style=\"Norml\">José Álvares Pereira</style>"),
+            "Licença de Trabalho provável",
+        ),
+        (
+            "J. Pereira",
+            "J. Pereira",
+            "compatible_abbreviation",
+            Some("<link=\"0\">José Álvares Pereira</link>"),
+            "Em análise",
+        ),
+        (
+            "Test Midfielder",
+            "Test Midfielder",
+            "exact_title",
+            None,
+            "No work permit required",
+        ),
+    ] {
+        let native_hits = Arc::new(AtomicUsize::new(0));
+        let hits = native_hits.clone();
+        let s = ScriptedServer::start(move |line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            let result = match q["op"].as_str().unwrap() {
+                "ui_find" => fake::find(
+                    &[
+                        el("0/3/0", "OverviewTitleBar", None, &[]),
+                        el(
+                            "0/3/0/0/0/0/2/0",
+                            "PlayerName",
+                            Some(heading),
+                            &["Player", "ViewedEntityTypeSwitch"],
+                        ),
+                        el("0/7/0", "PlayerReport", None, &[]),
+                    ],
+                    &q,
+                ),
+                "work_permit_read" => {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    json!({
+                        "scope": "native_player_report_work_permit",
+                        "person_identity": "opaque-person-token",
+                        "person_name": native_name,
+                        "fields": {
+                            "required": false,
+                            "non_playing_required": false,
+                            "can_view": true,
+                            "is_eu_national": true,
+                            "gbe_points": 0,
+                            "status": status,
+                            "esc_slots_empty": 0
+                        },
+                        "supported_properties": [
+                            "RequiresPlayingWorkPermit",
+                            "RequiresNonPlayingWorkPermit",
+                            "CanViewWorkPermitStatus",
+                            "IsEuNational",
+                            "BrexitWorkPermitPoints",
+                            "WorkPermitStatus",
+                            "WorkPermitEscSlotsEmpty"
+                        ],
+                        "missing_properties": ["eligible_to_sign", "chance", "application_cost", "end_date"],
+                        "properties_truncated": false,
+                        "verified": true
+                    })
+                }
+                op => panic!("unexpected op: {op}"),
+            };
+            json!({"id":id_of(line),"ok":true,"result":result}).to_string()
+        });
+        let _e = BridgeEnv::set(s.addr());
+        let out = engine::execute("game_work_permit_read", &json!({"player": want})).unwrap();
+        crate::tools::assert_reply_declared("game_work_permit_read", &out);
+        assert_eq!(native_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(out["requested_player"], want);
+        assert_eq!(out["name_match"], expected_match);
+        assert_eq!(out["scope"], "native_player_report_work_permit");
+        assert_eq!(out["verified"], true);
+        // Explicit false and 0 must be preserved as real observed values, not dropped.
+        assert_eq!(out["fields"]["required"], json!(false));
+        assert_eq!(out["fields"]["non_playing_required"], json!(false));
+        assert_eq!(out["fields"]["gbe_points"], json!(0));
+        assert_eq!(out["fields"]["esc_slots_empty"], json!(0));
+        assert_eq!(out["fields"]["is_eu_national"], json!(true));
+        assert_eq!(out["fields"]["status"], json!(status));
+        assert_eq!(
+            out["not_rendered"],
+            json!(["eligible_to_sign", "chance", "application_cost", "end_date"])
+        );
+    }
+}
+
+#[test]
+fn work_permit_native_fallback_handles_older_bridge_and_fails_closed_on_drift_or_mismatch() {
+    use crate::reply::Code;
+
+    for case in [
+        "unknown_op",
+        "report_changed",
+        "name_mismatch",
+        "abbreviated_collision",
+        "conflicting_middle",
+        "unverified",
+        "empty_fields",
+        "bridge_error",
+    ] {
+        let native_called = Arc::new(AtomicUsize::new(0));
+        let called = native_called.clone();
+        let s = ScriptedServer::start(move |line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            let id = id_of(line);
+            match q["op"].as_str().unwrap() {
+                "ui_find" => {
+                    let after_native = called.load(Ordering::SeqCst) > 0;
+                    let report_path = if case == "report_changed" && after_native {
+                        "0/8/0"
+                    } else {
+                        "0/7/0"
+                    };
+                    let heading = match case {
+                        "abbreviated_collision" => "S. Striker",
+                        "conflicting_middle" => "Synthetic Alpha Striker",
+                        _ => "Synthetic Striker",
+                    };
+                    let nodes = vec![
+                        el("0/3/0", "OverviewTitleBar", None, &[]),
+                        el(
+                            "0/3/0/0/0/0/2/0",
+                            "PlayerName",
+                            Some(heading),
+                            &["Player", "ViewedEntityTypeSwitch"],
+                        ),
+                        el(report_path, "PlayerReport", None, &[]),
+                    ];
+                    json!({"id":id,"ok":true,"result":fake::find(&nodes,&q)}).to_string()
+                }
+                "work_permit_read" => {
+                    called.fetch_add(1, Ordering::SeqCst);
+                    match case {
+                        "unknown_op" => json!({
+                            "id": id,
+                            "ok": false,
+                            "error": "NotSupportedException: unknown op 'work_permit_read'"
+                        })
+                        .to_string(),
+                        "bridge_error" => json!({
+                            "id": id,
+                            "ok": false,
+                            "error": "InvalidOperationException: ambiguous PlayerReport person reference"
+                        })
+                        .to_string(),
+                        _ => {
+                            let person_name = match case {
+                                "name_mismatch" => Some("Other Defender"),
+                                "abbreviated_collision" => Some("Sample Striker"),
+                                "conflicting_middle" => Some("Synthetic Beta Striker"),
+                                _ => Some("Synthetic Striker"),
+                            };
+                            let verified = case != "unverified";
+                            let fields = if case == "empty_fields" {
+                                json!({})
+                            } else {
+                                json!({"required": true, "gbe_points": 12})
+                            };
+                            json!({
+                                "id": id,
+                                "ok": true,
+                                "result": {
+                                    "scope": "native_player_report_work_permit",
+                                    "person_identity": "opaque-person-token",
+                                    "person_name": person_name,
+                                    "fields": fields,
+                                    "supported_properties": ["RequiresPlayingWorkPermit"],
+                                    "missing_properties": ["status"],
+                                    "properties_truncated": false,
+                                    "verified": verified
+                                }
+                            })
+                            .to_string()
+                        }
+                    }
+                }
+                op => panic!("unexpected op: {op}"),
+            }
+        });
+        let _e = BridgeEnv::set(s.addr());
+        let want = if case == "conflicting_middle" {
+            "Synthetic Alpha Striker"
+        } else {
+            "Synthetic Striker"
+        };
+        let err = engine::execute("game_work_permit_read", &json!({"player": want})).unwrap_err();
+        assert_eq!(native_called.load(Ordering::SeqCst), 1, "{case}");
+        match case {
+            "unknown_op" | "empty_fields" => {
+                assert_eq!(err.code, Code::PreconditionFailed, "{case}");
+                assert!(
+                    err.message.contains("no visible evidence for this player"),
+                    "{case}: {}",
+                    err.message
+                );
+            }
+            "report_changed" => {
+                assert_eq!(err.code, Code::PreconditionFailed, "{case}");
+                assert!(
+                    err.message.contains("player report changed during read"),
+                    "{case}: {}",
+                    err.message
+                );
+            }
+            "name_mismatch" | "abbreviated_collision" | "conflicting_middle" => {
+                assert_eq!(err.code, Code::PreconditionFailed, "{case}");
+                assert!(
+                    err.message.contains("does not match the requested player"),
+                    "{case}: {}",
+                    err.message
+                );
+            }
+            "unverified" => {
+                assert_eq!(err.code, Code::PreconditionFailed, "{case}");
+                assert!(
+                    err.message.contains("not verified"),
+                    "{case}: {}",
+                    err.message
+                );
+            }
+            "bridge_error" => {
+                assert_eq!(err.code, Code::BackendError, "{case}");
+                assert!(
+                    err.message
+                        .contains("ambiguous PlayerReport person reference"),
+                    "{case}: {}",
+                    err.message
+                );
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn work_permit_refuses_modal_obscuration_before_native_fallback() {
+    use crate::reply::Code;
+
+    for case in ["generic_modal", "modal_panel"] {
+        let native_called = Arc::new(AtomicUsize::new(0));
+        let called = native_called.clone();
+        let s = ScriptedServer::start(move |line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            let id = id_of(line);
+            match q["op"].as_str().unwrap() {
+                "ui_find" => {
+                    let mut nodes = vec![
+                        el("0/3/0", "OverviewTitleBar", None, &[]),
+                        el(
+                            "0/3/0/0/0/0/2/0",
+                            "PlayerName",
+                            Some("Synthetic Striker"),
+                            &["Player", "ViewedEntityTypeSwitch"],
+                        ),
+                        el("0/7/0", "PlayerReport", None, &[]),
+                    ];
+                    if case == "generic_modal" {
+                        nodes.push(el("0/15/0", "GenericModalDialog", None, &["ModalDialog"]));
+                    } else {
+                        nodes.push(fake::element(
+                            "0/15",
+                            Some("ModalDialog"),
+                            "VisualElement",
+                            None,
+                            &["MainUIDocument-container"],
+                        ));
+                        nodes.push(fake::element(
+                            "0/15/0",
+                            Some("BlockingOverlayDialog"),
+                            "Panel",
+                            None,
+                            &["ModalDialog", "MainUIDocument-container"],
+                        ));
+                    }
+                    json!({"id":id,"ok":true,"result":fake::find(&nodes,&q)}).to_string()
+                }
+                "work_permit_read" => {
+                    called.fetch_add(1, Ordering::SeqCst);
+                    panic!("work_permit_read must not run while {case} obscures PlayerReport");
+                }
+                op => panic!("unexpected op: {op}"),
+            }
+        });
+        let _e = BridgeEnv::set(s.addr());
+        let err = engine::execute(
+            "game_work_permit_read",
+            &json!({"player": "Synthetic Striker"}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, Code::PreconditionFailed, "{case}");
+        assert!(
+            err.message.contains("modal obscures"),
+            "{case}: {}",
+            err.message
+        );
+        let expected_dialog = if case == "generic_modal" {
+            "GenericModalDialog"
+        } else {
+            "BlockingOverlayDialog"
+        };
+        assert_eq!(
+            err.details
+                .as_ref()
+                .and_then(|d| d["blocking_dialog"].as_str()),
+            Some(expected_dialog),
+            "{case}"
+        );
+        assert_eq!(native_called.load(Ordering::SeqCst), 0, "{case}");
+    }
+}
+
+#[test]
+fn work_permit_skips_native_fallback_on_visible_fields_identity_error_or_conflict() {
+    for case in ["visible", "wrong_player", "conflicting_ui"] {
+        let native_called = Arc::new(AtomicUsize::new(0));
+        let called = native_called.clone();
+        let s = ScriptedServer::start(move |line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            let id = id_of(line);
+            match q["op"].as_str().unwrap() {
+                "ui_find" => {
+                    let mut nodes = vec![
+                        el("0", "PlayerReport", None, &[]),
+                        el("0/0", "PlayerName", Some("Synthetic Striker"), &[]),
+                    ];
+                    match case {
+                        "visible" => {
+                            nodes.push(el("0/1", "WorkPermitStatus", Some("Granted"), &[]));
+                        }
+                        "conflicting_ui" => {
+                            nodes.push(el("0/1", "WorkPermitStatus", Some("Granted"), &[]));
+                            nodes.push(el("0/2", "WorkPermitStatus", Some("Denied"), &[]));
+                        }
+                        _ => {}
+                    }
+                    json!({"id":id,"ok":true,"result":fake::find(&nodes,&q)}).to_string()
+                }
+                "work_permit_read" => {
+                    called.fetch_add(1, Ordering::SeqCst);
+                    panic!("work_permit_read must not be called for {case}");
+                }
+                op => panic!("unexpected op: {op}"),
+            }
+        });
+        let _e = BridgeEnv::set(s.addr());
+        let target = if case == "wrong_player" {
+            "Other Defender"
+        } else {
+            "Synthetic Striker"
+        };
+        let res = engine::execute("game_work_permit_read", &json!({"player": target}));
+        if case == "visible" {
+            let out = res.unwrap();
+            crate::tools::assert_reply_declared("game_work_permit_read", &out);
+            assert_eq!(out["scope"], "visible_player_report");
+            assert_eq!(out["fields"]["status"], "Granted");
+        } else {
+            assert!(res.is_err(), "{case}");
+        }
+        assert_eq!(native_called.load(Ordering::SeqCst), 0, "{case}");
     }
 }

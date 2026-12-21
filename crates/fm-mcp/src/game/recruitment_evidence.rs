@@ -172,8 +172,14 @@ fn player_identity(name: &str) -> R<(Element, ReportTitle)> {
         },
     ))
 }
-fn profile(v: &Value, fields: &[(&str, &[&str])]) -> ToolResult {
-    let name = required(v, "player")?;
+const NO_VISIBLE_EVIDENCE: &str = "no visible evidence for this player; open the relevant permit or trial details, do not interpret missing data as no permit or no trial";
+
+enum VisibleProfile {
+    Found(Value),
+    Empty { report: Element, title: ReportTitle },
+}
+
+fn read_visible_profile(name: &str, fields: &[(&str, &[&str])]) -> R<VisibleProfile> {
     let (r, title) = player_identity(name)?;
     let ids: Vec<_> = fields
         .iter()
@@ -190,23 +196,154 @@ fn profile(v: &Value, fields: &[(&str, &[&str])]) -> ToolResult {
         }
     }
     if data.is_empty() {
-        return Err(unavailable(
-            "no visible evidence for this player; open the relevant permit or trial details, do not interpret missing data as no permit or no trial",
-        ));
+        return Ok(VisibleProfile::Empty { report: r, title });
     }
     let (after, after_title) = player_identity(name)?;
     if after.path != r.path || after_title != title {
         return Err(unavailable("player report changed during read"));
     }
-    Ok(
+    Ok(VisibleProfile::Found(
         json!({"player":title.shown,"requested_player":name,"name_match":title.name_match,"fields":data,"not_rendered":missing,"scope":"visible_player_report"}),
-    )
+    ))
 }
+
+fn fold_diacritic(c: char) -> char {
+    match c {
+        'á' | 'à' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
+        'é' | 'è' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+        'í' | 'ì' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => 'i',
+        'ó' | 'ò' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
+        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
+        'ý' | 'ÿ' | 'ŷ' => 'y',
+        'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => 's',
+        'ź' | 'ż' | 'ž' => 'z',
+        'ł' | 'ĺ' | 'ļ' | 'ľ' => 'l',
+        'đ' | 'ď' => 'd',
+        'ğ' | 'ĝ' | 'ġ' | 'ģ' => 'g',
+        'ř' | 'ŕ' | 'ŗ' => 'r',
+        'ť' | 'ţ' | 'ț' => 't',
+        _ => c,
+    }
+}
+
+fn normalized_name_tokens(raw: &str) -> Vec<String> {
+    ui::strip_markup(raw)
+        .split_whitespace()
+        .map(|tok| {
+            tok.to_lowercase()
+                .chars()
+                .filter(|c| !('\u{0300}'..='\u{036F}').contains(c))
+                .map(fold_diacritic)
+                .collect::<String>()
+        })
+        .filter(|tok| !tok.is_empty())
+        .collect()
+}
+
+fn is_initial_token(tok: &str) -> Option<char> {
+    let base = tok.strip_suffix('.')?;
+    let mut chars = base.chars();
+    let ch = chars.next()?;
+    (chars.next().is_none() && ch.is_alphabetic()).then_some(ch)
+}
+
+fn first_token_matches(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    if let Some(ch) = is_initial_token(a) {
+        return b.starts_with(ch) && b.chars().all(char::is_alphabetic);
+    }
+    if let Some(ch) = is_initial_token(b) {
+        return a.starts_with(ch) && a.chars().all(char::is_alphabetic);
+    }
+    false
+}
+
+fn ordered_subsequence(shorter: &[String], longer: &[String]) -> bool {
+    let mut iter = longer.iter();
+    shorter
+        .iter()
+        .all(|want| iter.by_ref().any(|cand| cand == want))
+}
+
+fn native_person_name_matches(person_name: &str, requested: &str) -> bool {
+    let a = normalized_name_tokens(person_name);
+    let b = normalized_name_tokens(requested);
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    if a.len() < 2 || b.len() < 2 {
+        return false;
+    }
+    if !first_token_matches(&a[0], &b[0]) || a.last() != b.last() {
+        return false;
+    }
+    let (short_tail, long_tail) = if a.len() <= b.len() {
+        (&a[1..], &b[1..])
+    } else {
+        (&b[1..], &a[1..])
+    };
+    ordered_subsequence(short_tail, long_tail)
+}
+
 pub(crate) fn permit(v: &Value) -> ToolResult {
-    profile(v, PERMIT)
+    let name = required(v, "player")?;
+    let (r, title) = match read_visible_profile(name, PERMIT)? {
+        VisibleProfile::Found(out) => return Ok(out),
+        VisibleProfile::Empty { report, title } => (report, title),
+    };
+    require_unobscured("player report")?;
+    let Some(native) = super::bridge::work_permit_read()? else {
+        return Err(unavailable(NO_VISIBLE_EVIDENCE));
+    };
+    let Some(fields) = native["fields"].as_object().filter(|map| !map.is_empty()) else {
+        return Err(unavailable(NO_VISIBLE_EVIDENCE));
+    };
+    if native["verified"].as_bool() != Some(true) {
+        return Err(unavailable("native work permit read was not verified"));
+    }
+    if let Some(person_name) = native["person_name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && !native_person_name_matches(person_name, name)
+    {
+        return Err(unavailable(
+            "native work permit person binding does not match the requested player",
+        ));
+    }
+    require_unobscured("player report")?;
+    let (after, after_title) = player_identity(name)?;
+    if after.path != r.path || after_title != title {
+        return Err(unavailable("player report changed during read"));
+    }
+    let not_rendered: Vec<Value> = native["missing_properties"]
+        .as_array()
+        .map(|arr| arr.iter().filter(|v| v.is_string()).cloned().collect())
+        .unwrap_or_default();
+    Ok(json!({
+        "player": title.shown,
+        "requested_player": name,
+        "name_match": title.name_match,
+        "fields": fields,
+        "not_rendered": not_rendered,
+        "scope": "native_player_report_work_permit",
+        "verified": true,
+    }))
 }
+
 pub(crate) fn trial(v: &Value) -> ToolResult {
-    profile(v, TRIAL)
+    let name = required(v, "player")?;
+    match read_visible_profile(name, TRIAL)? {
+        VisibleProfile::Found(out) => Ok(out),
+        VisibleProfile::Empty { .. } => Err(unavailable(NO_VISIBLE_EVIDENCE)),
+    }
 }
 
 pub(super) const SHORTLIST: &[&str] = &["RecruitmentShortlistTool"];
@@ -230,9 +367,9 @@ pub(super) fn active_title(r: &Element) -> R<(String, Element)> {
     let name = known(&n).ok_or_else(|| unavailable("active shortlist name not bound"))?;
     Ok((name, n))
 }
-pub(super) fn require_unobscured_shortlist() -> R<()> {
+fn require_unobscured(view_label: &str) -> R<()> {
     if maybe_panel(&[GENERIC_MODAL])?.is_some() {
-        return Err(unavailable("a modal obscures the shortlist view")
+        return Err(unavailable(format!("a modal obscures the {view_label}"))
             .with_details(json!({"blocking_dialog": GENERIC_MODAL}))
             .next("Inspect the dialog in FM. Only retry after it is closed."));
     }
@@ -242,12 +379,16 @@ pub(super) fn require_unobscured_shortlist() -> R<()> {
             .find(|p| layer.contains(p))
         {
             let name = dialog.name.as_deref().unwrap_or(MODAL_LAYER);
-            return Err(unavailable("a modal obscures the shortlist view")
+            return Err(unavailable(format!("a modal obscures the {view_label}"))
                 .with_details(json!({"blocking_dialog": name}))
                 .next("Inspect the dialog in FM. Only retry after it is closed."));
         }
     }
     Ok(())
+}
+
+pub(super) fn require_unobscured_shortlist() -> R<()> {
+    require_unobscured("shortlist view")
 }
 
 struct Selector {

@@ -100,6 +100,15 @@ internal static partial class Inbox
             return;
         }
 
+        if (job.Mode == Mode.WorkPermit)
+        {
+            // Fail closed: a partial work-permit read must never fall through to BuildFieldsReply.
+            job.Reply = null;
+            job.ReplyError = new TimeoutException("the work permit read did not finish in time");
+            job.Step = Step.Cleanup;
+            return;
+        }
+
         if (job.Mode == Mode.Respond)
         {
             if (job.DispatchSent)
@@ -282,6 +291,15 @@ internal static partial class Inbox
                 job.Sweep.Add(job.Adverts.Pending);
             job.Adverts.Pending = null;
         }
+        if (job.WorkPermit != null && job.WorkPermit.PendingChunk.Count > 0)
+        {
+            foreach (var entry in job.WorkPermit.PendingChunk)
+            {
+                if (entry.Channel != null && !job.Sweep.Contains(entry.Channel))
+                    job.Sweep.Add(entry.Channel);
+            }
+            job.WorkPermit.PendingChunk.Clear();
+        }
         var budget = MaxActionsPerTick;
         var stopAt = Environment.TickCount64 + MaxMillisecondsPerTick;
         // Sweep normally holds a subset of Owned, but channels taken over from a stale job are
@@ -302,6 +320,15 @@ internal static partial class Inbox
             try { value?.Dispose(); } catch { }
         }
         job.SenderValues.Clear();
+
+        if (job.WorkPermit != null)
+        {
+            foreach (var value in job.WorkPermit.RetainedValues)
+            {
+                try { value?.Dispose(); } catch { }
+            }
+            job.WorkPermit.RetainedValues.Clear();
+        }
 
         // Invariant: a job owns every channel it opened and closes all of them, so the
         // registry must be empty before the reply. Log (and clear) if that ever slips.

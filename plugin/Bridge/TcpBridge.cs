@@ -496,6 +496,8 @@ internal static class Ops
                 return Inbox.BeginBoard();
             case "staff_adverts_list":
                 return Inbox.BeginStaffAdvertsList();
+            case "work_permit_read":
+                return Inbox.BeginWorkPermitRead();
             case "club_values":
                 return Inbox.BeginValues(request.Properties);
             case "load_last_save":
