@@ -411,6 +411,57 @@ fn projected_player_import_chunks_preserve_every_row_and_column() {
 }
 
 #[test]
+fn a_synthetic_player_with_non_monotonic_closing_header_recovers_unique_id_and_person_block() {
+    let write_header = |buf: &mut [u8], at: usize, id: u32, uid: u32| {
+        buf[at..at + 4].copy_from_slice(&id.to_le_bytes());
+        buf[at + 4..at + 8].copy_from_slice(&uid.to_le_bytes());
+        buf[at + 8..at + 12].copy_from_slice(&uid.to_le_bytes());
+    };
+
+    for (first_uid, closing_uid, next_uid) in [
+        // Descending NewGen: closing unique_id == uid - 1 and next_uid < uid.
+        (2_100_000_100u32, 2_100_000_099u32, 2_100_000_050u32),
+        // Non-monotonic ceiling: next_uid > uid, yet closing unique_id > next_uid.
+        (2_100_000_100u32, 2_100_000_500u32, 2_100_000_150u32),
+    ] {
+        let base_a = 4096usize;
+        let base_b = 4096 + 1024;
+        let mut buf = synthetic_game_db(base_a, true);
+        buf.resize(base_b + 1024, 0);
+        // Set Player A's header (pindex 777, uid = first_uid) and person block.
+        write_header(&mut buf, base_a - 19, 777, first_uid);
+        write_person_block(&mut buf, base_a + 200, 0b101, false);
+        // Close Player A with pindex 778 and non-monotonic closing_uid, followed by an
+        // intervening non-player person block before Player B.
+        write_header(&mut buf, base_a + 360, 778, closing_uid);
+        buf[base_a + 372] = 1; // non-player object kind
+        write_person_block(&mut buf, base_a + 560, 0b101, false);
+        // Player B starts at base_b (pindex 779, uid = next_uid).
+        write_record(&mut buf, base_b);
+        write_header(&mut buf, base_b - 19, 779, next_uid);
+        write_person_block(&mut buf, base_b + 200, 0b101, false);
+
+        let pools = crate::scan::locate_name_pools(&buf, &fm27::NAME_POOLS).unwrap();
+        let records =
+            crate::scan::locate_player_records(&buf, pools.end_offset, &fm27::PLAYER_RECORDS)
+                .unwrap();
+        assert_eq!(records.record_offsets, vec![base_a as u64, base_b as u64]);
+        let clubs = test_clubs();
+        let decoder = decoder(&pools, &clubs);
+        let (player_a, window_a) = decoder
+            .decode_record(&buf, base_a as u64, base_b as u64, false)
+            .unwrap();
+        assert_eq!(player_a.uid, first_uid);
+        assert_eq!(player_a.unique_id, Some(closing_uid));
+        assert_eq!(window_a.object_end, Some((base_a + 360) as i64));
+        // Bounding person_window_end to the closing header prevents the intervening person
+        // block from making FM27's unique-candidate person decode return None.
+        assert_eq!(player_a.name.as_deref(), Some("John Smith"));
+        assert!(player_a.birth_date.is_some());
+    }
+}
+
+#[test]
 #[ignore = "release microbenchmark; no real save needed"]
 fn benchmark_projected_player_import_buffers() {
     use std::{hint::black_box, time::Instant};

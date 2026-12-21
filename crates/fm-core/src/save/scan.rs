@@ -862,9 +862,19 @@ fn emit_completeness_run(
 /// The (offset, database Unique ID) of the unique header closing a person object, or None.
 ///
 /// It is the doubled uid of the sound header that carries `person_id + 1`, the id the
-/// save's references use for him, and that closes his object. It counts only when its uid
-/// is above the player's own header's uid and not above the next known header's uid, since
-/// objects are stored in ascending uid order; None unless exactly one header passes.
+/// save's references use for him, and that closes his object.
+///
+/// Pre-seeded database persons are stored in ascending uid order, so a unique doubled-uid
+/// header strictly above `uid_floor` and not above `uid_ceiling` (when set) wins; two or
+/// more headers inside that monotonic window are ambiguous and return `None`.
+///
+/// Dynamically allocated persons (such as NewGens and generated staff) are still stored in
+/// ascending `person_id` order, but their uids can run non-monotonically across adjacent
+/// objects — including `uid < uid_floor` (e.g. `uid_floor - 1`) or `uid > uid_ceiling` when
+/// an intervening non-player object crosses a non-monotonic boundary. When no header passes
+/// the monotonic window, a unique valid doubled-uid header (`uid != 0`,
+/// `uid != MISSING_REFERENCE`, `uid != uid_floor`) in `[search_start, search_end)` is
+/// accepted; two or more candidates remain ambiguous and return `None`.
 pub fn closing_person_header(
     buf: &[u8],
     person_id: u32,
@@ -878,7 +888,10 @@ pub fn closing_person_header(
     }
     let needle = (person_id + 1).to_le_bytes();
     let last_start = buf.len().saturating_sub(12);
-    let mut found: Option<(usize, u32)> = None;
+    let mut strict: Option<(usize, u32)> = None;
+    let mut strict_ambiguous = false;
+    let mut fallback: Option<(usize, u32)> = None;
+    let mut fallback_ambiguous = false;
     for_each_match(
         buf,
         &needle,
@@ -891,21 +904,31 @@ pub fn closing_person_header(
             let (Some(uid), Some(uid_copy)) = (u32_at(buf, hit + 4), u32_at(buf, hit + 8)) else {
                 return true;
             };
-            if uid == uid_copy
-                && uid != MISSING_REFERENCE
-                && uid > uid_floor
-                && uid_ceiling.is_none_or(|ceiling| uid <= ceiling)
-            {
-                if found.is_some() {
-                    found = None;
+            if uid != uid_copy || uid == 0 || uid == MISSING_REFERENCE || uid == uid_floor {
+                return true;
+            }
+            if fallback.is_some() {
+                fallback_ambiguous = true;
+            } else {
+                fallback = Some((hit, uid));
+            }
+            if uid > uid_floor && uid_ceiling.is_none_or(|ceiling| uid <= ceiling) {
+                if strict.is_some() {
+                    strict_ambiguous = true;
                     return false;
                 }
-                found = Some((hit, uid));
+                strict = Some((hit, uid));
             }
             true
         },
     );
-    found
+    if strict_ambiguous {
+        return None;
+    }
+    if strict.is_some() {
+        return strict;
+    }
+    if fallback_ambiguous { None } else { fallback }
 }
 
 #[cfg(test)]
@@ -1049,15 +1072,89 @@ mod tests {
             closing_person_header(&buf, 777, 0, 256, 1000, None),
             Some((40, 2000))
         );
-        // A uid at or below the player's own header does not close him.
+        // A uid equal to the person's own opening header does not close him.
         assert_eq!(closing_person_header(&buf, 777, 0, 256, 2000, None), None);
-        // Two valid headers: ambiguous, so None.
+        // Two valid monotonic headers: ambiguous, so None.
         write_header(&mut buf, 80, 778, 2001);
         assert_eq!(closing_person_header(&buf, 777, 0, 256, 1000, None), None);
         // A ceiling cuts the second header out, making the first unique again.
         assert_eq!(
             closing_person_header(&buf, 777, 0, 256, 1000, Some(2000)),
             Some((40, 2000))
+        );
+    }
+
+    #[test]
+    fn closing_headers_accept_unique_non_monotonic_doubled_uid_and_stay_fail_closed() {
+        let write_header = |buf: &mut [u8], at: usize, id: u32, uid: u32| {
+            buf[at..at + 4].copy_from_slice(&id.to_le_bytes());
+            buf[at + 4..at + 8].copy_from_slice(&uid.to_le_bytes());
+            buf[at + 8..at + 12].copy_from_slice(&uid.to_le_bytes());
+        };
+
+        // Descending NewGen case: unique_id == uid_floor - 1 with next_uid < uid_floor.
+        let mut buf = vec![0u8; 256];
+        write_header(&mut buf, 48, 901, 2_100_000_099);
+        assert_eq!(
+            closing_person_header(&buf, 900, 0, 256, 2_100_000_100, Some(2_100_000_099)),
+            Some((48, 2_100_000_099))
+        );
+        // Descending with an intervening object whose closing uid sits below next_uid.
+        assert_eq!(
+            closing_person_header(&buf, 900, 0, 256, 2_100_000_500, Some(2_100_000_200)),
+            Some((48, 2_100_000_099))
+        );
+        // Non-monotonic ceiling: next_uid > uid_floor, yet unique closing uid > next_uid.
+        assert_eq!(
+            closing_person_header(&buf, 900, 0, 256, 2_100_000_010, Some(2_100_000_050)),
+            Some((48, 2_100_000_099))
+        );
+
+        // Zero, MISSING_REFERENCE, and equal-to-floor doubled headers are ignored and do not
+        // poison a unique valid non-monotonic closing header.
+        write_header(&mut buf, 16, 901, 0);
+        write_header(&mut buf, 32, 901, MISSING_REFERENCE);
+        write_header(&mut buf, 64, 901, 2_100_000_100);
+        assert_eq!(
+            closing_person_header(&buf, 900, 0, 256, 2_100_000_100, Some(2_100_000_099)),
+            Some((48, 2_100_000_099))
+        );
+
+        // A strict monotonic header still wins over a stray non-monotonic header in the window.
+        let mut mixed = vec![0u8; 256];
+        write_header(&mut mixed, 32, 901, 500);
+        write_header(&mut mixed, 64, 901, 1500);
+        assert_eq!(
+            closing_person_header(&mixed, 900, 0, 256, 1000, Some(2000)),
+            Some((64, 1500))
+        );
+
+        // Two non-monotonic candidates with no strict match: ambiguous, must return None.
+        let mut ambiguous = vec![0u8; 256];
+        write_header(&mut ambiguous, 32, 901, 2_100_000_099);
+        write_header(&mut ambiguous, 64, 901, 2_100_000_098);
+        assert_eq!(
+            closing_person_header(&ambiguous, 900, 0, 256, 2_100_000_100, Some(2_100_000_099)),
+            None
+        );
+
+        // Zero-only or MISSING_REFERENCE-only headers never match.
+        let mut invalid_only = vec![0u8; 128];
+        write_header(&mut invalid_only, 16, 901, 0);
+        write_header(&mut invalid_only, 48, 901, MISSING_REFERENCE);
+        assert_eq!(
+            closing_person_header(&invalid_only, 900, 0, 128, 2_100_000_100, None),
+            None
+        );
+
+        // Two strict monotonic candidates must never fall back to another candidate.
+        let mut two_strict = vec![0u8; 256];
+        write_header(&mut two_strict, 16, 901, 1500);
+        write_header(&mut two_strict, 48, 901, 1600);
+        write_header(&mut two_strict, 80, 901, 500);
+        assert_eq!(
+            closing_person_header(&two_strict, 900, 0, 256, 1000, Some(2000)),
+            None
         );
     }
 
