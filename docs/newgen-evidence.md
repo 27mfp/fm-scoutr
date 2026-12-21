@@ -67,18 +67,27 @@ explicit NewGen bit on FM27.
 The local bridge op `newgen_evidence` does **not** create a binding, traverse
 the game's people list, read a photo file, assign a portrait, or expose a
 marker through MCP/Chat. It accepts a single element path (`path`) inside the
-one visible, unobscured `PlayerReport` header. It must observe one typed
-`FM.UI.PersonReference` on that header's own ancestor chain. A path-only call
-returns at most that opaque identity. A second call requires an exact
+one visible, unobscured `PlayerReport` header. It first checks for a single
+typed `FM.UI.PersonReference` on that header's own ancestor chain (and fails
+closed if an unresolved direct or record `PersonReference` is declared).
+When no direct `PersonReference` is bound on the header chain, it reads the
+active report's unique `PlayerReportHeaderRemapper*.newgen-portrait-source*.
+person-portrait*.personBind` record under `SI.Bindable.Bindings.RootNode`
+(explicitly skipping background `PortalScreen*` subtrees, rejecting 0 or >1
+matches, requiring an explicit positive `UniqueId` key, and deriving an
+opaque session-salted identity `player_report_portrait:<hex>` so `UniqueId`
+is not disclosed before the second call). A path-only
+call returns at most that opaque identity. A second call requires an exact
 `person` match and reads only fixed candidate fields in already-bound values
-with that same typed subject (the record or root's own fields, not another
-row's fields). It returns:
+with that same subject (the record or root's own fields, not another row's
+fields). It returns:
 
-- `candidate_graphic_id`: a positive typed integer from a supported person-ID
-  or header-alias key. It is not necessarily the public graphics ID.
+- `candidate_graphic_id`: a positive typed integer (or strict positive
+  `SI.Core.DynamicNumber`) from a supported person-ID or header-alias key.
 - `is_newgen_binding` and `is_person_female_binding`: strict Boolean boxes and
-  their allowlisted binding names. An observed Boolean false is an output,
-  not a substitute for missing or unrecognised values.
+  their allowlisted binding names (`IsNewgen`, `IsNewGen`, `Regenerated`,
+  `IsPersonFemale`, and their `Person.*` forms). An observed Boolean false is
+  an output, not a substitute for missing or unrecognised values.
 - `portrait_hint`: only the category of a matching address already in an
   identity-bound visible record (`generated_texture`, `default_silhouette`,
   or `other`); neither the address itself nor an origin judgment is output.
@@ -87,8 +96,37 @@ Each observation is `observed`, `unavailable`, `wrong_type_or_value`, or
 `conflicting`. Only `observed` contains a value. The whole response can
 instead refuse the target, owner, identity or scan budget. In all cases
 `calibrated` and `eligible_for_manifest` are false; do not feed this payload
-to the manifest. The probe does not know if the NewGen Boolean exists on
-this build or is bound by this screen.
+to the manifest until all calibration gates below are complete.
+
+### FM27 build `27314995` live observation (pre-holdout)
+
+In isolated 1920×1080 fullscreen FM27 build `27314995` sessions (disposable
+copies across English and Portuguese UI locales and two successive in-game
+snapshots), opening a `PlayerReport` binds one active portrait record at
+`PlayerReportHeaderRemapper*.PictureTeamRemapper*.newgen-portrait-source*.
+person-portrait*.personBind` carrying `UniqueId`, `Regenerated`
+(`System.Boolean`), and `IsPersonFemale` (`System.Boolean`), while background
+`PortalScreen*` portrait records remain excluded.
+
+Across six independently labeled control cohorts verified in both English and
+Portuguese and repeated on a later snapshot (with sibling `OverviewTitleBar`
+refused as `target_not_report_header` and two-call handshake enforced):
+
+- Real licensed male player: `Regenerated = false`, `IsPersonFemale = false`.
+- Real youth male player with `>2B` graphic ID and no licensed photo:
+  `Regenerated = false`, `IsPersonFemale = false`.
+- Youth-intake NewGen male player: `Regenerated = true`,
+  `IsPersonFemale = false`.
+- Real free-agent male player: `Regenerated = false`,
+  `IsPersonFemale = false`.
+- NewGen free-agent male player: `Regenerated = true`,
+  `IsPersonFemale = false`.
+- Female NewGen player: `Regenerated = true`, `IsPersonFemale = true`.
+
+Remaining gates before flipping `calibrated` or `eligible_for_manifest`:
+repeat against untouched holdout saves (including real women's-football
+controls and earlier builds) and verify one `r-<person UID>` portrait reload
+in game while confirming real-player controls remain unchanged.
 
 ### Reproduce safely in FM27
 

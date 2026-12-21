@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Il2CppInterop.Runtime.InteropTypes;
 using SI.Bindable;
@@ -16,6 +19,8 @@ internal static class NewGenEvidence
         { "ReportHeader", "OverviewTitleBar", "PlayerReportHeader", "PlayerHeader" };
     private const int MaxProperties = 64;
     private const int MaxPathDepth = 48;
+    private const int MaxTreeNodes = 40000;
+    private static readonly byte[] SessionIdentitySalt = RandomNumberGenerator.GetBytes(32);
 
     public static object Run(string raw)
     {
@@ -120,7 +125,7 @@ internal static class NewGenEvidence
                 scopes.Add(direct);
                 people.UnionWith(direct.People);
             }
-            if (people.Count == 0) return Reply("person_binding_unavailable");
+            if (people.Count == 0) return ReadReportPortraitRecord(expected);
             if (people.Count != 1) return Reply("person_binding_ambiguous");
             string person = null;
             foreach (var found in people) person = found;
@@ -135,32 +140,7 @@ internal static class NewGenEvidence
             foreach (var scope in scopes)
             {
                 if (scope.People.Count != 1 || !scope.People.Contains(person)) continue;
-                foreach (var field in scope.Fields)
-                {
-                    switch (field.Name)
-                    {
-                        case "UniqueId":
-                        case "PersonUniqueId":
-                        case "Person.UniqueId":
-                        case "objectID":
-                            id.Add(field.Name, field.Value, ReadId);
-                            break;
-                        case "IsNewgen":
-                        case "IsNewGen":
-                        case "Person.IsNewgen":
-                        case "Person.IsNewGen":
-                            newgen.Add(field.Name, field.Value, ReadBool);
-                            break;
-                        case "IsPersonFemale":
-                        case "Person.IsPersonFemale":
-                            female.Add(field.Name, field.Value, ReadBool);
-                            break;
-                        case "PersonImageAddress":
-                        case "PortraitAddress":
-                            portrait.Add(field.Name, field.Value, ReadPortraitKind);
-                            break;
-                    }
-                }
+                ObserveFields(scope.Fields, id, newgen, female, portrait);
             }
             return Reply("subject_bound", person, id, newgen, female, portrait);
         }
@@ -169,6 +149,141 @@ internal static class NewGenEvidence
             // A game update or an IL2CPP exception is absence of proof, not a negative result.
             // No exception text, other identities or raw binding values cross this boundary.
             return Reply("binding_read_failed");
+        }
+    }
+
+    /// <summary>FM27 build 27314995 binds the active PlayerReport header portrait via a unique
+    /// PlayerReportHeaderRemapper*.newgen-portrait-source*.person-portrait*.personBind record
+    /// under SI.Bindable.Bindings.RootNode carrying UniqueId, Regenerated and IsPersonFemale.
+    /// Background PortalScreen portrait nodes are strictly excluded; zero or multiple matches
+    /// fail closed.</summary>
+    private static object ReadReportPortraitRecord(string expected)
+    {
+        var root = Inbox.BindingsInstance()?.RootNode;
+        if (root?.FirstChild is not { } first) return Reply("person_binding_unavailable");
+
+        Record matchedRecord = null;
+        string matchedRoot = null;
+        var pending = new Stack<(IReadOnlyNode Node, string RootSegment, bool InReportHeader, string GrandParent, string Parent)>();
+        pending.Push((first, null, false, null, null));
+
+        var visited = 0;
+        for (; pending.Count > 0 && visited < MaxTreeNodes; visited++)
+        {
+            var (node, rootSegment, inReportHeader, grandParent, parent) = pending.Pop();
+            if (node.NextSibling is { } sibling)
+                pending.Push((sibling, rootSegment, inReportHeader, grandParent, parent));
+
+            var name = node.Name;
+            if (name != null
+                && (name.StartsWith("FmAgent", StringComparison.Ordinal)
+                    || name.StartsWith("PortalScreen", StringComparison.Ordinal)))
+                continue;
+
+            var nextRoot = !string.IsNullOrEmpty(rootSegment)
+                ? rootSegment
+                : (!string.IsNullOrEmpty(name) ? name : null);
+            var nextInHeader = inReportHeader
+                || (name != null && name.StartsWith("PlayerReportHeaderRemapper", StringComparison.Ordinal));
+            var nextGrandParent = string.IsNullOrEmpty(name) ? grandParent : parent;
+            var nextParent = string.IsNullOrEmpty(name) ? parent : name;
+
+            if (node.FirstChild is { } child)
+                pending.Push((child, nextRoot, nextInHeader, nextGrandParent, nextParent));
+
+            if (!inReportHeader
+                || !string.Equals(name, "personBind", StringComparison.Ordinal)
+                || parent == null || !parent.StartsWith("person-portrait", StringComparison.Ordinal)
+                || grandParent == null || !grandParent.StartsWith("newgen-portrait-source", StringComparison.Ordinal))
+                continue;
+
+            if (matchedRecord != null) return Reply("person_binding_ambiguous");
+            var value = node.Value;
+            if (value == null || value.IsNull || Inbox.Raw(value)?.TryCast<Record>() is not { } record)
+                return Reply("person_binding_unavailable");
+
+            matchedRecord = record;
+            matchedRoot = rootSegment;
+        }
+
+        if (pending.Count > 0) return Reply("binding_budget_exceeded");
+        if (matchedRecord == null || matchedRecord.Keys == null || !SafeIdentity(matchedRoot))
+            return Reply("person_binding_unavailable");
+
+        var fields = new List<(string Name, TypedValue Value)>();
+        var hasUniqueId = false;
+        var keys = matchedRecord.Keys.GetEnumerator();
+        for (var n = 0; keys.MoveNext(); n++)
+        {
+            if (n == MaxProperties) return Reply("binding_budget_exceeded");
+            var key = keys.Current;
+            if (!matchedRecord.TryGetValue(key, out var cell) || cell == null) continue;
+            var keyName = Inbox.PropertyName(key);
+            if (string.Equals(keyName, "UniqueId", StringComparison.Ordinal)) hasUniqueId = true;
+            if (IsCandidateField(keyName)) fields.Add((keyName, cell));
+        }
+
+        var id = new Observation();
+        var newgen = new Observation();
+        var female = new Observation();
+        var portrait = new Observation();
+        ObserveFields(fields, id, newgen, female, portrait);
+        if (!hasUniqueId || id.ObservedValue is not uint uid) return Reply("person_binding_unavailable");
+
+        var identity = PortraitIdentity(matchedRoot, uid);
+        if (!SafeIdentity(identity)) return Reply("person_binding_unavailable");
+        if (expected is null) return Reply("subject_only", identity);
+        if (!string.Equals(expected, identity, StringComparison.Ordinal))
+            return Reply("person_binding_mismatch");
+
+        return Reply("subject_bound", identity, id, newgen, female, portrait);
+    }
+
+    private static string PortraitIdentity(string matchedRoot, uint uid)
+    {
+        var payload = Encoding.UTF8.GetBytes($"{matchedRoot}\0{uid}");
+        var mac = HMACSHA256.HashData(SessionIdentitySalt, payload);
+        return $"player_report_portrait:{Convert.ToHexString(mac, 0, 16).ToLowerInvariant()}";
+    }
+
+    private static bool IsCandidateField(string name) =>
+        name is "UniqueId" or "PersonUniqueId" or "Person.UniqueId" or "objectID"
+            or "IsNewgen" or "IsNewGen" or "Person.IsNewgen" or "Person.IsNewGen"
+            or "Regenerated" or "Person.Regenerated"
+            or "IsPersonFemale" or "Person.IsPersonFemale"
+            or "PersonImageAddress" or "PortraitAddress";
+
+    private static void ObserveFields(
+        List<(string Name, TypedValue Value)> fields,
+        Observation id, Observation newgen, Observation female, Observation portrait)
+    {
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "UniqueId":
+                case "PersonUniqueId":
+                case "Person.UniqueId":
+                case "objectID":
+                    id.Add(field.Name, field.Value, ReadId);
+                    break;
+                case "IsNewgen":
+                case "IsNewGen":
+                case "Person.IsNewgen":
+                case "Person.IsNewGen":
+                case "Regenerated":
+                case "Person.Regenerated":
+                    newgen.Add(field.Name, field.Value, ReadBool);
+                    break;
+                case "IsPersonFemale":
+                case "Person.IsPersonFemale":
+                    female.Add(field.Name, field.Value, ReadBool);
+                    break;
+                case "PersonImageAddress":
+                case "PortraitAddress":
+                    portrait.Add(field.Name, field.Value, ReadPortraitKind);
+                    break;
+            }
         }
     }
 
@@ -246,9 +361,7 @@ internal static class NewGenEvidence
                 if (!SafeIdentity(identity)) return false;
                 People.Add(identity);
             }
-            else if (name is "UniqueId" or "PersonUniqueId" or "Person.UniqueId" or "objectID"
-                or "IsNewgen" or "IsNewGen" or "Person.IsNewgen" or "Person.IsNewGen"
-                or "IsPersonFemale" or "Person.IsPersonFemale" or "PersonImageAddress" or "PortraitAddress")
+            else if (IsCandidateField(name))
             {
                 Fields.Add((name, value));
             }
@@ -262,6 +375,8 @@ internal static class NewGenEvidence
         private object _value;
         private bool _wrongType;
         private bool _conflict;
+
+        public object ObservedValue => !_conflict && !_wrongType ? _value : null;
 
         public void Add(string name, TypedValue cell, Func<TypedValue, object> read)
         {
@@ -285,19 +400,37 @@ internal static class NewGenEvidence
         }
     }
 
+    private static bool CompatibleDeclared(string declared, string runtimeType) =>
+        declared == runtimeType
+        || declared is null or "" or "System.Object" or "Il2CppSystem.Object";
+
     private static object ReadBool(TypedValue value)
     {
-        if (value.DataType?.FullName != "System.Boolean") return null;
+        if (value == null || value.IsNull) return null;
         var raw = Inbox.Raw(value);
-        return raw?.GetIl2CppType().FullName == "System.Boolean" ? (object)raw.Unbox<bool>() : null;
+        var runtimeType = raw?.GetIl2CppType().FullName;
+        if (runtimeType != "System.Boolean" || !CompatibleDeclared(value.DataType?.FullName, runtimeType))
+            return null;
+        return (object)raw.Unbox<bool>();
     }
 
     private static object ReadId(TypedValue value)
     {
-        var type = value.DataType?.FullName;
+        if (value == null || value.IsNull) return null;
+        var declared = value.DataType?.FullName;
+        if (declared == "SI.Core.DynamicNumber")
+        {
+            var text = value.AsString();
+            return !string.IsNullOrEmpty(text)
+                && uint.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed)
+                && parsed > 0
+                ? (object)parsed
+                : null;
+        }
         var raw = Inbox.Raw(value);
-        if (raw is null || raw.GetIl2CppType().FullName != type) return null;
-        ulong number = type switch
+        var runtimeType = raw?.GetIl2CppType().FullName;
+        if (raw is null || runtimeType is null || !CompatibleDeclared(declared, runtimeType)) return null;
+        ulong number = runtimeType switch
         {
             "System.UInt32" => raw.Unbox<uint>(),
             "System.UInt64" => raw.Unbox<ulong>(),
@@ -317,8 +450,8 @@ internal static class NewGenEvidence
         if (string.IsNullOrEmpty(text) || text.Length > 160) return null;
         const string prefix = "newgen_";
         if (text.StartsWith(prefix, StringComparison.Ordinal)
-            && uint.TryParse(text.Substring(prefix.Length), System.Globalization.NumberStyles.None,
-                System.Globalization.CultureInfo.InvariantCulture, out var id) && id > 0)
+            && uint.TryParse(text.Substring(prefix.Length), NumberStyles.None,
+                CultureInfo.InvariantCulture, out var id) && id > 0)
             return "generated_texture";
         if (text.StartsWith("person_default", StringComparison.Ordinal)) return "default_silhouette";
         return "other";
