@@ -1681,28 +1681,58 @@ const CREATE_FOCUS_BTNS: [&str; 3] = [
 const COMPLETE_FOCUS_BTN: &str = "complete-focus-button";
 const IP_TACTICS_PANEL: &str = "ip-TacticsPanel";
 
+/// Confirm an open `GenericModalDialog` by polling for its primary confirm button (`SIButton`
+/// `buttons-button-primary-default` / `si-visible-primary` or `dialog_button` `SIText`), pressing
+/// it, and verifying the dialog closes (#425). Returns `Ok(false)` when no modal opened, `Ok(true)`
+/// once the modal is confirmed closed, or `Err(not_confirmed)` if a modal opened and could not be
+/// dismissed (fail closed — never leave a modal open while claiming confirmation).
 fn confirm_modal_if_open() -> Result<bool, ToolError> {
-    let modal_open = panel_opens("GenericModalDialog", 10)?;
-    if !modal_open {
+    if !panel_opens("GenericModalDialog", 15)? {
         return Ok(false);
     }
-    if let Some(modal) = find(json!({ "name": "GenericModalDialog", "limit": 3 }))?
-        .into_iter()
-        .next()
-    {
+    let targets = poll_for(MODAL_TRIES, || {
+        let modals = find(json!({ "name": "GenericModalDialog", "limit": 5 }))?;
+        let Some(modal) = modals.iter().find(|el| el.shown).or_else(|| modals.first()) else {
+            return Ok(None);
+        };
+        let buttons = shown(json!({ "type": "SIButton", "under": modal.path, "limit": 20 }))?;
+        let primary_btn = buttons.into_iter().find(|b| {
+            b.enabled
+                && (b.name.as_deref() == Some("buttons-button-primary-default")
+                    || b.under("buttons-button-primary-default")
+                    || b.under("si-visible-primary"))
+        });
         let modal_texts = shown(json!({ "type": "SIText", "under": modal.path, "limit": 30 }))?;
-        if let Some(confirm_btn) = crate::game::career::dialog_button(&modal_texts, true) {
-            press(&confirm_btn)?;
-            for _ in 0..10 {
-                pause();
-                if !panel_open("GenericModalDialog")? {
-                    return Ok(true);
-                }
-            }
-            return Ok(!panel_open("GenericModalDialog")?);
+        let primary_text = crate::game::career::dialog_button(&modal_texts, true);
+        if primary_btn.is_none() && primary_text.is_none() {
+            return Ok(None);
+        }
+        Ok(Some((primary_btn, primary_text)))
+    })?;
+
+    let Some((primary_btn, primary_text)) = targets else {
+        return Err(not_confirmed(
+            "GenericModalDialog",
+            "confirmation modal opened without a bindable Confirm button",
+        ));
+    };
+
+    // Prefer the clickable SIButton over its inner SIText; if the modal stays open after pressing
+    // the first candidate, try the alternate once before failing closed.
+    let candidates: Vec<Element> = [primary_btn, primary_text].into_iter().flatten().collect();
+    for candidate in candidates {
+        press(&candidate)?;
+        if panel_closes("GenericModalDialog", MODAL_TRIES)? {
+            return Ok(true);
         }
     }
-    Ok(false)
+    if panel_open("GenericModalDialog")? {
+        return Err(not_confirmed(
+            "GenericModalDialog",
+            "confirmation modal remained open after pressing Confirm",
+        ));
+    }
+    Ok(true)
 }
 
 fn edit_focus(arguments: &Value) -> ToolResult {
@@ -2643,6 +2673,8 @@ pub fn scouting_focus_manage(arguments: &Value) -> ToolResult {
             .unwrap_or_default();
 
         let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRY)?;
+        let before = parse_focuses(&read_texts(&root)?);
+        let count_before = before["count"].as_u64().unwrap_or(0);
         let create_wrap = wait_for(FOCUS_TOOL, "Create Focus button showing", || {
             for btn_name in CREATE_FOCUS_BTNS {
                 if let Some(el) = find(json!({ "name": btn_name, "under": root, "limit": 5 }))?
@@ -2753,7 +2785,52 @@ pub fn scouting_focus_manage(arguments: &Value) -> ToolResult {
         press(&confirm_btn)?;
         pause();
         let dialog_confirmed = confirm_modal_if_open()?;
-        let after = parse_focuses(&read_texts(&root)?);
+        if !panel_closes(FOCUS_DIALOG, MODAL_TRIES)? {
+            return Err(not_confirmed(
+                FOCUS_DIALOG,
+                "focus creation dialog did not close after confirmation",
+            ));
+        }
+        let expected_name_lower =
+            name.map(|n| n.chars().take(25).collect::<String>().to_lowercase());
+        let focus_appeared = |parsed: &Value| {
+            let after_count = parsed["count"].as_u64().unwrap_or(0);
+            if after_count > count_before {
+                return true;
+            }
+            if let Some(ref want) = expected_name_lower
+                && parsed["focuses"].as_array().is_some_and(|arr| {
+                    arr.iter().any(|f| {
+                        f["name"]
+                            .as_str()
+                            .is_some_and(|n| n.to_lowercase() == *want)
+                    })
+                })
+            {
+                return true;
+            }
+            false
+        };
+        let (appeared, after) = if count_before > 0 || dialog_confirmed || name.is_some() {
+            read_until(
+                READ_BACK_TRIES,
+                || Ok(parse_focuses(&read_texts(&root)?)),
+                focus_appeared,
+            )?
+        } else {
+            let parsed = parse_focuses(&read_texts(&root)?);
+            (true, parsed)
+        };
+        if !appeared {
+            return Err(not_confirmed(
+                FOCUS_TOOL,
+                format!(
+                    "focus creation was not reflected in active focuses (count remained {} -> {})",
+                    count_before,
+                    after["count"].as_u64().unwrap_or(0)
+                ),
+            ));
+        }
         return Ok(json!({
             "action": "create",
             "confirmed": true,
@@ -2761,6 +2838,7 @@ pub fn scouting_focus_manage(arguments: &Value) -> ToolResult {
             "name": name,
             "positions": selected_positions,
             "priority": priority,
+            "count_before": count_before,
             "focuses_after": after["focuses"],
             "count_after": after["count"],
         }));
@@ -2830,15 +2908,31 @@ pub fn scouting_focus_manage(arguments: &Value) -> ToolResult {
         .into_iter()
         .next()
         .unwrap_or_else(|| wrap.clone());
+    let count_before = before["count"].as_u64().unwrap_or(focuses.len() as u64);
     press(&btn)?;
     pause();
     let dialog_confirmed = confirm_modal_if_open()?;
-    let after = parse_focuses(&read_texts(&root)?);
+    let (decreased, after) = read_until(
+        READ_BACK_TRIES,
+        || Ok(parse_focuses(&read_texts(&root)?)),
+        |parsed| parsed["count"].as_u64().unwrap_or(count_before) < count_before,
+    )?;
+    if !decreased {
+        return Err(not_confirmed(
+            FOCUS_TOOL,
+            format!(
+                "focus completion was not reflected in active focuses (count remained {} -> {})",
+                count_before,
+                after["count"].as_u64().unwrap_or(count_before)
+            ),
+        ));
+    }
     Ok(json!({
         "action": "complete",
         "confirmed": true,
         "dialog_confirmed": dialog_confirmed,
         "focus": matched_name,
+        "count_before": count_before,
         "count_after": after["count"],
         "focuses_after": after["focuses"],
     }))
@@ -6929,6 +7023,207 @@ mod tests {
             .unwrap_or_else(|err| panic!("{button}: {err:?}"));
         assert_eq!(reply["action"], json!("create"));
         state.lock().unwrap().pressed.clone()
+    }
+
+    #[test]
+    fn focus_create_confirms_modal_button_and_fails_closed_when_stuck_or_uncounted() {
+        use std::sync::{Arc, Mutex};
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use crate::game::ui::fake;
+        use crate::reply::Code;
+
+        #[derive(Clone, Copy)]
+        enum Mode {
+            ConfirmsAndAdds,
+            StuckModal,
+            NoRowAdded,
+        }
+
+        for mode in [Mode::ConfirmsAndAdds, Mode::StuckModal, Mode::NoRowAdded] {
+            #[derive(Default)]
+            struct State {
+                dialog: bool,
+                step_two: bool,
+                modal: bool,
+                added: bool,
+                pressed: Vec<String>,
+            }
+            let state = Arc::new(Mutex::new(State::default()));
+            let st = state.clone();
+            let server = ScriptedServer::start(move |line| {
+                let req: Value = serde_json::from_str(line).unwrap();
+                let mut st = st.lock().unwrap();
+                let mut elements = vec![
+                    fake::element("0/tool", Some(FOCUS_TOOL), "View", None, &[]),
+                    fake::element(
+                        "0/tool/create",
+                        Some("create-focus-max-res-button"),
+                        "View",
+                        None,
+                        &[FOCUS_TOOL],
+                    ),
+                    fake::element(
+                        "0/tool/create/btn",
+                        None,
+                        "SIButton",
+                        None,
+                        &["create-focus-max-res-button"],
+                    ),
+                    fake::element(
+                        "0/tool/r0/n",
+                        Some("text"),
+                        "SIText",
+                        Some("Premier League"),
+                        &[FOCUS_TOOL],
+                    ),
+                    fake::element(
+                        "0/tool/r0/c",
+                        None,
+                        "SIText",
+                        Some("10 resultados"),
+                        &[FOCUS_TOOL],
+                    ),
+                ];
+                if st.added {
+                    elements.push(fake::element(
+                        "0/tool/r1/n",
+                        Some("text"),
+                        "SIText",
+                        Some("Audit Focus"),
+                        &[FOCUS_TOOL],
+                    ));
+                    elements.push(fake::element(
+                        "0/tool/r1/c",
+                        None,
+                        "SIText",
+                        Some("0 resultados"),
+                        &[FOCUS_TOOL],
+                    ));
+                }
+                if st.dialog {
+                    elements.push(fake::element(
+                        "0/dlg",
+                        Some(FOCUS_DIALOG),
+                        "View",
+                        None,
+                        &[],
+                    ));
+                    elements.push(fake::element(
+                        "0/dlg/next",
+                        None,
+                        "SIButton",
+                        None,
+                        &["NextButton"],
+                    ));
+                    if st.step_two {
+                        elements.push(fake::element(
+                            "0/dlg/confirm",
+                            None,
+                            "SIButton",
+                            None,
+                            &["ConfirmButtonVisible"],
+                        ));
+                    }
+                }
+                if st.modal {
+                    elements.push(fake::element(
+                        "0/modal",
+                        Some("GenericModalDialog"),
+                        "View",
+                        None,
+                        &[],
+                    ));
+                    elements.push(fake::element(
+                        "0/modal/title",
+                        Some("dialog-title"),
+                        "SIText",
+                        Some("Are you sure you want to confirm this Focus?"),
+                        &["GenericModalDialog"],
+                    ));
+                    elements.push(fake::element(
+                        "0/modal/ok_btn",
+                        Some("buttons-button-primary-default"),
+                        "SIButton",
+                        None,
+                        &["si-visible-primary", "GenericModalDialog"],
+                    ));
+                    elements.push(fake::element(
+                        "0/modal/ok_btn/txt",
+                        Some("text"),
+                        "SIText",
+                        Some("Confirm"),
+                        &[
+                            "buttons-button-primary-default",
+                            "si-visible-primary",
+                            "GenericModalDialog",
+                        ],
+                    ));
+                }
+                let result = match req["op"].as_str().unwrap() {
+                    "game_state" => {
+                        let mut panels = vec![RECRUITMENT_SCREEN, FOCUS_TOOL];
+                        if st.dialog {
+                            panels.push(FOCUS_DIALOG);
+                        }
+                        if st.modal {
+                            panels.push("GenericModalDialog");
+                        }
+                        json!({ "open_panels": panels })
+                    }
+                    "ui_find" => fake::find(&elements, &req),
+                    "ui_press" => {
+                        let path = req["path"].as_str().unwrap().to_string();
+                        match path.as_str() {
+                            "0/tool/create/btn" => st.dialog = true,
+                            "0/dlg/next" => st.step_two = true,
+                            "0/dlg/confirm" => st.modal = true,
+                            "0/modal/ok_btn" => match mode {
+                                Mode::ConfirmsAndAdds => {
+                                    st.modal = false;
+                                    st.dialog = false;
+                                    st.added = true;
+                                }
+                                Mode::StuckModal => {}
+                                Mode::NoRowAdded => {
+                                    st.modal = false;
+                                    st.dialog = false;
+                                }
+                            },
+                            _ => {}
+                        }
+                        st.pressed.push(path);
+                        json!({ "via": "SIButton.Submit" })
+                    }
+                    "translations" => json!({ "strings": {} }),
+                    other => panic!("unexpected op {other}"),
+                };
+                json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let res = scouting_focus_manage(&json!({ "action": "create", "apply": true }));
+            match mode {
+                Mode::ConfirmsAndAdds => {
+                    let reply = res.expect("modal confirm + new focus succeeds (#425)");
+                    assert_eq!(reply["confirmed"], json!(true));
+                    assert_eq!(reply["dialog_confirmed"], json!(true));
+                    assert_eq!(reply["count_before"], json!(1));
+                    assert_eq!(reply["count_after"], json!(2));
+                    assert!(
+                        state
+                            .lock()
+                            .unwrap()
+                            .pressed
+                            .contains(&"0/modal/ok_btn".to_string())
+                    );
+                }
+                Mode::StuckModal | Mode::NoRowAdded => {
+                    let err =
+                        res.expect_err("stuck modal or unchanged count must fail closed (#425)");
+                    assert_eq!(err.code, Code::NotConfirmed);
+                }
+            }
+        }
     }
 
     #[test]
