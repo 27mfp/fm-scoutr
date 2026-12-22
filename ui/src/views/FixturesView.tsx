@@ -20,10 +20,13 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { CompetitionsPanel } from "@/components/fixtures/CompetitionsPanel";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   clubBadgeUrl,
   ipc,
+  type FixtureMatchStatDto,
   type FixtureRowDto,
   type FixturesDto,
 } from "@/lib/ipc";
@@ -68,7 +71,7 @@ function MatchCrest({
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center justify-center rounded-lg border border-border/70 bg-[var(--bg-elevated)] font-semibold text-emerald-400",
+        "flex shrink-0 items-center justify-center rounded-lg border border-border/70 bg-[var(--bg-elevated)] font-semibold text-emerald-700 dark:text-emerald-400",
         sizeClass
       )}
     >
@@ -80,11 +83,11 @@ function MatchCrest({
 function resultBadgeClass(res: "W" | "D" | "L" | null): string {
   switch (res) {
     case "W":
-      return "border-emerald-500/45 bg-emerald-500/15 text-emerald-300";
+      return "border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300";
     case "D":
-      return "border-amber-500/45 bg-amber-500/15 text-amber-300";
+      return "border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300";
     case "L":
-      return "border-rose-500/45 bg-rose-500/15 text-rose-300";
+      return "border-rose-500/45 bg-rose-500/15 text-rose-700 dark:text-rose-300";
     default:
       return "border-border bg-muted/40 text-muted-foreground";
   }
@@ -105,6 +108,7 @@ export default function FixturesView() {
 
   const activeSave = useActiveSave();
   const activeSnapshotId = useAppStore((s) => s.activeSnapshotId);
+  const activeSavePath = useAppStore((s) => s.activeSavePath);
   const preferences = useAppStore((s) => s.preferences);
   const openManageProposal = useAppStore((s) => s.openManageProposal);
   const filterPlayersByClub = useAppStore((s) => s.filterPlayersByClub);
@@ -113,20 +117,23 @@ export default function FixturesView() {
 
   const [fixtures, setFixtures] = React.useState<FixturesDto | null>(null);
   const [loading, setLoading] = React.useState(false);
+  const [subTab, setSubTab] = React.useState<"schedule" | "competitions">("schedule");
   const [filter, setFilter] = React.useState<FixtureFilter>("all");
+  const [matchStats, setMatchStats] = React.useState<FixtureMatchStatDto[]>([]);
+  const [matchStatsLoading, setMatchStatsLoading] = React.useState(false);
   const [search, setSearch] = React.useState("");
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = React.useState(0);
 
   React.useEffect(() => {
-    if (activeSnapshotId == null) {
+    if (!activeSavePath && activeSnapshotId == null) {
       setFixtures(null);
       return;
     }
     let cancelled = false;
     setLoading(true);
     ipc
-      .fixturesRead(activeSnapshotId, activeSave?.clubUid ?? null)
+      .fixturesRead(activeSnapshotId ?? 0, activeSave?.clubUid ?? null)
       .then((dto) => {
         if (cancelled) return;
         setFixtures(dto);
@@ -145,7 +152,7 @@ export default function FixturesView() {
     return () => {
       cancelled = true;
     };
-  }, [activeSnapshotId, activeSave?.clubUid, reloadNonce]);
+  }, [activeSavePath, activeSnapshotId, activeSave?.clubUid, reloadNonce]);
 
   const summary = React.useMemo(() => {
     const played = fixtures?.recent ?? [];
@@ -190,6 +197,30 @@ export default function FixturesView() {
     return all.find((f) => f.id === selectedId) ?? visibleFixtures[0] ?? null;
   }, [fixtures, selectedId, visibleFixtures]);
 
+  React.useEffect(() => {
+    if (!selectedFixture || !selectedFixture.played || activeSnapshotId == null) {
+      setMatchStats([]);
+      return;
+    }
+    let cancelled = false;
+    setMatchStatsLoading(true);
+    const opp = selectedFixture.isManagedHome ? selectedFixture.awayClub : selectedFixture.homeClub;
+    ipc
+      .fixtureMatchStatsRead(activeSnapshotId, selectedFixture.date, opp)
+      .then((rows) => {
+        if (!cancelled) setMatchStats(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setMatchStats([]);
+      })
+      .finally(() => {
+        if (!cancelled) setMatchStatsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedFixture, activeSnapshotId]);
+
   const handleAskOpenCodeMatch = async (fx: FixtureRowDto) => {
     const chat = useChatStore.getState();
     const app = useAppStore.getState();
@@ -226,18 +257,18 @@ export default function FixturesView() {
     });
   };
 
-  if (!activeSave || activeSnapshotId == null) {
+  if (!activeSavePath && activeSnapshotId == null) {
     return (
       <div className="mx-auto flex h-full max-w-xl flex-col items-center justify-center gap-4 p-8 text-center">
-        <div className="flex size-12 items-center justify-center rounded-2xl border border-border bg-[var(--bg-surface)] text-emerald-400">
+        <div className="flex size-12 items-center justify-center rounded-2xl border border-border bg-[var(--bg-surface)] text-emerald-600 dark:text-emerald-400">
           <CalendarDays className="size-6" />
         </div>
         <div>
           <h2 className="text-base font-semibold text-foreground">{t("saves.noCareer")}</h2>
           <p className="mt-1 text-xs text-muted-foreground">
             {tr(
-              "Import a save snapshot to inspect your upcoming schedule and played match results.",
-              "Importa um snapshot para consultar o calendário e os resultados dos jogos disputados."
+              "Select a Football Manager save to inspect your upcoming schedule and played match results.",
+              "Seleciona uma gravação do Football Manager para consultar o calendário e os resultados dos jogos disputados."
             )}
           </p>
         </div>
@@ -264,7 +295,7 @@ export default function FixturesView() {
             {t("view.fixtures")}
           </h1>
           <p className="text-xs text-muted-foreground">
-            {fixtures?.clubName ?? activeSave.clubName} ·{" "}
+            {fixtures?.clubName ?? activeSave?.clubName ?? ""} ·{" "}
             {tr(
               "Upcoming schedule & played match inspector",
               "Calendário de jogos e inspetor de resultados"
@@ -275,16 +306,33 @@ export default function FixturesView() {
         <div className="flex flex-wrap items-center gap-2">
           {/* W-D-L Summary Strip */}
           <div className="flex items-center gap-1.5 rounded-lg border border-border/80 bg-[var(--bg-surface)] px-2.5 py-1 text-xs tabular-nums">
-            <span className="font-semibold text-emerald-400">{summary.w}W</span>
+            <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+              {summary.w}W
+            </span>
             <span className="text-muted-foreground">·</span>
-            <span className="font-semibold text-amber-300">{summary.d}D</span>
+            <span className="font-semibold text-amber-700 dark:text-amber-300">
+              {summary.d}D
+            </span>
             <span className="text-muted-foreground">·</span>
-            <span className="font-semibold text-rose-400">{summary.l}L</span>
+            <span className="font-semibold text-rose-600 dark:text-rose-400">
+              {summary.l}L
+            </span>
             <span className="mx-1 h-3 w-px bg-border" />
             <span className="text-muted-foreground">
               {summary.gf}:{summary.ga} ({summary.gd >= 0 ? `+${summary.gd}` : summary.gd})
             </span>
           </div>
+
+          <Tabs value={subTab} onValueChange={(v) => setSubTab(v as "schedule" | "competitions")}>
+            <TabsList>
+              <TabsTrigger value="schedule" className="text-xs">
+                {tr("Fixtures", "Calendário")}
+              </TabsTrigger>
+              <TabsTrigger value="competitions" className="text-xs">
+                {tr("Standings & Leaders", "Classificações e Líderes")}
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
 
           <Button
             type="button"
@@ -300,6 +348,12 @@ export default function FixturesView() {
         </div>
       </div>
 
+      {subTab === "competitions" && activeSnapshotId != null ? (
+        <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+          <CompetitionsPanel snapshotId={activeSnapshotId} />
+        </div>
+      ) : (
+      <>
       {/* Filter Chips + Search Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/80 bg-[var(--bg-surface)] px-3.5 py-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -329,7 +383,7 @@ export default function FixturesView() {
               className={cn(
                 "inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors",
                 filter === chip.key
-                  ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-300"
+                  ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                   : "border-border/80 bg-[var(--bg-canvas)] text-muted-foreground hover:text-foreground"
               )}
             >
@@ -377,18 +431,25 @@ export default function FixturesView() {
                     : fx.homeClubUniqueId;
                   const isSelected = selectedFixture?.id === fx.id;
                   const days = !fx.played
-                    ? daysBetween(fx.date, activeSave.gameDate)
+                    ? daysBetween(fx.date, activeSave?.gameDate ?? null)
                     : null;
 
                   return (
-                    <button
+                    <div
                       key={fx.id}
-                      type="button"
+                      role="button"
+                      tabIndex={0}
                       onClick={() => setSelectedId(fx.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setSelectedId(fx.id);
+                        }
+                      }}
                       className={cn(
-                        "flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs transition-colors hover:bg-muted/45",
+                        "flex w-full cursor-pointer items-center justify-between gap-3 py-2.5 pl-3.5 pr-4 text-left text-xs transition-colors hover:bg-muted/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500/70",
                         isSelected &&
-                          "border-l-2 border-l-emerald-500 bg-emerald-500/[0.07]"
+                          "border-l-2 border-l-emerald-500 bg-emerald-500/[0.08]"
                       )}
                     >
                       <div className="flex min-w-0 items-center gap-3">
@@ -399,8 +460,8 @@ export default function FixturesView() {
                           className={cn(
                             "inline-flex size-5 shrink-0 items-center justify-center rounded border text-[10px] font-bold",
                             fx.isManagedHome
-                              ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                              : "border-sky-500/40 bg-sky-500/15 text-sky-300"
+                              ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                              : "border-sky-500/40 bg-sky-500/15 text-sky-700 dark:text-sky-300"
                           )}
                         >
                           {fx.isManagedHome ? "H" : "A"}
@@ -444,7 +505,7 @@ export default function FixturesView() {
                           </Badge>
                         )}
                       </div>
-                    </button>
+                    </div>
                   );
                 })
               )}
@@ -461,7 +522,7 @@ export default function FixturesView() {
                       variant="secondary"
                       className="gap-1 border border-border/70 bg-[var(--bg-elevated)] text-[11px]"
                     >
-                      <Trophy className="size-3 text-amber-400" />
+                      <Trophy className="size-3 text-amber-600 dark:text-amber-400" />
                       {selectedFixture.competition}
                     </Badge>
                     <Badge
@@ -470,7 +531,7 @@ export default function FixturesView() {
                         "text-[11px] tabular-nums",
                         selectedFixture.played
                           ? resultBadgeClass(selectedFixture.result)
-                          : "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+                          : "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
                       )}
                     >
                       {selectedFixture.played
@@ -503,7 +564,7 @@ export default function FixturesView() {
                         className={cn(
                           "line-clamp-2 text-xs font-semibold",
                           selectedFixture.isManagedHome
-                            ? "text-emerald-400"
+                            ? "text-emerald-600 dark:text-emerald-400"
                             : "text-foreground"
                         )}
                       >
@@ -536,7 +597,7 @@ export default function FixturesView() {
                           )}
                         </>
                       ) : (
-                        <div className="rounded-lg border border-border/80 bg-[var(--bg-surface)] px-3 py-1.5 font-mono text-sm font-bold text-emerald-400">
+                        <div className="rounded-lg border border-border/80 bg-[var(--bg-surface)] px-3 py-1.5 font-mono text-sm font-bold text-emerald-600 dark:text-emerald-400">
                           VS
                         </div>
                       )}
@@ -552,7 +613,7 @@ export default function FixturesView() {
                         className={cn(
                           "line-clamp-2 text-xs font-semibold",
                           !selectedFixture.isManagedHome
-                            ? "text-emerald-400"
+                            ? "text-emerald-600 dark:text-emerald-400"
                             : "text-foreground"
                         )}
                       >
@@ -564,40 +625,40 @@ export default function FixturesView() {
                     </div>
                   </div>
 
-                  {/* Quick Actions */}
+                  {/* Cleanly Aligned Action Buttons */}
                   <div className="flex flex-col gap-2">
                     <Button
                       type="button"
                       size="sm"
                       onClick={() => void handleAskOpenCodeMatch(selectedFixture)}
-                      className="w-full justify-start gap-2"
+                      className="w-full justify-start gap-2 text-xs"
                     >
-                      <Bot className="size-4" />
-                      {selectedFixture.played
-                        ? tr(
-                            "Ask OpenCode for Post-Match Review",
-                            "Pedir Análise Pós-Jogo ao OpenCode"
-                          )
-                        : tr(
-                            "Ask OpenCode for Match Prep Briefing",
-                            "Pedir Preparação de Jogo ao OpenCode"
-                          )}
+                      <Bot className="size-3.5 shrink-0" />
+                      <span className="truncate">
+                        {selectedFixture.played
+                          ? tr(
+                              "Ask OpenCode for Post-Match Review",
+                              "Pedir Análise Pós-Jogo ao OpenCode"
+                            )
+                          : tr(
+                              "Ask OpenCode for Match Prep Briefing",
+                              "Pedir Preparação de Jogo ao OpenCode"
+                            )}
+                      </span>
                     </Button>
 
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <Button
                         type="button"
                         size="sm"
                         variant="outline"
-                        onClick={() =>
-                          openManageProposal("game_match_status", {
-                            fixture_id: selectedFixture.id,
-                          })
-                        }
-                        className="gap-1.5 text-xs"
+                        onClick={() => openManageProposal("game_match_play", {})}
+                        className="w-full justify-start gap-1.5 text-xs"
                       >
-                        <Swords className="size-3.5" />
-                        {tr("Manage → Match Day", "Gestão → Dia de Jogo")}
+                        <Swords className="size-3.5 shrink-0" />
+                        <span className="truncate">
+                          {tr("Manage → Match Day", "Gestão → Dia de Jogo")}
+                        </span>
                       </Button>
                       <Button
                         type="button"
@@ -610,32 +671,66 @@ export default function FixturesView() {
                               : selectedFixture.homeClub
                           )
                         }
-                        className="gap-1.5 text-xs"
+                        className="w-full justify-start gap-1.5 text-xs"
                       >
-                        <Users className="size-3.5" />
-                        {tr("Scout Opponent", "Observar Adversário")}
+                        <Users className="size-3.5 shrink-0" />
+                        <span className="truncate">
+                          {tr("Scout Opponent", "Observar Adversário")}
+                        </span>
                       </Button>
                     </div>
+
+                    {selectedFixture.played && (
+                      <div className="space-y-1.5 rounded-lg border border-border/60 bg-[var(--bg-canvas)] p-2.5 text-xs">
+                        <div className="flex items-center justify-between font-semibold text-foreground">
+                          <span>{tr("Match Depth Stats", "Estatísticas Individuais do Jogo")}</span>
+                          <span className="text-[10px] text-muted-foreground">
+                            {matchStats.length} {tr("records", "registos")}
+                          </span>
+                        </div>
+                        {matchStatsLoading ? (
+                          <div className="text-[11px] text-muted-foreground">
+                            {tr("Loading player match stats...", "A carregar estatísticas...")}
+                          </div>
+                        ) : matchStats.length === 0 ? (
+                          <div className="text-[11px] text-muted-foreground">
+                            {tr(
+                              "No per-player match stats recorded in this save for this fixture.",
+                              "Sem estatísticas individuais registadas nesta gravação para este jogo."
+                            )}
+                          </div>
+                        ) : (
+                          <div className="max-h-44 space-y-1 overflow-auto">
+                            {matchStats.slice(0, 18).map((ms, i) => (
+                              <div key={`${ms.playerName}-${i}`} className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="truncate font-medium text-foreground">
+                                  {ms.playerName} {ms.position ? `(${ms.position})` : ""}
+                                </span>
+                                <span className="shrink-0 font-mono tabular-nums text-muted-foreground">
+                                  {ms.minutes != null ? `${ms.minutes}' ` : ""}
+                                  {ms.goals ? `${ms.goals}G ` : ""}
+                                  {ms.assists ? `${ms.assists}A ` : ""}
+                                  {ms.rating != null ? `★${ms.rating.toFixed(1)}` : ""}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {!selectedFixture.played && (
                       <Button
                         type="button"
                         size="sm"
-                        variant="ghost"
-                        onClick={() =>
-                          openManageProposal("game_opposition_report_read", {
-                            opponent: selectedFixture.isManagedHome
-                              ? selectedFixture.awayClub
-                              : selectedFixture.homeClub,
-                            club_uid: selectedFixture.isManagedHome
-                              ? selectedFixture.awayClubUid
-                              : selectedFixture.homeClubUid,
-                          })
-                        }
+                        variant="outline"
+                        onClick={() => openManageProposal("game_opponent_report_read", {})}
                         className="w-full justify-start gap-2 text-xs text-muted-foreground hover:text-foreground"
                       >
-                        <Shield className="size-3.5" />
-                        {tr("Open Live Opposition Report", "Abrir Relatório do Adversário")}
+                        <Shield className="size-3.5 shrink-0" />
+                        <span className="truncate">
+                          {tr("Open Live Opposition Report", "Abrir Relatório do Adversário")}
+                        </span>
                       </Button>
                     )}
                   </div>
@@ -653,6 +748,8 @@ export default function FixturesView() {
             )}
           </div>
         </div>
+      )}
+      </>
       )}
     </div>
   );

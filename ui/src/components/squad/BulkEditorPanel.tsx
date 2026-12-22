@@ -2,552 +2,606 @@ import * as React from "react";
 import { toast } from "sonner";
 import {
   AlertTriangle,
-  ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
-  Check,
-  ChevronDown,
-  HeartPulse,
+  BookmarkPlus,
+  CheckCircle2,
   Loader2,
+  Plus,
+  ShieldAlert,
   Sparkles,
-  Wrench,
+  Trash2,
+  Undo2,
+  Users,
+  Wand2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import {
-  Collapsible,
-  CollapsibleContent,
-} from "@/components/ui/collapsible";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
 import {
   ipc,
+  type CustomFieldOpDto,
   type SquadBulkPresetDto,
   type SquadPlayerDto,
+  type WritableFieldSpecDto,
 } from "@/lib/ipc";
-import {
-  abilityColorClass,
-  formatGameDate,
-  formatMoney,
-  wagePeriodSuffix,
-} from "@/lib/theme";
 import { cn } from "@/lib/utils";
-import { useAppStore, useLanguage } from "@/stores/appStore";
+import { useActiveSave, useAppStore, useLanguage } from "@/stores/appStore";
 
-type SquadSortKey =
-  | "name"
-  | "position"
-  | "age"
-  | "ca"
-  | "pa"
-  | "condition"
-  | "sharpness"
-  | "wage"
-  | "contractEnd";
-
-export interface BulkEditorPanelProps {
-  players: SquadPlayerDto[];
+interface BulkEditorPanelProps {
   savePath: string | null;
-  onPlayerClick: (uid: number) => void;
+  players: SquadPlayerDto[];
+  selectedUids?: number[];
+  onPlayerClick?: (uid: number) => void;
+  onClearSelection?: () => void;
   onApplied?: () => void;
+  className?: string;
 }
 
 export function BulkEditorPanel({
-  players,
   savePath,
+  players,
+  selectedUids: externalSelectedUids,
   onPlayerClick,
+  onClearSelection,
   onApplied,
+  className,
 }: BulkEditorPanelProps) {
+  const [localSelectedUids, setLocalSelectedUids] = React.useState<number[]>([]);
+  const selectedUids = externalSelectedUids && externalSelectedUids.length > 0 ? externalSelectedUids : localSelectedUids;
+  const toggleLocalPlayer = (uid: number) => {
+    setLocalSelectedUids((prev) => (prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid]));
+  };
+  const clearAllSelection = () => {
+    setLocalSelectedUids([]);
+    onClearSelection?.();
+  };
   const lang = useLanguage();
-  const tr = React.useCallback((en: string, pt: string) => (lang === "pt" ? pt : en), [lang]);
-  const preferences = useAppStore((s) => s.preferences);
+  const isPt = lang === "pt";
+  const tr = (en: string, pt: string) => (isPt ? pt : en);
 
-  const [sortKey, setSortKey] = React.useState<SquadSortKey>("ca");
-  const [sortDir, setSortDir] = React.useState<"asc" | "desc">("desc");
-  const [selectedUids, setSelectedUids] = React.useState<number[]>([]);
+  const activeSave = useActiveSave();
+  const refreshSaves = useAppStore((s) => s.refreshSaves);
+  const isBorrowedLayout = Boolean(activeSave && activeSave.knownBuild === false);
 
-  const [bulkOpen, setBulkOpen] = React.useState(false);
   const [presets, setPresets] = React.useState<SquadBulkPresetDto[]>([]);
-  const [armedPresetId, setArmedPresetId] = React.useState<string | null>(null);
-  const [applyingId, setApplyingId] = React.useState<string | null>(null);
+  const [writableFields, setWritableFields] = React.useState<WritableFieldSpecDto[]>([]);
+  const [loading, setLoading] = React.useState(false);
+
+  const [mode, setMode] = React.useState<"preset" | "custom">("preset");
+  const [selectedPresetId, setSelectedPresetId] = React.useState<string | null>(null);
+  const [firstTeamOnly, setFirstTeamOnly] = React.useState(true);
+  const [allowBorrowed, setAllowBorrowed] = React.useState(false);
+  const [applying, setApplying] = React.useState(false);
+  const [lastResult, setLastResult] = React.useState<{
+    affectedCount: number;
+    edits?: number;
+    outputPath?: string;
+    journalPath?: string;
+  } | null>(null);
+  const [undoing, setUndoing] = React.useState(false);
+
+  // Custom 63-field rule builder state
+  const [customRules, setCustomRules] = React.useState<CustomFieldOpDto[]>([
+    { field: "condition", op: "at_least", value: 9500 },
+  ]);
+  const [newPresetName, setNewPresetName] = React.useState("");
+  const [savingPreset, setSavingPreset] = React.useState(false);
 
   React.useEffect(() => {
-    ipc
-      .squadBulkPresets()
-      .then((list) => setPresets(list))
-      .catch(() => {});
+    let cancelled = false;
+    setLoading(true);
+    Promise.all([ipc.squadBulkPresets(), ipc.squadWritableFields()])
+      .then(([pList, fList]) => {
+        if (cancelled) return;
+        setPresets(pList);
+        setWritableFields(fList);
+        if (pList.length > 0) setSelectedPresetId((prev) => prev ?? pList[0].id);
+      })
+      .catch((err) => {
+        if (!cancelled) toast.error(String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  const sortedPlayers = React.useMemo(() => {
-    const dir = sortDir === "desc" ? -1 : 1;
-    return [...players].sort((a, b) => {
-      switch (sortKey) {
-        case "name":
-          return a.name.localeCompare(b.name) * dir;
-        case "position":
-          return a.position.localeCompare(b.position) * dir;
-        case "age":
-          return (a.age - b.age) * dir;
-        case "ca":
-          return ((a.ca ?? -1) - (b.ca ?? -1)) * dir;
-        case "pa":
-          return ((a.pa ?? -1) - (b.pa ?? -1)) * dir;
-        case "condition":
-          return ((a.condition ?? -1) - (b.condition ?? -1)) * dir;
-        case "sharpness":
-          return ((a.sharpness ?? -1) - (b.sharpness ?? -1)) * dir;
-        case "wage":
-          return ((a.wage ?? -1) - (b.wage ?? -1)) * dir;
-        case "contractEnd":
-          return (a.contractEnd ?? "").localeCompare(b.contractEnd ?? "") * dir;
-      }
-    });
-  }, [players, sortKey, sortDir]);
+  const targetCount = React.useMemo(() => {
+    if (selectedUids.length > 0) return selectedUids.length;
+    if (firstTeamOnly) return players.filter((p) => p.squadUnit === "senior").length;
+    return players.length;
+  }, [selectedUids, firstTeamOnly, players]);
 
-  const toggleSort = (key: SquadSortKey) => {
-    if (sortKey === key) {
-      setSortDir((d) => (d === "desc" ? "asc" : "desc"));
-    } else {
-      setSortKey(key);
-      setSortDir(key === "name" || key === "position" ? "asc" : "desc");
-    }
+  const activePreset = React.useMemo(
+    () => presets.find((p) => p.id === selectedPresetId) ?? null,
+    [presets, selectedPresetId]
+  );
+
+  const handleAddRule = () => {
+    const first = writableFields[0]?.key ?? "condition";
+    setCustomRules((prev) => [...prev, { field: first, op: "set", value: 15 }]);
   };
 
-  const renderSortIcon = (key: SquadSortKey) => {
-    if (sortKey !== key) return <ArrowUpDown className="size-3 opacity-35" />;
-    return sortDir === "desc" ? (
-      <ArrowDown className="size-3 text-emerald-400" />
-    ) : (
-      <ArrowUp className="size-3 text-emerald-400" />
-    );
+  const handleUpdateRule = (idx: number, patch: Partial<CustomFieldOpDto>) => {
+    setCustomRules((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
   };
 
-  const toggleUid = (uid: number) => {
-    setSelectedUids((prev) =>
-      prev.includes(uid) ? prev.filter((x) => x !== uid) : [...prev, uid]
-    );
+  const handleRemoveRule = (idx: number) => {
+    setCustomRules((prev) => prev.filter((_, i) => i !== idx));
   };
 
-  const allSelected = players.length > 0 && selectedUids.length === players.length;
-
-  const handleApplyPreset = async (preset: SquadBulkPresetDto) => {
-    if (!savePath || applyingId) return;
-    const targetUids = selectedUids.length > 0 ? selectedUids : players.map((p) => p.uid);
-    if (targetUids.length === 0) return;
-
-    if (armedPresetId !== preset.id) {
-      setArmedPresetId(preset.id);
+  const handleSaveCustomPreset = async () => {
+    const name = newPresetName.trim();
+    if (!name) {
+      toast.error(tr("Enter a name for the custom preset.", "Introduz um nome para o preset personalizado."));
       return;
     }
-
-    setApplyingId(preset.id);
+    if (customRules.length === 0) {
+      toast.error(tr("Add at least one field rule first.", "Adiciona primeiro pelo menos uma regra de campo."));
+      return;
+    }
+    setSavingPreset(true);
     try {
-      const res = await ipc.squadBulkApply(savePath, preset.id, targetUids);
-      if (res.applied) {
-        toast.success(
-          tr(
-            `Applied "${preset.name}" to ${res.affectedCount} player(s) in a new save copy.`,
-            `"${preset.name}" aplicado a ${res.affectedCount} jogador(es) numa nova cópia da gravação.`
-          )
-        );
-        setArmedPresetId(null);
-        onApplied?.();
-      }
+      const updated = await ipc.squadBulkPresetSave(name, customRules);
+      setPresets(updated);
+      setSelectedPresetId(name);
+      setNewPresetName("");
+      toast.success(tr(`Saved custom preset "${name}".`, `Preset personalizado "${name}" guardado.`));
     } catch (err) {
       toast.error(String(err));
     } finally {
-      setApplyingId(null);
+      setSavingPreset(false);
     }
   };
 
-  const moneyOpts = React.useMemo(
-    () => ({
-      currencyCode: preferences.currencyCode,
-      scale: preferences.moneyScale,
-    }),
-    [preferences.currencyCode, preferences.moneyScale]
-  );
+  const handleDeletePreset = async (name: string) => {
+    try {
+      const updated = await ipc.squadBulkPresetDelete(name);
+      setPresets(updated);
+      if (selectedPresetId === name) setSelectedPresetId(updated[0]?.id ?? null);
+      toast.success(tr(`Deleted preset "${name}".`, `Preset "${name}" removido.`));
+    } catch (err) {
+      toast.error(String(err));
+    }
+  };
 
-  const categoryColor = (cat: SquadBulkPresetDto["category"]) => {
-    switch (cat) {
-      case "medical":
-        return "border-rose-500/35 bg-rose-500/10 text-rose-300";
-      case "fitness":
-        return "border-emerald-500/35 bg-emerald-500/10 text-emerald-300";
-      case "morale":
-        return "border-sky-500/35 bg-sky-500/10 text-sky-300";
-      case "contracts":
-        return "border-amber-500/35 bg-amber-500/10 text-amber-300";
+  const handleApply = async () => {
+    if (!savePath || applying) return;
+    if (mode === "preset" && !selectedPresetId) return;
+    if (mode === "custom" && customRules.length === 0) return;
+    if (isBorrowedLayout && !allowBorrowed) {
+      toast.error(
+        tr(
+          "Confirm borrowed layout acknowledgement before writing.",
+          "Confirma o aviso de layout emprestado antes de gravar."
+        )
+      );
+      return;
+    }
+    setApplying(true);
+    try {
+      const res = await ipc.squadBulkApply(
+        savePath,
+        mode === "custom" ? newPresetName.trim() || "Custom Bulk Edit" : selectedPresetId!,
+        selectedUids,
+        firstTeamOnly,
+        mode === "custom" ? customRules : undefined,
+        allowBorrowed
+      );
+      setLastResult(res);
+      toast.success(
+        tr(
+          `Applied bulk edit to ${res.affectedCount} player(s) (${res.edits ?? 0} field writes).`,
+          `Edição em lote aplicada a ${res.affectedCount} jogador(es) (${res.edits ?? 0} escritas).`
+        )
+      );
+      await refreshSaves();
+      onApplied?.();
+    } catch (err) {
+      toast.error(`${tr("Bulk edit failed", "Falha na edição em lote")}: ${String(err)}`);
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const handleUndo = async () => {
+    if (!lastResult?.journalPath || undoing) return;
+    setUndoing(true);
+    try {
+      const res = await ipc.saveEditJournalUndo(lastResult.journalPath);
+      toast.success(
+        tr(
+          `Reverted ${res.restoredFields} field edit(s) -> ${res.outputPath}`,
+          `Revertidas ${res.restoredFields} edições -> ${res.outputPath}`
+        )
+      );
+      setLastResult(null);
+      await refreshSaves();
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setUndoing(false);
     }
   };
 
   return (
-    <div className="space-y-3">
-      {/* Selection & Bulk Editor Toggle Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            onClick={() =>
-              setSelectedUids(allSelected ? [] : players.map((p) => p.uid))
-            }
-          >
-            {allSelected
-              ? tr("Clear Selection", "Limpar Seleção")
-              : tr("Select All", "Selecionar Todos")}
-          </Button>
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            onClick={() =>
-              setSelectedUids(players.filter((p) => Boolean(p.injury)).map((p) => p.uid))
-            }
-          >
-            {tr("Select Injured", "Selecionar Lesionados")}
-          </Button>
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            onClick={() =>
-              setSelectedUids(
-                players.filter((p) => (p.condition ?? 100) < 85).map((p) => p.uid)
-              )
-            }
-          >
-            {tr("Low Condition (<85%)", "Condição Baixa (<85%)")}
-          </Button>
-          <span className="ml-1 tabular-nums text-muted-foreground">
-            {selectedUids.length > 0
-              ? tr(
-                  `${selectedUids.length} selected`,
-                  `${selectedUids.length} selecionado(s)`
-                )
-              : tr(
-                  `Targeting all ${players.length} players`,
-                  `Alvo: todos os ${players.length} jogadores`
-                )}
-          </span>
+    <Card className={cn("border-border/80 bg-[var(--bg-surface)]", className)}>
+      <CardHeader className="pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <Wand2 className="size-4 text-emerald-500 dark:text-emerald-400" />
+              {tr("Squad Bulk Editor (63 Writable Fields & Custom Presets)", "Editor em Lote do Plantel (63 Campos e Presets)")}
+            </CardTitle>
+            <CardDescription className="text-xs">
+              {tr(
+                "Writes a new stamped .fm save copy with an undo journal. Original save is never modified.",
+                "Grava uma nova cópia .fm datada com registo de undo. A gravação original nunca é alterada."
+              )}
+            </CardDescription>
+          </div>
+          <div className="flex items-center gap-1 rounded-lg border border-border/60 bg-background/60 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setMode("preset")}
+              className={cn(
+                "rounded px-2.5 py-1 text-[11px] font-medium",
+                mode === "preset"
+                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              {tr("Presets", "Presets")} ({presets.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode("custom")}
+              className={cn(
+                "rounded px-2.5 py-1 text-[11px] font-medium",
+                mode === "custom"
+                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              {tr("Custom Rules (63 fields)", "Regras Custom (63 campos)")}
+            </button>
+          </div>
         </div>
+      </CardHeader>
 
-        <Button
-          type="button"
-          size="sm"
-          variant={bulkOpen ? "secondary" : "outline"}
-          onClick={() => setBulkOpen((o) => !o)}
-          className="h-7 gap-1.5 text-xs"
-        >
-          <Wrench className="size-3.5 text-amber-400" />
-          {tr("Bulk Edit Presets", "Edição em Massa")}
-          <ChevronDown
-            className={cn("size-3 transition-transform", bulkOpen && "rotate-180")}
-          />
-        </Button>
-      </div>
-
-      {/* Collapsible Bulk Edit Presets Panel */}
-      <Collapsible open={bulkOpen} onOpenChange={setBulkOpen}>
-        <CollapsibleContent>
-          <div className="space-y-3 rounded-xl border border-amber-500/35 bg-[var(--bg-surface)] p-4">
-            {/* Explicit Confirmation Banner */}
-            <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-100">
-              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-400" />
-              <div>
-                <div className="font-semibold">
-                  {tr(
-                    "Bulk Save Editor — Writes a New Save Copy",
-                    "Editor em Massa — Escreve uma Nova Cópia da Gravação"
-                  )}
-                </div>
-                <p className="mt-0.5 text-[11px] text-amber-100/80">
-                  {tr(
-                    "Applying a preset writes changes to a new save copy (leaving your original save intact). Click a preset once to arm confirmation, then click again to apply to the selected players.",
-                    "Aplicar um preset escreve as alterações numa nova cópia da gravação (mantendo o ficheiro original intacto). Clica uma vez para armar a confirmação e novamente para aplicar aos jogadores selecionados."
-                  )}
-                </p>
-              </div>
+      <CardContent className="space-y-4 text-xs">
+        {/* Scope Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-[var(--bg-canvas)] px-3 py-2">
+          <div className="flex items-center gap-2">
+            <Users className="size-3.5 text-muted-foreground" />
+            <span className="font-medium text-foreground">
+              {selectedUids.length > 0
+                ? tr(`${selectedUids.length} manually selected player(s)`, `${selectedUids.length} jogador(es) selecionados`)
+                : firstTeamOnly
+                  ? tr(`First Team squad (${targetCount} players)`, `Equipa Principal (${targetCount} jogadores)`)
+                  : tr(`All Club Squads (${targetCount} players)`, `Todos os Plantéis (${targetCount} jogadores)`)}
+            </span>
+          </div>
+          {!externalSelectedUids?.length && players.length > 0 && (
+          <div className="space-y-1.5 rounded-lg border border-border/60 bg-[var(--bg-canvas)]/70 p-2.5">
+            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+              <span>
+                {tr(
+                  "Click players to target a subset (leave empty for whole squad):",
+                  "Clica nos jogadores para selecionar um subconjunto (vazio = todo o plantel):"
+                )}
+              </span>
+              {localSelectedUids.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setLocalSelectedUids([])}
+                  className="text-[11px] font-medium text-emerald-600 hover:underline dark:text-emerald-400"
+                >
+                  {tr("Clear", "Limpar")} ({localSelectedUids.length})
+                </button>
+              )}
             </div>
-
-            {presets.length === 0 ? (
-              <div className="py-3 text-center text-xs text-muted-foreground">
-                {tr("No bulk presets available.", "Sem presets de edição em massa disponíveis.")}
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-                {presets.map((preset) => {
-                  const isArmed = armedPresetId === preset.id;
-                  const isApplying = applyingId === preset.id;
-                  const targetCount =
-                    selectedUids.length > 0 ? selectedUids.length : players.length;
-
-                  return (
-                    <div
-                      key={preset.id}
-                      className={cn(
-                        "flex items-center justify-between gap-3 rounded-lg border p-3 transition-colors",
-                        isArmed
-                          ? "border-amber-400/70 bg-amber-500/10"
-                          : "border-border/80 bg-[var(--bg-elevated)]/45"
-                      )}
+            <div className="flex max-h-28 flex-wrap gap-1 overflow-y-auto pr-1">
+              {players.map((p) => {
+                const picked = localSelectedUids.includes(p.uid);
+                return (
+                  <div
+                    key={p.uid}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors",
+                      picked
+                        ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                        : "border-border/70 bg-[var(--bg-surface)] text-foreground"
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleLocalPlayer(p.uid)}
+                      className="font-medium hover:underline"
                     >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-semibold text-foreground">
-                            {preset.name}
-                          </span>
-                          <Badge
-                            variant="outline"
-                            className={cn("h-4 px-1.5 text-[10px]", categoryColor(preset.category))}
-                          >
-                            {preset.category}
-                          </Badge>
-                        </div>
-                        <p className="mt-0.5 text-[11px] text-muted-foreground">
-                          {preset.description}
-                        </p>
-                      </div>
+                      {p.name}
+                    </button>
+                    {onPlayerClick && (
+                      <button
+                        type="button"
+                        onClick={() => onPlayerClick(p.uid)}
+                        title={tr("Inspect player", "Ver jogador")}
+                        className="text-[10px] text-muted-foreground hover:text-foreground"
+                      >
+                        ↗
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {isArmed && (
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            onClick={() => setArmedPresetId(null)}
-                          >
-                            {tr("Cancel", "Cancelar")}
-                          </Button>
-                        )}
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant={isArmed ? "destructive" : "outline"}
-                          disabled={!savePath || isApplying || targetCount === 0}
-                          onClick={() => void handleApplyPreset(preset)}
-                          className="gap-1 tabular-nums"
-                        >
-                          {isApplying ? (
-                            <Loader2 className="size-3 animate-spin" />
-                          ) : isArmed ? (
-                            <Check className="size-3" />
-                          ) : (
-                            <Sparkles className="size-3" />
-                          )}
-                          {isArmed
-                            ? tr(`Confirm (${targetCount})`, `Confirmar (${targetCount})`)
-                            : tr("Apply", "Aplicar")}
-                        </Button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+        <div className="flex items-center gap-1.5">
+            {selectedUids.length > 0 ? (
+              <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={clearAllSelection}>
+                {tr("Clear selection", "Limpar seleção")}
+              </Button>
+            ) : (
+              <>
+                <Button
+                  size="sm"
+                  variant={firstTeamOnly ? "default" : "outline"}
+                  className="h-7 text-[11px]"
+                  onClick={() => setFirstTeamOnly(true)}
+                >
+                  {tr("First Team", "Equipa Principal")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant={!firstTeamOnly ? "default" : "outline"}
+                  className="h-7 text-[11px]"
+                  onClick={() => setFirstTeamOnly(false)}
+                >
+                  {tr("All Squads", "Todos os Plantéis")}
+                </Button>
+              </>
             )}
           </div>
-        </CollapsibleContent>
-      </Collapsible>
+        </div>
 
-      {/* Full Sortable Squad Table */}
-      <div className="overflow-hidden rounded-xl border border-border/80 bg-[var(--bg-surface)]">
-        <Table className="text-xs">
-          <TableHeader>
-            <TableRow className="border-border/80 bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated)]">
-              <TableHead className="w-9 text-center">
-                <input
-                  type="checkbox"
-                  checked={allSelected}
-                  onChange={() =>
-                    setSelectedUids(allSelected ? [] : players.map((p) => p.uid))
-                  }
-                  className="size-3.5 cursor-pointer accent-emerald-500"
-                  aria-label={tr("Select all players", "Selecionar todos")}
-                />
-              </TableHead>
-              <TableHead>
-                <button
-                  type="button"
-                  onClick={() => toggleSort("name")}
-                  className="inline-flex items-center gap-1 hover:text-foreground"
-                >
-                  {tr("Player", "Jogador")} {renderSortIcon("name")}
-                </button>
-              </TableHead>
-              <TableHead>
-                <button
-                  type="button"
-                  onClick={() => toggleSort("position")}
-                  className="inline-flex items-center gap-1 hover:text-foreground"
-                >
-                  {tr("Pos", "Pos")} {renderSortIcon("position")}
-                </button>
-              </TableHead>
-              <TableHead className="text-right">
-                <button
-                  type="button"
-                  onClick={() => toggleSort("age")}
-                  className="inline-flex items-center gap-1 hover:text-foreground"
-                >
-                  {tr("Age", "Id.")} {renderSortIcon("age")}
-                </button>
-              </TableHead>
-              <TableHead className="text-right">
-                <button
-                  type="button"
-                  onClick={() => toggleSort("ca")}
-                  className="inline-flex items-center gap-1 hover:text-foreground"
-                >
-                  CA / PA {renderSortIcon("ca")}
-                </button>
-              </TableHead>
-              <TableHead className="text-right">
-                <button
-                  type="button"
-                  onClick={() => toggleSort("condition")}
-                  className="inline-flex items-center gap-1 hover:text-foreground"
-                >
-                  {tr("Cond", "Cond")} {renderSortIcon("condition")}
-                </button>
-              </TableHead>
-              <TableHead className="text-right">
-                <button
-                  type="button"
-                  onClick={() => toggleSort("sharpness")}
-                  className="inline-flex items-center gap-1 hover:text-foreground"
-                >
-                  {tr("Sharp", "Ritmo")} {renderSortIcon("sharpness")}
-                </button>
-              </TableHead>
-              <TableHead>{tr("Morale", "Moral")}</TableHead>
-              <TableHead className="text-right">
-                <button
-                  type="button"
-                  onClick={() => toggleSort("wage")}
-                  className="inline-flex items-center gap-1 hover:text-foreground"
-                >
-                  {tr("Wage", "Salário")} {renderSortIcon("wage")}
-                </button>
-              </TableHead>
-              <TableHead className="text-right">
-                <button
-                  type="button"
-                  onClick={() => toggleSort("contractEnd")}
-                  className="inline-flex items-center gap-1 hover:text-foreground"
-                >
-                  {tr("Contract", "Contrato")} {renderSortIcon("contractEnd")}
-                </button>
-              </TableHead>
-              <TableHead>{tr("Status", "Estado")}</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {sortedPlayers.map((p) => {
-              const checked = selectedUids.includes(p.uid);
+        {loading ? (
+          <div className="flex h-24 items-center justify-center gap-2 text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" />
+            {tr("Loading presets...", "A carregar presets...")}
+          </div>
+        ) : mode === "preset" ? (
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {presets.map((p) => {
+              const selected = p.id === selectedPresetId;
               return (
-                <TableRow
-                  key={p.uid}
-                  onClick={() => onPlayerClick(p.uid)}
+                <div
+                  key={p.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setSelectedPresetId(p.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setSelectedPresetId(p.id);
+                    }
+                  }}
                   className={cn(
-                    "cursor-pointer border-border/50 hover:bg-muted/45",
-                    checked && "bg-emerald-500/[0.06]"
+                    "flex cursor-pointer flex-col justify-between rounded-lg border p-3 transition-colors",
+                    selected
+                      ? "border-emerald-500/50 bg-emerald-500/10"
+                      : "border-border/60 bg-[var(--bg-canvas)] hover:bg-muted/40"
                   )}
                 >
-                  <TableCell
-                    className="text-center"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => toggleUid(p.uid)}
-                      className="size-3.5 cursor-pointer accent-emerald-500"
-                      aria-label={`Select ${p.name}`}
-                    />
-                  </TableCell>
-                  <TableCell className="font-medium text-foreground">
-                    <div className="flex items-center gap-2">
-                      <span>{p.name}</span>
-                      {p.squadUnit !== "senior" && (
-                        <Badge
-                          variant="secondary"
-                          className="h-4 bg-[var(--bg-elevated)] px-1 text-[9px] uppercase"
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="font-semibold text-foreground">{p.name}</div>
+                    <div className="flex items-center gap-1">
+                      <Badge variant="outline" className="text-[10px]">
+                        {p.builtin ? tr("Built-in", "Nativo") : tr("Custom", "Custom")}
+                      </Badge>
+                      {!p.builtin && (
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          className="size-6 text-rose-500"
+                          title={tr("Delete preset", "Eliminar preset")}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDeletePreset(p.name);
+                          }}
                         >
-                          {p.squadUnit}
-                        </Badge>
+                          <Trash2 className="size-3" />
+                        </Button>
                       )}
                     </div>
-                  </TableCell>
-                  <TableCell className="font-mono text-[11px] text-muted-foreground">
-                    {p.position}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums text-muted-foreground">
-                    {p.age}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    <span className={abilityColorClass(p.ca)}>{p.ca ?? "—"}</span>
-                    {!preferences.fogOfWar && (
-                      <>
-                        <span className="mx-1 text-muted-foreground">/</span>
-                        <span className={abilityColorClass(p.pa)}>{p.pa ?? "—"}</span>
-                      </>
-                    )}
-                  </TableCell>
-                  <TableCell
-                    className={cn(
-                      "text-right font-medium tabular-nums",
-                      (p.condition ?? 100) >= 90
-                        ? "text-emerald-400"
-                        : (p.condition ?? 100) >= 75
-                          ? "text-amber-300"
-                          : "text-rose-400"
-                    )}
-                  >
-                    {p.condition != null ? `${Math.round(p.condition)}%` : "—"}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums text-muted-foreground">
-                    {p.sharpness != null ? `${Math.round(p.sharpness)}%` : "—"}
-                  </TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {p.morale ?? "—"}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums text-muted-foreground">
-                    {formatMoney(p.wage, {
-                      ...moneyOpts,
-                      suffix: wagePeriodSuffix(preferences.wagePeriod),
-                    })}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums text-muted-foreground">
-                    {formatGameDate(p.contractEnd, preferences.dateStyle)}
-                  </TableCell>
-                  <TableCell>
-                    {p.injury ? (
-                      <Badge
-                        variant="outline"
-                        className="gap-1 border-rose-500/40 bg-rose-500/10 text-[10px] text-rose-300"
-                      >
-                        <HeartPulse className="size-2.5" />
-                        {p.injury}
-                      </Badge>
-                    ) : (
-                      <span className="text-[11px] text-emerald-400/80">
-                        {tr("Fit", "Apto")}
-                      </span>
-                    )}
-                  </TableCell>
-                </TableRow>
+                  </div>
+                  <p className="mt-1 line-clamp-2 font-mono text-[11px] text-muted-foreground">
+                    {p.description}
+                  </p>
+                </div>
               );
             })}
-          </TableBody>
-        </Table>
-      </div>
-    </div>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="space-y-2">
+              {customRules.map((rule, idx) => {
+                const spec = writableFields.find((f) => f.key === rule.field);
+                return (
+                  <div
+                    key={`${idx}-${rule.field}`}
+                    className="grid grid-cols-1 gap-2 rounded-lg border border-border/60 bg-[var(--bg-canvas)] p-2.5 sm:grid-cols-[1fr_120px_110px_32px]"
+                  >
+                    <Select
+                      value={rule.field}
+                      onValueChange={(v) => {
+                        if (v) handleUpdateRule(idx, { field: v });
+                      }}
+                    >
+                      <SelectTrigger className="h-8 text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent className="max-h-72">
+                        {writableFields.map((f) => (
+                          <SelectItem key={f.key} value={f.key} className="text-xs">
+                            [{f.group}] {f.label} ({f.min}–{f.max})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+
+                    <Select
+                      value={rule.op}
+                      onValueChange={(v) => {
+                        if (v === "set" || v === "at_least" || v === "add") {
+                          handleUpdateRule(idx, { op: v });
+                        }
+                      }}
+                    >
+                      <SelectTrigger className="h-8 text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="set">= Set</SelectItem>
+                        <SelectItem value="at_least">&gt;= At Least</SelectItem>
+                        <SelectItem value="add">+/- Add Delta</SelectItem>
+                      </SelectContent>
+                    </Select>
+
+                    <Input
+                      type="number"
+                      step={spec?.step ?? 1}
+                      value={rule.value}
+                      onChange={(e) => {
+                        const n = Number(e.target.value);
+                        if (Number.isFinite(n)) handleUpdateRule(idx, { value: n });
+                      }}
+                      className="h-8 text-right font-mono text-xs tabular-nums"
+                    />
+
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      className="size-8 text-rose-500"
+                      aria-label="Remove rule"
+                      onClick={() => handleRemoveRule(idx)}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" size="sm" variant="outline" className="h-8 gap-1.5 text-xs" onClick={handleAddRule}>
+                <Plus className="size-3.5" />
+                {tr("Add Field Rule", "Adicionar Regra")}
+              </Button>
+              <div className="ml-auto flex items-center gap-1.5">
+                <Input
+                  value={newPresetName}
+                  onChange={(e) => setNewPresetName(e.target.value)}
+                  placeholder={tr("Save as custom preset name...", "Guardar como preset personalizado...")}
+                  className="h-8 w-52 text-xs"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={savingPreset || !newPresetName.trim() || customRules.length === 0}
+                  onClick={() => void handleSaveCustomPreset()}
+                  className="h-8 gap-1.5 text-xs"
+                >
+                  {savingPreset ? <Loader2 className="size-3.5 animate-spin" /> : <BookmarkPlus className="size-3.5" />}
+                  {tr("Save Preset", "Guardar Preset")}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {isBorrowedLayout && (
+          <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-amber-800 dark:text-amber-200">
+            <input
+              type="checkbox"
+              checked={allowBorrowed}
+              onChange={(e) => setAllowBorrowed(e.target.checked)}
+            />
+            <AlertTriangle className="size-4 shrink-0" />
+            <span>
+              {tr(
+                "This save uses a borrowed layout. I acknowledge the risk and authorize writing a bulk-edited copy.",
+                "Esta gravação usa layout emprestado. Reconheço o risco e autorizo gravar uma cópia editada em lote."
+              )}
+            </span>
+          </label>
+        )}
+
+        {lastResult && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-emerald-800 dark:text-emerald-200">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 font-semibold">
+                <CheckCircle2 className="size-3.5" />
+                {tr(
+                  `Updated ${lastResult.affectedCount} player(s) (${lastResult.edits ?? 0} writes)`,
+                  `Atualizados ${lastResult.affectedCount} jogador(es) (${lastResult.edits ?? 0} escritas)`
+                )}
+              </div>
+              {lastResult.outputPath && (
+                <div className="mt-0.5 truncate font-mono text-[10px] opacity-85">{lastResult.outputPath}</div>
+              )}
+            </div>
+            {lastResult.journalPath && (
+              <Button size="sm" variant="outline" className="h-7 gap-1 text-[11px]" disabled={undoing} onClick={() => void handleUndo()}>
+                {undoing ? <Loader2 className="size-3 animate-spin" /> : <Undo2 className="size-3" />}
+                {tr("Undo", "Desfazer")}
+              </Button>
+            )}
+          </div>
+        )}
+
+        <Separator />
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            <ShieldAlert className="size-3.5 text-amber-500" />
+            {mode === "preset" && activePreset
+              ? `${activePreset.name} → ${targetCount} ${tr("player(s)", "jogador(es)")}`
+              : `${customRules.length} ${tr("rule(s)", "regra(s)")} → ${targetCount} ${tr("player(s)", "jogador(es)")}`}
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            disabled={
+              applying ||
+              !savePath ||
+              targetCount === 0 ||
+              (mode === "preset" && !selectedPresetId) ||
+              (mode === "custom" && customRules.length === 0) ||
+              (isBorrowedLayout && !allowBorrowed)
+            }
+            onClick={() => void handleApply()}
+            className="gap-1.5"
+          >
+            {applying ? <Loader2 className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
+            {tr("Apply Bulk Edit Copy", "Aplicar Cópia em Lote")}
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
   );
 }

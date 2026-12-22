@@ -60,7 +60,7 @@ function ClubCrest({
     <span
       className={cn(
         dims,
-        "flex shrink-0 items-center justify-center rounded-md border border-emerald-500/25 bg-emerald-500/12 font-semibold tracking-tight text-emerald-300"
+        "flex shrink-0 items-center justify-center rounded-md border border-emerald-500/30 bg-emerald-500/12 font-semibold tracking-tight text-emerald-700 dark:border-emerald-500/25 dark:text-emerald-300"
       )}
     >
       {initialsFor(name)}
@@ -133,7 +133,7 @@ export function AppSidebar() {
                           ? t("saves.notImported")
                           : t("saves.stale")
                       }
-                      className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-amber-400 ring-2 ring-sidebar"
+                      className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-amber-500 ring-2 ring-sidebar dark:bg-amber-400"
                     />
                   )}
                 </div>
@@ -205,7 +205,7 @@ export function AppSidebar() {
                               {career.isLastPlayed && (
                                 <span
                                   title={t("saves.lastPlayed")}
-                                  className="size-1.5 shrink-0 rounded-full bg-emerald-400"
+                                  className="size-1.5 shrink-0 rounded-full bg-emerald-500 dark:bg-emerald-400"
                                 />
                               )}
                             </div>
@@ -230,7 +230,7 @@ export function AppSidebar() {
                                 className={cn(
                                   "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
                                   selected
-                                    ? "bg-emerald-500/15 text-emerald-200"
+                                    ? "bg-emerald-500/12 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-200"
                                     : "text-foreground/90 hover:bg-accent/70"
                                 )}
                               >
@@ -242,16 +242,17 @@ export function AppSidebar() {
                                     {save.snapshotId == null ? (
                                       <Badge
                                         variant="outline"
-                                        className="h-4 border-amber-500/40 px-1 text-[9px] text-amber-300"
+                                        className="h-4 border-amber-500/40 bg-amber-500/10 px-1 text-[9px] text-amber-800 dark:text-amber-300"
                                       >
                                         {t("saves.notImported")}
                                       </Badge>
                                     ) : save.isStale ? (
                                       <Badge
                                         variant="outline"
-                                        className="h-4 border-amber-500/40 px-1 text-[9px] text-amber-300"
+                                        title={t("saves.stale")}
+                                        className="h-4 border-amber-500/40 bg-amber-500/10 px-1 text-[9px] text-amber-800 dark:text-amber-300"
                                       >
-                                        Stale
+                                        {lang === "pt" ? "Desatualizada" : "Stale"}
                                       </Badge>
                                     ) : null}
                                   </div>
@@ -263,7 +264,7 @@ export function AppSidebar() {
                                 </div>
                                 <Check
                                   className={cn(
-                                    "size-3.5 shrink-0 text-emerald-400",
+                                    "size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400",
                                     selected ? "opacity-100" : "opacity-0"
                                   )}
                                 />
@@ -296,7 +297,7 @@ export function AppSidebar() {
                         setSwitcherOpen(false);
                         void startImport(activeSave.path);
                       }}
-                      className="gap-1.5 bg-emerald-500 text-xs text-emerald-950 hover:bg-emerald-400"
+                      className="gap-1.5 bg-emerald-600 text-xs text-white hover:bg-emerald-500 dark:bg-emerald-500 dark:text-emerald-950 dark:hover:bg-emerald-400"
                     >
                       <Download className="size-3.5" />
                       <span>
@@ -338,31 +339,35 @@ export function AppSidebar() {
                         className={cn(
                           "h-8 text-xs font-medium",
                           isActive &&
-                            "bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/15 hover:text-emerald-200"
+                            "bg-emerald-500/12 text-emerald-800 hover:bg-emerald-500/15 hover:text-emerald-900 dark:text-emerald-300 dark:hover:text-emerald-200"
                         )}
                       >
                         <Icon
                           className={cn(
                             "size-4 shrink-0",
-                            isActive ? "text-emerald-400" : "text-muted-foreground"
+                            isActive ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"
                           )}
                         />
                         <span>{t(item.labelKey)}</span>
                         {isManage && (
                           <span
+                            title={liveConnected ? t("live.connected") : t("live.disconnected")}
                             className={cn(
                               "ml-1 size-1.5 shrink-0 rounded-full",
-                              liveConnected ? "bg-emerald-400" : "bg-zinc-600"
+                              liveConnected ? "bg-emerald-500 dark:bg-emerald-400" : "bg-zinc-400 dark:bg-zinc-600"
                             )}
                           />
                         )}
                       </SidebarMenuButton>
                       {isManage && blockerCount > 0 ? (
-                        <SidebarMenuBadge className="rounded-full bg-amber-500/15 px-1.5 text-[10px] font-semibold tabular-nums text-amber-300">
+                        <SidebarMenuBadge
+                          title={t("live.blockers", { count: blockerCount })}
+                          className="rounded-full bg-amber-500/15 px-1.5 text-[10px] font-semibold tabular-nums text-amber-800 dark:text-amber-300"
+                        >
                           {blockerCount}
                         </SidebarMenuBadge>
                       ) : item.shortcut ? (
-                        <SidebarMenuBadge className="text-[10px] font-normal text-muted-foreground/55">
+                        <SidebarMenuBadge className="text-[10px] font-normal text-muted-foreground/75 dark:text-muted-foreground/55">
                           {item.shortcut}
                         </SidebarMenuBadge>
                       ) : null}
@@ -384,20 +389,21 @@ export function AppSidebar() {
               onClick={toggleChat}
               className={cn(
                 "h-9 rounded-lg border border-border/80 bg-[var(--bg-surface)] px-2.5 text-xs font-medium",
-                chatOpen && "border-emerald-500/35 bg-emerald-500/12 text-emerald-200"
+                chatOpen &&
+                  "border-emerald-500/35 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200"
               )}
             >
-              <Bot className="size-4 shrink-0 text-emerald-400" />
+              <Bot className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
               <div className="flex min-w-0 flex-1 items-center gap-1.5">
                 <span className="truncate">{agentMeta?.name ?? "OpenCode"}</span>
                 <span
                   className={cn(
                     "size-1.5 shrink-0 rounded-full",
                     chatStreaming
-                      ? "animate-pulse bg-amber-400"
+                      ? "animate-pulse bg-amber-500 dark:bg-amber-400"
                       : agentMeta?.available !== false
-                        ? "bg-emerald-400"
-                        : "bg-zinc-500"
+                        ? "bg-emerald-500 dark:bg-emerald-400"
+                        : "bg-zinc-400 dark:bg-zinc-500"
                   )}
                 />
               </div>

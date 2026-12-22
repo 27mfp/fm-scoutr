@@ -240,7 +240,7 @@ export function PlayerCompareSheet({
                 variant="outline"
                 disabled={!playerA || !playerB}
                 onClick={handleAskOpenCodeCompare}
-                className="h-7 gap-1.5 border-emerald-500/35 bg-emerald-500/10 text-xs text-emerald-300 hover:bg-emerald-500/20"
+                className="h-7 gap-1.5 border-emerald-500/35 bg-emerald-500/10 text-xs text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
               >
                 <Bot className="size-3.5" />
                 {tr("Ask OpenCode", "Perguntar ao OpenCode")}
@@ -380,8 +380,8 @@ export function PlayerCompareSheet({
                             <span
                               className={cn(
                                 "min-w-9 rounded px-1 py-0.5 text-center text-[10px] font-semibold",
-                                item.delta > 0 && "bg-emerald-500/15 text-emerald-300",
-                                item.delta < 0 && "bg-sky-500/15 text-sky-300",
+                                item.delta > 0 && "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+                                item.delta < 0 && "bg-sky-500/15 text-sky-700 dark:text-sky-300",
                                 item.delta === 0 && "bg-muted text-muted-foreground"
                               )}
                             >
@@ -439,8 +439,8 @@ export function PlayerCompareSheet({
                               <span
                                 className={cn(
                                   "min-w-9 rounded px-1.5 py-0.5 text-center text-[10px] font-semibold tabular-nums",
-                                  r.delta > 0 && "bg-emerald-500/15 text-emerald-300",
-                                  r.delta < 0 && "bg-rose-500/15 text-rose-300",
+                                  r.delta > 0 && "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+                                  r.delta < 0 && "bg-rose-500/15 text-rose-700 dark:text-rose-300",
                                   r.delta === 0 && "bg-muted/60 text-muted-foreground"
                                 )}
                               >

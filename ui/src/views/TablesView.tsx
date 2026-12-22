@@ -56,6 +56,7 @@ export default function TablesView() {
   const L = (en: string, pt: string) => (isPt ? pt : en);
 
   const activeSnapshotId = useAppStore((s) => s.activeSnapshotId);
+  const activeSavePath = useAppStore((s) => s.activeSavePath);
   const setView = useAppStore((s) => s.setView);
 
   const [tables, setTables] = React.useState<CatalogTableSummaryDto[]>([]);
@@ -67,6 +68,8 @@ export default function TablesView() {
   const [debouncedRowSearch, setDebouncedRowSearch] = React.useState("");
   const [offset, setOffset] = React.useState(0);
   const [limit, setLimit] = React.useState(100);
+  const [availableSeasons, setAvailableSeasons] = React.useState<number[]>([]);
+  const [selectedSeason, setSelectedSeason] = React.useState<number | null>(null);
   const [tableData, setTableData] = React.useState<TableReadResultDto | null>(null);
   const [rowsLoading, setRowsLoading] = React.useState(false);
 
@@ -84,14 +87,14 @@ export default function TablesView() {
   }, [rowSearch]);
 
   const fetchTables = React.useCallback(async () => {
-    if (activeSnapshotId == null) {
+    if (activeSnapshotId == null && !activeSavePath) {
       setTables([]);
       setSelectedTable(null);
       return;
     }
     setTablesLoading(true);
     try {
-      const list = await ipc.tablesList(activeSnapshotId);
+      const list = await ipc.tablesList(activeSnapshotId ?? 0);
       setTables(list);
       setSelectedTable((prev) => {
         if (prev && list.some((t) => t.name === prev)) return prev;
@@ -102,25 +105,26 @@ export default function TablesView() {
     } finally {
       setTablesLoading(false);
     }
-  }, [activeSnapshotId]);
+  }, [activeSnapshotId, activeSavePath]);
 
   React.useEffect(() => {
     void fetchTables();
   }, [fetchTables]);
 
   const fetchTableRows = React.useCallback(async () => {
-    if (activeSnapshotId == null || !selectedTable) {
+    if ((activeSnapshotId == null && !activeSavePath) || !selectedTable) {
       setTableData(null);
       return;
     }
     setRowsLoading(true);
     try {
       const res = await ipc.tableRead(
-        activeSnapshotId,
+        activeSnapshotId ?? 0,
         selectedTable,
         offset,
         limit,
-        debouncedRowSearch || undefined
+        debouncedRowSearch || undefined,
+        selectedTable === "player-season-history" ? selectedSeason : null
       );
       setTableData(res);
     } catch (err) {
@@ -128,7 +132,27 @@ export default function TablesView() {
     } finally {
       setRowsLoading(false);
     }
-  }, [activeSnapshotId, selectedTable, offset, limit, debouncedRowSearch]);
+  }, [activeSnapshotId, activeSavePath, selectedTable, offset, limit, debouncedRowSearch, selectedSeason]);
+
+  React.useEffect(() => {
+    if (selectedTable !== "player-season-history" || (activeSnapshotId == null && !activeSavePath)) {
+      setAvailableSeasons([]);
+      setSelectedSeason(null);
+      return;
+    }
+    let cancelled = false;
+    ipc
+      .tableSeasons(activeSnapshotId ?? 0, selectedTable)
+      .then((yrs) => {
+        if (!cancelled) setAvailableSeasons(yrs);
+      })
+      .catch(() => {
+        if (!cancelled) setAvailableSeasons([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedTable, activeSnapshotId, activeSavePath]);
 
   React.useEffect(() => {
     void fetchTableRows();
@@ -312,6 +336,38 @@ export default function TablesView() {
                   </button>
                 )}
               </div>
+              {selectedTable === "player-season-history" && availableSeasons.length > 0 && (
+                <Select
+                  value={selectedSeason != null ? String(selectedSeason) : "all"}
+                  onValueChange={(v) => {
+                    setSelectedSeason(v === "all" ? null : Number(v));
+                    setOffset(0);
+                  }}
+                >
+                  <SelectTrigger className="h-7 w-36 text-xs">
+                    <SelectValue placeholder={L("All Seasons", "Todas as Épocas")}>
+                      {selectedSeason != null
+                        ? `${L("Season", "Época")} ${selectedSeason}`
+                        : L("All Seasons", "Todas as Épocas")}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all" className="text-xs">
+                      {L("All Seasons", "Todas as Épocas")}
+                    </SelectItem>
+                    {availableSeasons.map((yr) => (
+                      <SelectItem key={yr} value={String(yr)} className="text-xs tabular-nums">
+                        {L("Season", "Época")} {yr}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+              {tableData?.summary && (
+                <Badge variant="outline" className="hidden text-[10px] font-normal text-muted-foreground xl:inline-flex">
+                  {tableData.summary}
+                </Badge>
+              )}
 
               <Select
                 value={String(limit)}
@@ -367,8 +423,15 @@ export default function TablesView() {
                   {displayedRows.map((row, idx) => (
                     <tr
                       key={idx}
+                      tabIndex={0}
                       onClick={() => setInspectRow({ index: offset + idx + 1, row })}
-                      className="cursor-pointer border-b border-border/50 transition-colors hover:bg-muted/50"
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setInspectRow({ index: offset + idx + 1, row });
+                        }
+                      }}
+                      className="cursor-pointer border-b border-border/50 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500/70"
                     >
                       <td className="border-r border-border/40 px-2.5 py-1.5 text-right font-mono text-[10px] tabular-nums text-muted-foreground">
                         {offset + idx + 1}

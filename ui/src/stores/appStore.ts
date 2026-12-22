@@ -11,10 +11,12 @@ import {
   type PlayerRowDto,
   type PreferencesDto,
   type SaveItemDto,
+  type SnapshotSummaryDto,
+  type StaffRowDto,
   type ViewId,
 } from "@/lib/ipc";
 import { t, type Language, type MessageKey } from "@/lib/i18n";
-import { applyTheme, applyUiScale } from "@/lib/theme";
+import { applyTheme, applyUiScale, subscribeSystemTheme } from "@/lib/theme";
 import { useChatStore } from "@/stores/chatStore";
 
 const DEFAULT_PREFERENCES: PreferencesDto = {
@@ -62,8 +64,10 @@ export interface AppState {
   activeView: ViewId;
   saves: SaveItemDto[];
   careers: CareerGroupDto[];
+  snapshots: SnapshotSummaryDto[];
   activeSavePath: string | null;
   activeSnapshotId: number | null;
+  activeSquadClubUid: number | null;
   importProgress: ImportProgressEvent | null;
 
   liveStatus: ManageLiveProbeDto | null;
@@ -80,6 +84,7 @@ export interface AppState {
 
   quickPlayers: PlayerRowDto[];
   quickClubs: ClubRowDto[];
+  quickStaff: StaffRowDto[];
   manageTools: ManageToolDto[];
 
   bootstrap: () => Promise<void>;
@@ -100,12 +105,15 @@ export interface AppState {
   closeAllDrawers: () => void;
 
   filterPlayersByClub: (clubName: string | null) => void;
+  openClubSquad: (clubUid: number | null) => void;
   openManageProposal: (tool: string, args: Record<string, unknown>) => void;
   clearManagePrefill: () => void;
   refreshQuickIndex: (snapshotId: number) => Promise<void>;
 }
 
 let liveIntervalId: number | null = null;
+let saveWatchIntervalId: number | null = null;
+let systemThemeUnsub: (() => void) | null = null;
 let visibilityBound = false;
 let importListenerBound = false;
 
@@ -119,8 +127,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeView: "home",
   saves: [],
   careers: [],
+  snapshots: [],
   activeSavePath: null,
   activeSnapshotId: null,
+  activeSquadClubUid: null,
   importProgress: null,
 
   liveStatus: null,
@@ -137,6 +147,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   quickPlayers: [],
   quickClubs: [],
+  quickStaff: [],
   manageTools: [],
 
   bootstrap: async () => {
@@ -156,10 +167,35 @@ export const useAppStore = create<AppState>((set, get) => ({
         preferences: data.preferences,
         saves: data.saves,
         careers: data.careers,
+        snapshots: data.snapshots ?? [],
         activeSavePath: data.activeSavePath,
         activeSnapshotId: data.activeSnapshotId,
         liveStatus: data.liveStatus,
       });
+
+      if (!systemThemeUnsub) {
+        systemThemeUnsub = subscribeSystemTheme(() => {
+          if (get().preferences.theme === "system") {
+            applyTheme("system");
+          }
+        });
+      }
+
+      if (saveWatchIntervalId == null) {
+        saveWatchIntervalId = window.setInterval(() => {
+          if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+          const st = get();
+          if (!st.preferences.autoImport || st.importProgress != null) return;
+          void st.refreshSaves().then(() => {
+            const cur = get();
+            if (!cur.preferences.autoImport || cur.importProgress != null) return;
+            const active = cur.saves.find((s) => s.path === cur.activeSavePath);
+            if (active && active.isStale) {
+              void cur.startImport(active.path);
+            }
+          });
+        }, 4000);
+      }
 
       const chatStore = useChatStore.getState();
       chatStore.initFromBootstrap(data.chatAgents, data.preferences.chat);
@@ -167,10 +203,19 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Lazy spawn per ADR 0016: load history now, only start the ACP agent on first prompt/switch.
       void chatStore.loadHistory(activeSave?.careerKey ?? null);
 
-      if (data.activeSnapshotId != null) {
-        void get().refreshQuickIndex(data.activeSnapshotId);
-      }
-      ipc.manageCatalog().then((tools) => set({ manageTools: tools })).catch(() => {});
+      // Defer non-critical background probes & quick-index warmup so Home renders immediately and startup RSS stays low.
+      window.setTimeout(() => {
+        void get().probeLive();
+        ipc
+          .chatAgentsStatus()
+          .then((agents) => {
+            if (agents.length > 0) {
+              useChatStore.setState({ agents });
+            }
+          })
+          .catch(() => {});
+        ipc.manageCatalog().then((tools) => set({ manageTools: tools })).catch(() => {});
+      }, 250);
 
       if (!importListenerBound) {
         importListenerBound = true;
@@ -227,11 +272,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   setView: (view) => set({ activeView: view }),
 
   selectSave: (savePath) => {
+    const prevSave = get().saves.find((s) => s.path === get().activeSavePath);
     const save = get().saves.find((s) => s.path === savePath);
     if (!save) return;
+    const careerChanged = prevSave?.careerKey !== save.careerKey;
     set({
       activeSavePath: save.path,
       activeSnapshotId: save.snapshotId,
+      activeSquadClubUid: null,
       activePlayerUid: null,
       activeClubUid: null,
       activeStaffUid: null,
@@ -239,7 +287,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (save.snapshotId != null) {
       void get().refreshQuickIndex(save.snapshotId);
     }
-    void useChatStore.getState().loadHistory(save.careerKey);
+    const chat = useChatStore.getState();
+    if (careerChanged && (chat.entries.length > 0 || chat.conversationId != null)) {
+      void chat.newConversation(save.careerKey);
+    }
+    void chat.loadHistory(save.careerKey);
   },
 
   refreshSaves: async () => {
@@ -336,7 +388,15 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setSidebarOpen: (open) => set({ sidebarOpen: open }),
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
-  setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
+  setCommandPaletteOpen: (open) => {
+    set({ commandPaletteOpen: open });
+    if (open) {
+      const st = get();
+      if (st.activeSnapshotId != null && st.quickPlayers.length === 0) {
+        void st.refreshQuickIndex(st.activeSnapshotId);
+      }
+    }
+  },
 
   openPlayerDrawer: (uid) =>
     set({ activePlayerUid: uid, activeClubUid: null, activeStaffUid: null }),
@@ -354,6 +414,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       activePlayerUid: null,
     }),
 
+  openClubSquad: (clubUid) =>
+    set({
+      activeSquadClubUid: clubUid,
+      activeView: "squad",
+      activeClubUid: null,
+      activePlayerUid: null,
+    }),
+
   openManageProposal: (tool, args) =>
     set({
       activeView: "manage",
@@ -364,11 +432,16 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshQuickIndex: async (snapshotId) => {
     try {
-      const [playersRes, clubsRes] = await Promise.all([
-        ipc.playersQuery({ snapshotId, limit: 25, sortBy: "ca", sortDir: "desc" }),
-        ipc.clubsQuery({ snapshotId, limit: 20, sortBy: "reputation", sortDir: "desc" }),
+      const [playersRes, clubsRes, staffRes] = await Promise.all([
+        ipc.playersQuery({ snapshotId, limit: 40, sortBy: "ca", sortDir: "desc" }),
+        ipc.clubsQuery({ snapshotId, limit: 30, sortBy: "reputation", sortDir: "desc" }),
+        ipc.staffQuery({ snapshotId, limit: 30, sortBy: "ca", sortDir: "desc" }),
       ]);
-      set({ quickPlayers: playersRes.rows, quickClubs: clubsRes.rows });
+      set({
+        quickPlayers: playersRes.rows,
+        quickClubs: clubsRes.rows,
+        quickStaff: staffRes.rows,
+      });
     } catch {
       // Non-fatal
     }

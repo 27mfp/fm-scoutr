@@ -1,8 +1,10 @@
 import * as React from "react";
-import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowLeftRight,
   ArrowRight,
+  ChevronRight,
+  Copy,
+  Database,
   GitCompareArrows,
   Loader2,
   RefreshCw,
@@ -23,12 +25,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { ipc, type CompareChangeDto, type CompareSnapshotsDto } from "@/lib/ipc";
+import {
+  ipc,
+  type CompareRowDiffDto,
+  type CompareSnapshotsDto,
+  type CompareTableSummaryDto,
+} from "@/lib/ipc";
 import { formatGameDate } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { useAppStore, useLanguage, useT } from "@/stores/appStore";
-
-type KindFilter = "all" | "player" | "club" | "staff";
 
 export default function CompareView() {
   const t = useT();
@@ -37,43 +42,57 @@ export default function CompareView() {
   const L = (en: string, pt: string) => (isPt ? pt : en);
 
   const saves = useAppStore((s) => s.saves);
+  const snapshots = useAppStore((s) => s.snapshots);
   const preferences = useAppStore((s) => s.preferences);
   const setView = useAppStore((s) => s.setView);
   const openPlayerDrawer = useAppStore((s) => s.openPlayerDrawer);
   const openClubDrawer = useAppStore((s) => s.openClubDrawer);
   const openStaffDrawer = useAppStore((s) => s.openStaffDrawer);
 
-  // Deduplicated imported snapshots sorted oldest -> newest
+  // Use ALL catalog snapshots (supporting multiple snapshots of the same save!)
   const snapshotOptions = React.useMemo(() => {
     const byId = new Map<
       number,
-      { snapshotId: number; label: string; gameDate: string; clubName: string; fileName: string }
+      { snapshotId: number; label: string; gameDate: string; saveName: string }
     >();
-    for (const s of saves) {
-      if (s.snapshotId == null) continue;
-      if (!byId.has(s.snapshotId)) {
+    for (const snap of snapshots) {
+      const dateStr = snap.gameDate
+        ? formatGameDate(snap.gameDate, preferences.dateStyle)
+        : snap.importedAt.slice(0, 10);
+      byId.set(snap.id, {
+        snapshotId: snap.id,
+        label: `#${snap.id} · ${snap.saveName} (${dateStr})`,
+        gameDate: snap.gameDate ?? snap.importedAt,
+        saveName: snap.saveName,
+      });
+    }
+    // Fallback to saves if snapshots list is empty (e.g. mock mode)
+    if (byId.size === 0) {
+      for (const s of saves) {
+        if (s.snapshotId == null || byId.has(s.snapshotId)) continue;
         byId.set(s.snapshotId, {
           snapshotId: s.snapshotId,
           label: `#${s.snapshotId} · ${s.clubName} (${formatGameDate(s.gameDate, preferences.dateStyle)})`,
           gameDate: s.gameDate,
-          clubName: s.clubName,
-          fileName: s.fileName,
+          saveName: s.clubName,
         });
       }
     }
     return Array.from(byId.values()).sort((a, b) => a.snapshotId - b.snapshotId);
-  }, [saves, preferences.dateStyle]);
+  }, [snapshots, saves, preferences.dateStyle]);
 
   const [leftId, setLeftId] = React.useState<number | null>(null);
   const [rightId, setRightId] = React.useState<number | null>(null);
-  const [kindFilter, setKindFilter] = React.useState<KindFilter>("all");
   const [textFilter, setTextFilter] = React.useState("");
   const [data, setData] = React.useState<CompareSnapshotsDto | null>(null);
   const [loading, setLoading] = React.useState(false);
 
-  const parentRef = React.useRef<HTMLDivElement>(null);
+  const [selectedTable, setSelectedTable] = React.useState<string | null>(null);
+  const [rowDiffs, setRowDiffs] = React.useState<CompareRowDiffDto[]>([]);
+  const [rowsLoading, setRowsLoading] = React.useState(false);
+  const [expandedKeys, setExpandedKeys] = React.useState<Set<string>>(() => new Set());
 
-  // Initialize default pair (older -> newer)
+  // Initialize default pair (two most recent distinct snapshots)
   React.useEffect(() => {
     if (snapshotOptions.length === 0) return;
     setLeftId((prev) => {
@@ -95,135 +114,152 @@ export default function CompareView() {
     }
     setLoading(true);
     try {
-      const res = await ipc.compareSnapshots(
-        leftId,
-        rightId,
-        kindFilter === "all" ? undefined : kindFilter
-      );
+      const res = await ipc.compareSnapshots(leftId, rightId);
       setData(res);
+      const changedTables = (res.tables ?? []).filter(
+        (tbl) =>
+          tbl.comparable &&
+          tbl.key.length > 0 &&
+          (tbl.added > 0 || tbl.removed > 0 || tbl.keysChanged > 0)
+      );
+      setSelectedTable((prev) => {
+        if (prev && changedTables.some((t) => t.table === prev)) return prev;
+        return changedTables[0]?.table ?? null;
+      });
     } catch (err) {
-      toast.error(`${L("Failed to compare snapshots", "Erro ao comparar snapshots")}: ${String(err)}`);
+      toast.error(
+        `${L("Failed to compare snapshots", "Erro ao comparar snapshots")}: ${String(err)}`
+      );
     } finally {
       setLoading(false);
     }
-  }, [leftId, rightId, kindFilter]);
+  }, [leftId, rightId]);
 
   React.useEffect(() => {
     void runCompare();
   }, [runCompare]);
 
-  const allChanges = data?.changes ?? [];
-
-  const countsByKind = React.useMemo(() => {
-    const counts = { all: allChanges.length, player: 0, club: 0, staff: 0 };
-    for (const c of allChanges) {
-      if (c.entityKind === "player") counts.player++;
-      else if (c.entityKind === "club") counts.club++;
-      else if (c.entityKind === "staff") counts.staff++;
+  // Load real per-entity field diffs via Catalog::compare_rows when a table is selected
+  React.useEffect(() => {
+    if (leftId == null || rightId == null || !selectedTable || leftId === rightId) {
+      setRowDiffs([]);
+      return;
     }
-    return counts;
-  }, [allChanges]);
+    let cancelled = false;
+    setRowsLoading(true);
+    ipc
+      .compareTableRows(leftId, rightId, selectedTable, 150)
+      .then((rows) => {
+        if (!cancelled) setRowDiffs(rows);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setRowDiffs([]);
+          toast.error(
+            `${L("Could not load row diffs", "Não foi possível carregar diferenças de linhas")}: ${String(err)}`
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setRowsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [leftId, rightId, selectedTable]);
 
-  const filteredChanges = React.useMemo(() => {
+  const tables: CompareTableSummaryDto[] = React.useMemo(() => {
+    const raw = data?.tables ?? [];
+    return [...raw].sort((a, b) => {
+      const da = a.added + a.removed + a.keysChanged;
+      const db = b.added + b.removed + b.keysChanged;
+      if (db !== da) return db - da;
+      return a.label.localeCompare(b.label);
+    });
+  }, [data]);
+
+  const filteredRowDiffs = React.useMemo(() => {
     const q = textFilter.trim().toLowerCase();
-    return allChanges.filter((c) => {
-      if (kindFilter !== "all" && c.entityKind !== kindFilter) return false;
-      if (!q) return true;
-      return (
-        c.name.toLowerCase().includes(q) ||
-        c.field.toLowerCase().includes(q) ||
-        c.before.toLowerCase().includes(q) ||
-        c.after.toLowerCase().includes(q)
+    if (!q) return rowDiffs;
+    return rowDiffs.filter((r) => {
+      if (r.name?.toLowerCase().includes(q)) return true;
+      if (r.key.some((k) => k.toLowerCase().includes(q))) return true;
+      return r.fields.some(
+        (f) =>
+          f.path.toLowerCase().includes(q) ||
+          f.old.toLowerCase().includes(q) ||
+          f.new.toLowerCase().includes(q)
       );
     });
-  }, [allChanges, kindFilter, textFilter]);
+  }, [rowDiffs, textFilter]);
 
-  const { positives, negatives } = React.useMemo(() => {
-    let pos = 0;
-    let neg = 0;
-    for (const c of filteredChanges) {
-      if (c.delta != null) {
-        if (c.delta > 0) pos++;
-        else if (c.delta < 0) neg++;
-      }
+  const { totalAdded, totalRemoved, totalChanged } = React.useMemo(() => {
+    let added = 0;
+    let removed = 0;
+    let changed = 0;
+    for (const tbl of tables) {
+      added += tbl.keysAdded || tbl.added;
+      removed += tbl.keysRemoved || tbl.removed;
+      changed += tbl.keysChanged;
     }
-    return { positives: pos, negatives: neg };
-  }, [filteredChanges]);
+    return { totalAdded: added, totalRemoved: removed, totalChanged: changed };
+  }, [tables]);
 
-  const virtualizer = useVirtualizer({
-    count: filteredChanges.length,
-    getScrollElement: () => parentRef.current,
-    estimateSize: () => 44,
-    overscan: 14,
-  });
-
-  const handleOpenEntity = (row: CompareChangeDto) => {
-    if (row.entityKind === "player") {
-      openPlayerDrawer(row.uid);
+  const handleOpenEntity = (row: CompareRowDiffDto) => {
+    const uid = Number.parseInt(row.key[0] ?? "", 10);
+    if (!Number.isFinite(uid) || uid <= 0) return;
+    if (selectedTable === "players") {
       setView("players");
-    } else if (row.entityKind === "club") {
-      openClubDrawer(row.uid);
+      openPlayerDrawer(uid);
+    } else if (selectedTable === "clubs") {
       setView("clubs");
-    } else if (row.entityKind === "staff") {
-      openStaffDrawer(row.uid);
+      openClubDrawer(uid);
+    } else if (selectedTable === "staff") {
       setView("staff");
+      openStaffDrawer(uid);
     }
   };
 
-  const leftOpt = snapshotOptions.find((o) => o.snapshotId === leftId);
-  const rightOpt = snapshotOptions.find((o) => o.snapshotId === rightId);
+  const copyValue = (text: string) => {
+    void navigator.clipboard.writeText(text).then(
+      () => toast.success(L("Copied to clipboard", "Copiado para a área de transferência")),
+      () => {}
+    );
+  };
 
-  const entityBadge = (kind: CompareChangeDto["entityKind"]) => {
-    switch (kind) {
-      case "player":
-        return (
-          <Badge variant="outline" className="border-emerald-500/35 bg-emerald-500/10 text-[10px] text-emerald-300">
-            {L("Player", "Jogador")}
-          </Badge>
-        );
-      case "club":
-        return (
-          <Badge variant="outline" className="border-sky-500/35 bg-sky-500/10 text-[10px] text-sky-300">
-            {L("Club", "Clube")}
-          </Badge>
-        );
-      case "staff":
-        return (
-          <Badge variant="outline" className="border-violet-500/35 bg-violet-500/10 text-[10px] text-violet-300">
-            {L("Staff", "Staff")}
-          </Badge>
-        );
-      default:
-        return (
-          <Badge variant="outline" className="text-[10px] text-muted-foreground">
-            {L("Other", "Outro")}
-          </Badge>
-        );
-    }
+  const toggleExpand = (id: string) => {
+    setExpandedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   };
 
   if (snapshotOptions.length === 0) {
     return (
-      <div className="mx-auto flex h-full max-w-4xl flex-col items-center justify-center gap-3 p-8 text-center">
-        <GitCompareArrows className="size-10 text-muted-foreground/50" />
+      <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
+        <div className="flex size-12 items-center justify-center rounded-xl border border-border bg-[var(--bg-surface)]">
+          <GitCompareArrows className="size-6 text-emerald-500 dark:text-emerald-400" />
+        </div>
         <h2 className="text-base font-semibold text-foreground">
-          {L("No Snapshots Available to Compare", "Sem Snapshots para Comparar")}
+          {L("No imported snapshots to compare", "Sem snapshots importados para comparar")}
         </h2>
         <p className="max-w-md text-xs text-muted-foreground">
           {L(
-            "Import at least two snapshots of your career to track player progression, attribute gains, and club financial changes.",
-            "Importa pelo menos dois snapshots da tua carreira para acompanhar evolução de jogadores, ganhos de atributos e alterações financeiras."
+            "Import at least two snapshots (even from the same save across in-game dates) to inspect player development, transfers, and financial shifts.",
+            "Importa pelo menos dois snapshots (mesmo do mesmo save em datas diferentes) para analisar evolução de jogadores, transferências e alterações financeiras."
           )}
         </p>
         <Button size="sm" onClick={() => setView("saves")}>
-          {L("Open Saves Manager", "Abrir Gestor de Gravações")}
+          {t("saves.import")}
         </Button>
       </div>
     );
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3 p-4">
+    <div className="mx-auto flex h-full max-w-7xl flex-col gap-4 p-5">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -232,37 +268,41 @@ export default function CompareView() {
           </h2>
           <p className="text-xs text-muted-foreground">
             {L(
-              "Diff two imported snapshots to inspect player development, financial shifts, and staff changes.",
-              "Compara dois snapshots importados para analisar evolução de jogadores, finanças e equipa técnica."
+              "Diff any two imported catalog snapshots down to individual player, club, contract, and finance field changes.",
+              "Compara quaisquer dois snapshots importados no catálogo até ao detalhe de alterações por campo em jogadores, clubes, contratos e finanças."
             )}
           </p>
         </div>
-        <Button size="sm" variant="outline" onClick={() => void runCompare()} disabled={loading}>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => void runCompare()}
+          disabled={loading || leftId == null || rightId == null}
+        >
           <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
-          {L("Re-run Diff", "Atualizar Diff")}
+          {L("Re-run Diff", "Reexecutar Diff")}
         </Button>
       </div>
 
-      {/* Dual Snapshot Selectors */}
-      <div className="flex flex-wrap items-end gap-2 rounded-xl border border-border bg-[var(--bg-surface)] p-3">
-        <div className="flex min-w-56 flex-1 flex-col gap-1">
+      {/* Snapshot Pickers */}
+      <div className="grid grid-cols-1 items-end gap-3 rounded-xl border border-border bg-[var(--bg-surface)] p-3.5 md:grid-cols-[1fr_auto_1fr]">
+        <div className="flex flex-col gap-1">
           <span className="text-[11px] font-medium text-muted-foreground">
             {L("Older Snapshot (Before)", "Snapshot Anterior (Antes)")}
           </span>
           <Select
             value={leftId != null ? String(leftId) : ""}
-            onValueChange={(v) => {
-              if (v != null && v !== "") setLeftId(Number(v));
-            }}
+            onValueChange={(v) => setLeftId(Number(v))}
           >
-            <SelectTrigger className="w-full text-xs">
-              <SelectValue>
-                {leftOpt ? leftOpt.label : L("Select older snapshot", "Selecionar anterior")}
+            <SelectTrigger className="w-full bg-[var(--bg-canvas)] text-xs">
+              <SelectValue placeholder={L("Select snapshot", "Selecionar snapshot")}>
+                {snapshotOptions.find((o) => o.snapshotId === leftId)?.label ??
+                  L("Select snapshot", "Selecionar snapshot")}
               </SelectValue>
             </SelectTrigger>
             <SelectContent>
               {snapshotOptions.map((opt) => (
-                <SelectItem key={opt.snapshotId} value={String(opt.snapshotId)}>
+                <SelectItem key={opt.snapshotId} value={String(opt.snapshotId)} className="text-xs">
                   {opt.label}
                 </SelectItem>
               ))}
@@ -274,6 +314,7 @@ export default function CompareView() {
           size="icon"
           variant="outline"
           title={L("Swap snapshots", "Trocar snapshots")}
+          aria-label={L("Swap snapshots", "Trocar snapshots")}
           onClick={() => {
             setLeftId(rightId);
             setRightId(leftId);
@@ -282,24 +323,23 @@ export default function CompareView() {
           <ArrowLeftRight className="size-3.5" />
         </Button>
 
-        <div className="flex min-w-56 flex-1 flex-col gap-1">
+        <div className="flex flex-col gap-1">
           <span className="text-[11px] font-medium text-muted-foreground">
             {L("Newer Snapshot (After)", "Snapshot Mais Recente (Depois)")}
           </span>
           <Select
             value={rightId != null ? String(rightId) : ""}
-            onValueChange={(v) => {
-              if (v != null && v !== "") setRightId(Number(v));
-            }}
+            onValueChange={(v) => setRightId(Number(v))}
           >
-            <SelectTrigger className="w-full text-xs">
-              <SelectValue>
-                {rightOpt ? rightOpt.label : L("Select newer snapshot", "Selecionar recente")}
+            <SelectTrigger className="w-full bg-[var(--bg-canvas)] text-xs">
+              <SelectValue placeholder={L("Select snapshot", "Selecionar snapshot")}>
+                {snapshotOptions.find((o) => o.snapshotId === rightId)?.label ??
+                  L("Select snapshot", "Selecionar snapshot")}
               </SelectValue>
             </SelectTrigger>
             <SelectContent>
               {snapshotOptions.map((opt) => (
-                <SelectItem key={opt.snapshotId} value={String(opt.snapshotId)}>
+                <SelectItem key={opt.snapshotId} value={String(opt.snapshotId)} className="text-xs">
                   {opt.label}
                 </SelectItem>
               ))}
@@ -308,190 +348,287 @@ export default function CompareView() {
         </div>
       </div>
 
-      {/* Summary KPI Strip */}
-      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-        <Card size="sm" className="bg-[var(--bg-surface)]">
-          <CardContent className="flex items-center justify-between py-2.5">
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <Card className="bg-[var(--bg-surface)]">
+          <CardContent className="flex items-center justify-between p-3.5">
             <div>
               <div className="text-[11px] text-muted-foreground">
-                {L("Total Changes", "Total de Alterações")}
+                {L("Changed Entities", "Entidades Alteradas")}
               </div>
               <div className="text-lg font-semibold tabular-nums text-foreground">
-                {(data?.totalChanges ?? filteredChanges.length).toLocaleString()}
+                {totalChanged.toLocaleString()}
               </div>
             </div>
-            <GitCompareArrows className="size-4 text-emerald-400" />
+            <GitCompareArrows className="size-4 text-sky-600 dark:text-sky-400" />
           </CardContent>
         </Card>
-
-        <Card size="sm" className="bg-[var(--bg-surface)]">
-          <CardContent className="flex flex-col justify-center py-2.5">
-            <div className="text-[11px] text-muted-foreground">
-              {L("Snapshot Span", "Intervalo de Datas")}
-            </div>
-            <div className="flex items-center gap-1.5 text-xs font-medium tabular-nums text-foreground">
-              <span>{formatGameDate(data?.leftDate ?? leftOpt?.gameDate, preferences.dateStyle)}</span>
-              <ArrowRight className="size-3 text-muted-foreground" />
-              <span>{formatGameDate(data?.rightDate ?? rightOpt?.gameDate, preferences.dateStyle)}</span>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card size="sm" className="bg-[var(--bg-surface)]">
-          <CardContent className="flex items-center justify-between py-2.5">
+        <Card className="bg-[var(--bg-surface)]">
+          <CardContent className="flex items-center justify-between p-3.5">
             <div>
               <div className="text-[11px] text-muted-foreground">
-                {L("Positive Deltas", "Variações Positivas")}
+                {L("Snapshot Span", "Intervalo")}
               </div>
-              <div className="text-lg font-semibold tabular-nums text-emerald-400">
-                +{positives.toLocaleString()}
+              <div className="flex items-center gap-1 text-xs font-medium tabular-nums text-foreground">
+                <span>{formatGameDate(data?.leftDate, preferences.dateStyle)}</span>
+                <ArrowRight className="size-3 text-muted-foreground" />
+                <span>{formatGameDate(data?.rightDate, preferences.dateStyle)}</span>
               </div>
             </div>
-            <TrendingUp className="size-4 text-emerald-400" />
           </CardContent>
         </Card>
-
-        <Card size="sm" className="bg-[var(--bg-surface)]">
-          <CardContent className="flex items-center justify-between py-2.5">
+        <Card className="bg-[var(--bg-surface)]">
+          <CardContent className="flex items-center justify-between p-3.5">
             <div>
               <div className="text-[11px] text-muted-foreground">
-                {L("Negative Deltas", "Variações Negativas")}
+                {L("Added Rows", "Linhas Adicionadas")}
               </div>
-              <div className="text-lg font-semibold tabular-nums text-rose-400">
-                -{negatives.toLocaleString()}
+              <div className="text-lg font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                +{totalAdded.toLocaleString()}
               </div>
             </div>
-            <TrendingDown className="size-4 text-rose-400" />
+            <TrendingUp className="size-4 text-emerald-600 dark:text-emerald-400" />
+          </CardContent>
+        </Card>
+        <Card className="bg-[var(--bg-surface)]">
+          <CardContent className="flex items-center justify-between p-3.5">
+            <div>
+              <div className="text-[11px] text-muted-foreground">
+                {L("Removed Rows", "Linhas Removidas")}
+              </div>
+              <div className="text-lg font-semibold tabular-nums text-rose-700 dark:text-rose-400">
+                -{totalRemoved.toLocaleString()}
+              </div>
+            </div>
+            <TrendingDown className="size-4 text-rose-600 dark:text-rose-400" />
           </CardContent>
         </Card>
       </div>
 
-      {/* Filter Pills + Text Search */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-[var(--bg-surface)] p-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              ["all", L("All", "Todos"), countsByKind.all],
-              ["player", L("Players", "Jogadores"), countsByKind.player],
-              ["club", L("Clubs", "Clubes"), countsByKind.club],
-              ["staff", L("Staff", "Equipa Técnica"), countsByKind.staff],
-            ] as [KindFilter, string, number][]
-          ).map(([id, label, count]) => (
-            <Button
-              key={id}
-              size="xs"
-              variant={kindFilter === id ? "default" : "outline"}
-              onClick={() => setKindFilter(id)}
-              className="tabular-nums"
-            >
-              <span>{label}</span>
-              <span className="ml-1 opacity-75">({count})</span>
-            </Button>
-          ))}
-        </div>
-        <div className="relative w-64">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={textFilter}
-            onChange={(e) => setTextFilter(e.target.value)}
-            placeholder={L("Filter name, field, value...", "Filtrar nome, campo, valor...")}
-            className="h-7 pl-8 text-xs"
-          />
-          {textFilter && (
-            <button
-              type="button"
-              onClick={() => setTextFilter("")}
-              className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-            >
-              <X className="size-3" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Virtualized Diff Table */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-[var(--bg-surface)]">
-        <div className="grid shrink-0 grid-cols-[90px_minmax(180px,1.8fr)_minmax(130px,1.1fr)_minmax(200px,1.8fr)_100px] items-center gap-2 border-b border-border bg-[var(--bg-elevated)] px-3 py-2 text-[11px] font-medium text-muted-foreground select-none">
-          <div>{L("Entity", "Entidade")}</div>
-          <div>{L("Name", "Nome")}</div>
-          <div>{L("Field", "Campo")}</div>
-          <div>{L("Before → After", "Antes → Depois")}</div>
-          <div className="text-right">{L("Delta", "Delta")}</div>
-        </div>
-
-        <div ref={parentRef} className="min-h-0 flex-1 overflow-y-auto">
-          {loading ? (
-            <div className="flex h-48 items-center justify-center gap-2 text-xs text-muted-foreground">
-              <Loader2 className="size-4 animate-spin text-emerald-400" />
-              <span>{L("Computing snapshot diff...", "A calcular diferenças entre snapshots...")}</span>
-            </div>
-          ) : filteredChanges.length === 0 ? (
-            <div className="flex h-48 flex-col items-center justify-center gap-1 text-xs text-muted-foreground">
-              <GitCompareArrows className="size-6 opacity-40" />
-              <span>
-                {leftId === rightId
-                  ? L("Select two different snapshots to see changes.", "Seleciona dois snapshots diferentes para ver alterações.")
-                  : L("No differences match your current filter.", "Nenhuma diferença corresponde ao filtro atual.")}
-              </span>
-            </div>
-          ) : (
-            <div
-              style={{
-                height: `${virtualizer.getTotalSize()}px`,
-                width: "100%",
-                position: "relative",
-              }}
-            >
-              {virtualizer.getVirtualItems().map((vRow) => {
-                const row = filteredChanges[vRow.index];
-                const d = row.delta;
-                return (
-                  <div
-                    key={`${row.entityKind}-${row.uid}-${row.field}-${vRow.index}`}
-                    onClick={() => handleOpenEntity(row)}
-                    style={{
-                      position: "absolute",
-                      top: 0,
-                      left: 0,
-                      width: "100%",
-                      height: `${vRow.size}px`,
-                      transform: `translateY(${vRow.start}px)`,
-                    }}
-                    className="grid cursor-pointer grid-cols-[90px_minmax(180px,1.8fr)_minmax(130px,1.1fr)_minmax(200px,1.8fr)_100px] items-center gap-2 border-b border-border/60 px-3 text-xs transition-colors hover:bg-muted/50"
-                  >
-                    <div>{entityBadge(row.entityKind)}</div>
-                    <div className="truncate font-medium text-foreground">{row.name}</div>
-                    <div className="truncate font-mono text-[11px] text-muted-foreground">
-                      {row.field}
-                    </div>
-                    <div className="flex min-w-0 items-center gap-1.5 tabular-nums">
-                      <span className="truncate text-muted-foreground">{row.before}</span>
-                      <ArrowRight className="size-3 shrink-0 text-muted-foreground/60" />
-                      <span className="truncate font-medium text-foreground">{row.after}</span>
-                    </div>
-                    <div className="flex justify-end">
-                      {d != null ? (
-                        <span
-                          className={cn(
-                            "inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold tabular-nums",
-                            d > 0
-                              ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-300"
-                              : d < 0
-                                ? "border-rose-500/35 bg-rose-500/12 text-rose-300"
-                                : "border-border bg-muted/40 text-muted-foreground"
-                          )}
-                        >
-                          {d > 0 ? `+${d}` : String(d)}
-                        </span>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
+      {/* Split Pane: Table Summaries (left) + Row/Field Diffs (right) */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[290px_1fr]">
+        {/* Tables List */}
+        <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-[var(--bg-surface)]">
+          <div className="flex items-center justify-between border-b border-border px-3 py-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+            <span className="flex items-center gap-1.5">
+              <Database className="size-3.5" />
+              {L("Tables", "Tabelas")} ({tables.length})
+            </span>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto p-1.5 scrollbar-thin">
+            {tables.map((tbl) => {
+              const delta = tbl.added + tbl.removed + tbl.keysChanged;
+              const active = selectedTable === tbl.table;
+              const drillable = tbl.comparable && tbl.key.length > 0 && delta > 0;
+              return (
+                <button
+                  key={tbl.table}
+                  type="button"
+                  disabled={!drillable}
+                  onClick={() => setSelectedTable(tbl.table)}
+                  className={cn(
+                    "flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
+                    active
+                      ? "bg-emerald-500/15 font-medium text-emerald-700 dark:text-emerald-300"
+                      : drillable
+                        ? "hover:bg-[var(--bg-elevated)] text-foreground"
+                        : "cursor-default text-muted-foreground/60"
+                  )}
+                >
+                  <div className="min-w-0 truncate">
+                    <div className="truncate">{tbl.label}</div>
+                    <div className="text-[10px] tabular-nums text-muted-foreground">
+                      {tbl.oldRows.toLocaleString()} → {tbl.newRows.toLocaleString()}
                     </div>
                   </div>
-                );
-              })}
+                  <div className="flex shrink-0 items-center gap-1">
+                    {delta > 0 ? (
+                      <Badge
+                        variant="outline"
+                        className="border-emerald-500/30 bg-emerald-500/10 text-[10px] tabular-nums text-emerald-700 dark:text-emerald-300"
+                      >
+                        ~{tbl.keysChanged} +{tbl.keysAdded} -{tbl.keysRemoved}
+                      </Badge>
+                    ) : (
+                      <span className="text-[10px] text-muted-foreground">0</span>
+                    )}
+                    {drillable && <ChevronRight className="size-3 text-muted-foreground" />}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Row & Field-level Diff Drilldown */}
+        <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-[var(--bg-surface)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
+            <div className="flex items-center gap-2 text-xs font-medium text-foreground">
+              <span>
+                {selectedTable
+                  ? tables.find((x) => x.table === selectedTable)?.label ?? selectedTable
+                  : L("Row Changes", "Alterações por Linha")}
+              </span>
+              {selectedTable && (
+                <Badge variant="secondary" className="text-[10px] tabular-nums">
+                  {filteredRowDiffs.length} {L("rows", "linhas")}
+                </Badge>
+              )}
             </div>
-          )}
+            <div className="relative w-full sm:w-64">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={textFilter}
+                onChange={(e) => setTextFilter(e.target.value)}
+                placeholder={L("Filter name, key, field, value...", "Filtrar nome, chave, campo, valor...")}
+                className="h-7 bg-[var(--bg-canvas)] pl-8 pr-7 text-xs"
+              />
+              {textFilter && (
+                <button
+                  type="button"
+                  onClick={() => setTextFilter("")}
+                  aria-label={L("Clear filter", "Limpar filtro")}
+                  className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="size-3" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto p-3 scrollbar-thin">
+            {loading || rowsLoading ? (
+              <div className="flex h-48 items-center justify-center gap-2 text-xs text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" />
+                {L("Computing field differences...", "A calcular diferenças por campo...")}
+              </div>
+            ) : leftId === rightId ? (
+              <div className="flex h-48 flex-col items-center justify-center gap-2 text-center text-xs text-muted-foreground">
+                <GitCompareArrows className="size-5 opacity-60" />
+                <span>
+                  {L(
+                    "Select two different snapshots to inspect field-level changes.",
+                    "Seleciona dois snapshots diferentes para inspecionar alterações por campo."
+                  )}
+                </span>
+              </div>
+            ) : filteredRowDiffs.length === 0 ? (
+              <div className="flex h-48 flex-col items-center justify-center gap-2 text-center text-xs text-muted-foreground">
+                <GitCompareArrows className="size-5 opacity-60" />
+                <span>
+                  {L(
+                    "No row-level differences in this table for the selected snapshots.",
+                    "Sem diferenças ao nível das linhas nesta tabela para os snapshots selecionados."
+                  )}
+                </span>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {filteredRowDiffs.map((row, idx) => {
+                  const rowKey = `${row.key.join(":")}:${idx}`;
+                  const canOpen =
+                    selectedTable === "players" ||
+                    selectedTable === "clubs" ||
+                    selectedTable === "staff";
+                  const badgeStyle =
+                    row.change === "added"
+                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                      : row.change === "removed"
+                        ? "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                        : "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300";
+
+                  return (
+                    <div
+                      key={rowKey}
+                      className="rounded-lg border border-border/80 bg-[var(--bg-canvas)] p-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Badge variant="outline" className={cn("text-[10px] uppercase", badgeStyle)}>
+                            {row.change}
+                          </Badge>
+                          {canOpen ? (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEntity(row)}
+                              className="text-xs font-semibold text-foreground underline-offset-2 hover:text-emerald-600 hover:underline dark:hover:text-emerald-400"
+                            >
+                              {row.name || `#${row.key.join(" / ")}`}
+                            </button>
+                          ) : (
+                            <span className="text-xs font-semibold text-foreground">
+                              {row.name || `#${row.key.join(" / ")}`}
+                            </span>
+                          )}
+                          <span className="font-mono text-[10px] text-muted-foreground">
+                            [{row.key.join(", ")}]
+                          </span>
+                        </div>
+                        <span className="text-[10px] tabular-nums text-muted-foreground">
+                          {row.fields.length} {L("field(s)", "campo(s)")}
+                        </span>
+                      </div>
+
+                      {row.fields.length > 0 && (
+                        <div className="mt-2 divide-y divide-border/50 rounded-md border border-border/60 bg-[var(--bg-surface)]">
+                          {row.fields.map((f, fIdx) => {
+                            const fId = `${rowKey}:${fIdx}`;
+                            const isLong = f.old.length > 140 || f.new.length > 140;
+                            const expanded = expandedKeys.has(fId);
+                            const oldTxt =
+                              isLong && !expanded ? `${f.old.slice(0, 140)}…` : f.old;
+                            const newTxt =
+                              isLong && !expanded ? `${f.new.slice(0, 140)}…` : f.new;
+                            return (
+                              <div
+                                key={fId}
+                                className="flex flex-wrap items-start justify-between gap-2 px-2.5 py-1.5 text-[11px]"
+                              >
+                                <span className="min-w-36 font-mono text-muted-foreground">
+                                  {f.path}
+                                </span>
+                                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 font-mono">
+                                  <span className="break-all text-rose-700/90 dark:text-rose-300/90">
+                                    {oldTxt}
+                                  </span>
+                                  <ArrowRight className="size-3 shrink-0 text-muted-foreground" />
+                                  <span className="break-all text-emerald-700 dark:text-emerald-300">
+                                    {newTxt}
+                                  </span>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  {isLong && (
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleExpand(fId)}
+                                      className="text-[10px] text-sky-600 hover:underline dark:text-sky-400"
+                                    >
+                                      {expanded
+                                        ? L("Collapse", "Recolher")
+                                        : L("Expand", "Expandir")}
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => copyValue(f.new)}
+                                    title={L("Copy new value", "Copiar novo valor")}
+                                    aria-label={L("Copy new value", "Copiar novo valor")}
+                                    className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                                  >
+                                    <Copy className="size-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

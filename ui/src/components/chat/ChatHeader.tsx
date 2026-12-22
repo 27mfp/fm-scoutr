@@ -57,10 +57,19 @@ export function ChatHeader() {
   const proposalsEnabled = useChatStore((s) => s.proposalsEnabled);
   const fogOfWar = useChatStore((s) => s.fogOfWar);
   const streaming = useChatStore((s) => s.streaming);
+  const resumed = useChatStore((s) => s.resumed);
 
   const [historyOpen, setHistoryOpen] = React.useState(false);
 
   const currentAgent = agents.find((a) => a.id === activeAgent);
+  const agentName = currentAgent?.name ?? "OpenCode";
+  const trimmedTitle = title.trim();
+  const isDuplicateAgentTitle =
+    !trimmedTitle ||
+    trimmedTitle.toLowerCase() === agentName.toLowerCase() ||
+    trimmedTitle.toLowerCase() === activeAgent.toLowerCase();
+  const displayTitle = isDuplicateAgentTitle ? t("chat.newConversation") : trimmedTitle;
+
   const modelOpt = configOptions.find((o) => o.category === "model");
   const effortOpt = configOptions.find((o) => o.category === "effort");
   const speedOpt = configOptions.find((o) => o.category === "speed");
@@ -105,12 +114,14 @@ export function ChatHeader() {
                 />
               }
             >
-              <Bot className="size-3.5 text-emerald-400" />
-              <span>{currentAgent?.name ?? "OpenCode"}</span>
+              <Bot className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>{agentName}</span>
               <span
                 className={cn(
                   "size-1.5 rounded-full",
-                  currentAgent?.available !== false ? "bg-emerald-400" : "bg-zinc-500"
+                  currentAgent?.available !== false
+                    ? "bg-emerald-500 dark:bg-emerald-400"
+                    : "bg-zinc-400 dark:bg-zinc-500"
                 )}
               />
               <ChevronDown className="size-3 opacity-60" />
@@ -128,7 +139,9 @@ export function ChatHeader() {
                     <span
                       className={cn(
                         "size-2 shrink-0 rounded-full",
-                        ag.available ? "bg-emerald-400" : "bg-zinc-600"
+                        ag.available
+                          ? "bg-emerald-500 dark:bg-emerald-400"
+                          : "bg-zinc-400 dark:bg-zinc-600"
                       )}
                     />
                     <div className="min-w-0">
@@ -148,16 +161,24 @@ export function ChatHeader() {
                     </div>
                   </div>
                   {ag.id === activeAgent && (
-                    <Check className="size-3.5 shrink-0 text-emerald-400" />
+                    <Check className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   )}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <span className="truncate text-xs text-muted-foreground" title={title}>
-            {title}
+          <span className="truncate text-xs text-muted-foreground" title={displayTitle}>
+            {displayTitle}
           </span>
+          {resumed && (
+            <Badge
+              variant="outline"
+              className="hidden h-4 shrink-0 border-emerald-500/35 bg-emerald-500/10 px-1.5 text-[9px] font-medium text-emerald-700 dark:text-emerald-300 sm:inline-flex"
+            >
+              {lang === "pt" ? "Retomada" : "Resumed"}
+            </Badge>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
@@ -168,6 +189,7 @@ export function ChatHeader() {
                   variant="ghost"
                   size="icon-xs"
                   title={t("chat.history")}
+                  aria-label={t("chat.history")}
                   className="text-muted-foreground hover:text-foreground"
                 />
               }
@@ -198,9 +220,9 @@ export function ChatHeader() {
                     <div
                       key={item.id}
                       className={cn(
-                        "group flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs transition-colors",
+                        "group flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs transition-colors focus-within:bg-accent/60",
                         item.id === conversationId
-                          ? "bg-emerald-500/15 text-emerald-200"
+                          ? "bg-emerald-500/12 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-200"
                           : "hover:bg-accent/70"
                       )}
                     >
@@ -210,10 +232,12 @@ export function ChatHeader() {
                           void openConversation(item.id);
                           setHistoryOpen(false);
                         }}
-                        className="min-w-0 flex-1 text-left"
+                        className="min-w-0 flex-1 text-left focus-visible:outline-none"
                       >
                         <div className="truncate font-medium text-foreground">
-                          {item.title}
+                          {item.title.trim().toLowerCase() === item.agent.toLowerCase()
+                            ? t("chat.newConversation")
+                            : item.title}
                         </div>
                         <div className="flex items-center gap-1.5 text-[10px] tabular-nums text-muted-foreground">
                           <span>{item.agent}</span>
@@ -221,14 +245,28 @@ export function ChatHeader() {
                           <span>{formatRelativeTime(item.updatedAt, lang)}</span>
                         </div>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => void deleteConversation(item.id)}
-                        className="rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/15 hover:text-destructive group-hover:opacity-100"
-                        title="Delete"
-                      >
-                        <Trash2 className="size-3" />
-                      </button>
+                      <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
+                        {item.id === conversationId && (
+                          <button
+                            type="button"
+                            onClick={handleExport}
+                            className="rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                            title={t("chat.exportMarkdown")}
+                            aria-label={t("chat.exportMarkdown")}
+                          >
+                            <Download className="size-3" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void deleteConversation(item.id)}
+                          className="rounded p-1 text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                          title={lang === "pt" ? "Eliminar" : "Delete"}
+                          aria-label={lang === "pt" ? "Eliminar" : "Delete"}
+                        >
+                          <Trash2 className="size-3" />
+                        </button>
+                      </div>
                     </div>
                   ))
                 )}
@@ -241,6 +279,7 @@ export function ChatHeader() {
             size="icon-xs"
             onClick={() => void newConversation(activeSave?.careerKey ?? null)}
             title={t("chat.newConversation")}
+            aria-label={t("chat.newConversation")}
             className="text-muted-foreground hover:text-foreground"
           >
             <Plus className="size-3.5" />
@@ -251,6 +290,7 @@ export function ChatHeader() {
             size="icon-xs"
             onClick={handleExport}
             title={t("chat.exportMarkdown")}
+            aria-label={t("chat.exportMarkdown")}
             className="text-muted-foreground hover:text-foreground"
           >
             <Download className="size-3.5" />
@@ -261,6 +301,7 @@ export function ChatHeader() {
             size="icon-xs"
             onClick={() => setOpen(false)}
             title={`${t("chat.close")} (Ctrl+J)`}
+            aria-label={t("chat.close")}
             className="text-muted-foreground hover:text-foreground"
           >
             <X className="size-3.5" />
@@ -312,7 +353,7 @@ export function ChatHeader() {
                 >
                   <span>{o.label}</span>
                   {o.id === effortOpt.currentValue && (
-                    <Check className="size-3 text-emerald-400" />
+                    <Check className="size-3 text-emerald-600 dark:text-emerald-400" />
                   )}
                 </DropdownMenuItem>
               ))}
@@ -347,7 +388,7 @@ export function ChatHeader() {
                 >
                   <span>{o.label}</span>
                   {o.id === speedOpt.currentValue && (
-                    <Check className="size-3 text-emerald-400" />
+                    <Check className="size-3 text-emerald-600 dark:text-emerald-400" />
                   )}
                 </DropdownMenuItem>
               ))}
@@ -361,14 +402,16 @@ export function ChatHeader() {
             className="h-5 gap-1 border-border/80 bg-[var(--bg-surface)] px-1.5 text-[10px] font-normal text-muted-foreground"
             title={proposalsEnabled ? t("chat.proposalsOn") : t("chat.readOnly")}
           >
-            <Lock className="size-2.5 text-emerald-400" />
+            <Lock className="size-2.5 text-emerald-600 dark:text-emerald-400" />
             <span>{readOnly ? t("chat.readOnly") : "RW"}</span>
           </Badge>
           <Badge
             variant="outline"
             className={cn(
               "h-5 gap-1 border-border/80 bg-[var(--bg-surface)] px-1.5 text-[10px] font-normal",
-              fogOfWar ? "text-amber-300" : "text-muted-foreground"
+              fogOfWar
+                ? "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                : "text-muted-foreground"
             )}
           >
             {fogOfWar ? <EyeOff className="size-2.5" /> : <Eye className="size-2.5" />}

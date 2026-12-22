@@ -5,6 +5,7 @@ import { mockInvoke, subscribeMockEvent } from "@/lib/mock-ipc";
 import {
   subscribeTauriChatEvent,
   subscribeTauriImportProgress,
+  subscribeTauriSavesChanged,
   tauriCall,
 } from "@/lib/tauri-adapter";
 
@@ -35,6 +36,11 @@ export function clubBadgeUrl(uniqueId: number | null | undefined): string | null
 export function competitionBadgeUrl(databaseId: number | null | undefined): string | null {
   if (!databaseId || !isTauriRuntime()) return null;
   return `${scoutrArtOrigin()}/competition/${databaseId}`;
+}
+
+export function nationFlagUrl(databaseId: number | null | undefined): string | null {
+  if (!databaseId || !isTauriRuntime()) return null;
+  return `${scoutrArtOrigin()}/flag/${databaseId}`;
 }
 
 export type ViewId =
@@ -101,6 +107,18 @@ export interface SaveItemDto {
   isStale: boolean;
   isLastPlayed: boolean;
   gameVersion: string;
+  knownBuild?: boolean;
+}
+
+export interface SnapshotSummaryDto {
+  id: number;
+  source: string;
+  saveName: string;
+  game: string;
+  build: string;
+  gameDate: string | null;
+  sizeBytes: number;
+  importedAt: string;
 }
 
 export interface CareerGroupDto {
@@ -131,6 +149,7 @@ export interface AppBootstrapDto {
   preferences: PreferencesDto;
   saves: SaveItemDto[];
   careers: CareerGroupDto[];
+  snapshots?: SnapshotSummaryDto[];
   activeSavePath: string | null;
   activeSnapshotId: number | null;
   liveStatus: ManageLiveProbeDto;
@@ -205,6 +224,14 @@ export interface DashboardDto {
   injuries: DashboardInjuryDto[];
   shortlistCount: number;
   unreadInboxCount: number;
+  recentResults?: FixtureRowDto[];
+  signals?: { severity: string; title: string; detail: string }[];
+  income?: number | null;
+  expenditure?: number | null;
+  financeMonth?: string | null;
+  loanedIn?: number;
+  loanedOut?: number;
+  suspended?: number;
 }
 
 export interface PlayersQueryParams {
@@ -223,6 +250,14 @@ export interface PlayersQueryParams {
   maxValue?: number;
   shortlistedOnly?: boolean;
   myClubOnly?: boolean;
+  expiringMonths?: number;
+  freeAgentsOnly?: boolean;
+  wonderkidsOnly?: boolean;
+  sameGenderOnly?: boolean;
+  roleCode?: string;
+  minRoleScore?: number;
+  contractBefore?: string;
+  minFamiliarity?: number;
   sortBy?: string;
   sortDir?: "asc" | "desc";
   offset?: number;
@@ -349,6 +384,8 @@ export interface PlayerEditPatchDto {
   condition?: number;
   sharpness?: number;
   healInjury?: boolean;
+  allowBorrowed?: boolean;
+  fields?: Array<{ field: string; value: number }>;
 }
 
 export interface SavedFilterDto {
@@ -363,6 +400,7 @@ export interface ClubsQueryParams {
   snapshotId: number;
   search?: string;
   nation?: string;
+  gender?: "all" | "men" | "women";
   sortBy?: string;
   sortDir?: "asc" | "desc";
   offset?: number;
@@ -375,6 +413,7 @@ export interface ClubRowDto {
   name: string;
   shortName: string;
   nation: string;
+  gender?: string | null;
   reputation: number | null;
   balance: number | null;
   transferBudget: number | null;
@@ -517,6 +556,8 @@ export interface SquadBulkPresetDto {
   description: string;
   category: "fitness" | "morale" | "medical" | "contracts";
   destructive: boolean;
+  builtin?: boolean;
+  fields?: CustomFieldOpDto[];
 }
 
 export interface FixtureRowDto {
@@ -554,6 +595,34 @@ export interface CompareChangeDto {
   delta: number | null;
 }
 
+export interface CompareTableSummaryDto {
+  table: string;
+  label: string;
+  key: string[];
+  comparable: boolean;
+  oldRows: number;
+  newRows: number;
+  unchanged: number;
+  added: number;
+  removed: number;
+  keysAdded: number;
+  keysRemoved: number;
+  keysChanged: number;
+}
+
+export interface CompareFieldChangeDto {
+  path: string;
+  old: string;
+  new: string;
+}
+
+export interface CompareRowDiffDto {
+  key: string[];
+  name: string | null;
+  change: "added" | "removed" | "changed";
+  fields: CompareFieldChangeDto[];
+}
+
 export interface CompareSnapshotsDto {
   leftSnapshotId: number;
   rightSnapshotId: number;
@@ -561,6 +630,16 @@ export interface CompareSnapshotsDto {
   rightDate: string;
   totalChanges: number;
   changes: CompareChangeDto[];
+  tables?: CompareTableSummaryDto[];
+}
+
+export interface SaveEditJournalDto {
+  path: string;
+  fileName: string;
+  saveName: string;
+  modifiedAt: number;
+  edits: number;
+  sizeBytes: number;
 }
 
 export interface CatalogTableSummaryDto {
@@ -576,6 +655,185 @@ export interface TableReadResultDto {
   offset?: number;
   columns: string[];
   rows: Record<string, unknown>[];
+  summary?: string;
+}
+
+
+export interface PlayerEditFieldDto {
+  key: string;
+  label: string;
+  group: string;
+  kind: string;
+  original: number;
+  min: number;
+  max: number;
+  step: number;
+}
+
+export interface WritableFieldSpecDto {
+  key: string;
+  label: string;
+  group: string;
+  min: number;
+  max: number;
+  step: number;
+}
+
+export interface CustomFieldOpDto {
+  field: string;
+  op: "set" | "at_least" | "add";
+  value: number;
+}
+
+export interface FixtureMatchStatDto {
+  playerUid: number | null;
+  playerName: string;
+  position: string | null;
+  minutes: number | null;
+  goals: number | null;
+  assists: number | null;
+  rating: number | null;
+  passesCompleted: number | null;
+  passesAttempted: number | null;
+}
+
+export interface CompetitionStandingRowDto {
+  position: number;
+  clubUid: number | null;
+  clubUniqueId: number | null;
+  clubName: string;
+  isManaged: boolean;
+  played: number;
+  won: number;
+  drawn: number;
+  lost: number;
+  goalsFor: number;
+  goalsAgainst: number;
+  goalDifference: number;
+  points: number;
+}
+
+export interface CompetitionTableDto {
+  competitionId: number | null;
+  competitionName: string;
+  clubCount: number;
+  containsManaged: boolean;
+  rows: CompetitionStandingRowDto[];
+}
+
+export interface CompetitionLeaderDto {
+  playerUid: number;
+  uniqueId: number | null;
+  name: string;
+  club: string;
+  position: string;
+  appearances: number;
+  minutes: number;
+  goals: number;
+  assists: number;
+  avgRating: number | null;
+  xg: number | null;
+}
+
+export interface CompetitionsOverviewDto {
+  managedClubUid: number | null;
+  managedClubName: string | null;
+  tables: CompetitionTableDto[];
+  topScorers: CompetitionLeaderDto[];
+  topAssists: CompetitionLeaderDto[];
+  topRated: CompetitionLeaderDto[];
+}
+
+export interface DiscoveredPackDto {
+  path: string;
+  label: string;
+  images: number;
+}
+
+export interface NewGenSummaryDto {
+  totalPlayers: number;
+  verified: number;
+  unknown: number;
+  images: number;
+  assigned: number;
+  manual: number;
+  unassigned: number;
+  clubsAssignedTotal: Record<string, [number, number]>;
+}
+
+export interface NewGenManagedRowDto {
+  uniqueId: number;
+  name: string;
+  sex: string;
+  face: string | null;
+  manual: boolean;
+  clubUid: number | null;
+  clubName: string | null;
+}
+
+export interface NewGenClubCoverageDto {
+  clubUid: number | null;
+  clubName: string;
+  total: number;
+  verified: number;
+  assigned: number;
+  unknown: number;
+}
+
+export interface NewGenScanDto {
+  snapshotId: number;
+  packPath: string;
+  manifestPath: string;
+  summary: NewGenSummaryDto;
+  rows: NewGenManagedRowDto[];
+  clubs: NewGenClubCoverageDto[];
+  offset: number;
+  limit: number;
+  syncWouldChange: boolean | null;
+  syncSwitchCareer: boolean | null;
+  syncError: string | null;
+}
+
+export interface NewGenTeamCoverageDto {
+  teamId: number | null;
+  teamSlot: string;
+  total: number;
+  verified: number;
+  assigned: number;
+  unknown: number;
+}
+
+export interface NewGenPlanDto {
+  planId: string;
+  mutation: string;
+  switchCareer: boolean;
+  wouldChange: boolean;
+  result: Record<string, unknown>;
+}
+
+export interface NewGenApplyOutcomeDto {
+  mutation: string;
+  graphicsChanged: boolean;
+  restored: boolean;
+  changed: number;
+  result: Record<string, unknown>;
+}
+
+export interface ChatAuthMethodDto {
+  id: string;
+  name: string;
+  description?: string | null;
+}
+
+export interface ChatCommandDto {
+  name: string;
+  description: string;
+  source: string;
+}
+
+export interface SavesChangedEvent {
+  path: string;
+  name: string;
 }
 
 export interface NewGenRowDto {
@@ -630,8 +888,13 @@ export interface ManageToolDto {
   name: string;
   title: string;
   category: string;
+  domain?: string;
+  domainLabel?: string;
+  backend?: "game" | "save" | "desktop" | "server";
   description: string;
   mutating: boolean;
+  destructive?: boolean;
+  hasExpectGuard?: boolean;
   requiresLive: boolean;
   params: ManageToolParamDto[];
 }
@@ -727,6 +990,7 @@ export type ChatEntryDto =
       title: string;
       state: "attempted" | "blocked" | "ran";
     }
+  | { id: string; kind: "ended"; reason: string; label?: string }
   | { id: string; kind: "error"; text: string };
 
 export interface ChatUsageDto {
@@ -753,6 +1017,10 @@ export interface ChatSessionDto {
   fogOfWar: boolean;
   configOptions: ChatConfigOptionDto[];
   availableCommands: string[];
+  commandItems?: ChatCommandDto[];
+  resumed?: boolean;
+  authMethods?: ChatAuthMethodDto[];
+  loginHint?: string | null;
   entries: ChatEntryDto[];
   usage: ChatUsageDto;
 }
@@ -763,7 +1031,8 @@ export type ChatStreamEvent =
   | { type: "entry_upsert"; entry: ChatEntryDto }
   | { type: "text_delta"; entryId: string; kind: "thought" | "answer"; delta: string }
   | { type: "tool_update"; entryId: string; call: ChatToolCallDto }
-  | { type: "status"; status: "off" | "starting" | "ready" | "answering" | "failed" | "no_login"; error?: string }
+  | { type: "status"; status: "off" | "starting" | "ready" | "answering" | "failed" | "no_login"; error?: string; resumed?: boolean; loginHint?: string | null; authMethods?: ChatAuthMethodDto[] }
+  | { type: "commands"; commands: ChatCommandDto[] }
   | { type: "usage"; usage: ChatUsageDto }
   | { type: "turn_end"; reason: "done" | "cancelled" | "refused" | "out_of_tokens" | "error"; error?: string };
 
@@ -791,7 +1060,14 @@ export const ipc = {
   preferencesGet: () => call<PreferencesDto>("preferences_get"),
   preferencesSave: (preferences: PreferencesDto) =>
     call<PreferencesDto>("preferences_save", { preferences }),
-  graphicsRescan: () => call<{ scannedPacks: number; totalAssets: number }>("graphics_rescan"),
+  graphicsRescan: (customFolder?: string | null) =>
+    call<{ scannedPacks: number; totalAssets: number; folder?: string | null }>("graphics_rescan", {
+      customFolder,
+    }),
+  graphicsChooseFolder: () =>
+    call<{ folder: string | null; scannedPacks: number; totalAssets: number }>(
+      "graphics_choose_folder"
+    ),
 
   savesScan: () => call<{ saves: SaveItemDto[]; careers: CareerGroupDto[] }>("saves_scan"),
   savesChooseFolder: () =>
@@ -806,10 +1082,17 @@ export const ipc = {
     call<SaveBackupDto[]>("save_backups_list", { savePath }),
   saveBackupCreate: (savePath: string, label?: string) =>
     call<SaveBackupDto>("save_backup_create", { savePath, label }),
-  saveBackupRestore: (savePath: string, backupPath: string) =>
-    call<{ restored: boolean }>("save_backup_restore", { savePath, backupPath }),
-  catalogPrune: (keepPerCareer?: number) =>
-    call<CatalogPruneResultDto>("catalog_prune", { keepPerCareer }),
+  saveBackupRestore: (savePath: string, backupPath: string, force = false) =>
+    call<{ restored: boolean }>("save_backup_restore", { savePath, backupPath, force }),
+  saveEditJournalsList: (savePath?: string | null) =>
+    call<SaveEditJournalDto[]>("save_edit_journals_list", { savePath }),
+  saveEditJournalUndo: (journalPath: string) =>
+    call<{ undone: boolean; outputPath: string; restoredFields: number }>(
+      "save_edit_journal_undo",
+      { journalPath }
+    ),
+  catalogPrune: (keepPerCareer?: number, dryRun = false) =>
+    call<CatalogPruneResultDto>("catalog_prune", { keepPerCareer, dryRun }),
 
   dashboardRead: (snapshotId: number, savePath?: string | null) =>
     call<DashboardDto>("dashboard_read", { snapshotId, savePath }),
@@ -859,18 +1142,51 @@ export const ipc = {
     firstTeamOnly = false
   ) =>
     call<SquadBestXiDto>("squad_best_xi", { snapshotId, formation, clubUid, firstTeamOnly }),
+  playerEditFields: (snapshotId: number, uid: number) =>
+    call<PlayerEditFieldDto[]>("player_edit_fields", { snapshotId, uid }),
+  playerEditApplyFields: (
+    savePath: string,
+    uid: number,
+    changes: Array<{ field: string; value: number }>,
+    allowBorrowed = false
+  ) =>
+    call<{ applied: boolean; backupPath?: string; outputPath?: string; journalPath?: string; edits?: number }>(
+      "player_edit_apply_fields",
+      { savePath, uid, changes, allowBorrowed }
+    ),
+  playerShortlistSyncLive: (careerKey: string, snapshotId: number) =>
+    call<{ liveCount: number; matched: number; added: number }>("player_shortlist_sync_live", {
+      careerKey,
+      snapshotId,
+    }),
+
+  squadWritableFields: () => call<WritableFieldSpecDto[]>("squad_writable_fields"),
   squadBulkPresets: () => call<SquadBulkPresetDto[]>("squad_bulk_presets"),
+  squadBulkPresetSave: (name: string, fields: CustomFieldOpDto[]) =>
+    call<SquadBulkPresetDto[]>("squad_bulk_preset_save", { name, fields }),
+  squadBulkPresetDelete: (name: string) =>
+    call<SquadBulkPresetDto[]>("squad_bulk_preset_delete", { name }),
   squadBulkApply: (
     savePath: string,
     presetId: string,
     playerUids: number[],
-    firstTeamOnly = false
+    firstTeamOnly = false,
+    customFields?: CustomFieldOpDto[],
+    allowBorrowed = false
   ) =>
-    call<{ applied: boolean; affectedCount: number }>("squad_bulk_apply", {
+    call<{
+      applied: boolean;
+      affectedCount: number;
+      outputPath?: string;
+      journalPath?: string;
+      edits?: number;
+    }>("squad_bulk_apply", {
       savePath,
       presetId,
       playerUids,
       firstTeamOnly,
+      customFields,
+      allowBorrowed,
     }),
 
   fixturesRead: (snapshotId: number, clubUid?: number | null) =>
@@ -881,12 +1197,79 @@ export const ipc = {
       rightSnapshotId,
       entityKind,
     }),
+  compareTableRows: (
+    leftSnapshotId: number,
+    rightSnapshotId: number,
+    table: string,
+    limit = 100
+  ) =>
+    call<CompareRowDiffDto[]>("compare_table_rows", {
+      leftSnapshotId,
+      rightSnapshotId,
+      table,
+      limit,
+    }),
   tablesList: (snapshotId: number) =>
     call<CatalogTableSummaryDto[]>("tables_list", { snapshotId }),
-  tableRead: (snapshotId: number, tableName: string, offset = 0, limit = 100, search?: string) =>
-    call<TableReadResultDto>("table_read", { snapshotId, tableName, offset, limit, search }),
+  tableSeasons: (snapshotId: number, tableName: string) =>
+    call<number[]>("table_seasons", { snapshotId, tableName }),
+  tableRead: (
+    snapshotId: number,
+    tableName: string,
+    offset = 0,
+    limit = 100,
+    search?: string,
+    season?: number | null
+  ) =>
+    call<TableReadResultDto>("table_read", { snapshotId, tableName, offset, limit, search, season }),
+  fixtureMatchStatsRead: (snapshotId: number, matchDate: string, opponentName?: string) =>
+    call<FixtureMatchStatDto[]>("fixture_match_stats_read", {
+      snapshotId,
+      matchDate,
+      opponentName,
+    }),
+  competitionsRead: (snapshotId: number) =>
+    call<CompetitionsOverviewDto>("competitions_read", { snapshotId }),
   newgensRead: (snapshotId: number, search?: string, limit = 200) =>
     call<NewGensDto>("newgens_read", { snapshotId, search, limit }),
+  newgenDiscoverPacks: () => call<DiscoveredPackDto[]>("newgen_discover_packs"),
+  newgenChooseManifest: () => call<string | null>("newgen_choose_manifest"),
+  newgenChoosePack: () => call<string | null>("newgen_choose_pack"),
+  newgenChooseFace: (packPath: string) =>
+    call<string | null>("newgen_choose_face", { packPath }),
+  newgenScan: (
+    snapshotId: number,
+    packPath: string,
+    manifestPath: string,
+    offset = 0,
+    limit = 50
+  ) =>
+    call<NewGenScanDto>("newgen_scan", { snapshotId, packPath, manifestPath, offset, limit }),
+  newgenTeamRows: (
+    snapshotId: number,
+    packPath: string,
+    manifestPath: string,
+    clubUid: number | null
+  ) =>
+    call<NewGenTeamCoverageDto[]>("newgen_team_rows", {
+      snapshotId,
+      packPath,
+      manifestPath,
+      clubUid,
+    }),
+  newgenPlan: (params: {
+    snapshotId: number;
+    packPath: string;
+    manifestPath: string;
+    mutation: "import" | "import_discovered" | "assign_all" | "assign" | "sync" | "restore";
+    uniqueId?: number;
+    face?: string;
+    replace?: boolean;
+  }) => call<NewGenPlanDto>("newgen_plan", params),
+  newgenApply: (planId: string, activate?: boolean) =>
+    call<NewGenApplyOutcomeDto>("newgen_apply", { planId, activate }),
+  newgenRevealPack: (packPath: string) =>
+    call<{ opened: string }>("newgen_reveal_pack", { packPath }),
 
   manageCatalog: () => call<ManageToolDto[]>("manage_catalog"),
   manageLiveProbe: () => call<ManageLiveProbeDto>("manage_live_probe"),
@@ -923,6 +1306,8 @@ export const ipc = {
     call<ChatSessionDto>("chat_conversation_open", { conversationId }),
   chatConversationDelete: (conversationId: string) =>
     call<{ deleted: boolean }>("chat_conversation_delete", { conversationId }),
+  chatAuthenticate: (methodId: string) =>
+    call<{ ok: boolean }>("chat_authenticate", { methodId }),
 };
 
 export async function onChatEvent(
@@ -941,4 +1326,13 @@ export async function onImportProgress(
     return subscribeTauriImportProgress(handler);
   }
   return subscribeMockEvent("import:progress", handler);
+}
+
+export async function onSavesChanged(
+  handler: (event: SavesChangedEvent) => void
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return subscribeTauriSavesChanged(handler);
+  }
+  return () => {};
 }

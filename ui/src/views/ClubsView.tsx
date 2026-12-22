@@ -8,6 +8,7 @@ import {
   Building2,
   Check,
   Coins,
+  Download,
   Handshake,
   Loader2,
   RefreshCw,
@@ -45,8 +46,8 @@ import {
   formatCompactNumber,
   formatGameDate,
   formatMoney,
+  formatWage,
   initialsFor,
-  wagePeriodSuffix,
 } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { useActiveSave, useAppStore, useLanguage, useT } from "@/stores/appStore";
@@ -61,6 +62,29 @@ type SortKey =
   | "wageBudget"
   | "stadiumCapacity";
 
+type GenderFilter = "all" | "men" | "women";
+
+function normalizeClubGender(raw: string | null | undefined): "men" | "women" | null {
+  if (!raw) return null;
+  const v = raw.trim().toLowerCase();
+  if (v === "women" || v === "female" || v === "w" || v === "f" || v === "feminino") {
+    return "women";
+  }
+  if (v === "men" || v === "male" || v === "m" || v === "masculino") {
+    return "men";
+  }
+  return null;
+}
+
+function escapeCsvCell(val: string | number | null | undefined): string {
+  if (val == null) return "";
+  const s = String(val);
+  if (/[",\n\r]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
 function ClubCrest({
   uniqueId,
   name,
@@ -71,7 +95,9 @@ function ClubCrest({
   size?: "sm" | "lg";
 }) {
   const [failed, setFailed] = React.useState(false);
-  React.useEffect(() => { setFailed(false); }, [uniqueId]);
+  React.useEffect(() => {
+    setFailed(false);
+  }, [uniqueId]);
   const url = failed ? null : clubBadgeUrl(uniqueId);
   const dims = size === "lg" ? "size-11 text-sm rounded-xl" : "size-7 text-[10px] rounded-md";
 
@@ -92,7 +118,7 @@ function ClubCrest({
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center justify-center border border-emerald-500/25 bg-emerald-500/10 font-semibold tracking-tight text-emerald-300",
+        "flex shrink-0 items-center justify-center border border-emerald-500/25 bg-emerald-500/10 font-semibold tracking-tight text-emerald-700 dark:text-emerald-300",
         dims
       )}
     >
@@ -100,6 +126,9 @@ function ClubCrest({
     </div>
   );
 }
+
+const CLUBS_GRID_CLASS =
+  "grid-cols-[minmax(220px,2.3fr)_minmax(100px,1fr)_76px_minmax(105px,1fr)_minmax(105px,1fr)_minmax(122px,1.1fr)_minmax(150px,1.4fr)]";
 
 export default function ClubsView() {
   const t = useT();
@@ -113,6 +142,7 @@ export default function ClubsView() {
   const activeClubUid = useAppStore((s) => s.activeClubUid);
   const openClubDrawer = useAppStore((s) => s.openClubDrawer);
   const openStaffDrawer = useAppStore((s) => s.openStaffDrawer);
+  const openClubSquad = useAppStore((s) => s.openClubSquad);
   const closeAllDrawers = useAppStore((s) => s.closeAllDrawers);
   const setView = useAppStore((s) => s.setView);
   const filterPlayersByClub = useAppStore((s) => s.filterPlayersByClub);
@@ -120,6 +150,7 @@ export default function ClubsView() {
   const [search, setSearch] = React.useState("");
   const [debouncedSearch, setDebouncedSearch] = React.useState("");
   const [nation, setNation] = React.useState("");
+  const [genderFilter, setGenderFilter] = React.useState<GenderFilter>("all");
   const [sortBy, setSortBy] = React.useState<SortKey>("reputation");
   const [sortDir, setSortDir] = React.useState<"asc" | "desc">("desc");
   const PAGE_SIZE = 200;
@@ -144,7 +175,7 @@ export default function ClubsView() {
 
   React.useEffect(() => {
     setPage(0);
-  }, [activeSnapshotId, debouncedSearch, nation, sortBy, sortDir]);
+  }, [activeSnapshotId, debouncedSearch, nation, genderFilter, sortBy, sortDir]);
 
   const fetchClubs = React.useCallback(async () => {
     if (activeSnapshotId == null) {
@@ -158,6 +189,7 @@ export default function ClubsView() {
         snapshotId: activeSnapshotId,
         search: debouncedSearch || undefined,
         nation: nation.trim() || undefined,
+        gender: genderFilter,
         sortBy,
         sortDir,
         offset: page * PAGE_SIZE,
@@ -173,7 +205,7 @@ export default function ClubsView() {
     } finally {
       setLoading(false);
     }
-  }, [activeSnapshotId, debouncedSearch, nation, sortBy, sortDir, page]);
+  }, [activeSnapshotId, debouncedSearch, nation, genderFilter, sortBy, sortDir, page]);
 
   React.useEffect(() => {
     void fetchClubs();
@@ -196,6 +228,12 @@ export default function ClubsView() {
     if (nq) {
       list = list.filter((c) => c.nation.toLowerCase().includes(nq));
     }
+    if (genderFilter !== "all") {
+      list = list.filter((c) => {
+        const g = normalizeClubGender(c.gender);
+        return g == null || g === genderFilter;
+      });
+    }
     const dir = sortDir === "asc" ? 1 : -1;
     return [...list].sort((a, b) => {
       switch (sortBy) {
@@ -215,7 +253,7 @@ export default function ClubsView() {
           return ((a.stadiumCapacity ?? -1) - (b.stadiumCapacity ?? -1)) * dir;
       }
     });
-  }, [rows, debouncedSearch, nation, sortBy, sortDir]);
+  }, [rows, debouncedSearch, nation, genderFilter, sortBy, sortDir]);
 
   const virtualizer = useVirtualizer({
     count: displayedRows.length,
@@ -242,7 +280,9 @@ export default function ClubsView() {
       })
       .catch((err) => {
         if (cancelled) return;
-        toast.error(`${L("Failed to load club profile", "Erro ao carregar perfil do clube")}: ${String(err)}`);
+        toast.error(
+          `${L("Failed to load club profile", "Erro ao carregar perfil do clube")}: ${String(err)}`
+        );
       })
       .finally(() => {
         if (!cancelled) setProfileLoading(false);
@@ -264,9 +304,9 @@ export default function ClubsView() {
   const renderSortIcon = (key: SortKey) => {
     if (sortBy !== key) return <ArrowUpDown className="size-3 opacity-40" />;
     return sortDir === "asc" ? (
-      <ArrowUp className="size-3 text-emerald-400" />
+      <ArrowUp className="size-3 text-emerald-600 dark:text-emerald-400" />
     ) : (
-      <ArrowDown className="size-3 text-emerald-400" />
+      <ArrowDown className="size-3 text-emerald-600 dark:text-emerald-400" />
     );
   };
 
@@ -278,14 +318,60 @@ export default function ClubsView() {
     [preferences.currencyCode, preferences.moneyScale]
   );
 
-  const wageOpts = React.useMemo(
-    () => ({
-      currencyCode: preferences.currencyCode,
-      scale: preferences.moneyScale,
-      suffix: wagePeriodSuffix(preferences.wagePeriod),
-    }),
-    [preferences.currencyCode, preferences.moneyScale, preferences.wagePeriod]
-  );
+  const handleExportCsv = () => {
+    if (displayedRows.length === 0) {
+      toast.info(L("No clubs to export on this page.", "Sem clubes para exportar nesta página."));
+      return;
+    }
+    const headers = [
+      "UID",
+      "Name",
+      "Short Name",
+      "Nation",
+      "Gender",
+      "Reputation",
+      "Balance",
+      "Transfer Budget",
+      "Wage Budget",
+      "Stadium",
+      "Stadium Capacity",
+    ];
+    const csvLines = [
+      headers.join(","),
+      ...displayedRows.map((c) =>
+        [
+          c.uid,
+          c.name,
+          c.shortName,
+          c.nation,
+          normalizeClubGender(c.gender) ?? "",
+          c.reputation,
+          c.balance,
+          c.transferBudget,
+          c.wageBudget,
+          c.stadiumName,
+          c.stadiumCapacity,
+        ]
+          .map(escapeCsvCell)
+          .join(",")
+      ),
+    ];
+    const blob = new Blob([csvLines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `clubs-page-${page + 1}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast.success(
+      L(
+        `Exported ${displayedRows.length.toLocaleString()} clubs to CSV`,
+        `Exportados ${displayedRows.length.toLocaleString()} clubes para CSV`
+      )
+    );
+  };
 
   const handleSaveNote = async () => {
     if (!profile) return;
@@ -325,12 +411,7 @@ export default function ClubsView() {
   };
 
   const handleViewSquad = (club: ClubProfileDto) => {
-    closeAllDrawers();
-    if (activeSave?.clubUid != null && club.uid === activeSave.clubUid) {
-      setView("squad");
-    } else {
-      setView("squad");
-    }
+    openClubSquad(club.uid);
   };
 
   if (activeSnapshotId == null) {
@@ -368,17 +449,33 @@ export default function ClubsView() {
             )}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Badge variant="outline" className="tabular-nums text-xs text-muted-foreground">
             {total === 0
               ? `0 ${L("clubs", "clubes")}`
-              : `${(page * PAGE_SIZE + 1).toLocaleString()}–${Math.min((page + 1) * PAGE_SIZE, total).toLocaleString()} / ${total.toLocaleString()} ${L("clubs", "clubes")}`}
+              : `${(page * PAGE_SIZE + 1).toLocaleString()}–${Math.min(
+                  (page + 1) * PAGE_SIZE,
+                  total
+                ).toLocaleString()} / ${total.toLocaleString()} ${L("clubs", "clubes")}`}
           </Badge>
           <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={handleExportCsv}
+            disabled={displayedRows.length === 0}
+            className="gap-1.5 text-xs"
+          >
+            <Download className="size-3.5" />
+            {L("Export CSV", "Exportar CSV")}
+          </Button>
+          <Button
+            type="button"
             size="sm"
             variant="outline"
             onClick={() => void fetchClubs()}
             disabled={loading}
+            className="gap-1.5 text-xs"
           >
             <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
             {L("Refresh", "Atualizar")}
@@ -414,13 +511,45 @@ export default function ClubsView() {
             className="h-8 text-xs"
           />
         </div>
-        {(search || nation) && (
+
+        {/* Gender Segmented Filter */}
+        <div
+          role="group"
+          aria-label={L("Club gender filter", "Filtro de género do clube")}
+          className="inline-flex h-8 items-center rounded-lg border border-border bg-[var(--bg-canvas)] p-0.5 text-xs"
+        >
+          {(
+            [
+              { key: "all", label: L("All", "Todos") },
+              { key: "men", label: L("Men", "Masculino") },
+              { key: "women", label: L("Women", "Feminino") },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.key}
+              type="button"
+              onClick={() => setGenderFilter(opt.key)}
+              className={cn(
+                "h-7 rounded-md px-2.5 text-xs font-medium transition-colors",
+                genderFilter === opt.key
+                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        {(search || nation || genderFilter !== "all") && (
           <Button
+            type="button"
             size="xs"
             variant="ghost"
             onClick={() => {
               setSearch("");
               setNation("");
+              setGenderFilter("all");
             }}
           >
             {L("Clear", "Limpar")}
@@ -431,11 +560,16 @@ export default function ClubsView() {
       {/* Virtualized Clubs Table */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-[var(--bg-surface)]">
         {/* Table Header */}
-        <div className="grid shrink-0 grid-cols-[minmax(220px,2.2fr)_minmax(100px,1fr)_82px_minmax(105px,1fr)_minmax(105px,1fr)_minmax(115px,1fr)_minmax(150px,1.4fr)] items-center gap-2 border-b border-border bg-[var(--bg-elevated)] px-3 py-2 text-[11px] font-medium text-muted-foreground select-none">
+        <div
+          className={cn(
+            "grid shrink-0 items-center gap-3 border-b border-border bg-[var(--bg-elevated)] py-2 pl-3 pr-5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground select-none",
+            CLUBS_GRID_CLASS
+          )}
+        >
           <button
             type="button"
             onClick={() => toggleSort("name")}
-            className="flex items-center gap-1 text-left hover:text-foreground"
+            className="flex items-center gap-1 text-left whitespace-nowrap hover:text-foreground"
           >
             <span>{L("Club", "Clube")}</span>
             {renderSortIcon("name")}
@@ -443,7 +577,7 @@ export default function ClubsView() {
           <button
             type="button"
             onClick={() => toggleSort("nation")}
-            className="flex items-center gap-1 text-left hover:text-foreground"
+            className="flex items-center gap-1 text-left whitespace-nowrap hover:text-foreground"
           >
             <span>{L("Nation", "País")}</span>
             {renderSortIcon("nation")}
@@ -451,7 +585,7 @@ export default function ClubsView() {
           <button
             type="button"
             onClick={() => toggleSort("reputation")}
-            className="flex items-center justify-end gap-1 hover:text-foreground"
+            className="flex items-center justify-end gap-1 whitespace-nowrap hover:text-foreground"
           >
             <span>{L("Rep", "Rep")}</span>
             {renderSortIcon("reputation")}
@@ -459,7 +593,7 @@ export default function ClubsView() {
           <button
             type="button"
             onClick={() => toggleSort("balance")}
-            className="flex items-center justify-end gap-1 hover:text-foreground"
+            className="flex items-center justify-end gap-1 whitespace-nowrap hover:text-foreground"
           >
             <span>{L("Balance", "Saldo")}</span>
             {renderSortIcon("balance")}
@@ -467,7 +601,7 @@ export default function ClubsView() {
           <button
             type="button"
             onClick={() => toggleSort("transferBudget")}
-            className="flex items-center justify-end gap-1 hover:text-foreground"
+            className="flex items-center justify-end gap-1 whitespace-nowrap hover:text-foreground"
           >
             <span>{L("Transfer", "Transf.")}</span>
             {renderSortIcon("transferBudget")}
@@ -475,7 +609,7 @@ export default function ClubsView() {
           <button
             type="button"
             onClick={() => toggleSort("wageBudget")}
-            className="flex items-center justify-end gap-1 hover:text-foreground"
+            className="flex items-center justify-end gap-1 whitespace-nowrap hover:text-foreground"
           >
             <span>{L("Wage Budget", "Orç. Salarial")}</span>
             {renderSortIcon("wageBudget")}
@@ -483,7 +617,7 @@ export default function ClubsView() {
           <button
             type="button"
             onClick={() => toggleSort("stadiumCapacity")}
-            className="flex items-center gap-1 text-left hover:text-foreground"
+            className="flex items-center gap-1 text-left whitespace-nowrap hover:text-foreground"
           >
             <span>{L("Stadium", "Estádio")}</span>
             {renderSortIcon("stadiumCapacity")}
@@ -491,10 +625,10 @@ export default function ClubsView() {
         </div>
 
         {/* Scroll Container */}
-        <div ref={parentRef} className="min-h-0 flex-1 overflow-y-auto">
+        <div ref={parentRef} className="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
           {loading && displayedRows.length === 0 ? (
             <div className="flex h-48 items-center justify-center gap-2 text-xs text-muted-foreground">
-              <Loader2 className="size-4 animate-spin text-emerald-400" />
+              <Loader2 className="size-4 animate-spin text-emerald-600 dark:text-emerald-400" />
               <span>{L("Loading clubs...", "A carregar clubes...")}</span>
             </div>
           ) : displayedRows.length === 0 ? (
@@ -514,10 +648,19 @@ export default function ClubsView() {
                 const club = displayedRows[vRow.index];
                 const isSelected = activeClubUid === club.uid;
                 const negBalance = (club.balance ?? 0) < 0;
+                const gender = normalizeClubGender(club.gender);
                 return (
                   <div
                     key={club.uid}
+                    role="button"
+                    tabIndex={0}
                     onClick={() => openClubDrawer(club.uid)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        openClubDrawer(club.uid);
+                      }
+                    }}
                     style={{
                       position: "absolute",
                       top: 0,
@@ -527,14 +670,34 @@ export default function ClubsView() {
                       transform: `translateY(${vRow.start}px)`,
                     }}
                     className={cn(
-                      "grid cursor-pointer grid-cols-[minmax(220px,2.2fr)_minmax(100px,1fr)_82px_minmax(105px,1fr)_minmax(105px,1fr)_minmax(115px,1fr)_minmax(150px,1.4fr)] items-center gap-2 border-b border-border/60 px-3 text-xs transition-colors hover:bg-muted/50",
+                      "grid cursor-pointer items-center gap-3 border-b border-border/60 pl-3 pr-5 text-xs transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500/70",
+                      CLUBS_GRID_CLASS,
                       isSelected && "bg-emerald-500/10"
                     )}
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
                       <ClubCrest uniqueId={club.uniqueId} name={club.name} />
                       <div className="min-w-0">
-                        <div className="truncate font-medium text-foreground">{club.name}</div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate font-medium text-foreground">{club.name}</span>
+                          {gender && (
+                            <span
+                              title={
+                                gender === "women"
+                                  ? L("Women's team", "Equipa feminina")
+                                  : L("Men's team", "Equipa masculina")
+                              }
+                              className={cn(
+                                "inline-flex shrink-0 items-center rounded border px-1 py-0 text-[9px] font-semibold leading-4 uppercase",
+                                gender === "women"
+                                  ? "border-fuchsia-500/35 bg-fuchsia-500/10 text-fuchsia-700 dark:text-fuchsia-300"
+                                  : "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                              )}
+                            >
+                              {gender === "women" ? L("W", "F") : "M"}
+                            </span>
+                          )}
+                        </div>
                         {club.shortName && club.shortName !== club.name && (
                           <div className="truncate text-[10px] text-muted-foreground">
                             {club.shortName}
@@ -548,22 +711,26 @@ export default function ClubsView() {
                     </div>
                     <div
                       className={cn(
-                        "text-right tabular-nums",
-                        negBalance ? "text-rose-400" : "text-emerald-400"
+                        "truncate text-right font-medium tabular-nums",
+                        club.balance == null
+                          ? "text-muted-foreground"
+                          : negBalance
+                            ? "text-rose-600 dark:text-rose-400"
+                            : "text-emerald-600 dark:text-emerald-400"
                       )}
                     >
                       {formatMoney(club.balance, moneyOpts)}
                     </div>
-                    <div className="text-right tabular-nums text-foreground">
+                    <div className="truncate text-right tabular-nums text-foreground">
                       {formatMoney(club.transferBudget, moneyOpts)}
                     </div>
-                    <div className="text-right tabular-nums text-muted-foreground">
-                      {formatMoney(club.wageBudget, wageOpts)}
+                    <div className="truncate text-right tabular-nums text-muted-foreground">
+                      {formatWage(club.wageBudget, preferences.wagePeriod, moneyOpts)}
                     </div>
                     <div className="min-w-0">
                       <div className="truncate text-foreground">{club.stadiumName ?? "—"}</div>
                       {club.stadiumCapacity != null && (
-                        <div className="text-[10px] tabular-nums text-muted-foreground">
+                        <div className="truncate text-[10px] tabular-nums text-muted-foreground">
                           {formatCompactNumber(club.stadiumCapacity)} {L("seats", "lugares")}
                         </div>
                       )}
@@ -581,6 +748,7 @@ export default function ClubsView() {
             </span>
             <div className="flex items-center gap-1.5">
               <Button
+                type="button"
                 size="xs"
                 variant="outline"
                 disabled={page === 0 || loading}
@@ -589,6 +757,7 @@ export default function ClubsView() {
                 {L("Previous", "Anterior")}
               </Button>
               <Button
+                type="button"
                 size="xs"
                 variant="outline"
                 disabled={(page + 1) * PAGE_SIZE >= total || loading}
@@ -614,7 +783,7 @@ export default function ClubsView() {
         >
           {profileLoading || !profile ? (
             <div className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground">
-              <Loader2 className="size-4 animate-spin text-emerald-400" />
+              <Loader2 className="size-4 animate-spin text-emerald-600 dark:text-emerald-400" />
               <span>{L("Loading club profile...", "A carregar perfil do clube...")}</span>
             </div>
           ) : (
@@ -644,6 +813,7 @@ export default function ClubsView() {
                 </div>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   <Button
+                    type="button"
                     size="xs"
                     variant="default"
                     onClick={() => handleViewSquad(profile)}
@@ -652,6 +822,7 @@ export default function ClubsView() {
                     {L("View Squad", "Ver Plantel")}
                   </Button>
                   <Button
+                    type="button"
                     size="xs"
                     variant="outline"
                     onClick={() => {
@@ -663,11 +834,12 @@ export default function ClubsView() {
                     {L("Club Players", "Jogadores")}
                   </Button>
                   <Button
+                    type="button"
                     size="xs"
                     variant="secondary"
                     onClick={() => handleAskOpenCode(profile)}
                   >
-                    <Bot className="size-3 text-emerald-400" />
+                    <Bot className="size-3 text-emerald-600 dark:text-emerald-400" />
                     {L("Ask OpenCode", "Perguntar ao OpenCode")}
                   </Button>
                 </div>
@@ -712,8 +884,8 @@ export default function ClubsView() {
                           className={cn(
                             "text-sm font-semibold tabular-nums",
                             (profile.finances.balance ?? 0) < 0
-                              ? "text-rose-400"
-                              : "text-emerald-400"
+                              ? "text-rose-600 dark:text-rose-400"
+                              : "text-emerald-600 dark:text-emerald-400"
                           )}
                         >
                           {formatMoney(profile.finances.balance, moneyOpts)}
@@ -736,7 +908,7 @@ export default function ClubsView() {
                           </CardTitle>
                         </CardHeader>
                         <CardContent className="text-sm font-semibold tabular-nums">
-                          {formatMoney(profile.finances.wageBudget, wageOpts)}
+                          {formatWage(profile.finances.wageBudget, preferences.wagePeriod, moneyOpts)}
                         </CardContent>
                       </Card>
                       <Card size="sm" className="bg-[var(--bg-canvas)]">
@@ -773,7 +945,10 @@ export default function ClubsView() {
                           </p>
                         </div>
                         {noteSaved && (
-                          <Badge variant="outline" className="border-emerald-500/30 text-emerald-400">
+                          <Badge
+                            variant="outline"
+                            className="border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
+                          >
                             <Check className="size-3" />
                             {L("Saved", "Guardado")}
                           </Badge>
@@ -794,6 +969,7 @@ export default function ClubsView() {
                       />
                       <div className="flex justify-end">
                         <Button
+                          type="button"
                           size="xs"
                           onClick={() => void handleSaveNote()}
                           disabled={savingNote}
@@ -814,7 +990,7 @@ export default function ClubsView() {
                     <Card size="sm" className="bg-[var(--bg-canvas)]">
                       <CardHeader>
                         <CardTitle className="flex items-center gap-1.5 text-xs">
-                          <Coins className="size-3.5 text-emerald-400" />
+                          <Coins className="size-3.5 text-emerald-600 dark:text-emerald-400" />
                           {L("Financial Overview", "Resumo Financeiro")}
                         </CardTitle>
                       </CardHeader>
@@ -825,8 +1001,8 @@ export default function ClubsView() {
                             val: formatMoney(profile.finances.balance, moneyOpts),
                             tone:
                               (profile.finances.balance ?? 0) < 0
-                                ? "text-rose-400"
-                                : "text-emerald-400",
+                                ? "text-rose-600 dark:text-rose-400"
+                                : "text-emerald-600 dark:text-emerald-400",
                           },
                           {
                             label: L("Transfer Budget", "Orçamento de Transferências"),
@@ -835,18 +1011,22 @@ export default function ClubsView() {
                           },
                           {
                             label: L("Wage Budget", "Orçamento Salarial"),
-                            val: formatMoney(profile.finances.wageBudget, wageOpts),
+                            val: formatWage(
+                              profile.finances.wageBudget,
+                              preferences.wagePeriod,
+                              moneyOpts
+                            ),
                             tone: "text-foreground",
                           },
                           {
                             label: L("Monthly Income", "Receita Mensal"),
                             val: formatMoney(profile.finances.monthlyIncome, moneyOpts),
-                            tone: "text-emerald-400",
+                            tone: "text-emerald-600 dark:text-emerald-400",
                           },
                           {
                             label: L("Monthly Expenditure", "Despesa Mensal"),
                             val: formatMoney(profile.finances.monthlyExpense, moneyOpts),
-                            tone: "text-rose-400",
+                            tone: "text-rose-600 dark:text-rose-400",
                           },
                         ].map((row) => (
                           <div
@@ -868,9 +1048,10 @@ export default function ClubsView() {
                               <span
                                 className={cn(
                                   "font-semibold tabular-nums",
-                                  profile.finances.monthlyIncome - profile.finances.monthlyExpense >= 0
-                                    ? "text-emerald-400"
-                                    : "text-rose-400"
+                                  profile.finances.monthlyIncome - profile.finances.monthlyExpense >=
+                                    0
+                                    ? "text-emerald-600 dark:text-emerald-400"
+                                    : "text-rose-600 dark:text-rose-400"
                                 )}
                               >
                                 {formatMoney(
@@ -996,7 +1177,7 @@ export default function ClubsView() {
                     <Card size="sm" className="bg-[var(--bg-canvas)]">
                       <CardHeader>
                         <CardTitle className="flex items-center gap-1.5 text-xs">
-                          <Coins className="size-3.5 text-sky-400" />
+                          <Coins className="size-3.5 text-sky-600 dark:text-sky-400" />
                           {L("Sponsorships", "Patrocínios")}
                         </CardTitle>
                       </CardHeader>
@@ -1018,7 +1199,7 @@ export default function ClubsView() {
                                   {formatGameDate(sp.expiresOn, preferences.dateStyle)}
                                 </div>
                               </div>
-                              <div className="font-semibold tabular-nums text-emerald-400">
+                              <div className="font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
                                 {formatMoney(sp.annualValue, moneyOpts)}/{L("yr", "ano")}
                               </div>
                             </div>
@@ -1030,7 +1211,7 @@ export default function ClubsView() {
                     <Card size="sm" className="bg-[var(--bg-canvas)]">
                       <CardHeader>
                         <CardTitle className="flex items-center gap-1.5 text-xs">
-                          <Handshake className="size-3.5 text-emerald-400" />
+                          <Handshake className="size-3.5 text-emerald-600 dark:text-emerald-400" />
                           {L("Affiliate Clubs", "Clubes Afiliados")}
                         </CardTitle>
                       </CardHeader>

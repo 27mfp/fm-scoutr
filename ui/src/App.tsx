@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Toaster } from "sonner";
+import { toast, Toaster } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import {
@@ -13,7 +13,8 @@ import { Topbar } from "@/components/layout/Topbar";
 import { CommandPalette } from "@/components/layout/CommandPalette";
 import { ALT_DIGIT_TO_VIEW } from "@/components/layout/nav";
 import { ChatPanel } from "@/components/chat/ChatPanel";
-import type { ViewId } from "@/lib/ipc";
+import { onSavesChanged, type ViewId } from "@/lib/ipc";
+import { resolveTheme, subscribeSystemTheme } from "@/lib/theme";
 import { useAppStore } from "@/stores/appStore";
 import { useChatStore } from "@/stores/chatStore";
 
@@ -94,8 +95,16 @@ function useGlobalShortcuts() {
         return;
       }
 
-      if (e.altKey && !mod && !e.shiftKey) {
-        const targetView = ALT_DIGIT_TO_VIEW[e.key];
+      if (e.altKey && !mod && !e.shiftKey && !e.getModifierState?.("AltGraph")) {
+        const keyLower = e.key.toLowerCase();
+        const codeKey = e.code.startsWith("Digit")
+          ? e.code.slice(5)
+          : e.code === "KeyN"
+            ? "n"
+            : e.code === "Comma"
+              ? ","
+              : "";
+        const targetView = ALT_DIGIT_TO_VIEW[keyLower] ?? (codeKey ? ALT_DIGIT_TO_VIEW[codeKey] : undefined);
         if (targetView) {
           e.preventDefault();
           useAppStore.getState().setView(targetView);
@@ -119,9 +128,31 @@ export function App() {
   const chatWidth = useChatStore((s) => s.width);
   const setChatWidth = useChatStore((s) => s.setWidth);
 
+  const [, setSystemThemeTick] = React.useState(0);
+
   React.useEffect(() => {
     void bootstrap();
+    let unlisten: (() => void) | null = null;
+    void onSavesChanged((ev) => {
+      void useAppStore.getState().refreshSaves();
+      const lang = useAppStore.getState().preferences.language;
+      toast.info(
+        lang === "pt"
+          ? `Gravação atualizada no disco: ${ev.name}`
+          : `Save updated on disk: ${ev.name}`
+      );
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
   }, [bootstrap]);
+
+  React.useEffect(() => {
+    if (theme !== "system") return;
+    return subscribeSystemTheme(() => setSystemThemeTick((n) => n + 1));
+  }, [theme]);
 
   useGlobalShortcuts();
 
@@ -175,7 +206,7 @@ export function App() {
         </SidebarInset>
         <CommandPalette />
         <Toaster
-          theme={theme === "light" ? "light" : "dark"}
+          theme={resolveTheme(theme)}
           position="bottom-right"
           richColors
         />

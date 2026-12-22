@@ -28,6 +28,16 @@ export function applyTheme(mode: ThemeMode): "dark" | "light" {
   return resolved;
 }
 
+export function subscribeSystemTheme(
+  onChange: (resolved: "dark" | "light") => void
+): () => void {
+  if (typeof window === "undefined" || !window.matchMedia) return () => {};
+  const mq = window.matchMedia("(prefers-color-scheme: light)");
+  const handler = () => onChange(mq.matches ? "light" : "dark");
+  mq.addEventListener("change", handler);
+  return () => mq.removeEventListener("change", handler);
+}
+
 export function applyUiScale(scale: number): void {
   if (typeof document === "undefined") return;
   const clamped = Math.min(2.0, Math.max(0.75, Number.isFinite(scale) ? scale : 1.0));
@@ -133,6 +143,35 @@ export function wagePeriodSuffix(period: WagePeriod): string {
     default:
       return "";
   }
+}
+
+export function wagePeriodMultiplier(period: WagePeriod): number {
+  switch (period) {
+    case "monthly":
+      return 52 / 12;
+    case "yearly":
+      return 52;
+    default:
+      return 1;
+  }
+}
+
+/**
+ * Format a stored weekly wage according to the user's wagePeriod, currency, and scale
+ * (matching Rust `Preferences::wage` — scales monthly by 52/12 and yearly by 52).
+ */
+export function formatWage(
+  weeklyWage: number | null | undefined,
+  period: WagePeriod,
+  opts?: { currencyCode?: string; scale?: number }
+): string {
+  if (weeklyWage == null || Number.isNaN(weeklyWage)) return "—";
+  const scaled = weeklyWage * wagePeriodMultiplier(period);
+  return formatMoney(scaled, {
+    currencyCode: opts?.currencyCode,
+    scale: opts?.scale,
+    suffix: wagePeriodSuffix(period),
+  });
 }
 
 export function formatCompactNumber(n: number | null | undefined): string {

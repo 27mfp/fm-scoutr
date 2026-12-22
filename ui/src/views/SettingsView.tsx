@@ -7,6 +7,7 @@ import {
   ChevronDown,
   Copy,
   Database,
+  FolderOpen,
   FolderSync,
   Globe,
   HardDrive,
@@ -58,7 +59,7 @@ import {
   applyUiScale,
   formatGameDate,
   formatMoney,
-  wagePeriodSuffix,
+  formatWage,
   type DateStyle,
   type ThemeMode,
   type TimeStyle,
@@ -230,16 +231,37 @@ export default function SettingsView() {
     }
   };
 
-  const handleInstallPlugin = async () => {
+  const handleInstallPlugin = async (dryRun = false) => {
     setPluginLoading(true);
     try {
-      const res = await ipc.manageSetupPlugin();
+      const res = await ipc.manageSetupPlugin(dryRun);
       setPluginResult(res);
       toast.success(res.message);
     } catch (err) {
       toast.error(`${L("Plugin setup failed", "Erro ao instalar plugin")}: ${String(err)}`);
     } finally {
       setPluginLoading(false);
+    }
+  };
+
+  const handleChooseGraphicsFolder = async () => {
+    setRescanLoading(true);
+    try {
+      const res = await ipc.graphicsChooseFolder();
+      if (res.folder) {
+        setRescanResult({ scannedPacks: res.scannedPacks, totalAssets: res.totalAssets });
+        const nextFolders = Array.from(new Set([res.folder, ...preferences.graphicsFolders]));
+        await updatePreferences({ graphicsFolders: nextFolders });
+        toast.success(
+          isPt
+            ? `Pasta selecionada · ${res.scannedPacks} pack(s) · ${res.totalAssets.toLocaleString()} ativos.`
+            : `Folder selected · ${res.scannedPacks} pack(s) · ${res.totalAssets.toLocaleString()} assets indexed.`
+        );
+      }
+    } catch (err) {
+      toast.error(`${L("Could not choose graphics folder", "Erro ao escolher pasta de gráficos")}: ${String(err)}`);
+    } finally {
+      setRescanLoading(false);
     }
   };
 
@@ -298,10 +320,9 @@ export default function SettingsView() {
     scale: preferences.moneyScale,
   });
 
-  const sampleWagePreview = formatMoney(85_000, {
+  const sampleWagePreview = formatWage(85_000, preferences.wagePeriod, {
     currencyCode: preferences.currencyCode,
     scale: preferences.moneyScale,
-    suffix: wagePeriodSuffix(preferences.wagePeriod),
   });
 
   return (
@@ -336,7 +357,7 @@ export default function SettingsView() {
                 <Icon
                   className={cn(
                     "size-4 shrink-0",
-                    active ? "text-emerald-400" : "text-muted-foreground"
+                    active ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"
                   )}
                 />
                 <div className="min-w-0">
@@ -551,7 +572,7 @@ export default function SettingsView() {
               {/* Live Preview Card */}
               <Card className="border-emerald-500/30 bg-[var(--bg-surface)]">
                 <CardHeader className="pb-2">
-                  <CardTitle className="text-xs font-semibold uppercase tracking-wide text-emerald-400">
+                  <CardTitle className="text-xs font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">
                     {L("Live Format Preview", "Pré-visualização em Tempo Real")}
                   </CardTitle>
                   <CardDescription className="text-[11px]">
@@ -571,7 +592,7 @@ export default function SettingsView() {
                     <div className="text-[10px] text-muted-foreground">
                       {L("Sample Transfer Value", "Exemplo de Valor")}
                     </div>
-                    <div className="mt-0.5 text-xs font-semibold tabular-nums text-emerald-400">
+                    <div className="mt-0.5 text-xs font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
                       {sampleValuePreview}
                     </div>
                   </div>
@@ -579,7 +600,7 @@ export default function SettingsView() {
                     <div className="text-[10px] text-muted-foreground">
                       {L("Sample Wage", "Exemplo de Salário")}
                     </div>
-                    <div className="mt-0.5 text-xs font-semibold tabular-nums text-sky-400">
+                    <div className="mt-0.5 text-xs font-semibold tabular-nums text-sky-700 dark:text-sky-400">
                       {sampleWagePreview}
                     </div>
                   </div>
@@ -665,6 +686,32 @@ export default function SettingsView() {
                       checked={preferences.seconds}
                       onCheckedChange={(checked) => void updatePreferences({ seconds: checked })}
                     />
+                  </div>
+
+                  <div className="flex flex-col gap-1 sm:col-span-2">
+                    <span className="text-xs text-muted-foreground">
+                      {L("Import Timestamp Style", "Estilo da Hora de Importação")}
+                    </span>
+                    <Select
+                      value={preferences.importTime}
+                      onValueChange={(v) => {
+                        if (v === "relative" || v === "exact") {
+                          void updatePreferences({ importTime: v });
+                        }
+                      }}
+                    >
+                      <SelectTrigger className="w-full text-xs">
+                        <SelectValue>
+                          {preferences.importTime === "exact"
+                            ? L("Exact date & time", "Data e hora exatas")
+                            : L("Relative (e.g. 5m ago)", "Relativo (ex: há 5m)")}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="relative">{L("Relative (e.g. 5m ago)", "Relativo (ex: há 5m)")}</SelectItem>
+                        <SelectItem value="exact">{L("Exact date & time", "Data e hora exatas")}</SelectItem>
+                      </SelectContent>
+                    </Select>
                   </div>
                 </CardContent>
               </Card>
@@ -769,7 +816,7 @@ export default function SettingsView() {
                             {agent.name}
                           </span>
                           {isRecommended && (
-                            <Badge className="h-4 bg-emerald-500/20 px-1.5 text-[9px] text-emerald-300">
+                            <Badge className="h-4 bg-emerald-500/15 px-1.5 text-[9px] text-emerald-700 dark:text-emerald-300">
                               {L("Recommended", "Recomendado")}
                             </Badge>
                           )}
@@ -779,7 +826,7 @@ export default function SettingsView() {
                           className={cn(
                             "h-4 px-1.5 text-[9px]",
                             agent.available
-                              ? "border-emerald-500/40 text-emerald-300"
+                              ? "border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
                               : "border-zinc-500/40 text-muted-foreground"
                           )}
                         >
@@ -825,8 +872,8 @@ export default function SettingsView() {
                         {L("Save", "Guardar")}
                       </Button>
                     </div>
-                    <div className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-200">
-                      <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-amber-400" />
+                    <div className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-800 dark:text-amber-200">
+                      <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
                       <span>
                         {L(
                           "Unfenced warning: Custom ACP commands run directly as configured without Scoutr's built-in startup permission fence. Only use trusted local binaries.",
@@ -874,6 +921,31 @@ export default function SettingsView() {
                         {L("API Key", "Chave API")}
                       </Button>
                     </div>
+                  </div>
+
+                  <Separator />
+
+                  {/* Pi Local Models Toggle */}
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-xs font-medium text-foreground">
+                        {L("Pi Local Models", "Modelos Locais Pi")}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        {L(
+                          "Route Pi ACP sessions to your local OpenAI-compatible model endpoint instead of cloud APIs.",
+                          "Direciona sessões Pi ACP para o endpoint local compatível com OpenAI em vez de APIs na nuvem."
+                        )}
+                      </div>
+                    </div>
+                    <Switch
+                      checked={preferences.chat.piLocal}
+                      onCheckedChange={(checked) =>
+                        void updatePreferences({
+                          chat: { ...preferences.chat, piLocal: checked },
+                        })
+                      }
+                    />
                   </div>
 
                   <Separator />
@@ -965,7 +1037,7 @@ export default function SettingsView() {
                   <div className="flex items-center justify-between">
                     <div>
                       <div className="text-xs font-medium text-foreground">
-                        {L("Auto-poll Live State (5s)", "Auto-poll de Estado Live (5s)")}
+                        {L("Auto-poll Live State (4s)", "Auto-poll de Estado Live (4s)")}
                       </div>
                       <div className="text-[11px] text-muted-foreground">
                         {L("Automatically checks connection, live match, and calendar blockers.", "Verifica automaticamente ligação, jogo em curso e bloqueios.")}
@@ -1000,7 +1072,7 @@ export default function SettingsView() {
                       {L("Steam Launch Option (Linux / Proton)", "Opções de Arranque Steam (Linux / Proton)")}
                     </span>
                     <div className="flex items-center gap-2 rounded-lg border border-border bg-[var(--bg-canvas)] px-3 py-2">
-                      <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-emerald-300">
+                      <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-emerald-700 dark:text-emerald-300">
                         {STEAM_LAUNCH_SNIPPET}
                       </code>
                       <Button
@@ -1045,8 +1117,22 @@ export default function SettingsView() {
 
                     <Button
                       size="sm"
+                      variant="outline"
+                      onClick={() => void handleInstallPlugin(true)}
+                      disabled={pluginLoading}
+                    >
+                      {pluginLoading ? (
+                        <Loader2 className="size-3.5 animate-spin" />
+                      ) : (
+                        <Wrench className="size-3.5" />
+                      )}
+                      {L("Preview Setup", "Pré-visualizar Instalação")}
+                    </Button>
+
+                    <Button
+                      size="sm"
                       variant="secondary"
-                      onClick={() => void handleInstallPlugin()}
+                      onClick={() => void handleInstallPlugin(false)}
                       disabled={pluginLoading}
                     >
                       {pluginLoading ? (
@@ -1059,7 +1145,7 @@ export default function SettingsView() {
                   </div>
 
                   {pluginResult && (
-                    <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+                    <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200">
                       <div className="font-medium">{pluginResult.message}</div>
                       <div className="mt-0.5 font-mono text-[10px] opacity-80">
                         {pluginResult.path}
@@ -1092,10 +1178,10 @@ export default function SettingsView() {
                             className={cn(
                               "text-[10px] uppercase",
                               chk.status === "ok"
-                                ? "border-emerald-500/40 text-emerald-300"
+                                ? "border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
                                 : chk.status === "warn"
-                                  ? "border-amber-500/40 text-amber-300"
-                                  : "border-rose-500/40 text-rose-300"
+                                  ? "border-amber-500/40 text-amber-700 dark:text-amber-300"
+                                  : "border-rose-500/40 text-rose-700 dark:text-rose-300"
                             )}
                           >
                             {chk.status === "error" ? "FAIL" : chk.status.toUpperCase()}
@@ -1131,19 +1217,30 @@ export default function SettingsView() {
                       <ImageIcon className="size-4 text-sky-400" />
                       {L("Graphics Packs", "Packs de Gráficos")}
                     </CardTitle>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => void handleRescanGraphics()}
-                      disabled={rescanLoading}
-                    >
-                      {rescanLoading ? (
-                        <Loader2 className="size-3.5 animate-spin" />
-                      ) : (
-                        <FolderSync className="size-3.5" />
-                      )}
-                      {L("Rescan Graphics", "Reanalisar Gráficos")}
-                    </Button>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void handleChooseGraphicsFolder()}
+                        disabled={rescanLoading}
+                      >
+                        <FolderOpen className="size-3.5" />
+                        {L("Choose Folder", "Escolher Pasta")}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void handleRescanGraphics()}
+                        disabled={rescanLoading}
+                      >
+                        {rescanLoading ? (
+                          <Loader2 className="size-3.5 animate-spin" />
+                        ) : (
+                          <FolderSync className="size-3.5" />
+                        )}
+                        {L("Rescan Graphics", "Reanalisar Gráficos")}
+                      </Button>
+                    </div>
                   </div>
                   <CardDescription className="text-xs">
                     {L(
@@ -1174,8 +1271,8 @@ export default function SettingsView() {
                   )}
 
                   {rescanResult && (
-                    <div className="flex items-center gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 tabular-nums text-emerald-200">
-                      <CheckCircle2 className="size-4 shrink-0 text-emerald-400" />
+                    <div className="flex items-center gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 tabular-nums text-emerald-800 dark:text-emerald-200">
+                      <CheckCircle2 className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                       <span>
                         {isPt
                           ? `${rescanResult.scannedPacks} pack(s) encontrados · ${rescanResult.totalAssets.toLocaleString()} imagens indexadas.`

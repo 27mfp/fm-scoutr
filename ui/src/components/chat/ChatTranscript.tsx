@@ -1,7 +1,7 @@
 import * as React from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { AlertCircle, Bot, Building2, Check, Copy, User } from "lucide-react";
+import { AlertCircle, Bot, Building2, Check, Copy, KeyRound, Loader2, User } from "lucide-react";
 import { toast } from "sonner";
 import {
   MessageScroller,
@@ -100,7 +100,7 @@ function AnswerMarkdown({ text }: { text: string }) {
                       openPlayerDrawer(uid);
                     }
                   }}
-                  className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/12 px-1.5 py-0.5 text-[11px] font-medium text-emerald-300 transition-colors hover:bg-emerald-500/20"
+                  className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/12 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 transition-colors hover:bg-emerald-500/20 dark:text-emerald-300"
                 >
                   <User className="size-2.5" />
                   <span>{children}</span>
@@ -118,7 +118,7 @@ function AnswerMarkdown({ text }: { text: string }) {
                       openClubDrawer(uid);
                     }
                   }}
-                  className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/12 px-1.5 py-0.5 text-[11px] font-medium text-sky-300 transition-colors hover:bg-sky-500/20"
+                  className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/12 px-1.5 py-0.5 text-[11px] font-medium text-sky-700 transition-colors hover:bg-sky-500/20 dark:text-sky-300"
                 >
                   <Building2 className="size-2.5" />
                   <span>{children}</span>
@@ -156,10 +156,10 @@ function CopyButton({ text }: { text: string }) {
       variant="ghost"
       size="icon-xs"
       onClick={handleCopy}
-      className="h-6 w-6 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/answer:opacity-100"
+      className="h-6 w-6 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/answer:opacity-100 group-focus-within/answer:opacity-100 focus-visible:opacity-100"
       title="Copy"
     >
-      {copied ? <Check className="size-3 text-emerald-400" /> : <Copy className="size-3" />}
+      {copied ? <Check className="size-3 text-emerald-600 dark:text-emerald-400" /> : <Copy className="size-3" />}
     </Button>
   );
 }
@@ -175,7 +175,53 @@ export function ChatTranscript({
   const openManageProposal = useAppStore((s) => s.openManageProposal);
 
   const entries = useChatStore((s) => s.entries);
+  const authMethods = useChatStore((s) => s.authMethods);
+  const loginHint = useChatStore((s) => s.loginHint);
+  const authenticating = useChatStore((s) => s.authenticating);
+  const authenticate = useChatStore((s) => s.authenticate);
   const answerPermission = useChatStore((s) => s.answerPermission);
+
+  const authBanner =
+    authMethods.length > 0 || loginHint ? (
+      <div className="mx-3 mb-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
+        <div className="flex items-start gap-2">
+          <KeyRound className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <div className="min-w-0 flex-1 space-y-2">
+            <div className="font-semibold text-amber-900 dark:text-amber-200">
+              {lang === "pt" ? "Autenticação necessária no agente" : "Agent authentication required"}
+            </div>
+            {loginHint && (
+              <p className="text-[11px] leading-relaxed text-amber-800 dark:text-amber-300/90">
+                {loginHint}
+              </p>
+            )}
+            {authMethods.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {authMethods.map((m) => (
+                  <Button
+                    key={m.id}
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={authenticating}
+                    onClick={() => void authenticate(m.id)}
+                    className="h-7 gap-1.5 border-amber-500/40 bg-[var(--bg-surface)] text-xs"
+                    title={m.description ?? undefined}
+                  >
+                    {authenticating ? (
+                      <Loader2 className="size-3 animate-spin" />
+                    ) : (
+                      <KeyRound className="size-3" />
+                    )}
+                    <span>{m.name}</span>
+                  </Button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    ) : null;
 
   const suggestions =
     VIEW_SUGGESTIONS[lang][activeView] ?? VIEW_SUGGESTIONS[lang].home ?? [];
@@ -185,7 +231,7 @@ export function ChatTranscript({
       <div className="flex min-h-0 flex-1 flex-col justify-between overflow-y-auto p-4 scrollbar-thin">
         <div className="my-auto space-y-4">
           <div className="flex flex-col items-center text-center">
-            <div className="mb-2.5 flex size-10 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/12 text-emerald-400">
+            <div className="mb-2.5 flex size-10 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
               <Bot className="size-5" />
             </div>
             <h2 className="text-sm font-semibold tracking-tight text-foreground">
@@ -195,6 +241,7 @@ export function ChatTranscript({
               {t("chat.welcomeSubtitle")}
             </p>
           </div>
+          {authBanner}
           <Suggestions items={suggestions} onSelect={onSelectSuggestion} />
         </div>
       </div>
@@ -220,6 +267,7 @@ export function ChatTranscript({
                 }
               />
             ))}
+            {authBanner}
           </MessageScrollerContent>
         </MessageScrollerViewport>
         <MessageScrollerButton
@@ -340,11 +388,41 @@ const TranscriptEntry = React.memo(function TranscriptEntry({
         </MessageScrollerItem>
       );
 
+    case "ended": {
+      const lang = useAppStore.getState().preferences.language;
+      const reasonText =
+        entry.label ||
+        (entry.reason === "cancelled"
+          ? lang === "pt"
+            ? "Turno cancelado"
+            : "Turn cancelled"
+          : entry.reason === "out_of_tokens"
+            ? lang === "pt"
+              ? "Limite de tokens atingido"
+              : "Token limit reached"
+            : entry.reason === "refused"
+              ? lang === "pt"
+                ? "Pedido recusado pelo modelo"
+                : "Request refused"
+              : lang === "pt"
+                ? "Sessão terminada"
+                : "Turn ended");
+      return (
+        <MessageScrollerItem messageId={entry.id}>
+          <div className="flex items-center gap-2 py-1 text-[10px] text-muted-foreground">
+            <span className="h-px flex-1 bg-border/60" />
+            <span>{reasonText}</span>
+            <span className="h-px flex-1 bg-border/60" />
+          </div>
+        </MessageScrollerItem>
+      );
+    }
+
     case "error":
       return (
         <MessageScrollerItem messageId={entry.id}>
-          <div className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
-            <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-rose-400" />
+          <div className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-800 dark:text-rose-200">
+            <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
             <span className="leading-relaxed">{entry.text}</span>
           </div>
         </MessageScrollerItem>

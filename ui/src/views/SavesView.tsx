@@ -41,6 +41,7 @@ import {
   ipc,
   type CatalogPruneResultDto,
   type SaveBackupDto,
+  type SaveEditJournalDto,
   type SaveItemDto,
 } from "@/lib/ipc";
 import {
@@ -73,7 +74,7 @@ function SaveCrest({
     );
   }
   return (
-    <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-emerald-500/25 bg-emerald-500/10 text-xs font-semibold text-emerald-300">
+    <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-emerald-500/25 bg-emerald-500/10 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
       {initialsFor(name)}
     </div>
   );
@@ -107,7 +108,10 @@ export default function SavesView() {
 
   const [keepPerCareer, setKeepPerCareer] = React.useState(3);
   const [pruning, setPruning] = React.useState(false);
+  const [prunePreview, setPrunePreview] = React.useState<CatalogPruneResultDto | null>(null);
   const [lastPrune, setLastPrune] = React.useState<CatalogPruneResultDto | null>(null);
+  const [journals, setJournals] = React.useState<SaveEditJournalDto[]>([]);
+  const [undoingPath, setUndoingPath] = React.useState<string | null>(null);
 
   const [trashConfirmText, setTrashConfirmText] = React.useState("");
   const [trashing, setTrashing] = React.useState(false);
@@ -128,10 +132,20 @@ export default function SavesView() {
     }
   }, []);
 
+  const loadJournals = React.useCallback(async (savePath: string | null) => {
+    try {
+      const list = await ipc.saveEditJournalsList(savePath);
+      setJournals(list);
+    } catch {
+      setJournals([]);
+    }
+  }, []);
+
   React.useEffect(() => {
     setTrashConfirmText("");
     void loadBackups(activeSavePath);
-  }, [activeSavePath, loadBackups]);
+    void loadJournals(activeSavePath);
+  }, [activeSavePath, loadBackups, loadJournals]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -161,18 +175,45 @@ export default function SavesView() {
     }
   };
 
-  const handleRestoreConfirm = async () => {
+  const handleRestoreConfirm = async (force = false) => {
     if (!activeSave || !restoreTarget) return;
     setRestoring(true);
     try {
-      await ipc.saveBackupRestore(activeSave.path, restoreTarget.path);
+      await ipc.saveBackupRestore(activeSave.path, restoreTarget.path, force);
       toast.success(L("Backup restored", "Backup restaurado com sucesso"));
       setRestoreTarget(null);
       await refreshSaves();
     } catch (err) {
-      toast.error(`${L("Restore failed", "Erro ao restaurar backup")}: ${String(err)}`);
+      const msg = String(err);
+      if (!force && (msg.toLowerCase().includes("older") || msg.toLowerCase().includes("force"))) {
+        const ok = window.confirm(
+          L(
+            `This backup has an earlier in-game date than the active save. Force restore anyway?\n\n${msg}`,
+            `Este backup tem uma data de jogo anterior à gravação ativa. Forçar restauro mesmo assim?\n\n${msg}`
+          )
+        );
+        if (ok) {
+          setRestoring(false);
+          await handleRestoreConfirm(true);
+          return;
+        }
+      }
+      toast.error(`${L("Restore failed", "Erro ao restaurar backup")}: ${msg}`);
     } finally {
       setRestoring(false);
+    }
+  };
+
+  const handlePreviewPrune = async () => {
+    const keep = Math.max(1, Math.min(50, Math.floor(keepPerCareer) || 3));
+    setPruning(true);
+    try {
+      const res = await ipc.catalogPrune(keep, true);
+      setPrunePreview(res);
+    } catch (err) {
+      toast.error(`${L("Prune preview failed", "Erro ao pré-visualizar limpeza")}: ${String(err)}`);
+    } finally {
+      setPruning(false);
     }
   };
 
@@ -180,7 +221,8 @@ export default function SavesView() {
     const keep = Math.max(1, Math.min(50, Math.floor(keepPerCareer) || 3));
     setPruning(true);
     try {
-      const res = await ipc.catalogPrune(keep);
+      const res = await ipc.catalogPrune(keep, false);
+      setPrunePreview(null);
       setLastPrune(res);
       toast.success(
         isPt
@@ -192,6 +234,24 @@ export default function SavesView() {
       toast.error(`${L("Prune failed", "Erro ao limpar catálogo")}: ${String(err)}`);
     } finally {
       setPruning(false);
+    }
+  };
+
+  const handleUndoJournal = async (journal: SaveEditJournalDto) => {
+    setUndoingPath(journal.path);
+    try {
+      const res = await ipc.saveEditJournalUndo(journal.path);
+      toast.success(
+        isPt
+          ? `Anuladas ${res.restoredFields} alterações em ${res.outputPath}`
+          : `Reverted ${res.restoredFields} field(s) in ${res.outputPath}`
+      );
+      await loadJournals(activeSavePath);
+      await refreshSaves();
+    } catch (err) {
+      toast.error(`${L("Undo failed", "Erro ao anular edição")}: ${String(err)}`);
+    } finally {
+      setUndoingPath(null);
     }
   };
 
@@ -229,7 +289,7 @@ export default function SavesView() {
       return (
         <Badge
           variant="outline"
-          className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-300"
+          className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-700 dark:text-amber-300"
         >
           <Clock className="size-2.5" />
           {t("saves.stale")}
@@ -239,7 +299,7 @@ export default function SavesView() {
     return (
       <Badge
         variant="outline"
-        className="border-emerald-500/40 bg-emerald-500/10 text-[10px] text-emerald-300"
+        className="border-emerald-500/40 bg-emerald-500/10 text-[10px] text-emerald-700 dark:text-emerald-300"
       >
         <CheckCircle2 className="size-2.5" />
         {t("saves.upToDate")}
@@ -364,12 +424,12 @@ export default function SavesView() {
             {importProgress && importProgress.savePath === activeSave.path && (
               <div className="flex flex-col gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-2.5 text-xs">
                 <div className="flex items-center justify-between">
-                  <span className="text-emerald-300">
+                  <span className="text-emerald-700 dark:text-emerald-300">
                     {importProgress.tableName
                       ? `${t("saves.importing")} (${importProgress.tableName})`
                       : t("saves.importing")}
                   </span>
-                  <span className="font-semibold tabular-nums text-emerald-300">
+                  <span className="font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
                     {importProgress.percent}%
                   </span>
                 </div>
@@ -444,9 +504,17 @@ export default function SavesView() {
                       return (
                         <div
                           key={s.id}
+                          role="button"
+                          tabIndex={0}
                           onClick={() => selectSave(s.path)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              selectSave(s.path);
+                            }
+                          }}
                           className={cn(
-                            "flex cursor-pointer flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs transition-colors",
+                            "flex cursor-pointer flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70",
                             isActive
                               ? "border-emerald-500/45 bg-emerald-500/10"
                               : "border-border/50 bg-[var(--bg-surface)] hover:bg-muted/40"
@@ -620,23 +688,39 @@ export default function SavesView() {
                   <span className="text-xs text-muted-foreground">
                     {L("per career", "por carreira")}
                   </span>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    className="ml-auto"
-                    onClick={() => void handlePruneCatalog()}
-                    disabled={pruning}
-                  >
-                    {pruning ? (
-                      <Loader2 className="size-3.5 animate-spin" />
-                    ) : (
-                      <Scissors className="size-3.5" />
-                    )}
-                    {L("Prune Snapshots", "Limpar Snapshots")}
-                  </Button>
+                  <div className="ml-auto flex items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handlePreviewPrune()}
+                      disabled={pruning}
+                    >
+                      {L("Preview", "Pré-visualizar")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => void handlePruneCatalog()}
+                      disabled={pruning}
+                    >
+                      {pruning ? (
+                        <Loader2 className="size-3.5 animate-spin" />
+                      ) : (
+                        <Scissors className="size-3.5" />
+                      )}
+                      {L("Prune Snapshots", "Limpar Snapshots")}
+                    </Button>
+                  </div>
                 </div>
+                {prunePreview && (
+                  <div className="rounded-md border border-sky-500/25 bg-sky-500/10 px-2.5 py-1.5 text-[11px] tabular-nums text-sky-700 dark:text-sky-300">
+                    {isPt
+                      ? `Pré-visualização: seriam removidos ${prunePreview.removedSnapshots} snapshot(s) antigos.`
+                      : `Dry run: ${prunePreview.removedSnapshots} older snapshot(s) would be removed.`}
+                  </div>
+                )}
                 {lastPrune && (
-                  <div className="rounded-md border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] tabular-nums text-emerald-300">
+                  <div className="rounded-md border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] tabular-nums text-emerald-700 dark:text-emerald-300">
                     {isPt
                       ? `Última limpeza: ${lastPrune.removedSnapshots} removidos · ${formatBytes(lastPrune.reclaimedBytes)} libertados`
                       : `Last prune: ${lastPrune.removedSnapshots} removed · ${formatBytes(lastPrune.reclaimedBytes)} reclaimed`}
@@ -646,9 +730,60 @@ export default function SavesView() {
 
               <Separator />
 
+              {/* Edit History & Undo Journals */}
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-foreground">
+                    {L("Save Edit History & Undo Journals", "Histórico de Edições & Journals de Anulação")}
+                  </span>
+                  <Badge variant="secondary" className="text-[10px] tabular-nums">
+                    {journals.length}
+                  </Badge>
+                </div>
+                {journals.length === 0 ? (
+                  <div className="rounded-md border border-border/60 bg-[var(--bg-canvas)] px-2.5 py-2 text-[11px] text-muted-foreground">
+                    {L(
+                      "No save-edit journals recorded yet. Applying player or squad edits creates a reversible journal here.",
+                      "Ainda não existem journals de edição. Aplicar edições de jogadores ou plantel cria aqui um registo reversível."
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex max-h-40 flex-col gap-1.5 overflow-y-auto scrollbar-thin">
+                    {journals.map((j) => (
+                      <div
+                        key={j.path}
+                        className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-foreground">{j.saveName}</div>
+                          <div className="text-[10px] tabular-nums text-muted-foreground">
+                            {j.edits} {L("edit(s)", "edição(ões)")} · {formatRelativeTime(j.modifiedAt, lang)}
+                          </div>
+                        </div>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={undoingPath != null}
+                          onClick={() => void handleUndoJournal(j)}
+                        >
+                          {undoingPath === j.path ? (
+                            <Loader2 className="size-3 animate-spin" />
+                          ) : (
+                            <RotateCcw className="size-3" />
+                          )}
+                          {L("Undo", "Anular")}
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <Separator />
+
               {/* Move Save to Trash — Inline path-named confirmation */}
               <div className="flex flex-col gap-2 rounded-lg border border-rose-500/30 bg-rose-500/5 p-3">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-300">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300">
                   <AlertTriangle className="size-3.5" />
                   {L("Move Active Save to Trash", "Mover Gravação Ativa para o Lixo")}
                 </div>
@@ -660,7 +795,7 @@ export default function SavesView() {
                         "Move o ficheiro `.fm` em disco para o Lixo do sistema. Escreve o nome exato do ficheiro abaixo para confirmar:"
                       )}
                     </p>
-                    <div className="rounded border border-rose-500/20 bg-[var(--bg-canvas)] px-2 py-1.5 font-mono text-[11px] break-all text-rose-200">
+                    <div className="rounded border border-rose-500/20 bg-[var(--bg-canvas)] px-2 py-1.5 font-mono text-[11px] break-all text-rose-800 dark:text-rose-200">
                       {activeSave.path}
                     </div>
                     <div className="flex items-center gap-2">

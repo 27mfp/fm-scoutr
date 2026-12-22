@@ -136,7 +136,7 @@ export function DepthChart({ players, onPlayerClick }: DepthChartProps) {
           {thinBuckets.length === 0 ? (
             <>
               <CheckCircle2 className="size-4 text-emerald-400" />
-              <span className="font-medium text-emerald-300">
+              <span className="font-medium text-emerald-700 dark:text-emerald-300">
                 {tr(
                   "All 10 core positions have at least 2 senior options.",
                   "Todas as 10 posições base têm pelo menos 2 opções seniores."
@@ -160,8 +160,8 @@ export function DepthChart({ players, onPlayerClick }: DepthChartProps) {
                     className={cn(
                       "h-5 px-1.5 font-mono text-[10px] font-bold",
                       b.status === "critical"
-                        ? "border-rose-500/45 bg-rose-500/15 text-rose-300"
-                        : "border-amber-500/45 bg-amber-500/15 text-amber-300"
+                        ? "border-rose-500/45 bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                        : "border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300"
                     )}
                   >
                     {b.bucket}
@@ -210,11 +210,11 @@ export function DepthChart({ players, onPlayerClick }: DepthChartProps) {
                 className={cn(
                   "h-5 gap-1 px-1.5 text-[10px] font-semibold tabular-nums",
                   item.status === "critical" &&
-                    "border-rose-500/45 bg-rose-500/15 text-rose-300",
+                    "border-rose-500/45 bg-rose-500/15 text-rose-700 dark:text-rose-300",
                   item.status === "thin" &&
-                    "border-amber-500/45 bg-amber-500/15 text-amber-300",
+                    "border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300",
                   item.status === "healthy" &&
-                    "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+                    "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
                 )}
               >
                 {item.status !== "healthy" && <ShieldAlert className="size-2.5" />}
@@ -231,7 +231,7 @@ export function DepthChart({ players, onPlayerClick }: DepthChartProps) {
                 {item.firstChoice ? (
                   <PlayerDepthRow player={item.firstChoice} onClick={onPlayerClick} highlight />
                 ) : (
-                  <div className="rounded-md border border-dashed border-rose-500/35 bg-rose-500/[0.04] px-2 py-1.5 text-[11px] text-rose-300/80">
+                  <div className="rounded-md border border-dashed border-rose-500/35 bg-rose-500/[0.04] px-2 py-1.5 text-[11px] text-rose-700/90 dark:text-rose-300/80">
                     {tr("No natural cover", "Sem opção natural")}
                   </div>
                 )}

@@ -282,7 +282,7 @@ export function TacticalPitch2D({
 
           <Badge
             variant="outline"
-            className="border-emerald-500/35 bg-emerald-500/10 text-xs font-semibold tabular-nums text-emerald-300"
+            className="border-emerald-500/35 bg-emerald-500/10 text-xs font-semibold tabular-nums text-emerald-700 dark:text-emerald-300"
           >
             {tr("XI Fit", "Adequação XI")}: {resolved.averageScore.toFixed(1)}%
           </Badge>
@@ -296,7 +296,7 @@ export function TacticalPitch2D({
             size="sm"
             variant="outline"
             onClick={onAskOpenCode}
-            className="h-7 gap-1.5 border-emerald-500/35 bg-emerald-500/10 text-xs text-emerald-300 hover:bg-emerald-500/20"
+            className="h-7 gap-1.5 border-emerald-500/35 bg-emerald-500/10 text-xs text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
           >
             <Bot className="size-3.5" />
             {tr("Ask OpenCode for Tactical Advice", "Pedir Conselho Tático ao OpenCode")}
@@ -399,7 +399,7 @@ export function TacticalPitch2D({
                           )}
                         />
                       </div>
-                      <div className="mt-1 w-full truncate text-[11px] font-semibold text-foreground group-hover:text-emerald-300">
+                      <div className="mt-1 w-full truncate text-[11px] font-semibold text-white group-hover:text-emerald-300">
                         {shortLastName(p.name)}
                       </div>
                       <div className="mt-0.5 flex items-center justify-center gap-1">

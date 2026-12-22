@@ -946,6 +946,12 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case "save_backup_restore":
       return { restored: true } as T;
 
+    case "save_edit_journals_list":
+      return [] as T;
+
+    case "save_edit_journal_undo":
+      return { outputPath: String(args?.journalPath ?? ""), restoredFields: 0 } as T;
+
     case "catalog_prune":
       return { removedSnapshots: 1, reclaimedBytes: 24_500_000 } as T;
 
@@ -1443,6 +1449,65 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       return dto as T;
     }
 
+    case "player_edit_fields":
+      return [] as T;
+    case "player_edit_apply_fields":
+      return { applied: true, edits: 1 } as T;
+    case "player_shortlist_sync_live":
+      return { liveCount: 0, matched: 0, added: 0 } as T;
+    case "squad_writable_fields":
+      return [
+        { key: "condition", label: "Condition", group: "Match readiness", min: 0, max: 10000, step: 100 },
+        { key: "match_sharpness", label: "Match sharpness", group: "Match readiness", min: 0, max: 10000, step: 100 },
+        { key: "ability.current", label: "Current ability", group: "Ability", min: 1, max: 200, step: 1 },
+      ] as T;
+    case "squad_bulk_preset_save":
+    case "squad_bulk_preset_delete":
+      return [] as T;
+    case "table_seasons":
+      return [2027, 2026] as T;
+    case "fixture_match_stats_read":
+      return [] as T;
+    case "competitions_read":
+      return {
+        managedClubUid: 1487,
+        managedClubName: "SL Benfica",
+        tables: [],
+        topScorers: [],
+        topAssists: [],
+        topRated: [],
+      } as T;
+    case "newgen_discover_packs":
+      return [] as T;
+    case "newgen_choose_manifest":
+    case "newgen_choose_pack":
+    case "newgen_choose_face":
+      return null as T;
+    case "newgen_scan":
+      return {
+        snapshotId: 1,
+        packPath: "",
+        manifestPath: "",
+        summary: { totalPlayers: 0, verified: 0, unknown: 0, images: 0, assigned: 0, manual: 0, unassigned: 0, clubsAssignedTotal: {} },
+        rows: [],
+        clubs: [],
+        offset: 0,
+        limit: 50,
+        syncWouldChange: false,
+        syncSwitchCareer: false,
+        syncError: null,
+      } as T;
+    case "newgen_team_rows":
+      return [] as T;
+    case "newgen_plan":
+      return { planId: "mock-plan", mutation: "import", switchCareer: false, wouldChange: false, result: {} } as T;
+    case "newgen_apply":
+      return { mutation: "import", graphicsChanged: false, restored: false, changed: 0, result: {} } as T;
+    case "newgen_reveal_pack":
+      return { opened: "" } as T;
+    case "chat_authenticate":
+      return { ok: true } as T;
+
     case "manage_catalog":
       return mockManageTools as T;
 
@@ -1481,8 +1546,14 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       return mockPrefs as T;
     }
 
+    case "compare_table_rows":
+      return [] as T;
+
     case "graphics_rescan":
       return { scannedPacks: 2, totalAssets: 14_820 } as T;
+
+    case "graphics_choose_folder":
+      return { folder: null, scannedPacks: 2, totalAssets: 14_820, folders: [] } as T;
 
     case "chat_agents_status":
       return mockAgents as T;

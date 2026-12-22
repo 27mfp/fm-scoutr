@@ -39,13 +39,13 @@ export function ProposalConfirmation({
       )}
     >
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
+        <div className="flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
           <SlidersHorizontal className="size-3.5" />
           <span>{titleLabel}</span>
         </div>
         <Badge
           variant="outline"
-          className="h-5 border-emerald-500/30 font-mono text-[10px] text-emerald-300"
+          className="h-5 border-emerald-500/30 font-mono text-[10px] text-emerald-700 dark:text-emerald-300"
         >
           {tool}
         </Badge>
@@ -60,7 +60,7 @@ export function ProposalConfirmation({
           {entries.map(([key, val]) => (
             <div key={key} className="flex items-baseline justify-between gap-3 py-0.5">
               <span className="shrink-0 text-muted-foreground">{key}</span>
-              <span className="truncate text-right text-emerald-200">
+              <span className="truncate text-right text-emerald-800 dark:text-emerald-200">
                 {typeof val === "object" ? JSON.stringify(val) : String(val)}
               </span>
             </div>
@@ -117,7 +117,7 @@ export function PermissionConfirmation({
       )}
     >
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 font-semibold text-amber-300">
+        <div className="flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-300">
           <ShieldCheck className="size-3.5" />
           <span>{titleLabel}</span>
         </div>
@@ -186,13 +186,13 @@ export function ForeignBlockedBadge({
   label?: string;
 }) {
   return (
-    <div className="my-1 flex items-center gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-300">
+    <div className="my-1 flex items-center gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-700 dark:text-rose-300">
       <ShieldAlert className="size-3.5 shrink-0" />
       <span className="font-medium">{label}:</span>
-      <code className="truncate font-mono text-[11px] text-rose-200">{title}</code>
+      <code className="truncate font-mono text-[11px] text-rose-800 dark:text-rose-200">{title}</code>
       <Badge
         variant="outline"
-        className="ml-auto h-4 border-rose-500/30 px-1.5 text-[10px] uppercase text-rose-300"
+        className="ml-auto h-4 border-rose-500/30 px-1.5 text-[10px] uppercase text-rose-700 dark:text-rose-300"
       >
         {state}
       </Badge>

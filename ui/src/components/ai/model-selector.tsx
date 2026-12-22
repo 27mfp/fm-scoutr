@@ -216,7 +216,7 @@ function ModelRow({
       className={cn(
         "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
         active
-          ? "bg-emerald-500/15 text-emerald-300"
+          ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
           : "text-foreground hover:bg-accent/70"
       )}
     >

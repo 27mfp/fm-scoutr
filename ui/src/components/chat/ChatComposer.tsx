@@ -7,7 +7,8 @@ import {
   type ContextPillItem,
 } from "@/components/ai";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { useActiveSave, useAppStore, useT } from "@/stores/appStore";
+import { useActiveSave, useAppStore, useLanguage, useT } from "@/stores/appStore";
+import type { MessageKey } from "@/lib/i18n";
 import { useChatStore } from "@/stores/chatStore";
 import type { ChatContextPayload } from "@/lib/ipc";
 
@@ -21,6 +22,7 @@ export function ChatComposer({
   onSend: (text: string, context: ChatContextPayload) => void;
 }) {
   const t = useT();
+  const lang = useLanguage();
   const activeSave = useActiveSave();
   const activeView = useAppStore((s) => s.activeView);
   const activePlayerUid = useAppStore((s) => s.activePlayerUid);
@@ -33,6 +35,7 @@ export function ChatComposer({
   const cancelTurn = useChatStore((s) => s.cancelTurn);
   const usage = useChatStore((s) => s.usage);
   const availableCommands = useChatStore((s) => s.availableCommands);
+  const commandItems = useChatStore((s) => s.commandItems);
   const detachedContexts = useChatStore((s) => s.detachedContexts);
   const customContexts = useChatStore((s) => s.customContexts);
   const detachContext = useChatStore((s) => s.detachContext);
@@ -50,13 +53,18 @@ export function ChatComposer({
       list.push({ id: "ctx:save", kind: "save", label: activeSave.fileName });
       list.push({ id: "ctx:club", kind: "club", label: activeSave.clubName });
     }
-    list.push({ id: "ctx:view", kind: "view", label: `View: ${activeView}` });
+    const viewLabel = t(`view.${activeView}` as MessageKey);
+    list.push({
+      id: "ctx:view",
+      kind: "view",
+      label: `${lang === "pt" ? "Vista" : "View"}: ${viewLabel}`,
+    });
     if (activePlayerUid != null) {
       const p = quickPlayers.find((x) => x.uid === activePlayerUid);
       list.push({
         id: "ctx:player",
         kind: "player",
-        label: p ? p.name : `Player #${activePlayerUid}`,
+        label: p ? p.name : `${lang === "pt" ? "Jogador" : "Player"} #${activePlayerUid}`,
       });
     }
     if (activeClubUid != null) {
@@ -64,7 +72,7 @@ export function ChatComposer({
       list.push({
         id: "ctx:selected-club",
         kind: "club",
-        label: c ? c.name : `Club #${activeClubUid}`,
+        label: c ? c.name : `${lang === "pt" ? "Clube" : "Club"} #${activeClubUid}`,
       });
     }
     return list.filter((p) => !detachedContexts.includes(p.id));
@@ -76,6 +84,8 @@ export function ChatComposer({
     quickPlayers,
     quickClubs,
     detachedContexts,
+    lang,
+    t,
   ]);
 
   const allPills = React.useMemo(
@@ -130,12 +140,13 @@ export function ChatComposer({
   return (
     <div className="shrink-0 space-y-2 border-t border-border bg-[var(--bg-canvas)]/70 p-2.5">
       {/* Context Pills Row + @ Mention Popover */}
-      <div className="flex items-center justify-between gap-1.5">
+      <div className="flex min-w-0 items-center gap-1.5">
         <ContextPills
           pills={allPills}
           onRemove={handleRemovePill}
           onAddClick={() => setMentionsOpen(true)}
           addLabel={t("chat.addContext")}
+          className="min-w-0 flex-1 flex-nowrap overflow-x-auto no-scrollbar py-0.5 [&>*]:shrink-0"
         />
       </div>
 
@@ -158,10 +169,10 @@ export function ChatComposer({
                     resetDetachedContexts();
                     setMentionsOpen(false);
                   }}
-                  className="inline-flex items-center gap-1 text-emerald-400 hover:underline"
+                  className="inline-flex items-center gap-1 text-emerald-600 hover:underline dark:text-emerald-400"
                 >
                   <RotateCcw className="size-2.5" />
-                  Reset
+                  {lang === "pt" ? "Repor" : "Reset"}
                 </button>
               )}
             </div>
@@ -178,9 +189,9 @@ export function ChatComposer({
                     });
                     setMentionsOpen(false);
                   }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent"
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-foreground hover:bg-accent"
                 >
-                  <User className="size-3.5 text-amber-400" />
+                  <User className="size-3.5 text-amber-600 dark:text-amber-400" />
                   <span className="truncate font-medium">{p.name}</span>
                   <span className="ml-auto text-[10px] text-muted-foreground">
                     {p.position}
@@ -199,9 +210,9 @@ export function ChatComposer({
                     });
                     setMentionsOpen(false);
                   }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent"
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-foreground hover:bg-accent"
                 >
-                  <Building2 className="size-3.5 text-sky-400" />
+                  <Building2 className="size-3.5 text-sky-600 dark:text-sky-400" />
                   <span className="truncate font-medium">{c.name}</span>
                 </button>
               ))}
@@ -215,22 +226,50 @@ export function ChatComposer({
             align="start"
             side="top"
             sideOffset={8}
-            className="w-52 border border-border bg-[var(--bg-elevated)] p-1.5 shadow-xl"
+            className="w-64 border border-border bg-[var(--bg-elevated)] p-1.5 shadow-xl"
           >
             <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Slash Commands
+              {lang === "pt" ? "Comandos Slash" : "Slash Commands"}
             </div>
-            {["new", ...availableCommands].map((cmd) => (
-              <button
-                key={cmd}
-                type="button"
-                onClick={() => handleSlashPick(cmd)}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left font-mono text-xs hover:bg-accent"
-              >
-                <Terminal className="size-3 text-emerald-400" />
-                <span>/{cmd}</span>
-              </button>
-            ))}
+            {(() => {
+              const seen = new Set<string>(["new"]);
+              const items: { name: string; description: string }[] = [
+                {
+                  name: "new",
+                  description: lang === "pt" ? "Nova conversa" : "Start new conversation",
+                },
+              ];
+              for (const c of commandItems) {
+                if (!seen.has(c.name)) {
+                  seen.add(c.name);
+                  items.push({ name: c.name, description: c.description });
+                }
+              }
+              for (const name of availableCommands) {
+                if (!seen.has(name)) {
+                  seen.add(name);
+                  items.push({ name, description: "" });
+                }
+              }
+              return items.map((item) => (
+                <button
+                  key={item.name}
+                  type="button"
+                  onClick={() => handleSlashPick(item.name)}
+                  className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-xs text-foreground hover:bg-accent"
+                >
+                  <Terminal className="mt-0.5 size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-mono font-medium">/{item.name}</div>
+                    {item.description && (
+                      <div className="truncate text-[10px] text-muted-foreground">
+                        {item.description}
+                      </div>
+                    )}
+                  </div>
+                </button>
+              ));
+            })()}
           </PopoverContent>
         </Popover>
 
@@ -246,11 +285,18 @@ export function ChatComposer({
           onOpenMentions={() => setMentionsOpen((v) => !v)}
           onOpenSlash={() => setSlashOpen((v) => !v)}
           footerRight={
-            <ContextUsageMeter
-              used={usage.used}
-              size={usage.size}
-              label={t("chat.tokens")}
-            />
+            usage.used > 0 ? (
+              <ContextUsageMeter
+                used={usage.used}
+                size={usage.size}
+                label={t("chat.tokens")}
+              />
+            ) : (
+              <span className="inline-flex items-center gap-1.5 px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                <span className="size-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400" />
+                <span>{lang === "pt" ? "Pronto" : "Ready"}</span>
+              </span>
+            )
           }
         />
       </div>

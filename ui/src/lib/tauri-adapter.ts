@@ -1,3 +1,16 @@
+import type {
+  SavesChangedEvent,
+  CustomFieldOpDto,
+  PlayerEditFieldDto,
+  WritableFieldSpecDto,
+  FixtureMatchStatDto,
+  CompetitionsOverviewDto,
+  DiscoveredPackDto,
+  NewGenScanDto,
+  NewGenTeamCoverageDto,
+  NewGenPlanDto,
+  NewGenApplyOutcomeDto,
+} from "./ipc";
 /**
  * Type-safe wire adapter bridging every frontend `ipc.*` command and event
  * subscription in `ui/src/lib/ipc.ts` to the exact Rust Tauri v2 commands and
@@ -16,6 +29,8 @@ import type {
   CatalogTableSummaryDto,
   ChatAgentId,
   ChatAgentStatusDto,
+  ChatAuthMethodDto,
+  ChatCommandDto,
   ChatConfigOptionDto,
   ChatConfigOptionValueDto,
   ChatContextPayload,
@@ -31,7 +46,9 @@ import type {
   ClubsQueryParams,
   ClubsQueryResultDto,
   CompareChangeDto,
+  CompareRowDiffDto,
   CompareSnapshotsDto,
+  CompareTableSummaryDto,
   DashboardContractAlertDto,
   DashboardDto,
   DashboardInjuryDto,
@@ -59,6 +76,7 @@ import type {
   PreferencesDto,
   RoleSuitabilityDto,
   SaveBackupDto,
+  SaveEditJournalDto,
   SaveItemDto,
   SavedFilterDto,
   SquadBestXiDto,
@@ -214,6 +232,8 @@ interface RustDashboardFinancesDto {
   balance: number | null;
   income: number | null;
   expenditure: number | null;
+  transferBudget?: number | null;
+  wageBudget?: number | null;
   balanceFormatted: string | null;
   incomeFormatted: string | null;
   expenditureFormatted: string | null;
@@ -269,6 +289,11 @@ interface RustDashboardDto {
   wageSpend?: number | null;
   expiringContracts?: RustContractAlertDto[];
   shortlistCount?: number;
+  leaguePosition?: number | null;
+  leagueName?: string | null;
+  points?: number | null;
+  played?: number | null;
+  goalDifference?: number | null;
   squadHealth: RustSquadHealthDto;
   signals: RustDashboardSignalDto[];
 }
@@ -469,6 +494,7 @@ interface RustCatalogRowDto {
   uniqueId: number | null;
   clubUid: number | null;
   cells: (string | null)[];
+  extra?: Record<string, unknown> | null;
 }
 
 interface RustCatalogQueryRes {
@@ -648,6 +674,29 @@ interface RustTableMetaDto {
   label: string;
   carriesSeason: boolean;
   rowCount?: number;
+  compressedBytes?: number;
+  columns?: string[];
+}
+
+interface RustRowDiffDto {
+  key: string[];
+  name: string | null;
+  change: "added" | "removed" | "changed";
+  fields: { path: string; old: string; new: string }[];
+}
+
+interface RustEditJournalDto {
+  path: string;
+  fileName: string;
+  saveName: string;
+  modifiedMs: number;
+  edits: number;
+  sizeBytes: number;
+}
+
+interface RustUndoOutcomeDto {
+  outputPath: string;
+  restoredFields: number;
 }
 
 interface RustTablePageDto {
@@ -677,7 +726,10 @@ interface RustManageActionSpecDto {
   description: string;
   domain: string;
   domainLabel: string;
+  backend?: string;
   readOnly: boolean;
+  destructive?: boolean;
+  hasExpectGuard?: boolean;
   requiresApply: boolean;
   params: RustManageParamSpecDto[];
   inputSchema: unknown;
@@ -758,10 +810,13 @@ interface RustChatStateDto {
   conversationId: number | null;
   career: string | null;
   title: string | null;
+  resumed?: boolean;
   entries: unknown[];
   configOptions: RustChatConfigOptionDto[];
   usage: RustChatUsageDto | null;
   loginHint: string | null;
+  authMethods?: ChatAuthMethodDto[];
+  availableCommands?: ChatCommandDto[];
   error: string | null;
 }
 
@@ -792,7 +847,6 @@ const ordinalByPlayerKey = new Map<string, number>();
 const ordinalByStaffKey = new Map<string, number>();
 const managedClubUidBySnapshotId = new Map<number, number | null>();
 const clubUniqueIdByUid = new Map<number, number>();
-const newgenFaceSetBySnapshotId = new Map<number, Set<number>>();
 let lastClubCacheSnapshotId: number | null = null;
 function syncClubCacheSnapshot(snapshotId: number | null | undefined): void {
   if (snapshotId == null) return;
@@ -840,10 +894,17 @@ function toIntOpt(v: string | null | undefined): number | null {
 
 function parseTimestampMs(raw: string | null | undefined): number {
   if (!raw) return Date.now();
-  const normalized = raw.includes("T") ? raw : raw.replace(" ", "T") + "Z";
-  const parsed = Date.parse(normalized);
+  const trimmed = raw.trim();
+  // RFC3339 / ISO with explicit offset or Z: parse directly.
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(trimmed)) {
+    const direct = Date.parse(trimmed);
+    if (!Number.isNaN(direct)) return direct;
+  }
+  // Local wall-clock timestamp ("YYYY-MM-DD HH:MM" or "YYYY-MM-DDTHH:MM"): parse as local time (do not force Z).
+  const localNorm = trimmed.includes("T") ? trimmed : trimmed.replace(" ", "T");
+  const parsed = Date.parse(localNorm);
   if (!Number.isNaN(parsed)) return parsed;
-  const fallback = Date.parse(raw);
+  const fallback = Date.parse(trimmed);
   return Number.isNaN(fallback) ? Date.now() : fallback;
 }
 
@@ -1077,6 +1138,7 @@ function mapSaveEntry(
     isStale: Boolean(entry.writtenSinceImport),
     isLastPlayed,
     gameVersion,
+    knownBuild: entry.knownBuild,
   };
 }
 
@@ -1273,14 +1335,14 @@ function mapPlayersQueryParamsToRust(params: PlayersQueryParams): RustPlayersQue
     maxAge: params.maxAge ?? null,
     maxWage: params.maxWage ?? null,
     maxValue: params.maxValue ?? null,
-    expiringMonths: null,
-    freeAgentsOnly: false,
-    wonderkidsOnly: false,
+    expiringMonths: params.expiringMonths ?? null,
+    freeAgentsOnly: Boolean(params.freeAgentsOnly),
+    wonderkidsOnly: Boolean(params.wonderkidsOnly),
     myClubOnly: Boolean(params.myClubOnly),
     shortlistOnly: Boolean(params.shortlistedOnly),
-    sameGenderOnly: false,
-    minRoleScore: null,
-    roleCode: null,
+    sameGenderOnly: Boolean(params.sameGenderOnly),
+    minRoleScore: params.minRoleScore ?? null,
+    roleCode: params.roleCode ?? null,
     sortBy: params.sortBy ? (sortMap[params.sortBy] ?? params.sortBy) : "ca",
     sortDir: params.sortDir ?? "desc",
     offset: params.offset ?? 0,
@@ -1291,7 +1353,8 @@ function mapPlayersQueryParamsToRust(params: PlayersQueryParams): RustPlayersQue
 function mapRustPlayerSummary(
   r: RustPlayerSummaryDto,
   snapshotId: number,
-  managedClubUid: number | null
+  managedClubUid: number | null,
+  activeRoleCode?: string | null
 ): PlayerRowDto {
   ordinalByPlayerKey.set(`${snapshotId}:${r.uid}`, r.ordinal);
   const estValue =
@@ -1318,7 +1381,7 @@ function mapRustPlayerSummary(
     estValue,
     wage: r.wage ?? null,
     contractEnd: r.contractEnd ?? null,
-    bestRole: null,
+    bestRole: r.roleScore != null ? (activeRoleCode ?? null) : null,
     bestRoleScore: r.roleScore ?? null,
     isMyClub: managedClubUid != null && r.clubUid === managedClubUid,
     isShortlisted: Boolean(r.shortlisted),
@@ -2052,6 +2115,16 @@ function mapRustChatEntry(
       return { id, kind: "thought", text: lines };
     }
 
+    case "ended": {
+      const reason = String(raw.reason ?? "done");
+      return {
+        id,
+        kind: "ended",
+        reason,
+        label: asString(raw.label) ?? undefined,
+      };
+    }
+
     case "error":
       return { id, kind: "error", text: String(raw.text ?? "Unknown error") };
 
@@ -2093,7 +2166,14 @@ function mapRustChatState(r: RustChatStateDto): ChatSessionDto {
     proposalsEnabled: cachedPreferences?.chat.proposals ?? true,
     fogOfWar: cachedPreferences?.fogOfWar ?? false,
     configOptions: mapRustConfigOptions(r.configOptions, agent),
-    availableCommands: ["compact", "context", "usage"],
+    availableCommands:
+      Array.isArray(r.availableCommands) && r.availableCommands.length > 0
+        ? r.availableCommands.map((c) => c.name)
+        : ["compact", "context", "usage"],
+    commandItems: Array.isArray(r.availableCommands) ? r.availableCommands : [],
+    resumed: Boolean(r.resumed),
+    authMethods: Array.isArray(r.authMethods) ? r.authMethods : [],
+    loginHint: r.loginHint ?? null,
     entries,
     usage: r.usage ?? { used: 0, size: 200_000 },
   };
@@ -2123,11 +2203,10 @@ export async function tauriCall<T>(
     // App, Preferences & Graphics
     // -----------------------------------------------------------------------
     case "app_bootstrap": {
-      const [boot, liveRaw, agentsRaw] = await Promise.all([
-        tauriInvoke<RustBootstrapState>("app_bootstrap"),
-        tauriInvoke<RustLiveStatusDto>("manage_live_probe").catch(() => null),
-        tauriInvoke<RustAgentInfoDto[]>("chat_agents_status").catch(() => [] as RustAgentInfoDto[]),
-      ]);
+      // Keep cold startup snappy (<1.5s): never block Home render on TCP live probe or CLI agent discovery.
+      const boot = await tauriInvoke<RustBootstrapState>("app_bootstrap");
+      const liveRaw: RustLiveStatusDto | null = null;
+      const agentsRaw: RustAgentInfoDto[] = [];
 
       registerSnapshotsInCache(boot.snapshots);
       const preferences = mapRustPrefsToTs(boot.preferences, boot.graphicsSummary);
@@ -2147,6 +2226,7 @@ export async function tauriCall<T>(
         preferences,
         saves,
         careers,
+        snapshots: boot.snapshots,
         activeSavePath: activeSave?.path ?? null,
         activeSnapshotId,
         liveStatus: liveRaw
@@ -2171,12 +2251,23 @@ export async function tauriCall<T>(
     }
 
     case "graphics_rescan": {
-      const customFolder = asString(args?.customFolder) ?? cachedGraphicsFolders[0] ?? null;
+      const customFolder = asString(args?.customFolder) ?? null;
       const res = await tauriInvoke<RustGraphicsSummaryDto>("graphics_rescan", {
         customFolder,
       });
       extractGraphicsFolders(res);
       return {
+        scannedPacks: res.roots.length,
+        totalAssets: res.faces + res.clubLogos + res.competitionLogos + res.flags,
+        folder: res.configuredFolder,
+      } as T;
+    }
+
+    case "graphics_choose_folder": {
+      const res = await tauriInvoke<RustGraphicsSummaryDto>("graphics_choose_folder");
+      extractGraphicsFolders(res);
+      return {
+        folder: res.configuredFolder,
         scannedPacks: res.roots.length,
         totalAssets: res.faces + res.clubLogos + res.competitionLogos + res.flags,
       } as T;
@@ -2250,14 +2341,48 @@ export async function tauriCall<T>(
     case "save_backup_restore": {
       const savePath = String(args?.savePath ?? "");
       const backupPath = String(args?.backupPath ?? "");
-      await tauriInvoke<string>("save_backup_restore", { savePath, backupPath });
+      const force = Boolean(args?.force ?? false);
+      await tauriInvoke<string>("save_backup_restore", { savePath, backupPath, force });
       return { restored: true } as T;
+    }
+
+    case "save_edit_journals_list": {
+      const savePath = asString(args?.savePath) ?? null;
+      const list = await tauriInvoke<RustEditJournalDto[]>("save_edit_journals_list", {
+        savePath,
+      });
+      const mapped: SaveEditJournalDto[] = list.map((j) => ({
+        path: j.path,
+        fileName: j.fileName,
+        saveName: j.saveName,
+        modifiedAt: j.modifiedMs,
+        edits: j.edits,
+        sizeBytes: j.sizeBytes,
+      }));
+      return mapped as T;
+    }
+
+    case "save_edit_journal_undo": {
+      const journalPath = String(args?.journalPath ?? "");
+      const res = await tauriInvoke<RustUndoOutcomeDto>("save_edit_journal_undo", {
+        journalPath,
+      });
+      return {
+        undone: true,
+        outputPath: res.outputPath,
+        restoredFields: res.restoredFields,
+      } as T;
     }
 
     case "catalog_prune": {
       const keep = Number(args?.keepPerCareer ?? 3);
       const source = String(args?.source ?? "");
-      const res = await tauriInvoke<RustPruneResultDto>("catalog_prune", { source, keep });
+      const dryRun = Boolean(args?.dryRun ?? false);
+      const res = await tauriInvoke<RustPruneResultDto>("catalog_prune", {
+        source,
+        keep,
+        dryRun,
+      });
       const mapped: CatalogPruneResultDto = {
         removedSnapshots: res.deletedCount,
         reclaimedBytes: Math.max(0, res.bytesBefore - res.bytesAfter),
@@ -2332,26 +2457,38 @@ export async function tauriCall<T>(
         })
       );
 
+      const recentResults: FixtureRowDto[] = (r.recentResults ?? []).map((f, i) =>
+        mapRustFixtureRow(f, r.clubName ?? "", r.clubUid ?? null, i + 20_000)
+      );
+
       const dto: DashboardDto = {
         clubName: r.clubName ?? "",
         clubUid: r.clubUid ?? null,
         clubUniqueId,
         managerName: r.managerName ?? "",
         gameDate: r.inGameDate ?? "",
-        leaguePosition: null,
-        leagueName: null,
-        points: null,
-        played: null,
-        goalDifference: null,
+        leaguePosition: r.leaguePosition ?? null,
+        leagueName: r.leagueName ?? null,
+        points: r.points ?? null,
+        played: r.played ?? null,
+        goalDifference: r.goalDifference ?? null,
         form: form.slice(0, 5),
-        transferBudget: null,
-        wageBudget: null,
+        transferBudget: r.finances?.transferBudget ?? null,
+        wageBudget: r.finances?.wageBudget ?? null,
         wageSpend: r.wageSpend ?? null,
         balance: r.finances?.balance ?? null,
+        income: r.finances?.income ?? null,
+        expenditure: r.finances?.expenditure ?? null,
+        financeMonth: r.finances?.month ?? null,
         squadCount: r.squadHealth?.firstTeam || r.squadHealth?.total || 0,
         averageAge: r.squadHealth?.avgAge ?? 0,
         averageCa: r.squadHealth?.avgCa ?? null,
+        loanedIn: r.squadHealth?.loanedIn ?? 0,
+        loanedOut: r.squadHealth?.loanedOut ?? 0,
+        suspended: r.squadHealth?.suspended ?? 0,
         nextMatch,
+        recentResults,
+        signals: r.signals ?? [],
         expiringContracts,
         injuries,
         shortlistCount: r.shortlistCount ?? 0,
@@ -2370,7 +2507,7 @@ export async function tauriCall<T>(
       managedClubUidBySnapshotId.set(params.snapshotId, res.managedClubUid ?? null);
 
       const rows = res.rows.map((r) =>
-        mapRustPlayerSummary(r, params.snapshotId, res.managedClubUid ?? null)
+        mapRustPlayerSummary(r, params.snapshotId, res.managedClubUid ?? null, params.roleCode)
       );
 
       const dto: PlayersQueryResultDto = {
@@ -2481,6 +2618,16 @@ export async function tauriCall<T>(
         const scaled = patch.sharpness <= 100 ? Math.round(patch.sharpness * 100) : Math.round(patch.sharpness);
         changes.push({ field: "match_sharpness", value: Math.min(10_000, Math.max(0, scaled)) });
       }
+      if (patch.morale != null) {
+        changes.push({
+          field: "morale",
+          value: Math.min(20, Math.max(1, Math.round(patch.morale))),
+        });
+      }
+      if (patch.healInjury) {
+        changes.push({ field: "condition", value: 10_000 });
+        changes.push({ field: "match_sharpness", value: 10_000 });
+      }
       if (patch.attributes) {
         for (const [k, v] of Object.entries(patch.attributes)) {
           if (typeof v === "number" && Number.isFinite(v)) {
@@ -2489,12 +2636,19 @@ export async function tauriCall<T>(
           }
         }
       }
+      if (Array.isArray(patch.fields)) {
+        for (const item of patch.fields) {
+          if (item.field && typeof item.value === "number" && Number.isFinite(item.value)) {
+            changes.push({ field: item.field, value: Math.max(0, Math.round(item.value)) });
+          }
+        }
+      }
 
       const res = await tauriInvoke<RustEditOutcomeDto>("player_edit_apply", {
         savePath: patch.savePath,
         uid: Math.round(patch.playerUid),
         changes,
-        allowBorrowed: false,
+        allowBorrowed: Boolean(patch.allowBorrowed),
       });
       return {
         applied: res.edits > 0 || Boolean(res.outputPath),
@@ -2605,6 +2759,7 @@ export async function tauriCall<T>(
         saveId: params.snapshotId,
         search: params.search ?? "",
         nation: params.nation?.trim() || null,
+        gender: params.gender && params.gender !== "all" ? params.gender : null,
         sortBy: params.sortBy ? (sortMap[params.sortBy] ?? params.sortBy) : null,
         sortDir: params.sortDir ?? null,
         offset: params.offset ?? 0,
@@ -2615,18 +2770,20 @@ export async function tauriCall<T>(
         if (r.uniqueId != null) {
           clubUniqueIdByUid.set(r.uid, r.uniqueId);
         }
+        const ex = isRecord(r.extra) ? r.extra : {};
         return {
           uid: r.uid,
           uniqueId: r.uniqueId ?? null,
           name: r.cells[0] ?? "",
           shortName: r.cells[1] ?? r.cells[0] ?? "",
           nation: r.cells[2] ?? "",
+          gender: asString(ex.gender),
           reputation: toIntOpt(r.cells[3]),
-          balance: null,
-          transferBudget: null,
-          wageBudget: null,
-          stadiumName: null,
-          stadiumCapacity: null,
+          balance: asNumber(ex.balance),
+          transferBudget: asNumber(ex.transferBudget),
+          wageBudget: asNumber(ex.wageBudget),
+          stadiumName: asString(ex.stadiumName),
+          stadiumCapacity: asNumber(ex.stadiumCapacity),
         };
       });
 
@@ -2677,6 +2834,7 @@ export async function tauriCall<T>(
 
       const rows: StaffRowDto[] = res.rows.map((r) => {
         ordinalByStaffKey.set(`${params.snapshotId}:${r.uid}`, r.ordinal);
+        const ex = isRecord(r.extra) ? r.extra : {};
         return {
           uid: r.uid,
           ordinal: r.ordinal,
@@ -2685,12 +2843,12 @@ export async function tauriCall<T>(
           clubUid: r.clubUid ?? null,
           clubName: r.cells[1] ?? "",
           job: r.cells[2] ?? "",
-          nationality: "",
+          nationality: asString(ex.nation) ?? "",
           age: toIntOpt(r.cells[3]),
           ca: toIntOpt(r.cells[4]),
           pa: toIntOpt(r.cells[5]),
-          wage: null,
-          contractEnd: null,
+          wage: asNumber(ex.wage),
+          contractEnd: asString(ex.contractEnd),
         };
       });
 
@@ -2813,6 +2971,11 @@ export async function tauriCall<T>(
       return dto as T;
     }
 
+    case "squad_writable_fields": {
+      const list = await tauriInvoke<WritableFieldSpecDto[]>("squad_writable_fields");
+      return list as T;
+    }
+
     case "squad_bulk_presets": {
       const list = await tauriInvoke<RustBulkPresetDto[]>("squad_bulk_presets");
       const mapped: SquadBulkPresetDto[] = list.map((p) => {
@@ -2828,6 +2991,67 @@ export async function tauriCall<T>(
           description: desc || "Bulk squad edit preset",
           category: inferPresetCategory(p.name, p.fields),
           destructive: true,
+          builtin: p.builtin,
+          fields: (p.fields ?? []).map((f) => ({
+            field: f.field,
+            op: (f.op === "at_least" || f.op === "add" ? f.op : "set") as CustomFieldOpDto["op"],
+            value: Number(f.value),
+          })),
+        };
+      });
+      return mapped as T;
+    }
+
+    case "squad_bulk_preset_save": {
+      const name = String(args?.name ?? "");
+      const fields = Array.isArray(args?.fields) ? (args.fields as CustomFieldOpDto[]) : [];
+      const list = await tauriInvoke<RustBulkPresetDto[]>("squad_bulk_preset_save", { name, fields });
+      const mapped: SquadBulkPresetDto[] = list.map((p) => {
+        const desc = p.fields
+          .map((f) => {
+            const sym = f.op === "add" ? "+=" : f.op === "at_least" ? ">=" : "=";
+            return `${f.field} ${sym} ${f.value}`;
+          })
+          .join(", ");
+        return {
+          id: p.name,
+          name: p.name,
+          description: desc || "Bulk squad edit preset",
+          category: inferPresetCategory(p.name, p.fields),
+          destructive: true,
+          builtin: p.builtin,
+          fields: (p.fields ?? []).map((f) => ({
+            field: f.field,
+            op: (f.op === "at_least" || f.op === "add" ? f.op : "set") as CustomFieldOpDto["op"],
+            value: Number(f.value),
+          })),
+        };
+      });
+      return mapped as T;
+    }
+
+    case "squad_bulk_preset_delete": {
+      const name = String(args?.name ?? "");
+      const list = await tauriInvoke<RustBulkPresetDto[]>("squad_bulk_preset_delete", { name });
+      const mapped: SquadBulkPresetDto[] = list.map((p) => {
+        const desc = p.fields
+          .map((f) => {
+            const sym = f.op === "add" ? "+=" : f.op === "at_least" ? ">=" : "=";
+            return `${f.field} ${sym} ${f.value}`;
+          })
+          .join(", ");
+        return {
+          id: p.name,
+          name: p.name,
+          description: desc || "Bulk squad edit preset",
+          category: inferPresetCategory(p.name, p.fields),
+          destructive: true,
+          builtin: p.builtin,
+          fields: (p.fields ?? []).map((f) => ({
+            field: f.field,
+            op: (f.op === "at_least" || f.op === "add" ? f.op : "set") as CustomFieldOpDto["op"],
+            value: Number(f.value),
+          })),
         };
       });
       return mapped as T;
@@ -2839,17 +3063,24 @@ export async function tauriCall<T>(
             .map((v) => Number(v))
             .filter((n) => Number.isFinite(n) && n > 0)
         : [];
+      const customFields =
+        Array.isArray(args?.customFields) && args.customFields.length > 0
+          ? (args.customFields as CustomFieldOpDto[])
+          : null;
       const res = await tauriInvoke<RustEditOutcomeDto>("squad_bulk_apply", {
         savePath: String(args?.savePath ?? ""),
         presetName: String(args?.presetId ?? ""),
         firstTeamOnly: Boolean(args?.firstTeamOnly ?? false),
         playerUids: rawUids.length > 0 ? rawUids : null,
-        customFields: null,
-        allowBorrowed: false,
+        customFields,
+        allowBorrowed: Boolean(args?.allowBorrowed ?? false),
       });
       return {
         applied: res.edits > 0 || Boolean(res.outputPath),
         affectedCount: res.players,
+        outputPath: res.outputPath,
+        journalPath: res.journalPath ?? undefined,
+        edits: res.edits,
       } as T;
     }
 
@@ -2915,6 +3146,21 @@ export async function tauriCall<T>(
         }
       }
 
+      const tables: CompareTableSummaryDto[] = (diff.tables ?? []).map((tbl) => ({
+        table: tbl.table,
+        label: tbl.label || tbl.table,
+        key: tbl.key ?? [],
+        comparable: Boolean(tbl.comparable),
+        oldRows: tbl.oldRows,
+        newRows: tbl.newRows,
+        unchanged: tbl.unchanged,
+        added: tbl.added,
+        removed: tbl.removed,
+        keysAdded: tbl.keysAdded,
+        keysRemoved: tbl.keysRemoved,
+        keysChanged: tbl.keysChanged,
+      }));
+
       const dto: CompareSnapshotsDto = {
         leftSnapshotId: diff.old.id,
         rightSnapshotId: diff.new.id,
@@ -2922,8 +3168,29 @@ export async function tauriCall<T>(
         rightDate: diff.new.gameDate ?? diff.new.importedAt,
         totalChanges,
         changes,
+        tables,
       };
       return dto as T;
+    }
+
+    case "compare_table_rows": {
+      const oldId = Number(args?.leftSnapshotId);
+      const newId = Number(args?.rightSnapshotId);
+      const table = String(args?.table ?? "");
+      const limit = Number(args?.limit ?? 100);
+      const rows = await tauriInvoke<RustRowDiffDto[]>("compare_table_rows", {
+        oldId,
+        newId,
+        table,
+        limit,
+      });
+      const mapped: CompareRowDiffDto[] = rows.map((r) => ({
+        key: r.key,
+        name: r.name,
+        change: r.change,
+        fields: r.fields,
+      }));
+      return mapped as T;
     }
 
     case "tables_list": {
@@ -2934,10 +3201,55 @@ export async function tauriCall<T>(
       const mapped: CatalogTableSummaryDto[] = list.map((t) => ({
         name: t.name,
         rowCount: t.rowCount ?? 0,
-        compressedBytes: 0,
-        columns: [],
+        compressedBytes: t.compressedBytes ?? 0,
+        columns: t.columns ?? [],
       }));
       return mapped as T;
+    }
+
+    case "player_edit_fields": {
+      const saveId = Number(args?.snapshotId);
+      const uid = Number(args?.uid);
+      const fields = await tauriInvoke<PlayerEditFieldDto[]>("player_edit_fields", { saveId, uid });
+      return fields as T;
+    }
+
+    case "player_edit_apply_fields": {
+      const savePath = String(args?.savePath ?? "");
+      const uid = Number(args?.uid);
+      const changes = Array.isArray(args?.changes) ? args.changes : [];
+      const allowBorrowed = Boolean(args?.allowBorrowed ?? false);
+      const res = await tauriInvoke<RustEditOutcomeDto>("player_edit_apply", {
+        savePath,
+        uid,
+        changes,
+        allowBorrowed,
+      });
+      return {
+        applied: res.edits > 0,
+        backupPath: res.outputPath,
+        outputPath: res.outputPath,
+        journalPath: res.journalPath ?? undefined,
+        edits: res.edits,
+      } as T;
+    }
+
+    case "player_shortlist_sync_live": {
+      const career = String(args?.careerKey ?? "");
+      const saveId = Number(args?.snapshotId);
+      const res = await tauriInvoke<{ liveCount: number; matched: number; added: number }>(
+        "player_shortlist_sync_live",
+        { career, saveId }
+      );
+      return res as T;
+    }
+
+    case "table_seasons": {
+      const snapshotId = asNumber(args?.snapshotId);
+      const savePath = await resolveSavePath(snapshotId);
+      const table = String(args?.tableName ?? "");
+      const years = await tauriInvoke<number[]>("table_seasons", { savePath, table });
+      return years as T;
     }
 
     case "table_read": {
@@ -2947,6 +3259,7 @@ export async function tauriCall<T>(
       const offset = Number(args?.offset ?? 0);
       const limit = Number(args?.limit ?? 100);
       const search = asString(args?.search)?.trim() || null;
+      const season = args?.season != null ? Number(args.season) : null;
 
       const page = await tauriInvoke<RustTablePageDto>("table_read", {
         savePath,
@@ -2954,6 +3267,7 @@ export async function tauriCall<T>(
         offset,
         limit,
         search,
+        season,
       });
 
       const dto: TableReadResultDto = {
@@ -2962,68 +3276,161 @@ export async function tauriCall<T>(
         offset: page.offset,
         columns: page.columns ?? [],
         rows: page.rows ?? [],
+        summary: page.summary,
       };
       return dto as T;
     }
 
+    case "fixture_match_stats_read": {
+      const snapshotId = asNumber(args?.snapshotId);
+      const savePath = await resolveSavePath(snapshotId);
+      const matchDate = String(args?.matchDate ?? "");
+      const opponentName = asString(args?.opponentName) ?? null;
+      const rows = await tauriInvoke<FixtureMatchStatDto[]>("fixture_match_stats_read", {
+        savePath,
+        matchDate,
+        opponentName,
+      });
+      return rows as T;
+    }
+
+    case "competitions_read": {
+      const snapshotId = asNumber(args?.snapshotId);
+      const savePath = await resolveSavePath(snapshotId);
+      const overview = await tauriInvoke<CompetitionsOverviewDto>("competitions_read", {
+        savePath,
+      });
+      return overview as T;
+    }
+
+    case "newgen_discover_packs": {
+      const list = await tauriInvoke<DiscoveredPackDto[]>("newgen_discover_packs");
+      return list as T;
+    }
+
+    case "newgen_choose_manifest": {
+      const p = await tauriInvoke<string | null>("newgen_choose_manifest");
+      return p as T;
+    }
+
+    case "newgen_choose_pack": {
+      const p = await tauriInvoke<string | null>("newgen_choose_pack");
+      return p as T;
+    }
+
+    case "newgen_choose_face": {
+      const packPath = String(args?.packPath ?? "");
+      const rel = await tauriInvoke<string | null>("newgen_choose_face", { packPath });
+      return rel as T;
+    }
+
+    case "newgen_scan": {
+      const res = await tauriInvoke<NewGenScanDto>("newgen_scan", {
+        snapshotId: Number(args?.snapshotId),
+        packPath: String(args?.packPath ?? ""),
+        manifestPath: String(args?.manifestPath ?? ""),
+        offset: Number(args?.offset ?? 0),
+        limit: Number(args?.limit ?? 50),
+      });
+      return res as T;
+    }
+
+    case "newgen_team_rows": {
+      const res = await tauriInvoke<NewGenTeamCoverageDto[]>("newgen_team_rows", {
+        snapshotId: Number(args?.snapshotId),
+        packPath: String(args?.packPath ?? ""),
+        manifestPath: String(args?.manifestPath ?? ""),
+        clubUid: args?.clubUid != null ? Number(args.clubUid) : null,
+      });
+      return res as T;
+    }
+
+    case "newgen_plan": {
+      const res = await tauriInvoke<NewGenPlanDto>("newgen_plan", {
+        snapshotId: Number(args?.snapshotId),
+        packPath: String(args?.packPath ?? ""),
+        manifestPath: String(args?.manifestPath ?? ""),
+        mutation: String(args?.mutation ?? ""),
+        uniqueId: args?.uniqueId != null ? Number(args.uniqueId) : null,
+        face: asString(args?.face) ?? null,
+        replace: Boolean(args?.replace ?? false),
+      });
+      return res as T;
+    }
+
+    case "newgen_apply": {
+      const res = await tauriInvoke<NewGenApplyOutcomeDto>("newgen_apply", {
+        planId: String(args?.planId ?? ""),
+        activate: args?.activate != null ? Boolean(args.activate) : null,
+      });
+      return res as T;
+    }
+
+    case "newgen_reveal_pack": {
+      const res = await tauriInvoke<{ opened: string }>("newgen_reveal_pack", {
+        packPath: String(args?.packPath ?? ""),
+      });
+      return res as T;
+    }
+
+    case "chat_authenticate": {
+      const methodId = String(args?.methodId ?? "");
+      await tauriInvoke<void>("chat_authenticate", { methodId });
+      return { ok: true } as T;
+    }
+
     case "newgens_read": {
       const snapshotId = Number(args?.snapshotId);
-      const search = String(args?.search ?? "");
+      const search = String(args?.search ?? "").trim().toLowerCase();
       const limit = Math.min(500, Math.max(1, Number(args?.limit ?? 200)));
       const savePath = await resolveSavePath(snapshotId);
 
-      // Query newgen graphics metadata alongside young/newgen players from the catalog
-      const req = mapPlayersQueryParamsToRust({
-        snapshotId,
-        search,
-        maxAge: 21,
-        sortBy: "pa",
-        sortDir: "desc",
-        offset: 0,
-        limit,
-      });
+      const ngMeta = await tauriInvoke<{
+        faceUniqueIds?: number[];
+        rows?: Array<{
+          uid: number;
+          uniqueId: number | null;
+          name: string;
+          clubName: string;
+          nationality: string;
+          position: string;
+          age: number;
+          ca: number | null;
+          pa: number | null;
+          hasFace: boolean;
+        }>;
+      }>("newgens_read", { savePath });
 
-      let faceSet = newgenFaceSetBySnapshotId.get(snapshotId);
-      let playersRes: RustPlayersQueryRes;
-      if (faceSet) {
-        playersRes = await tauriInvoke<RustPlayersQueryRes>("players_query", { req });
-      } else {
-        const [ngMeta, pRes] = await Promise.all([
-          tauriInvoke<{ faceUniqueIds?: number[] }>("newgens_read", { savePath }),
-          tauriInvoke<RustPlayersQueryRes>("players_query", { req }),
-        ]);
-        faceSet = new Set<number>(
-          Array.isArray(ngMeta?.faceUniqueIds) ? ngMeta.faceUniqueIds : []
-        );
-        newgenFaceSetBySnapshotId.set(snapshotId, faceSet);
-        playersRes = pRes;
-      }
+      const allNewgens = Array.isArray(ngMeta?.rows) ? ngMeta.rows : [];
+      const filtered = search
+        ? allNewgens.filter(
+            (r) =>
+              r.name.toLowerCase().includes(search) ||
+              r.clubName.toLowerCase().includes(search) ||
+              r.nationality.toLowerCase().includes(search) ||
+              r.position.toLowerCase().includes(search)
+          )
+        : allNewgens;
 
-      const highUidRows = playersRes.rows.filter(
-        (r) => r.uniqueId != null && r.uniqueId >= 1_900_000_000
-      );
-      const sourceRows = highUidRows.length > 0 ? highUidRows : playersRes.rows;
+      filtered.sort((a, b) => (b.pa ?? b.ca ?? 0) - (a.pa ?? a.ca ?? 0));
 
-      const rows: NewGenRowDto[] = sourceRows.map((r) => {
-        ordinalByPlayerKey.set(`${snapshotId}:${r.uid}`, r.ordinal);
-        return {
-          uid: r.uid,
-          uniqueId: r.uniqueId ?? null,
-          name: r.name,
-          clubName: r.club ?? "Free Agent",
-          nationality: r.nation ?? "",
-          position: r.position,
-          age: r.age ?? 0,
-          ca: r.currentAbility,
-          pa: r.potentialAbility ?? null,
-          intakeYear: null,
-          personality: null,
-          hasFace: r.uniqueId != null && faceSet.has(r.uniqueId),
-        };
-      });
+      const rows: NewGenRowDto[] = filtered.slice(0, limit).map((r) => ({
+        uid: r.uid,
+        uniqueId: r.uniqueId ?? null,
+        name: r.name,
+        clubName: r.clubName || "Free Agent",
+        nationality: r.nationality || "",
+        position: r.position || "",
+        age: r.age ?? 0,
+        ca: r.ca ?? null,
+        pa: r.pa ?? null,
+        intakeYear: null,
+        personality: null,
+        hasFace: Boolean(r.hasFace),
+      }));
 
       const dto: NewGensDto = {
-        total: highUidRows.length > 0 ? rows.length : playersRes.filtered,
+        total: filtered.length,
         rows,
       };
       return dto as T;
@@ -3034,13 +3441,20 @@ export async function tauriCall<T>(
     // -----------------------------------------------------------------------
     case "manage_catalog": {
       const specs = await tauriInvoke<RustManageActionSpecDto[]>("manage_catalog");
-      const mapped: ManageToolDto[] = specs.map((s) => ({
+      const mapped: ManageToolDto[] = specs.map((s) => {
+        const backend = (s.backend ?? "game") as ManageToolDto["backend"];
+        return {
         name: s.name,
         title: s.title,
         category: s.domainLabel || s.domain,
+        domain: s.domain,
+        domainLabel: s.domainLabel,
+        backend,
         description: s.description,
         mutating: !s.readOnly || s.requiresApply,
-        requiresLive: true,
+        destructive: Boolean(s.destructive),
+        hasExpectGuard: Boolean(s.hasExpectGuard),
+        requiresLive: backend === "game" || backend === "desktop",
         params: (s.params ?? []).map((p) => ({
           name: p.name,
           type: mapManageParamType(p.kind),
@@ -3049,7 +3463,8 @@ export async function tauriCall<T>(
           enumValues: p.enumValues.length > 0 ? p.enumValues : undefined,
           defaultValue: p.defaultValue ?? undefined,
         })),
-      }));
+        };
+      });
       return mapped as T;
     }
 
@@ -3253,9 +3668,21 @@ export async function subscribeTauriChatEvent(
         if (agentId) activeChatAgent = agentId as ChatAgentId;
         if (status === "no_login") {
           const hint = asString(p.loginHint);
+          const methods: ChatAuthMethodDto[] = Array.isArray(p.authMethods)
+            ? p.authMethods
+                .filter(isRecord)
+                .map((m) => ({
+                  id: String(m.id ?? ""),
+                  name: String(m.name ?? m.id ?? "Sign in"),
+                  description: asString(m.description),
+                }))
+                .filter((m) => m.id.length > 0)
+            : [];
           handler({
             type: "status",
             status: "no_login",
+            loginHint: hint ?? null,
+            authMethods: methods,
             error: hint ? `Authentication required: ${hint}` : "Agent login required.",
           });
         } else if (status === "failed") {
@@ -3270,7 +3697,11 @@ export async function subscribeTauriChatEvent(
           status === "answering" ||
           status === "off"
         ) {
-          handler({ type: "status", status });
+          handler({
+            type: "status",
+            status,
+            resumed: status === "ready" ? Boolean(p.resumed) : undefined,
+          });
         }
         break;
       }
@@ -3325,6 +3756,20 @@ export async function subscribeTauriChatEvent(
         if (entry) {
           handler({ type: "entry_upsert", entry });
         }
+        break;
+      }
+
+      case "commands": {
+        const rawCmds = Array.isArray(p.commands) ? p.commands : [];
+        const commands: ChatCommandDto[] = rawCmds
+          .filter(isRecord)
+          .map((c) => ({
+            name: String(c.name ?? ""),
+            description: String(c.description ?? ""),
+            source: String(c.source ?? "agent"),
+          }))
+          .filter((c) => c.name.length > 0);
+        handler({ type: "commands", commands });
         break;
       }
 
@@ -3403,5 +3848,15 @@ export async function subscribeTauriImportProgress(
       snapshotId: p.snapshotId ?? undefined,
       message: p.error ?? (p.table || undefined),
     });
+  });
+}
+
+export async function subscribeTauriSavesChanged(
+  handler: (event: SavesChangedEvent) => void
+): Promise<UnlistenFn> {
+  return tauriListen<SavesChangedEvent>("saves:changed", (ev) => {
+    if (ev.payload && ev.payload.path) {
+      handler(ev.payload);
+    }
   });
 }

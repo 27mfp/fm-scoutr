@@ -5,18 +5,21 @@ import {
   Loader2,
   Radio,
   Search,
+  ShieldAlert,
 } from "lucide-react";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ALL_NAV_ITEMS } from "@/components/layout/nav";
-import { useActiveSave, useAppStore, useT } from "@/stores/appStore";
+import { useActiveSave, useAppStore, useLanguage, useT } from "@/stores/appStore";
 import { useChatStore } from "@/stores/chatStore";
 import { formatGameDate } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
 export function Topbar() {
   const t = useT();
+  const lang = useLanguage();
   const activeView = useAppStore((s) => s.activeView);
   const setView = useAppStore((s) => s.setView);
   const activeSave = useActiveSave();
@@ -40,6 +43,7 @@ export function Topbar() {
   const needsImport = Boolean(
     activeSave && (activeSave.snapshotId == null || activeSave.isStale)
   );
+  const isBorrowedLayout = Boolean(activeSave && activeSave.knownBuild === false);
 
   return (
     <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--bg-surface)] px-3">
@@ -48,7 +52,7 @@ export function Topbar() {
         <SidebarTrigger className="size-7 text-muted-foreground hover:text-foreground" />
         <div className="h-4 w-px bg-border" />
         <div className="flex min-w-0 items-center gap-1.5">
-          {Icon && <Icon className="size-3.5 shrink-0 text-emerald-400" />}
+          {Icon && <Icon className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />}
           <h1 className="truncate text-xs font-semibold tracking-tight text-foreground">
             {currentNav ? t(currentNav.labelKey) : activeView}
           </h1>
@@ -59,8 +63,29 @@ export function Topbar() {
           )}
         </div>
 
+        {isBorrowedLayout && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Badge
+                  variant="outline"
+                  className="ml-1 h-5 shrink-0 cursor-help gap-1 border-amber-500/40 bg-amber-500/12 px-1.5 text-[10px] font-medium text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300"
+                />
+              }
+            >
+              <ShieldAlert className="size-3 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>{lang === "pt" ? "Layout emprestado" : "Borrowed layout"}</span>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" align="start" className="max-w-xs leading-relaxed">
+              {lang === "pt"
+                ? "Modo de compatibilidade (ADR 0003): esta versão do FM usa um layout emprestado, pelo que a escrita na gravação está protegida por predefinição para evitar corrupção."
+                : "Compatibility mode (ADR 0003): this FM build uses a borrowed memory layout, so save editing is write-protected by default to prevent corruption."}
+            </TooltipContent>
+          </Tooltip>
+        )}
+
         {importProgress ? (
-          <div className="ml-1 flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-300">
+          <div className="ml-1 flex items-center gap-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-700 dark:border-emerald-500/30 dark:text-emerald-300">
             <Loader2 className="size-3 animate-spin" />
             <span className="tabular-nums">
               {importProgress.tableName ?? t("saves.importing")} {importProgress.percent}%
@@ -71,7 +96,7 @@ export function Topbar() {
             size="xs"
             variant="outline"
             onClick={() => void startImport(activeSave.path)}
-            className="ml-1 h-6 gap-1 border-amber-500/35 bg-amber-500/10 px-2 text-[11px] text-amber-200 hover:bg-amber-500/20 hover:text-amber-100"
+            className="ml-1 h-6 gap-1 border-amber-500/40 bg-amber-500/12 px-2 text-[11px] text-amber-800 hover:bg-amber-500/20 hover:text-amber-900 dark:border-amber-500/35 dark:bg-amber-500/10 dark:text-amber-200 dark:hover:bg-amber-500/20 dark:hover:text-amber-100"
           >
             <Download className="size-3" />
             <span>
@@ -94,19 +119,19 @@ export function Topbar() {
           className={cn(
             "flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors",
             inLiveMatch
-              ? "border-rose-500/40 bg-rose-500/12 text-rose-200 hover:bg-rose-500/20"
+              ? "border-rose-500/40 bg-rose-500/12 text-rose-700 hover:bg-rose-500/20 dark:text-rose-200"
               : connected
-                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/15"
+                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:border-emerald-500/30 dark:text-emerald-200"
                 : "border-border bg-[var(--bg-elevated)] text-muted-foreground hover:text-foreground"
           )}
         >
           {inLiveMatch ? (
-            <Radio className="size-3 animate-pulse text-rose-400" />
+            <Radio className="size-3 animate-pulse text-rose-600 dark:text-rose-400" />
           ) : (
             <span
               className={cn(
                 "size-1.5 rounded-full",
-                connected ? "bg-emerald-400" : "bg-zinc-500"
+                connected ? "bg-emerald-500 dark:bg-emerald-400" : "bg-zinc-400 dark:bg-zinc-500"
               )}
             />
           )}
@@ -120,7 +145,8 @@ export function Topbar() {
           {connected && blockerCount > 0 && (
             <Badge
               variant="outline"
-              className="ml-0.5 h-4 gap-0.5 border-amber-500/40 bg-amber-500/15 px-1 text-[10px] tabular-nums text-amber-300"
+              title={t("live.blockers", { count: blockerCount })}
+              className="ml-0.5 h-4 gap-0.5 border-amber-500/40 bg-amber-500/15 px-1 text-[10px] tabular-nums text-amber-800 dark:text-amber-300"
             >
               <AlertTriangle className="size-2.5" />
               {blockerCount}
@@ -132,6 +158,7 @@ export function Topbar() {
           variant="outline"
           size="xs"
           onClick={() => setCommandPaletteOpen(true)}
+          title={`${t("topbar.search")} (Ctrl+K)`}
           className="h-7 gap-2 border-border bg-[var(--bg-elevated)] px-2 text-xs text-muted-foreground hover:text-foreground"
         >
           <Search className="size-3.5" />
@@ -145,17 +172,18 @@ export function Topbar() {
           variant={chatOpen ? "secondary" : "outline"}
           size="xs"
           onClick={toggleChat}
+          title={`${t("topbar.chat")} (Ctrl+J)`}
           className={cn(
             "h-7 gap-1.5 px-2 text-xs",
             chatOpen
-              ? "border border-emerald-500/35 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/20"
+              ? "border border-emerald-500/35 bg-emerald-500/12 text-emerald-800 hover:bg-emerald-500/20 dark:bg-emerald-500/15 dark:text-emerald-200"
               : "border-border bg-[var(--bg-elevated)] text-muted-foreground hover:text-foreground"
           )}
         >
-          <Bot className="size-3.5 text-emerald-400" />
+          <Bot className="size-3.5 text-emerald-600 dark:text-emerald-400" />
           <span className="hidden sm:inline">{t("topbar.chat")}</span>
           {chatStreaming && (
-            <span className="size-1.5 animate-pulse rounded-full bg-amber-400" />
+            <span className="size-1.5 animate-pulse rounded-full bg-amber-500 dark:bg-amber-400" />
           )}
         </Button>
       </div>

@@ -1,7 +1,6 @@
 import * as React from "react";
 import { toast } from "sonner";
 import {
-  AlertTriangle,
   Bot,
   Building2,
   Check,
@@ -21,6 +20,7 @@ import {
   YAxis,
 } from "recharts";
 import { AttributeRadar } from "@/components/players/AttributeRadar";
+import { PlayerEditPanel } from "@/components/players/PlayerEditPanel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -32,7 +32,6 @@ import {
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Separator } from "@/components/ui/separator";
 import {
   Sheet,
   SheetContent,
@@ -41,7 +40,6 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Switch } from "@/components/ui/switch";
 import {
   Table,
   TableBody,
@@ -55,7 +53,6 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   ipc,
   playerPortraitUrl,
-  type PlayerEditPatchDto,
   type PlayerHistoryDto,
   type PlayerProfileDto,
   type PlayerProgressionDto,
@@ -128,9 +125,9 @@ function PlayerPortrait({
 }
 
 function roleScoreClass(score: number): string {
-  if (score >= 85) return "border-emerald-500/35 bg-emerald-500/15 text-emerald-300";
-  if (score >= 75) return "border-sky-500/35 bg-sky-500/15 text-sky-300";
-  if (score >= 65) return "border-amber-500/35 bg-amber-500/15 text-amber-300";
+  if (score >= 85) return "border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300";
+  if (score >= 75) return "border-sky-500/35 bg-sky-500/15 text-sky-700 dark:text-sky-300";
+  if (score >= 65) return "border-amber-500/35 bg-amber-500/15 text-amber-700 dark:text-amber-300";
   return "border-border bg-muted/40 text-muted-foreground";
 }
 
@@ -181,7 +178,6 @@ export function PlayerProfileSheet({
   const tr = React.useCallback((en: string, pt: string) => (lang === "pt" ? pt : en), [lang]);
 
   const activeSnapshotId = useAppStore((s) => s.activeSnapshotId);
-  const activeSavePath = useAppStore((s) => s.activeSavePath);
   const preferences = useAppStore((s) => s.preferences);
   const filterPlayersByClub = useAppStore((s) => s.filterPlayersByClub);
   const activeSave = useActiveSave();
@@ -202,16 +198,6 @@ export function PlayerProfileSheet({
   const [fieldSearch, setFieldSearch] = React.useState("");
   const [copiedKey, setCopiedKey] = React.useState<string | null>(null);
 
-  // Edit form state
-  const [editCa, setEditCa] = React.useState("");
-  const [editPa, setEditPa] = React.useState("");
-  const [editWage, setEditWage] = React.useState("");
-  const [editContractEnd, setEditContractEnd] = React.useState("");
-  const [editCondition, setEditCondition] = React.useState("");
-  const [editSharpness, setEditSharpness] = React.useState("");
-  const [editMorale, setEditMorale] = React.useState("");
-  const [editHealInjury, setEditHealInjury] = React.useState(false);
-  const [applyingEdit, setApplyingEdit] = React.useState(false);
 
   React.useEffect(() => {
     if (!open || uid == null || activeSnapshotId == null) return;
@@ -228,14 +214,6 @@ export function PlayerProfileSheet({
         if (cancelled) return;
         setProfile(dto);
         setNoteDraft(dto.note ?? "");
-        setEditCa(dto.ca != null ? String(dto.ca) : "");
-        setEditPa(dto.pa != null ? String(dto.pa) : "");
-        setEditWage(dto.wage != null ? String(dto.wage) : "");
-        setEditContractEnd(dto.contractEnd ?? "");
-        setEditCondition("");
-        setEditSharpness("");
-        setEditMorale("");
-        setEditHealInjury(false);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -340,59 +318,6 @@ export function PlayerProfileSheet({
     });
   };
 
-  const handleApplyEdit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!profile || !activeSavePath || applyingEdit) return;
-    const patch: PlayerEditPatchDto = {
-      savePath: activeSavePath,
-      playerUid: profile.uid,
-    };
-    const parseNum = (s: string) => {
-      const trimmed = s.trim();
-      if (!trimmed) return undefined;
-      const n = Number(trimmed);
-      return Number.isFinite(n) ? n : undefined;
-    };
-    const ca = parseNum(editCa);
-    const pa = parseNum(editPa);
-    const wage = parseNum(editWage);
-    const cond = parseNum(editCondition);
-    const sharp = parseNum(editSharpness);
-    const morale = parseNum(editMorale);
-    if (ca !== undefined && ca !== profile.ca) patch.ca = Math.min(200, Math.max(1, Math.round(ca)));
-    if (pa !== undefined && pa !== profile.pa) patch.pa = Math.min(200, Math.max(1, Math.round(pa)));
-    if (wage !== undefined && wage !== profile.wage) patch.wage = Math.max(0, Math.round(wage));
-    if (editContractEnd.trim() && editContractEnd.trim() !== (profile.contractEnd ?? "")) {
-      patch.contractEnd = editContractEnd.trim();
-    }
-    if (cond !== undefined) patch.condition = Math.min(100, Math.max(0, Math.round(cond)));
-    if (sharp !== undefined) patch.sharpness = Math.min(100, Math.max(0, Math.round(sharp)));
-    if (morale !== undefined) patch.morale = Math.min(100, Math.max(0, Math.round(morale)));
-    if (editHealInjury) patch.healInjury = true;
-
-    setApplyingEdit(true);
-    try {
-      const res = await ipc.playerEditApply(patch);
-      if (res.applied) {
-        toast.success(
-          res.backupPath
-            ? tr(
-                `Save edit applied (backup: ${res.backupPath})`,
-                `Edição aplicada (backup: ${res.backupPath})`
-              )
-            : tr("Save edit applied", "Edição aplicada com sucesso")
-        );
-        onSavedEdit?.();
-      } else {
-        toast.error(tr("Edit was not applied", "A edição não foi aplicada"));
-      }
-    } catch (err) {
-      toast.error(String(err));
-    } finally {
-      setApplyingEdit(false);
-    }
-  };
-
   const progressionData = React.useMemo(() => {
     return (progression?.points ?? []).map((pt) => ({
       date: formatGameDate(pt.gameDate, preferences.dateStyle),
@@ -459,7 +384,7 @@ export function PlayerProfileSheet({
                       {profile.name}
                     </SheetTitle>
                     {profile.isMyClub && (
-                      <Badge className="border border-emerald-500/30 bg-emerald-500/15 text-[10px] text-emerald-300">
+                      <Badge className="border border-emerald-500/30 bg-emerald-500/15 text-[10px] text-emerald-700 dark:text-emerald-300">
                         {tr("My Club", "Meu Clube")}
                       </Badge>
                     )}
@@ -544,7 +469,7 @@ export function PlayerProfileSheet({
                   className={cn(
                     "h-7 gap-1.5 text-xs",
                     profile.isShortlisted &&
-                      "border-amber-400/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+                      "border-amber-400/40 bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25"
                   )}
                 >
                   <Star
@@ -576,7 +501,7 @@ export function PlayerProfileSheet({
                   size="sm"
                   variant="outline"
                   onClick={handleAskOpenCode}
-                  className="h-7 gap-1.5 border-emerald-500/35 bg-emerald-500/10 text-xs text-emerald-300 hover:bg-emerald-500/20"
+                  className="h-7 gap-1.5 border-emerald-500/35 bg-emerald-500/10 text-xs text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
                 >
                   <Bot className="size-3.5" />
                   {tr("Ask OpenCode", "Perguntar ao OpenCode")}
@@ -593,6 +518,37 @@ export function PlayerProfileSheet({
                   {tr("Edit", "Editar")}
                 </Button>
               </div>
+
+              {/* 6 Live Game Action Shortcuts (GPUI parity #421) */}
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/50 pt-2">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  {tr("Live Actions:", "Ações Live:")}
+                </span>
+                {(
+                  [
+                    ["game_contract_offer", tr("Contract Offer", "Proposta Contrato"), { player: profile.name }],
+                    ["game_transfer_offer", tr("Transfer Offer", "Proposta Transfer."), { player: profile.name }],
+                    ["game_squad_status_set", tr("Squad Status", "Estatuto Plantel"), { player: profile.name }],
+                    ["game_shortlist_manage", tr("Live Shortlist", "Shortlist Live"), { action: "add", player: profile.name }],
+                    ["game_scout_player", tr("Scout Player", "Observar"), { player: profile.name }],
+                    ["game_player_praise", tr("Praise / Criticise", "Elogiar / Criticar"), { player: profile.name }],
+                  ] as const
+                ).map(([toolName, label, toolArgs]) => (
+                  <Button
+                    key={toolName}
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-6 px-2 text-[11px]"
+                    onClick={() => {
+                      useAppStore.getState().openManageProposal(toolName, toolArgs as Record<string, unknown>);
+                      onOpenChange(false);
+                    }}
+                  >
+                    {label}
+                  </Button>
+                ))}
+              </div>
             </div>
           )}
         </SheetHeader>
@@ -600,7 +556,7 @@ export function PlayerProfileSheet({
         <ScrollArea className="min-h-0 flex-1">
           <div className="space-y-4 p-5">
             {error && (
-              <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-300">
+              <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-300">
                 {error}
               </div>
             )}
@@ -1026,145 +982,16 @@ export function PlayerProfileSheet({
                     )}
                   </TabsContent>
 
-                  {/* TAB 4: SAFE SAVE EDIT */}
+                  {/* TAB 4: SAFE SAVE EDIT (63-field GPUI parity #413) */}
                   <TabsContent value="edit" className="mt-3">
-                    <form
-                      onSubmit={handleApplyEdit}
-                      className="space-y-3 rounded-lg border border-border/80 bg-[var(--bg-surface)] p-3.5 text-xs"
-                    >
-                      <div className="flex items-start gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 p-2.5 text-amber-200">
-                        <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-400" />
-                        <div>
-                          <div className="font-semibold">
-                            {tr("Safe Fixed-Width Save Editor", "Editor Seguro de Gravação")}
-                          </div>
-                          <p className="mt-0.5 text-[11px] text-amber-200/80">
-                            {tr(
-                              "Creates an automatic backup before patching the active save. Leave fields blank to keep existing values.",
-                              "Cria um backup automático antes de aplicar alterações à gravação ativa. Deixa em branco para manter o valor atual."
-                            )}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-3">
-                        <label className="space-y-1">
-                          <span className="text-[11px] text-muted-foreground">CA (1–200)</span>
-                          <Input
-                            type="number"
-                            min={1}
-                            max={200}
-                            value={editCa}
-                            onChange={(e) => setEditCa(e.target.value)}
-                            className="h-8 bg-[var(--bg-canvas)] tabular-nums"
-                          />
-                        </label>
-                        <label className="space-y-1">
-                          <span className="text-[11px] text-muted-foreground">PA (1–200)</span>
-                          <Input
-                            type="number"
-                            min={1}
-                            max={200}
-                            value={editPa}
-                            onChange={(e) => setEditPa(e.target.value)}
-                            className="h-8 bg-[var(--bg-canvas)] tabular-nums"
-                          />
-                        </label>
-                        <label className="space-y-1">
-                          <span className="text-[11px] text-muted-foreground">
-                            {tr("Wage (raw)", "Salário (bruto)")}
-                          </span>
-                          <Input
-                            type="number"
-                            min={0}
-                            value={editWage}
-                            onChange={(e) => setEditWage(e.target.value)}
-                            className="h-8 bg-[var(--bg-canvas)] tabular-nums"
-                          />
-                        </label>
-                        <label className="space-y-1">
-                          <span className="text-[11px] text-muted-foreground">
-                            {tr("Contract End (YYYY-MM-DD)", "Fim de Contrato (AAAA-MM-DD)")}
-                          </span>
-                          <Input
-                            type="text"
-                            placeholder="2030-06-30"
-                            value={editContractEnd}
-                            onChange={(e) => setEditContractEnd(e.target.value)}
-                            className="h-8 bg-[var(--bg-canvas)] tabular-nums"
-                          />
-                        </label>
-                        <label className="space-y-1">
-                          <span className="text-[11px] text-muted-foreground">
-                            {tr("Condition %", "Condição %")}
-                          </span>
-                          <Input
-                            type="number"
-                            min={0}
-                            max={100}
-                            placeholder={tr("Unchanged", "Manter")}
-                            value={editCondition}
-                            onChange={(e) => setEditCondition(e.target.value)}
-                            className="h-8 bg-[var(--bg-canvas)] tabular-nums"
-                          />
-                        </label>
-                        <label className="space-y-1">
-                          <span className="text-[11px] text-muted-foreground">
-                            {tr("Sharpness %", "Ritmo %")}
-                          </span>
-                          <Input
-                            type="number"
-                            min={0}
-                            max={100}
-                            placeholder={tr("Unchanged", "Manter")}
-                            value={editSharpness}
-                            onChange={(e) => setEditSharpness(e.target.value)}
-                            className="h-8 bg-[var(--bg-canvas)] tabular-nums"
-                          />
-                        </label>
-                        <label className="space-y-1">
-                          <span className="text-[11px] text-muted-foreground">
-                            {tr("Morale (0–100)", "Moral (0–100)")}
-                          </span>
-                          <Input
-                            type="number"
-                            min={0}
-                            max={100}
-                            placeholder={tr("Unchanged", "Manter")}
-                            value={editMorale}
-                            onChange={(e) => setEditMorale(e.target.value)}
-                            className="h-8 bg-[var(--bg-canvas)] tabular-nums"
-                          />
-                        </label>
-                        <div className="flex items-center justify-between rounded-md border border-border/70 bg-[var(--bg-canvas)] px-2.5 py-1.5">
-                          <span className="text-[11px] text-foreground">
-                            {tr("Heal Injury", "Curar Lesão")}
-                          </span>
-                          <Switch
-                            checked={editHealInjury}
-                            onCheckedChange={(checked) => setEditHealInjury(Boolean(checked))}
-                          />
-                        </div>
-                      </div>
-
-                      <Separator />
-
-                      <div className="flex items-center justify-end gap-2">
-                        <Button
-                          type="submit"
-                          size="sm"
-                          disabled={applyingEdit || !activeSavePath}
-                          className="gap-1.5"
-                        >
-                          {applyingEdit ? (
-                            <Loader2 className="size-3.5 animate-spin" />
-                          ) : (
-                            <Save className="size-3.5" />
-                          )}
-                          {tr("Apply Save Edit", "Aplicar Edição na Gravação")}
-                        </Button>
-                      </div>
-                    </form>
+                    {activeSnapshotId != null && (
+                      <PlayerEditPanel
+                        snapshotId={activeSnapshotId}
+                        uid={profile.uid}
+                        playerName={profile.name}
+                        onApplied={onSavedEdit}
+                      />
+                    )}
                   </TabsContent>
 
                   {/* TAB 5: ALL FIELDS INSPECTOR */}

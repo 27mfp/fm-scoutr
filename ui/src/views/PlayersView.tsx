@@ -6,12 +6,15 @@ import {
   ArrowUp,
   ArrowUpDown,
   Bookmark,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Columns3,
   Download,
   GitCompareArrows,
   Loader2,
+  RefreshCw,
   RotateCcw,
   Search,
   SlidersHorizontal,
@@ -34,6 +37,13 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   ipc,
@@ -47,8 +57,8 @@ import {
   abilityColorClass,
   formatGameDate,
   formatMoney,
+  formatWage,
   initialsFor,
-  wagePeriodSuffix,
 } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { useActiveSave, useAppStore, useLanguage, useT } from "@/stores/appStore";
@@ -59,14 +69,50 @@ const ROW_HEIGHT = 42;
 type SortField =
   | "name"
   | "clubName"
+  | "nationality"
   | "position"
   | "age"
   | "ca"
   | "pa"
   | "bestRoleScore"
   | "value"
+  | "estValue"
   | "wage"
   | "contractEnd";
+
+type OptionalColumnKey = "nationality" | "best_role" | "value" | "est_value" | "wage";
+
+const OPTIONAL_COLUMN_DEFS: { key: OptionalColumnKey; en: string; pt: string }[] = [
+  { key: "nationality", en: "Nationality", pt: "Nacionalidade" },
+  { key: "best_role", en: "Best Role / Score", pt: "Função / Pontuação" },
+  { key: "value", en: "Value", pt: "Valor" },
+  { key: "est_value", en: "Est. Value", pt: "Valor Est." },
+  { key: "wage", en: "Wage", pt: "Salário" },
+];
+
+const DEFAULT_OPTIONAL_COLUMNS: OptionalColumnKey[] = ["nationality", "value", "wage"];
+
+const TACTICAL_ROLES: { code: string; en: string; pt: string }[] = [
+  { code: "GK", en: "Goalkeeper", pt: "Guarda-Redes" },
+  { code: "SK", en: "Sweeper Keeper", pt: "Guarda-Redes Líbero" },
+  { code: "CD", en: "Central Defender", pt: "Defesa Central" },
+  { code: "BPD", en: "Ball Playing Defender", pt: "Defesa com Bola" },
+  { code: "FB", en: "Full-Back", pt: "Lateral" },
+  { code: "WB", en: "Wing-Back", pt: "Ala Defensivo" },
+  { code: "DM", en: "Defensive Midfielder", pt: "Médio Defensivo" },
+  { code: "DLP", en: "Deep Lying Playmaker", pt: "Construtor Recuado" },
+  { code: "BBM", en: "Box-to-Box Midfielder", pt: "Médio Área-a-Área" },
+  { code: "CM", en: "Central Midfielder", pt: "Médio Centro" },
+  { code: "AP", en: "Advanced Playmaker", pt: "Construtor Avançado" },
+  { code: "MEZ", en: "Mezzala", pt: "Mezzala" },
+  { code: "W", en: "Winger", pt: "Extremo" },
+  { code: "IW", en: "Inverted Winger", pt: "Extremo Invertido" },
+  { code: "IF", en: "Inside Forward", pt: "Avançado Interior" },
+  { code: "AM", en: "Attacking Midfielder", pt: "Médio Ofensivo" },
+  { code: "AF", en: "Advanced Forward", pt: "Avançado Completo" },
+  { code: "DLF", en: "Deep Lying Forward", pt: "Avançado Recuado" },
+  { code: "PF", en: "Pressing Forward", pt: "Avançado Pressionante" },
+];
 
 interface FilterState {
   search: string;
@@ -81,10 +127,14 @@ interface FilterState {
   maxPa: string;
   maxWage: string;
   maxValue: string;
+  roleCode: string;
+  minRoleScore: string;
   myClubOnly: boolean;
   shortlistedOnly: boolean;
   expiringSoon: boolean;
   freeAgentsOnly: boolean;
+  wonderkidsOnly: boolean;
+  sameGenderOnly: boolean;
 }
 
 const EMPTY_FILTERS: FilterState = {
@@ -100,10 +150,14 @@ const EMPTY_FILTERS: FilterState = {
   maxPa: "",
   maxWage: "",
   maxValue: "",
+  roleCode: "",
+  minRoleScore: "",
   myClubOnly: false,
   shortlistedOnly: false,
   expiringSoon: false,
   freeAgentsOnly: false,
+  wonderkidsOnly: false,
+  sameGenderOnly: false,
 };
 
 function parseOptionalInt(raw: string): number | undefined {
@@ -111,22 +165,6 @@ function parseOptionalInt(raw: string): number | undefined {
   if (!s) return undefined;
   const n = Number(s);
   return Number.isFinite(n) ? Math.round(n) : undefined;
-}
-
-function isWithinSixMonths(contractEnd: string | null, referenceDate: string | null): boolean {
-  if (!contractEnd) return false;
-  const endMs = Date.parse(contractEnd);
-  if (Number.isNaN(endMs)) return false;
-  const refMs = referenceDate ? Date.parse(referenceDate) : Date.now();
-  const baseMs = Number.isNaN(refMs) ? Date.now() : refMs;
-  const diffDays = (endMs - baseMs) / (1000 * 60 * 60 * 24);
-  return diffDays <= 185;
-}
-
-function isFreeAgentRow(row: PlayerRowDto): boolean {
-  if (row.clubUid == null) return true;
-  const c = (row.clubName ?? "").trim().toLowerCase();
-  return !c || c === "free agent" || c === "unattached" || c === "sem clube";
 }
 
 function RowAvatar({ uniqueId, name }: { uniqueId: number | null; name: string }) {
@@ -146,7 +184,7 @@ function RowAvatar({ uniqueId, name }: { uniqueId: number | null; name: string }
     );
   }
   return (
-    <div className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border/70 bg-[var(--bg-elevated)] text-[10px] font-semibold text-emerald-400">
+    <div className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border/70 bg-[var(--bg-elevated)] text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
       {initialsFor(name)}
     </div>
   );
@@ -160,6 +198,7 @@ export default function PlayersView() {
   const activeSave = useActiveSave();
   const activeSnapshotId = useAppStore((s) => s.activeSnapshotId);
   const preferences = useAppStore((s) => s.preferences);
+  const updatePreferences = useAppStore((s) => s.updatePreferences);
   const activePlayerUid = useAppStore((s) => s.activePlayerUid);
   const openPlayerDrawer = useAppStore((s) => s.openPlayerDrawer);
   const closeAllDrawers = useAppStore((s) => s.closeAllDrawers);
@@ -199,6 +238,59 @@ export default function PlayersView() {
   // 2-player Compare selection
   const [compareUids, setCompareUids] = React.useState<number[]>([]);
   const [compareOpen, setCompareOpen] = React.useState(false);
+
+  // Persisted optional columns
+  const enabledColumns = React.useMemo(() => {
+    const raw = preferences.playerColumns;
+    if (!raw || raw.length === 0) return new Set<string>(DEFAULT_OPTIONAL_COLUMNS);
+    return new Set<string>(raw);
+  }, [preferences.playerColumns]);
+
+  const showNationalityCol = enabledColumns.has("nationality");
+  const showRoleCol = enabledColumns.has("best_role") || filters.roleCode.trim() !== "";
+  const showValueCol = enabledColumns.has("value");
+  const showEstValueCol = enabledColumns.has("est_value");
+  const showWageCol = enabledColumns.has("wage");
+
+  const toggleOptionalColumn = (key: OptionalColumnKey) => {
+    const current =
+      preferences.playerColumns && preferences.playerColumns.length > 0
+        ? [...preferences.playerColumns]
+        : [...DEFAULT_OPTIONAL_COLUMNS];
+    const has = current.includes(key);
+    let next: string[];
+    if (has) {
+      next = current.filter((c) => c !== key);
+      if (next.length === 0) return; // keep at least one optional column so backend default doesn't override
+    } else {
+      next = OPTIONAL_COLUMN_DEFS.map((d) => d.key).filter(
+        (k) => k === key || current.includes(k)
+      );
+    }
+    void updatePreferences({ playerColumns: next });
+  };
+
+  const gridTemplateColumns = React.useMemo(() => {
+    const tracks = [
+      "32px", // Shortlist star
+      "32px", // Compare
+      "minmax(190px,2.2fr)", // Player
+      "minmax(115px,1.3fr)", // Club
+    ];
+    if (showNationalityCol) tracks.push("minmax(92px,0.9fr)");
+    tracks.push(
+      "96px", // Pos
+      "50px", // Age
+      "56px", // CA
+      "56px" // PA
+    );
+    if (showRoleCol) tracks.push("118px");
+    if (showValueCol) tracks.push("90px");
+    if (showEstValueCol) tracks.push("90px");
+    if (showWageCol) tracks.push("96px");
+    tracks.push("96px"); // Expires
+    return tracks.join(" ");
+  }, [showNationalityCol, showRoleCol, showValueCol, showEstValueCol, showWageCol]);
 
   // Sync external club filter (e.g. clicking a club link in PlayerProfileSheet or ClubsView)
   React.useEffect(() => {
@@ -249,6 +341,12 @@ export default function PlayersView() {
       maxValue: parseOptionalInt(filters.maxValue),
       myClubOnly: filters.myClubOnly || undefined,
       shortlistedOnly: filters.shortlistedOnly || undefined,
+      expiringMonths: filters.expiringSoon ? 6 : undefined,
+      freeAgentsOnly: filters.freeAgentsOnly || undefined,
+      wonderkidsOnly: filters.wonderkidsOnly || undefined,
+      sameGenderOnly: filters.sameGenderOnly || undefined,
+      roleCode: filters.roleCode || undefined,
+      minRoleScore: parseOptionalInt(filters.minRoleScore),
       sortBy,
       sortDir,
       offset: pageIndex * WINDOW_LIMIT,
@@ -270,6 +368,12 @@ export default function PlayersView() {
       filters.maxValue,
       filters.myClubOnly,
       filters.shortlistedOnly,
+      filters.expiringSoon,
+      filters.freeAgentsOnly,
+      filters.wonderkidsOnly,
+      filters.sameGenderOnly,
+      filters.roleCode,
+      filters.minRoleScore,
       sortBy,
       sortDir,
     ]
@@ -340,21 +444,9 @@ export default function PlayersView() {
     };
   }, [activeSnapshotId, page, buildQueryParams, reloadNonce]);
 
-  // Apply local client-side refinements for presets not natively parameterized in PlayersQueryParams
-  const displayedRows = React.useMemo(() => {
-    let list = rows;
-    if (filters.expiringSoon) {
-      list = list.filter((r) => isWithinSixMonths(r.contractEnd, activeSave?.gameDate ?? null));
-    }
-    if (filters.freeAgentsOnly) {
-      list = list.filter(isFreeAgentRow);
-    }
-    return list;
-  }, [rows, filters.expiringSoon, filters.freeAgentsOnly, activeSave?.gameDate]);
-
   const scrollParentRef = React.useRef<HTMLDivElement>(null);
   const virtualizer = useVirtualizer({
-    count: displayedRows.length,
+    count: rows.length,
     getScrollElement: () => scrollParentRef.current,
     estimateSize: () => ROW_HEIGHT,
     overscan: 12,
@@ -365,7 +457,11 @@ export default function PlayersView() {
       setSortDir((d) => (d === "desc" ? "asc" : "desc"));
     } else {
       setSortBy(field);
-      setSortDir(field === "name" || field === "clubName" || field === "position" ? "asc" : "desc");
+      setSortDir(
+        field === "name" || field === "clubName" || field === "nationality" || field === "position"
+          ? "asc"
+          : "desc"
+      );
     }
   };
 
@@ -419,6 +515,31 @@ export default function PlayersView() {
       );
       return [profile.uid];
     });
+  };
+
+  const [syncingShortlist, setSyncingShortlist] = React.useState(false);
+  const handleSyncLiveShortlist = async () => {
+    if (activeSnapshotId == null || !activeSave?.careerKey || syncingShortlist) return;
+    setSyncingShortlist(true);
+    try {
+      const res = await ipc.playerShortlistSyncLive(activeSave.careerKey, activeSnapshotId);
+      toast.success(
+        tr(
+          `Live Shortlist synced: ${res.matched} matched, ${res.added} newly added.`,
+          `Shortlist Live sincronizada: ${res.matched} correspondência(s), ${res.added} novo(s).`
+        )
+      );
+      setReloadNonce((n) => n + 1);
+    } catch (err) {
+      toast.error(
+        tr(
+          `Live Shortlist sync unavailable: ${String(err)}`,
+          `Sync Shortlist Live indisponível: ${String(err)}`
+        )
+      );
+    } finally {
+      setSyncingShortlist(false);
+    }
   };
 
   const handleExportCsv = async () => {
@@ -487,15 +608,18 @@ export default function PlayersView() {
       maxPa: p.maxPa != null ? String(p.maxPa) : "",
       maxWage: p.maxWage != null ? String(p.maxWage) : "",
       maxValue: p.maxValue != null ? String(p.maxValue) : "",
+      roleCode: String(p.roleCode ?? ""),
+      minRoleScore: p.minRoleScore != null ? String(p.minRoleScore) : "",
       myClubOnly: Boolean(p.myClubOnly),
       shortlistedOnly: Boolean(p.shortlistedOnly),
       expiringSoon: Boolean(p.expiringSoon),
       freeAgentsOnly: Boolean(p.freeAgentsOnly),
+      wonderkidsOnly: Boolean(p.wonderkidsOnly),
+      sameGenderOnly: Boolean(p.sameGenderOnly),
     });
     toast.success(tr(`Applied "${f.name}"`, `Filtro "${f.name}" aplicado`));
   };
 
-  const isWonderkidsActive = filters.maxAge === "21";
   const isHighPotentialActive = filters.minPa === "150";
 
   const activeAdvancedCount = [
@@ -508,6 +632,7 @@ export default function PlayersView() {
     filters.maxPa,
     filters.maxWage,
     filters.maxValue,
+    filters.minRoleScore,
   ].filter((v) => v.trim() !== "").length;
 
   const hasAnyFilter =
@@ -515,10 +640,13 @@ export default function PlayersView() {
     filters.search.trim() !== "" ||
     filters.club.trim() !== "" ||
     filters.position.trim() !== "" ||
+    filters.roleCode.trim() !== "" ||
     filters.myClubOnly ||
     filters.shortlistedOnly ||
     filters.expiringSoon ||
-    filters.freeAgentsOnly;
+    filters.freeAgentsOnly ||
+    filters.wonderkidsOnly ||
+    filters.sameGenderOnly;
 
   const totalPages = Math.max(1, Math.ceil(total / WINDOW_LIMIT));
   const moneyOpts = React.useMemo(
@@ -532,7 +660,7 @@ export default function PlayersView() {
   if (!activeSave || activeSnapshotId == null) {
     return (
       <div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center gap-4 p-8 text-center">
-        <div className="flex size-12 items-center justify-center rounded-2xl border border-border bg-[var(--bg-surface)] text-emerald-400">
+        <div className="flex size-12 items-center justify-center rounded-2xl border border-border bg-[var(--bg-surface)] text-emerald-600 dark:text-emerald-400">
           <Users className="size-6" />
         </div>
         <div>
@@ -563,9 +691,9 @@ export default function PlayersView() {
       return <ArrowUpDown className="size-3 opacity-35" />;
     }
     return sortDir === "desc" ? (
-      <ArrowDown className="size-3 text-emerald-400" />
+      <ArrowDown className="size-3 text-emerald-600 dark:text-emerald-400" />
     ) : (
-      <ArrowUp className="size-3 text-emerald-400" />
+      <ArrowUp className="size-3 text-emerald-600 dark:text-emerald-400" />
     );
   };
 
@@ -579,7 +707,7 @@ export default function PlayersView() {
           </h1>
           <Badge
             variant="secondary"
-            className="border border-border/80 bg-[var(--bg-surface)] px-2 text-xs font-semibold tabular-nums text-emerald-400"
+            className="border border-border/80 bg-[var(--bg-surface)] px-2 text-xs font-semibold tabular-nums text-emerald-700 dark:text-emerald-400"
           >
             {total.toLocaleString()} {tr("players", "jogadores")}
           </Badge>
@@ -596,7 +724,7 @@ export default function PlayersView() {
                 variant="ghost"
                 disabled={compareUids.length < 2}
                 onClick={() => setCompareOpen(true)}
-                className="h-5 gap-1 px-1.5 text-sky-300 hover:bg-sky-500/20 hover:text-sky-200"
+                className="h-5 gap-1 px-1.5 text-sky-700 hover:bg-sky-500/20 hover:text-sky-900 dark:text-sky-300 dark:hover:text-sky-100"
               >
                 <GitCompareArrows className="size-3" />
                 {compareUids.length === 2
@@ -606,13 +734,73 @@ export default function PlayersView() {
               <button
                 type="button"
                 onClick={() => setCompareUids([])}
-                className="rounded p-0.5 text-sky-300/80 hover:text-sky-100"
+                className="rounded p-0.5 text-sky-700/80 hover:text-sky-950 dark:text-sky-300/80 dark:hover:text-sky-100"
                 title={tr("Clear selection", "Limpar seleção")}
               >
                 <X className="size-3" />
               </button>
             </div>
           )}
+
+          {/* Columns Picker Popover */}
+          <Popover>
+            <PopoverTrigger
+              render={
+                <Button type="button" size="sm" variant="outline" className="h-8 gap-1.5 text-xs" />
+              }
+            >
+              <Columns3 className="size-3.5" />
+              {tr("Columns", "Colunas")}
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-60 border border-border bg-[var(--bg-elevated)] p-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-foreground">
+                  {tr("Visible Columns", "Colunas Visíveis")}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void updatePreferences({ playerColumns: [...DEFAULT_OPTIONAL_COLUMNS] })}
+                  className="text-[11px] font-medium text-emerald-600 hover:underline dark:text-emerald-400"
+                >
+                  {tr("Reset", "Repor")}
+                </button>
+              </div>
+              <div className="mt-2.5 space-y-1">
+                {OPTIONAL_COLUMN_DEFS.map((col) => {
+                  const checked = enabledColumns.has(col.key);
+                  const forcedByRole = col.key === "best_role" && filters.roleCode.trim() !== "";
+                  const isLastChecked = checked && enabledColumns.size <= 1;
+                  return (
+                    <button
+                      key={col.key}
+                      type="button"
+                      disabled={isLastChecked}
+                      onClick={() => toggleOptionalColumn(col.key)}
+                      className={cn(
+                        "flex w-full items-center justify-between rounded-md border px-2.5 py-1.5 text-left text-xs transition-colors",
+                        checked || forcedByRole
+                          ? "border-emerald-500/35 bg-emerald-500/10 text-foreground"
+                          : "border-border/60 bg-[var(--bg-surface)] text-muted-foreground hover:text-foreground",
+                        isLastChecked && "cursor-not-allowed opacity-60"
+                      )}
+                    >
+                      <span className="truncate">{lang === "pt" ? col.pt : col.en}</span>
+                      <span
+                        className={cn(
+                          "flex size-4 items-center justify-center rounded border",
+                          checked || forcedByRole
+                            ? "border-emerald-500 bg-emerald-500 text-white"
+                            : "border-border bg-[var(--bg-canvas)]"
+                        )}
+                      >
+                        {(checked || forcedByRole) && <Check className="size-3" />}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </PopoverContent>
+          </Popover>
 
           {/* Saved Filters Popover */}
           <Popover>
@@ -667,14 +855,14 @@ export default function PlayersView() {
                       <button
                         type="button"
                         onClick={() => applySavedFilter(sf)}
-                        className="min-w-0 flex-1 truncate text-left font-medium text-foreground hover:text-emerald-400"
+                        className="min-w-0 flex-1 truncate text-left font-medium text-foreground hover:text-emerald-600 dark:hover:text-emerald-400"
                       >
                         {sf.name}
                       </button>
                       <button
                         type="button"
                         onClick={() => void handleDeleteFilter(sf.id)}
-                        className="rounded p-1 text-muted-foreground hover:bg-rose-500/15 hover:text-rose-400"
+                        className="rounded p-1 text-muted-foreground hover:bg-rose-500/15 hover:text-rose-600 dark:hover:text-rose-400"
                         title={tr("Delete", "Eliminar")}
                       >
                         <Trash2 className="size-3" />
@@ -687,6 +875,17 @@ export default function PlayersView() {
           </Popover>
 
           {/* Export CSV */}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={syncingShortlist || activeSnapshotId == null}
+            onClick={() => void handleSyncLiveShortlist()}
+            className="h-8 gap-1.5 text-xs"
+          >
+            {syncingShortlist ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+            {tr("Sync Live Shortlist", "Sync Shortlist Live")}
+          </Button>
           <Button
             type="button"
             size="sm"
@@ -705,10 +904,10 @@ export default function PlayersView() {
         </div>
       </div>
 
-      {/* Primary Search + Quick Inputs + 1-Click Presets */}
+      {/* Primary Search + Quick Inputs + Tactical Role + 1-Click Presets */}
       <div className="space-y-2.5 rounded-xl border border-border/80 bg-[var(--bg-surface)] p-3">
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
-          <div className="relative sm:col-span-5">
+          <div className="relative sm:col-span-4">
             <Search className="pointer-events-none absolute top-2.5 left-2.5 size-3.5 text-muted-foreground" />
             <Input
               value={filters.search}
@@ -717,7 +916,7 @@ export default function PlayersView() {
               className="h-8 bg-[var(--bg-canvas)] pl-8 text-xs"
             />
           </div>
-          <div className="sm:col-span-3">
+          <div className="sm:col-span-2">
             <Input
               value={filters.club}
               onChange={(e) =>
@@ -735,6 +934,63 @@ export default function PlayersView() {
               className="h-8 bg-[var(--bg-canvas)] text-xs"
             />
           </div>
+          {/* Tactical Role Selector + Optional Min Role Score */}
+          <div className="flex items-center gap-1.5 sm:col-span-2">
+            <Select
+              value={filters.roleCode || "__none__"}
+              onValueChange={(val) => {
+                const nextCode = !val || val === "__none__" ? "" : val;
+                setFilters((f) => ({
+                  ...f,
+                  roleCode: nextCode,
+                  minRoleScore: nextCode ? f.minRoleScore : "",
+                }));
+                if (nextCode) {
+                  setSortBy("bestRoleScore");
+                  setSortDir("desc");
+                }
+              }}
+            >
+              <SelectTrigger
+                size="default"
+                className="h-8 w-full min-w-0 bg-[var(--bg-canvas)] text-xs"
+              >
+                <SelectValue placeholder={tr("Any Role", "Qualquer Função")}>
+                  {(() => {
+                    if (!filters.roleCode) return tr("Any Role", "Qualquer Função");
+                    const role = TACTICAL_ROLES.find((r) => r.code === filters.roleCode);
+                    return role ? `${role.code} · ${lang === "pt" ? role.pt : role.en}` : filters.roleCode;
+                  })()}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__none__">
+                  {tr("Any Role", "Qualquer Função")}
+                </SelectItem>
+                {TACTICAL_ROLES.map((r) => (
+                  <SelectItem key={r.code} value={r.code}>
+                    <span className="font-mono font-semibold">{r.code}</span>
+                    <span className="ml-1.5 text-muted-foreground">
+                      {lang === "pt" ? r.pt : r.en}
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {filters.roleCode && (
+              <Input
+                type="number"
+                min={0}
+                max={100}
+                value={filters.minRoleScore}
+                onChange={(e) => setFilters((f) => ({ ...f, minRoleScore: e.target.value }))}
+                placeholder={tr("≥Score", "≥Pts")}
+                title={tr("Minimum role suitability score (0–100)", "Pontuação mínima da função (0–100)")}
+                className="h-8 w-16 shrink-0 bg-[var(--bg-canvas)] px-2 text-xs tabular-nums"
+              />
+            )}
+          </div>
+
           <div className="flex items-center gap-1.5 sm:col-span-2">
             <Button
               type="button"
@@ -746,7 +1002,7 @@ export default function PlayersView() {
               <SlidersHorizontal className="size-3.5" />
               {tr("Filters", "Avançado")}
               {activeAdvancedCount > 0 && (
-                <span className="rounded-full bg-emerald-500/20 px-1.5 text-[10px] font-semibold tabular-nums text-emerald-300">
+                <span className="rounded-full bg-emerald-500/20 px-1.5 text-[10px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
                   {activeAdvancedCount}
                 </span>
               )}
@@ -796,9 +1052,9 @@ export default function PlayersView() {
             {
               key: "wonderkids",
               label: tr("Wonderkids (≤21)", "Promessas (≤21)"),
-              active: isWonderkidsActive,
+              active: filters.wonderkidsOnly,
               onClick: () =>
-                setFilters((f) => ({ ...f, maxAge: f.maxAge === "21" ? "" : "21" })),
+                setFilters((f) => ({ ...f, wonderkidsOnly: !f.wonderkidsOnly })),
             },
             {
               key: "expiring",
@@ -820,6 +1076,13 @@ export default function PlayersView() {
                 })),
             },
             {
+              key: "sameGender",
+              label: tr("Same gender", "Mesmo género"),
+              active: filters.sameGenderOnly,
+              onClick: () =>
+                setFilters((f) => ({ ...f, sameGenderOnly: !f.sameGenderOnly })),
+            },
+            {
               key: "highPa",
               label: tr("High Potential (PA ≥150)", "Alto Potencial (PA ≥150)"),
               active: isHighPotentialActive,
@@ -834,7 +1097,7 @@ export default function PlayersView() {
               className={cn(
                 "inline-flex h-6 items-center rounded-full border px-2.5 text-[11px] font-medium transition-colors",
                 preset.active
-                  ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-300"
+                  ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                   : "border-border/80 bg-[var(--bg-canvas)] text-muted-foreground hover:border-border hover:text-foreground"
               )}
             >
@@ -953,8 +1216,11 @@ export default function PlayersView() {
 
       {/* Virtualized Scouting Data Table */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/80 bg-[var(--bg-surface)]">
-        {/* Sticky Table Header (No backdrop-blur for smooth scrolling) */}
-        <div className="grid grid-cols-[32px_32px_minmax(190px,2.2fr)_minmax(120px,1.4fr)_100px_52px_58px_58px_108px_90px_86px_88px] items-center gap-2 border-b border-border/80 bg-[var(--bg-elevated)] px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+        {/* Sticky Table Header (No backdrop-blur for smooth scrolling; right-padded for scrollbar clearance) */}
+        <div
+          style={{ gridTemplateColumns }}
+          className="grid items-center gap-2 border-b border-border/80 bg-[var(--bg-elevated)] py-2 pl-3 pr-5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground select-none"
+        >
           <span className="text-center" title={tr("Shortlist", "Preferencial")}>
             <Star className="mx-auto size-3" />
           </span>
@@ -964,70 +1230,97 @@ export default function PlayersView() {
           <button
             type="button"
             onClick={() => handleSort("name")}
-            className="flex items-center gap-1 text-left hover:text-foreground"
+            className="flex items-center gap-1 text-left whitespace-nowrap hover:text-foreground"
           >
             {tr("Player", "Jogador")} {renderSortIcon("name")}
           </button>
           <button
             type="button"
             onClick={() => handleSort("clubName")}
-            className="flex items-center gap-1 text-left hover:text-foreground"
+            className="flex items-center gap-1 text-left whitespace-nowrap hover:text-foreground"
           >
             {tr("Club", "Clube")} {renderSortIcon("clubName")}
           </button>
+          {showNationalityCol && (
+            <button
+              type="button"
+              onClick={() => handleSort("nationality")}
+              className="flex items-center gap-1 text-left whitespace-nowrap hover:text-foreground"
+            >
+              {tr("Nation", "País")} {renderSortIcon("nationality")}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => handleSort("position")}
-            className="flex items-center gap-1 text-left hover:text-foreground"
+            className="flex items-center gap-1 text-left whitespace-nowrap hover:text-foreground"
           >
             {tr("Pos", "Pos")} {renderSortIcon("position")}
           </button>
           <button
             type="button"
             onClick={() => handleSort("age")}
-            className="flex items-center justify-end gap-1 hover:text-foreground"
+            className="flex items-center justify-end gap-1 whitespace-nowrap hover:text-foreground"
           >
             {tr("Age", "Id.")} {renderSortIcon("age")}
           </button>
           <button
             type="button"
             onClick={() => handleSort("ca")}
-            className="flex items-center justify-end gap-1 hover:text-foreground"
+            className="flex items-center justify-end gap-1 whitespace-nowrap hover:text-foreground"
           >
             CA {renderSortIcon("ca")}
           </button>
           <button
             type="button"
             onClick={() => handleSort("pa")}
-            className="flex items-center justify-end gap-1 hover:text-foreground"
+            className="flex items-center justify-end gap-1 whitespace-nowrap hover:text-foreground"
           >
             PA {renderSortIcon("pa")}
           </button>
-          <button
-            type="button"
-            onClick={() => handleSort("bestRoleScore")}
-            className="flex items-center gap-1 text-left hover:text-foreground"
-          >
-            {tr("Best Role", "Função")} {renderSortIcon("bestRoleScore")}
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSort("value")}
-            className="flex items-center justify-end gap-1 hover:text-foreground"
-          >
-            {tr("Value", "Valor")} {renderSortIcon("value")}
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSort("wage")}
-            className="flex items-center justify-end gap-1 hover:text-foreground"
-          >
-            {tr("Wage", "Salário")} {renderSortIcon("wage")}
-          </button>
+          {showRoleCol && (
+            <button
+              type="button"
+              onClick={() => handleSort("bestRoleScore")}
+              className="flex items-center gap-1 text-left whitespace-nowrap hover:text-foreground"
+            >
+              {filters.roleCode
+                ? `${tr("Role", "Função")} (${filters.roleCode})`
+                : tr("Best Role", "Função")}{" "}
+              {renderSortIcon("bestRoleScore")}
+            </button>
+          )}
+          {showValueCol && (
+            <button
+              type="button"
+              onClick={() => handleSort("value")}
+              className="flex items-center justify-end gap-1 whitespace-nowrap hover:text-foreground"
+            >
+              {tr("Value", "Valor")} {renderSortIcon("value")}
+            </button>
+          )}
+          {showEstValueCol && (
+            <button
+              type="button"
+              onClick={() => handleSort("estValue")}
+              className="flex items-center justify-end gap-1 whitespace-nowrap hover:text-foreground"
+            >
+              {tr("Est. Val", "Val. Est.")} {renderSortIcon("estValue")}
+            </button>
+          )}
+          {showWageCol && (
+            <button
+              type="button"
+              onClick={() => handleSort("wage")}
+              className="flex items-center justify-end gap-1 whitespace-nowrap hover:text-foreground"
+            >
+              {tr("Wage", "Salário")} {renderSortIcon("wage")}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => handleSort("contractEnd")}
-            className="flex items-center justify-end gap-1 hover:text-foreground"
+            className="flex items-center justify-end gap-1 whitespace-nowrap hover:text-foreground"
           >
             {tr("Expires", "Contrato")} {renderSortIcon("contractEnd")}
           </button>
@@ -1044,9 +1337,14 @@ export default function PlayersView() {
                 <Skeleton key={idx} className="h-9 w-full rounded-md" />
               ))}
             </div>
-          ) : displayedRows.length === 0 ? (
+          ) : rows.length === 0 ? (
             <div className="flex h-52 flex-col items-center justify-center gap-2 text-center text-xs text-muted-foreground">
-              <p>{tr("No players match your active scouting filters.", "Nenhum jogador corresponde aos filtros ativos.")}</p>
+              <p>
+                {tr(
+                  "No players match your active scouting filters.",
+                  "Nenhum jogador corresponde aos filtros ativos."
+                )}
+              </p>
               {hasAnyFilter && (
                 <Button size="xs" variant="outline" onClick={() => setFilters(EMPTY_FILTERS)}>
                   {tr("Clear all filters", "Limpar filtros")}
@@ -1062,14 +1360,23 @@ export default function PlayersView() {
               }}
             >
               {virtualizer.getVirtualItems().map((vRow) => {
-                const row = displayedRows[vRow.index];
+                const row = rows[vRow.index];
                 if (!row) return null;
                 const isSelectedCompare = compareUids.includes(row.uid);
                 const isActiveDrawer = activePlayerUid === row.uid;
+                const displayRole = row.bestRole || (filters.roleCode ? filters.roleCode : null);
                 return (
                   <div
                     key={row.uid}
+                    role="button"
+                    tabIndex={0}
                     onClick={() => openPlayerDrawer(row.uid)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        openPlayerDrawer(row.uid);
+                      }
+                    }}
                     style={{
                       position: "absolute",
                       top: 0,
@@ -1077,25 +1384,26 @@ export default function PlayersView() {
                       width: "100%",
                       height: `${ROW_HEIGHT}px`,
                       transform: `translateY(${vRow.start}px)`,
+                      gridTemplateColumns,
                     }}
                     className={cn(
-                      "grid cursor-pointer grid-cols-[32px_32px_minmax(190px,2.2fr)_minmax(120px,1.4fr)_100px_52px_58px_58px_108px_90px_86px_88px] items-center gap-2 border-b border-border/50 px-3 text-xs transition-colors hover:bg-muted/45",
-                      row.isMyClub && "border-l-2 border-l-emerald-500 bg-emerald-500/[0.035]",
-                      isActiveDrawer && "bg-emerald-500/10",
-                      isSelectedCompare && "bg-sky-500/[0.07]"
+                      "grid cursor-pointer items-center gap-2 border-b border-border/50 pl-3 pr-5 text-xs transition-colors hover:bg-muted/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500/70",
+                      row.isMyClub && "border-l-2 border-l-emerald-500 bg-emerald-500/[0.04]",
+                      isActiveDrawer && "bg-emerald-500/12",
+                      isSelectedCompare && "bg-sky-500/[0.08]"
                     )}
                   >
                     {/* Shortlist Star */}
                     <button
                       type="button"
                       onClick={(e) => void handleShortlistRow(e, row)}
-                      className="flex items-center justify-center rounded p-1 text-muted-foreground hover:text-amber-300"
+                      className="flex items-center justify-center rounded p-1 text-muted-foreground hover:text-amber-500 dark:hover:text-amber-300"
                       title={tr("Toggle Shortlist", "Alternar Preferencial")}
                     >
                       <Star
                         className={cn(
                           "size-3.5",
-                          row.isShortlisted && "fill-amber-400 text-amber-400"
+                          row.isShortlisted && "fill-amber-400 text-amber-500 dark:text-amber-400"
                         )}
                       />
                     </button>
@@ -1107,7 +1415,7 @@ export default function PlayersView() {
                       className={cn(
                         "flex items-center justify-center rounded p-1 transition-colors",
                         isSelectedCompare
-                          ? "bg-sky-500/20 text-sky-300"
+                          ? "bg-sky-500/20 text-sky-700 dark:text-sky-300"
                           : "text-muted-foreground/60 hover:bg-muted hover:text-foreground"
                       )}
                       title={tr("Select for Compare", "Selecionar para comparar")}
@@ -1120,9 +1428,11 @@ export default function PlayersView() {
                       <RowAvatar uniqueId={row.uniqueId} name={row.name} />
                       <div className="min-w-0">
                         <div className="truncate font-medium text-foreground">{row.name}</div>
-                        <div className="truncate text-[10px] text-muted-foreground">
-                          {row.nationality}
-                        </div>
+                        {!showNationalityCol && row.nationality && (
+                          <div className="truncate text-[10px] text-muted-foreground">
+                            {row.nationality}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -1130,6 +1440,13 @@ export default function PlayersView() {
                     <div className="truncate text-muted-foreground">
                       {row.clubName || tr("Free Agent", "Livre")}
                     </div>
+
+                    {/* Optional Nationality Column */}
+                    {showNationalityCol && (
+                      <div className="truncate text-muted-foreground">
+                        {row.nationality || "—"}
+                      </div>
+                    )}
 
                     {/* Position */}
                     <div className="truncate font-mono text-[11px] text-foreground/90">
@@ -1167,45 +1484,59 @@ export default function PlayersView() {
                       </span>
                     </div>
 
-                    {/* Best Role Suitability */}
-                    <div className="flex min-w-0 items-center gap-1">
-                      {row.bestRole ? (
-                        <>
-                          <span className="truncate text-[11px] text-foreground/85">
-                            {row.bestRole}
-                          </span>
-                          {row.bestRoleScore != null && (
+                    {/* Optional Role Score / Suitability Column */}
+                    {showRoleCol && (
+                      <div className="flex min-w-0 items-center gap-1">
+                        {displayRole && row.bestRoleScore != null ? (
+                          <>
+                            <span className="truncate font-mono text-[11px] text-foreground/90">
+                              {displayRole}
+                            </span>
                             <span
                               className={cn(
-                                "shrink-0 rounded px-1 py-0.5 text-[10px] font-semibold tabular-nums",
+                                "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums",
                                 row.bestRoleScore >= 82
-                                  ? "bg-emerald-500/15 text-emerald-300"
+                                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                                   : row.bestRoleScore >= 72
-                                    ? "bg-sky-500/15 text-sky-300"
+                                    ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
                                     : "bg-muted text-muted-foreground"
                               )}
                             >
                               {Math.round(row.bestRoleScore)}
                             </span>
-                          )}
-                        </>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </div>
+                          </>
+                        ) : row.bestRole ? (
+                          <span className="truncate text-[11px] text-foreground/85">
+                            {row.bestRole}
+                          </span>
+                        ) : (
+                          <span className="truncate text-[11px] text-muted-foreground">
+                            {row.position || "—"}
+                          </span>
+                        )}
+                      </div>
+                    )}
 
-                    {/* Value */}
-                    <div className="text-right tabular-nums text-foreground/90">
-                      {formatMoney(row.value ?? row.estValue, moneyOpts)}
-                    </div>
+                    {/* Optional Value */}
+                    {showValueCol && (
+                      <div className="text-right tabular-nums text-foreground/90">
+                        {formatMoney(row.value ?? row.estValue, moneyOpts)}
+                      </div>
+                    )}
 
-                    {/* Wage */}
-                    <div className="text-right tabular-nums text-muted-foreground">
-                      {formatMoney(row.wage, {
-                        ...moneyOpts,
-                        suffix: wagePeriodSuffix(preferences.wagePeriod),
-                      })}
-                    </div>
+                    {/* Optional Estimated Value */}
+                    {showEstValueCol && (
+                      <div className="text-right tabular-nums text-muted-foreground">
+                        {formatMoney(row.estValue, moneyOpts)}
+                      </div>
+                    )}
+
+                    {/* Optional Wage */}
+                    {showWageCol && (
+                      <div className="text-right tabular-nums text-muted-foreground">
+                        {formatWage(row.wage, preferences.wagePeriod, moneyOpts)}
+                      </div>
+                    )}
 
                     {/* Contract End */}
                     <div className="text-right text-[11px] tabular-nums text-muted-foreground">

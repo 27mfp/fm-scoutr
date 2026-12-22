@@ -5,6 +5,8 @@ import {
   onChatEvent,
   type ChatAgentId,
   type ChatAgentStatusDto,
+  type ChatAuthMethodDto,
+  type ChatCommandDto,
   type ChatConfigOptionDto,
   type ChatContextPayload,
   type ChatConversationSummaryDto,
@@ -66,6 +68,11 @@ export interface ChatState {
   configOptions: ChatConfigOptionDto[];
   recentModels: string[];
   availableCommands: string[];
+  commandItems: ChatCommandDto[];
+  resumed: boolean;
+  authMethods: ChatAuthMethodDto[];
+  loginHint: string | null;
+  authenticating: boolean;
 
   entries: ChatEntryDto[];
   streaming: boolean;
@@ -90,6 +97,7 @@ export interface ChatState {
   cancelTurn: () => Promise<void>;
   setConfigOption: (optionId: string, valueId: string) => Promise<void>;
   answerPermission: (requestId: string, optionId: string) => Promise<void>;
+  authenticate: (methodId: string) => Promise<void>;
 
   newConversation: (careerKey?: string | null) => Promise<void>;
   loadHistory: (careerKey?: string | null) => Promise<void>;
@@ -126,6 +134,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
   configOptions: [],
   recentModels: loadRecentModels(),
   availableCommands: ["compact", "context", "usage"],
+  commandItems: [],
+  resumed: false,
+  authMethods: [],
+  loginHint: null,
+  authenticating: false,
 
   entries: [],
   streaming: false,
@@ -180,6 +193,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
       fogOfWar: session.fogOfWar,
       configOptions: session.configOptions,
       availableCommands: session.availableCommands,
+      commandItems: session.commandItems ?? [],
+      resumed: Boolean(session.resumed),
+      authMethods: session.authMethods ?? [],
+      loginHint: session.loginHint ?? null,
       entries: session.entries,
       usage: session.usage,
       connecting: false,
@@ -306,6 +323,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
       await ipc.chatAnswerPermission(convId, requestId, optionId);
     } catch (err) {
       toast.error(`Permission response failed: ${String(err)}`);
+    }
+  },
+
+  authenticate: async (methodId) => {
+    if (get().authenticating) return;
+    set({ authenticating: true });
+    try {
+      await ipc.chatAuthenticate(methodId);
+      set({ authMethods: [], loginHint: null, authenticating: false, connecting: true });
+      toast.success("Authentication initiated — reconnecting session...");
+    } catch (err) {
+      set({ authenticating: false });
+      toast.error(`Authentication failed: ${String(err)}`);
     }
   },
 
@@ -439,14 +469,33 @@ export const useChatStore = create<ChatState>((set, get) => ({
           };
         });
         break;
+      case "commands":
+        set({
+          commandItems: ev.commands,
+          availableCommands: ev.commands.map((c) => c.name),
+        });
+        break;
       case "status":
         if (ev.status === "starting") {
           set({ connecting: true });
         } else if (ev.status === "ready") {
-          set({ connecting: false, streaming: false });
+          set({
+            connecting: false,
+            streaming: false,
+            resumed: Boolean(ev.resumed),
+            authMethods: [],
+            loginHint: null,
+          });
         } else if (ev.status === "answering") {
           set({ connecting: false, streaming: true });
-        } else if (ev.status === "failed" || ev.status === "no_login") {
+        } else if (ev.status === "no_login") {
+          set((s) => ({
+            connecting: false,
+            streaming: false,
+            authMethods: ev.authMethods ?? s.authMethods,
+            loginHint: ev.loginHint ?? ev.error ?? s.loginHint,
+          }));
+        } else if (ev.status === "failed") {
           set((s) => ({
             connecting: false,
             streaming: false,

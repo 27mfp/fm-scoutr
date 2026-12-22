@@ -6,6 +6,7 @@ import {
   ArrowUpDown,
   Bot,
   Briefcase,
+  Download,
   Loader2,
   RefreshCw,
   Search,
@@ -30,19 +31,80 @@ import {
   type StaffProfileDto,
   type StaffRowDto,
 } from "@/lib/ipc";
+import type { Language } from "@/lib/i18n";
 import {
   abilityColorClass,
   attrBadgeClass,
   formatGameDate,
-  formatMoney,
+  formatWage,
   initialsFor,
-  wagePeriodSuffix,
 } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { useActiveSave, useAppStore, useLanguage, useT } from "@/stores/appStore";
 import { useChatStore } from "@/stores/chatStore";
 
 type SortKey = "name" | "clubName" | "job" | "age" | "ca" | "pa" | "wage" | "contractEnd";
+
+const STAFF_JOB_LABELS: Record<string, { en: string; pt: string }> = {
+  manager: { en: "Manager", pt: "Treinador" },
+  assistant_manager: { en: "Assistant Manager", pt: "Treinador Adjunto" },
+  director_of_football: { en: "Director of Football", pt: "Diretor Desportivo" },
+  managing_director: { en: "Managing Director", pt: "Diretor Geral" },
+  technical_director: { en: "Technical Director", pt: "Diretor Técnico" },
+  head_of_youth_development: { en: "Head of Youth Development", pt: "Diretor de Formação" },
+  chief_scout: { en: "Chief Scout", pt: "Olheiro Chefe" },
+  scout: { en: "Scout", pt: "Olheiro" },
+  chief_doctor: { en: "Chief Doctor", pt: "Médico Chefe" },
+  doctor: { en: "Doctor", pt: "Médico" },
+  head_physio: { en: "Head Physio", pt: "Fisioterapeuta Chefe" },
+  physio: { en: "Physio", pt: "Fisioterapeuta" },
+  head_of_sports_science: { en: "Head of Sports Science", pt: "Chefe de Ciência Desportiva" },
+  sports_scientist: { en: "Sports Scientist", pt: "Cientista Desportivo" },
+  coach: { en: "Coach", pt: "Preparador" },
+  first_team_coach: { en: "First Team Coach", pt: "Treinador Principal" },
+  goalkeeping_coach: { en: "Goalkeeping Coach", pt: "Treinador de Guarda-Redes" },
+  fitness_coach: { en: "Fitness Coach", pt: "Preparador Físico" },
+  set_piece_coach: { en: "Set Piece Coach", pt: "Treinador de Bolas Paradas" },
+  performance_analyst: { en: "Performance Analyst", pt: "Analista de Desempenho" },
+  recruitment_analyst: { en: "Recruitment Analyst", pt: "Analista de Recrutamento" },
+  head_performance_analyst: { en: "Head Performance Analyst", pt: "Analista de Desempenho Chefe" },
+  loan_manager: { en: "Loan Manager", pt: "Gestor de Empréstimos" },
+  reserve_manager: { en: "Reserve Manager", pt: "Treinador de Reservas" },
+  b_team_manager: { en: "B Team Manager", pt: "Treinador da Equipa B" },
+  u21_manager: { en: "U21 Manager", pt: "Treinador Sub-21" },
+  u19_manager: { en: "U19 Manager", pt: "Treinador Sub-19" },
+  u18_manager: { en: "U18 Manager", pt: "Treinador Sub-18" },
+  youth_coach: { en: "Youth Coach", pt: "Treinador de Formação" },
+  chairman: { en: "Chairman", pt: "Presidente" },
+  president: { en: "President", pt: "Presidente" },
+  owner: { en: "Owner", pt: "Proprietário" },
+  director: { en: "Director", pt: "Diretor" },
+};
+
+function formatStaffJob(raw: string | null | undefined, lang: Language): string {
+  if (!raw) return "—";
+  const trimmed = raw.trim();
+  if (!trimmed) return "—";
+  const key = trimmed.toLowerCase().replace(/[\s-]+/g, "_");
+  if (key === "unknown" || key === "none" || key === "unassigned") return "—";
+  const mapped = STAFF_JOB_LABELS[key];
+  if (mapped) return lang === "pt" ? mapped.pt : mapped.en;
+  return trimmed
+    .replace(/_/g, " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join(" ");
+}
+
+function escapeCsvCell(val: string | number | null | undefined): string {
+  if (val == null) return "";
+  const s = String(val);
+  if (/[",\n\r]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
 
 function StaffAvatar({
   uniqueId,
@@ -54,7 +116,9 @@ function StaffAvatar({
   size?: "sm" | "lg";
 }) {
   const [failed, setFailed] = React.useState(false);
-  React.useEffect(() => { setFailed(false); }, [uniqueId]);
+  React.useEffect(() => {
+    setFailed(false);
+  }, [uniqueId]);
   const url = failed ? null : playerPortraitUrl(uniqueId);
   const dims = size === "lg" ? "size-12 text-sm rounded-xl" : "size-7 text-[10px] rounded-full";
 
@@ -75,7 +139,7 @@ function StaffAvatar({
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center justify-center border border-sky-500/25 bg-sky-500/10 font-semibold text-sky-300",
+        "flex shrink-0 items-center justify-center border border-sky-500/25 bg-sky-500/10 font-semibold text-sky-700 dark:text-sky-300",
         dims
       )}
     >
@@ -83,6 +147,9 @@ function StaffAvatar({
     </div>
   );
 }
+
+const STAFF_GRID_CLASS =
+  "grid-cols-[minmax(200px,2fr)_minmax(140px,1.3fr)_minmax(140px,1.3fr)_56px_60px_60px_minmax(100px,1fr)_96px]";
 
 export default function StaffView() {
   const t = useT();
@@ -149,7 +216,9 @@ export default function StaffView() {
         parentRef.current.scrollTop = 0;
       }
     } catch (err) {
-      toast.error(`${L("Failed to load staff", "Erro ao carregar equipa técnica")}: ${String(err)}`);
+      toast.error(
+        `${L("Failed to load staff", "Erro ao carregar equipa técnica")}: ${String(err)}`
+      );
     } finally {
       setLoading(false);
     }
@@ -165,19 +234,26 @@ export default function StaffView() {
     const jq = jobFilter.trim().toLowerCase();
     let list = rows;
     if (q) {
-      list = list.filter(
-        (s) =>
+      list = list.filter((s) => {
+        const jobLabel = formatStaffJob(s.job, lang).toLowerCase();
+        return (
           s.name.toLowerCase().includes(q) ||
           s.clubName.toLowerCase().includes(q) ||
           s.job.toLowerCase().includes(q) ||
+          jobLabel.includes(q) ||
           s.nationality.toLowerCase().includes(q)
-      );
+        );
+      });
     }
     if (cq) {
       list = list.filter((s) => s.clubName.toLowerCase().includes(cq));
     }
     if (jq) {
-      list = list.filter((s) => s.job.toLowerCase().includes(jq));
+      list = list.filter(
+        (s) =>
+          s.job.toLowerCase().includes(jq) ||
+          formatStaffJob(s.job, lang).toLowerCase().includes(jq)
+      );
     }
     const dir = sortDir === "asc" ? 1 : -1;
     return [...list].sort((a, b) => {
@@ -187,7 +263,7 @@ export default function StaffView() {
         case "clubName":
           return a.clubName.localeCompare(b.clubName) * dir;
         case "job":
-          return a.job.localeCompare(b.job) * dir;
+          return formatStaffJob(a.job, lang).localeCompare(formatStaffJob(b.job, lang)) * dir;
         case "age":
           return ((a.age ?? -1) - (b.age ?? -1)) * dir;
         case "ca":
@@ -200,7 +276,7 @@ export default function StaffView() {
           return (a.contractEnd ?? "").localeCompare(b.contractEnd ?? "") * dir;
       }
     });
-  }, [rows, debouncedSearch, clubFilter, jobFilter, sortBy, sortDir]);
+  }, [rows, debouncedSearch, clubFilter, jobFilter, sortBy, sortDir, lang]);
 
   const virtualizer = useVirtualizer({
     count: displayedRows.length,
@@ -246,27 +322,80 @@ export default function StaffView() {
   const renderSortIcon = (key: SortKey) => {
     if (sortBy !== key) return <ArrowUpDown className="size-3 opacity-40" />;
     return sortDir === "asc" ? (
-      <ArrowUp className="size-3 text-emerald-400" />
+      <ArrowUp className="size-3 text-emerald-600 dark:text-emerald-400" />
     ) : (
-      <ArrowDown className="size-3 text-emerald-400" />
+      <ArrowDown className="size-3 text-emerald-600 dark:text-emerald-400" />
     );
   };
 
-  const wageOpts = React.useMemo(
+  const moneyOpts = React.useMemo(
     () => ({
       currencyCode: preferences.currencyCode,
       scale: preferences.moneyScale,
-      suffix: wagePeriodSuffix(preferences.wagePeriod),
     }),
-    [preferences.currencyCode, preferences.moneyScale, preferences.wagePeriod]
+    [preferences.currencyCode, preferences.moneyScale]
   );
+
+  const handleExportCsv = () => {
+    if (displayedRows.length === 0) {
+      toast.info(L("No staff to export on this page.", "Sem técnicos para exportar nesta página."));
+      return;
+    }
+    const headers = [
+      "UID",
+      "Name",
+      "Nationality",
+      "Club",
+      "Job",
+      "Age",
+      "CA",
+      "PA",
+      "Wage",
+      "Contract End",
+    ];
+    const csvLines = [
+      headers.join(","),
+      ...displayedRows.map((s) =>
+        [
+          s.uid,
+          s.name,
+          s.nationality,
+          s.clubName,
+          formatStaffJob(s.job, lang),
+          s.age,
+          s.ca,
+          preferences.fogOfWar ? "" : s.pa,
+          s.wage,
+          s.contractEnd,
+        ]
+          .map(escapeCsvCell)
+          .join(",")
+      ),
+    ];
+    const blob = new Blob([csvLines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `staff-page-${page + 1}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast.success(
+      L(
+        `Exported ${displayedRows.length.toLocaleString()} staff members to CSV`,
+        `Exportados ${displayedRows.length.toLocaleString()} técnicos para CSV`
+      )
+    );
+  };
 
   const handleAskOpenCode = (staff: StaffProfileDto) => {
     const chat = useChatStore.getState();
     chat.setOpen(true);
+    const jobLabel = formatStaffJob(staff.job, lang);
     const prompt = isPt
-      ? `Avalia o membro de equipa técnica ${staff.name} (${staff.job} em ${staff.clubName}): pontos fortes nos atributos, melhor papel de treino/scouting e se vale a pena contratar.`
-      : `Evaluate staff member ${staff.name} (${staff.job} at ${staff.clubName}): attribute strengths, ideal coaching/scouting role, and recruitment value.`;
+      ? `Avalia o membro de equipa técnica ${staff.name} (${jobLabel} em ${staff.clubName}): pontos fortes nos atributos, melhor papel de treino/scouting e se vale a pena contratar.`
+      : `Evaluate staff member ${staff.name} (${jobLabel} at ${staff.clubName}): attribute strengths, ideal coaching/scouting role, and recruitment value.`;
     void chat.sendMessage(prompt, {
       savePath: activeSave?.path ?? null,
       snapshotId: activeSnapshotId,
@@ -312,17 +441,33 @@ export default function StaffView() {
             )}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Badge variant="outline" className="tabular-nums text-xs text-muted-foreground">
             {total === 0
               ? `0 ${L("staff", "técnicos")}`
-              : `${(page * PAGE_SIZE + 1).toLocaleString()}–${Math.min((page + 1) * PAGE_SIZE, total).toLocaleString()} / ${total.toLocaleString()} ${L("staff", "técnicos")}`}
+              : `${(page * PAGE_SIZE + 1).toLocaleString()}–${Math.min(
+                  (page + 1) * PAGE_SIZE,
+                  total
+                ).toLocaleString()} / ${total.toLocaleString()} ${L("staff", "técnicos")}`}
           </Badge>
           <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={handleExportCsv}
+            disabled={displayedRows.length === 0}
+            className="gap-1.5 text-xs"
+          >
+            <Download className="size-3.5" />
+            {L("Export CSV", "Exportar CSV")}
+          </Button>
+          <Button
+            type="button"
             size="sm"
             variant="outline"
             onClick={() => void fetchStaff()}
             disabled={loading}
+            className="gap-1.5 text-xs"
           >
             <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
             {L("Refresh", "Atualizar")}
@@ -337,7 +482,10 @@ export default function StaffView() {
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder={L("Search staff name or nationality...", "Pesquisar nome ou nacionalidade...")}
+            placeholder={L(
+              "Search staff name or nationality...",
+              "Pesquisar nome ou nacionalidade..."
+            )}
             className="h-8 pl-8 text-xs"
           />
           {search && (
@@ -364,6 +512,7 @@ export default function StaffView() {
         />
         {(search || clubFilter || jobFilter) && (
           <Button
+            type="button"
             size="xs"
             variant="ghost"
             onClick={() => {
@@ -379,11 +528,16 @@ export default function StaffView() {
 
       {/* Virtualized Staff Table */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-[var(--bg-surface)]">
-        <div className="grid shrink-0 grid-cols-[minmax(200px,2fr)_minmax(140px,1.3fr)_minmax(130px,1.2fr)_56px_62px_62px_minmax(100px,1fr)_96px] items-center gap-2 border-b border-border bg-[var(--bg-elevated)] px-3 py-2 text-[11px] font-medium text-muted-foreground select-none">
+        <div
+          className={cn(
+            "grid shrink-0 items-center gap-2 border-b border-border bg-[var(--bg-elevated)] py-2 pl-3 pr-5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground select-none",
+            STAFF_GRID_CLASS
+          )}
+        >
           <button
             type="button"
             onClick={() => toggleSort("name")}
-            className="flex items-center gap-1 text-left hover:text-foreground"
+            className="flex items-center gap-1 text-left whitespace-nowrap hover:text-foreground"
           >
             <span>{L("Name", "Nome")}</span>
             {renderSortIcon("name")}
@@ -391,7 +545,7 @@ export default function StaffView() {
           <button
             type="button"
             onClick={() => toggleSort("clubName")}
-            className="flex items-center gap-1 text-left hover:text-foreground"
+            className="flex items-center gap-1 text-left whitespace-nowrap hover:text-foreground"
           >
             <span>{L("Club", "Clube")}</span>
             {renderSortIcon("clubName")}
@@ -399,7 +553,7 @@ export default function StaffView() {
           <button
             type="button"
             onClick={() => toggleSort("job")}
-            className="flex items-center gap-1 text-left hover:text-foreground"
+            className="flex items-center gap-1 text-left whitespace-nowrap hover:text-foreground"
           >
             <span>{L("Job", "Função")}</span>
             {renderSortIcon("job")}
@@ -407,7 +561,7 @@ export default function StaffView() {
           <button
             type="button"
             onClick={() => toggleSort("age")}
-            className="flex items-center justify-end gap-1 hover:text-foreground"
+            className="flex items-center justify-end gap-1 whitespace-nowrap hover:text-foreground"
           >
             <span>{L("Age", "Idade")}</span>
             {renderSortIcon("age")}
@@ -415,7 +569,7 @@ export default function StaffView() {
           <button
             type="button"
             onClick={() => toggleSort("ca")}
-            className="flex items-center justify-end gap-1 hover:text-foreground"
+            className="flex items-center justify-end gap-1 whitespace-nowrap hover:text-foreground"
           >
             <span>CA</span>
             {renderSortIcon("ca")}
@@ -423,7 +577,7 @@ export default function StaffView() {
           <button
             type="button"
             onClick={() => toggleSort("pa")}
-            className="flex items-center justify-end gap-1 hover:text-foreground"
+            className="flex items-center justify-end gap-1 whitespace-nowrap hover:text-foreground"
           >
             <span>PA</span>
             {renderSortIcon("pa")}
@@ -431,7 +585,7 @@ export default function StaffView() {
           <button
             type="button"
             onClick={() => toggleSort("wage")}
-            className="flex items-center justify-end gap-1 hover:text-foreground"
+            className="flex items-center justify-end gap-1 whitespace-nowrap hover:text-foreground"
           >
             <span>{L("Wage", "Salário")}</span>
             {renderSortIcon("wage")}
@@ -439,23 +593,28 @@ export default function StaffView() {
           <button
             type="button"
             onClick={() => toggleSort("contractEnd")}
-            className="flex items-center justify-end gap-1 hover:text-foreground"
+            className="flex items-center justify-end gap-1 whitespace-nowrap hover:text-foreground"
           >
             <span>{L("Expires", "Contrato")}</span>
             {renderSortIcon("contractEnd")}
           </button>
         </div>
 
-        <div ref={parentRef} className="min-h-0 flex-1 overflow-y-auto">
+        <div ref={parentRef} className="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
           {loading && displayedRows.length === 0 ? (
             <div className="flex h-48 items-center justify-center gap-2 text-xs text-muted-foreground">
-              <Loader2 className="size-4 animate-spin text-emerald-400" />
+              <Loader2 className="size-4 animate-spin text-emerald-600 dark:text-emerald-400" />
               <span>{L("Loading staff...", "A carregar equipa técnica...")}</span>
             </div>
           ) : displayedRows.length === 0 ? (
             <div className="flex h-48 flex-col items-center justify-center gap-1 text-xs text-muted-foreground">
               <Briefcase className="size-6 opacity-40" />
-              <span>{L("No staff members match your filters.", "Nenhum técnico corresponde aos filtros.")}</span>
+              <span>
+                {L(
+                  "No staff members match your filters.",
+                  "Nenhum técnico corresponde aos filtros."
+                )}
+              </span>
             </div>
           ) : (
             <div
@@ -468,10 +627,19 @@ export default function StaffView() {
               {virtualizer.getVirtualItems().map((vRow) => {
                 const staff = displayedRows[vRow.index];
                 const isSelected = activeStaffUid === staff.uid;
+                const formattedJob = formatStaffJob(staff.job, lang);
                 return (
                   <div
                     key={staff.uid}
+                    role="button"
+                    tabIndex={0}
                     onClick={() => openStaffDrawer(staff.uid)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        openStaffDrawer(staff.uid);
+                      }
+                    }}
                     style={{
                       position: "absolute",
                       top: 0,
@@ -481,7 +649,8 @@ export default function StaffView() {
                       transform: `translateY(${vRow.start}px)`,
                     }}
                     className={cn(
-                      "grid cursor-pointer grid-cols-[minmax(200px,2fr)_minmax(140px,1.3fr)_minmax(130px,1.2fr)_56px_62px_62px_minmax(100px,1fr)_96px] items-center gap-2 border-b border-border/60 px-3 text-xs transition-colors hover:bg-muted/50",
+                      "grid cursor-pointer items-center gap-2 border-b border-border/60 pl-3 pr-5 text-xs transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500/70",
+                      STAFF_GRID_CLASS,
                       isSelected && "bg-emerald-500/10"
                     )}
                   >
@@ -494,11 +663,20 @@ export default function StaffView() {
                         </div>
                       </div>
                     </div>
-                    <div className="truncate text-foreground">{staff.clubName || L("Unemployed", "Sem clube")}</div>
+                    <div className="truncate text-foreground">
+                      {staff.clubName || L("Unemployed", "Sem clube")}
+                    </div>
                     <div className="truncate">
-                      <Badge variant="secondary" className="max-w-full truncate text-[10px] font-normal">
-                        {staff.job}
-                      </Badge>
+                      {formattedJob === "—" ? (
+                        <span className="text-muted-foreground">—</span>
+                      ) : (
+                        <Badge
+                          variant="secondary"
+                          className="max-w-full truncate text-[10px] font-normal"
+                        >
+                          {formattedJob}
+                        </Badge>
+                      )}
                     </div>
                     <div className="text-right tabular-nums text-muted-foreground">
                       {staff.age ?? "—"}
@@ -507,10 +685,10 @@ export default function StaffView() {
                       {staff.ca ?? "—"}
                     </div>
                     <div className={cn("text-right tabular-nums", abilityColorClass(staff.pa))}>
-                      {preferences.fogOfWar ? "—" : staff.pa ?? "—"}
+                      {preferences.fogOfWar ? "—" : (staff.pa ?? "—")}
                     </div>
                     <div className="text-right tabular-nums text-foreground">
-                      {formatMoney(staff.wage, wageOpts)}
+                      {formatWage(staff.wage, preferences.wagePeriod, moneyOpts)}
                     </div>
                     <div className="text-right tabular-nums text-muted-foreground">
                       {formatGameDate(staff.contractEnd, preferences.dateStyle)}
@@ -528,6 +706,7 @@ export default function StaffView() {
             </span>
             <div className="flex items-center gap-1.5">
               <Button
+                type="button"
                 size="xs"
                 variant="outline"
                 disabled={page === 0 || loading}
@@ -536,6 +715,7 @@ export default function StaffView() {
                 {L("Previous", "Anterior")}
               </Button>
               <Button
+                type="button"
                 size="xs"
                 variant="outline"
                 disabled={(page + 1) * PAGE_SIZE >= total || loading}
@@ -561,7 +741,7 @@ export default function StaffView() {
         >
           {profileLoading || !profile ? (
             <div className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground">
-              <Loader2 className="size-4 animate-spin text-emerald-400" />
+              <Loader2 className="size-4 animate-spin text-emerald-600 dark:text-emerald-400" />
               <span>{L("Loading staff profile...", "A carregar perfil...")}</span>
             </div>
           ) : (
@@ -575,7 +755,7 @@ export default function StaffView() {
                     </SheetTitle>
                     <SheetDescription className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs">
                       <Badge variant="secondary" className="text-[10px]">
-                        {profile.job}
+                        {formatStaffJob(profile.job, lang)}
                       </Badge>
                       <span>·</span>
                       <span>{profile.clubName || L("Unemployed", "Sem clube")}</span>
@@ -605,11 +785,12 @@ export default function StaffView() {
                     )}
                   </div>
                   <Button
+                    type="button"
                     size="xs"
                     variant="secondary"
                     onClick={() => handleAskOpenCode(profile)}
                   >
-                    <Bot className="size-3 text-emerald-400" />
+                    <Bot className="size-3 text-emerald-600 dark:text-emerald-400" />
                     {L("Ask OpenCode", "Perguntar ao OpenCode")}
                   </Button>
                 </div>
@@ -634,13 +815,13 @@ export default function StaffView() {
                       <div>
                         <div className="text-[11px] text-muted-foreground">{L("Role", "Cargo")}</div>
                         <div className="font-medium text-foreground">
-                          {profile.contract.role || profile.job}
+                          {formatStaffJob(profile.contract.role || profile.job, lang)}
                         </div>
                       </div>
                       <div>
                         <div className="text-[11px] text-muted-foreground">{L("Wage", "Salário")}</div>
                         <div className="font-medium tabular-nums text-foreground">
-                          {formatMoney(profile.contract.wage, wageOpts)}
+                          {formatWage(profile.contract.wage, preferences.wagePeriod, moneyOpts)}
                         </div>
                       </div>
                       <div>
@@ -670,8 +851,13 @@ export default function StaffView() {
                           </CardHeader>
                           <CardContent className="flex flex-col gap-1.5 text-xs">
                             {Object.entries(fields).map(([label, rawVal]) => {
-                              const isFmAttr =
-                                typeof rawVal === "number" && rawVal >= 1 && rawVal <= 20;
+                              const num =
+                                typeof rawVal === "number"
+                                  ? rawVal
+                                  : typeof rawVal === "string" && rawVal.trim() !== ""
+                                    ? Number(rawVal)
+                                    : NaN;
+                              const isFmAttr = Number.isFinite(num) && num >= 1 && num <= 20;
                               return (
                                 <div
                                   key={label}
@@ -682,10 +868,10 @@ export default function StaffView() {
                                     <span
                                       className={cn(
                                         "min-w-7 rounded border px-1.5 py-0.5 text-center text-[11px] tabular-nums",
-                                        attrBadgeClass(rawVal)
+                                        attrBadgeClass(num)
                                       )}
                                     >
-                                      {rawVal}
+                                      {num}
                                     </span>
                                   ) : (
                                     <span className="truncate text-right font-medium tabular-nums text-foreground">

@@ -2,12 +2,15 @@ import * as React from "react";
 import { toast } from "sonner";
 import {
   AlertCircle,
+  AlertTriangle,
+  ArrowRight,
   Bot,
   CalendarDays,
   FileWarning,
   FolderOpen,
   HeartPulse,
   Inbox,
+  Info,
   Radio,
   RefreshCw,
   Shield,
@@ -15,6 +18,9 @@ import {
   Sparkles,
   Star,
   Swords,
+  TrendingDown,
+  TrendingUp,
+  Trophy,
   Wallet,
 } from "lucide-react";
 import { PlayerProfileSheet } from "@/components/players/PlayerProfileSheet";
@@ -41,8 +47,8 @@ import {
   abilityColorClass,
   formatGameDate,
   formatMoney,
+  formatWage,
   initialsFor,
-  wagePeriodSuffix,
 } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { useActiveSave, useAppStore, useLanguage, useT } from "@/stores/appStore";
@@ -82,7 +88,7 @@ function ClubCrest({
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 font-bold tracking-tight text-emerald-400",
+        "flex shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 font-bold tracking-tight text-emerald-700 dark:text-emerald-400",
         sizeClass
       )}
     >
@@ -108,32 +114,66 @@ function SmallAvatar({ uniqueId, name }: { uniqueId: number | null; name: string
     );
   }
   return (
-    <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-[var(--bg-elevated)] text-[11px] font-semibold text-emerald-400">
+    <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-[var(--bg-elevated)] text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
       {initialsFor(name)}
     </div>
   );
 }
 
-function formPillClass(res: "W" | "D" | "L"): string {
+function formPillClass(res: "W" | "D" | "L" | null): string {
   switch (res) {
     case "W":
-      return "border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
+      return "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300";
     case "D":
-      return "border-amber-500/40 bg-amber-500/15 text-amber-300";
+      return "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300";
     case "L":
-      return "border-rose-500/40 bg-rose-500/15 text-rose-300";
+      return "border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300";
+    default:
+      return "border-border bg-muted/40 text-muted-foreground";
   }
 }
 
 function venueBadgeMeta(venue: "home" | "away" | "neutral") {
   switch (venue) {
     case "home":
-      return { code: "H", cls: "border-emerald-500/40 bg-emerald-500/15 text-emerald-300" };
+      return {
+        code: "H",
+        cls: "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+      };
     case "away":
-      return { code: "A", cls: "border-sky-500/40 bg-sky-500/15 text-sky-300" };
+      return {
+        code: "A",
+        cls: "border-sky-500/40 bg-sky-500/15 text-sky-700 dark:text-sky-300",
+      };
     case "neutral":
-      return { code: "N", cls: "border-amber-500/40 bg-amber-500/15 text-amber-300" };
+      return {
+        code: "N",
+        cls: "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300",
+      };
   }
+}
+
+function signalSeverityMeta(severity: string) {
+  const s = severity.trim().toLowerCase();
+  if (s === "critical" || s === "error" || s === "high" || s === "danger") {
+    return {
+      border: "border-rose-500/35 bg-rose-500/[0.06]",
+      badge: "border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300",
+      icon: <AlertCircle className="size-3.5 shrink-0 text-rose-600 dark:text-rose-400" />,
+    };
+  }
+  if (s === "warn" || s === "warning" || s === "medium") {
+    return {
+      border: "border-amber-500/35 bg-amber-500/[0.06]",
+      badge: "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300",
+      icon: <AlertTriangle className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />,
+    };
+  }
+  return {
+    border: "border-sky-500/30 bg-sky-500/[0.05]",
+    badge: "border-sky-500/35 bg-sky-500/15 text-sky-700 dark:text-sky-300",
+    icon: <Info className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400" />,
+  };
 }
 
 export default function HomeView() {
@@ -160,14 +200,14 @@ export default function HomeView() {
   const [reloadNonce, setReloadNonce] = React.useState(0);
 
   React.useEffect(() => {
-    if (activeSnapshotId == null) {
+    if (!activeSavePath && activeSnapshotId == null) {
       setDashboard(null);
       return;
     }
     let cancelled = false;
     setLoading(true);
     ipc
-      .dashboardRead(activeSnapshotId, activeSavePath)
+      .dashboardRead(activeSnapshotId ?? 0, activeSavePath)
       .then((dto) => {
         if (!cancelled) setDashboard(dto);
       })
@@ -240,11 +280,11 @@ export default function HomeView() {
     );
   };
 
-  // Empty Onboarding State
-  if (!activeSave || activeSnapshotId == null) {
+  // Empty Onboarding State (only when no save is selected at all)
+  if (!activeSavePath && activeSnapshotId == null) {
     return (
       <div className="mx-auto flex h-full max-w-xl flex-col items-center justify-center gap-5 p-8 text-center">
-        <div className="flex size-14 items-center justify-center rounded-2xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+        <div className="flex size-14 items-center justify-center rounded-2xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
           <Shield className="size-7" />
         </div>
         <div className="space-y-1.5">
@@ -254,7 +294,7 @@ export default function HomeView() {
           <p className="text-xs leading-relaxed text-muted-foreground">
             {activeSave
               ? tr(
-                  `${activeSave.clubName} (${activeSave.fileName}) hasn't been imported into the catalog yet. Import it to unlock scouting, tactics, and OpenCode briefings.`,
+                  `${activeSave.clubName} (${activeSave.fileName}) hasn't been imported into the catalog yet. Import it to unlock full scouting, tactics, and OpenCode briefings.`,
                   `${activeSave.clubName} (${activeSave.fileName}) ainda não foi importada para o catálogo. Importa para desbloquear scouting, tática e briefings OpenCode.`
                 )
               : tr(
@@ -296,11 +336,12 @@ export default function HomeView() {
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
           <div className="flex flex-col gap-4 xl:col-span-7">
             <Skeleton className="h-44 rounded-xl" />
+            <Skeleton className="h-48 rounded-xl" />
             <Skeleton className="h-56 rounded-xl" />
           </div>
           <div className="flex flex-col gap-4 xl:col-span-5">
-            <Skeleton className="h-48 rounded-xl" />
             <Skeleton className="h-52 rounded-xl" />
+            <Skeleton className="h-64 rounded-xl" />
           </div>
         </div>
       </div>
@@ -322,6 +363,19 @@ export default function HomeView() {
         ? "[&_[data-slot=progress-indicator]]:bg-amber-400"
         : "[&_[data-slot=progress-indicator]]:bg-emerald-500";
 
+  const recentResults = dashboard?.recentResults ?? [];
+  const signals = dashboard?.signals ?? [];
+  const hasLeagueStanding =
+    dashboard?.leaguePosition != null ||
+    Boolean(dashboard?.leagueName) ||
+    dashboard?.points != null;
+  const hasMonthlyFinances =
+    dashboard?.income != null || dashboard?.expenditure != null;
+  const hasAvailabilityPills =
+    dashboard?.loanedIn != null ||
+    dashboard?.loanedOut != null ||
+    dashboard?.suspended != null;
+
   return (
     <div className="mx-auto flex max-w-7xl flex-col gap-4 p-4 lg:p-6">
       {/* Compact Club Hero Card */}
@@ -339,14 +393,18 @@ export default function HomeView() {
                   <h1 className="truncate text-lg font-semibold tracking-tight text-foreground">
                     {dashboard.clubName}
                   </h1>
-                  {dashboard.leaguePosition != null && (
+                  {hasLeagueStanding && (
                     <Badge
                       variant="secondary"
-                      className="border border-emerald-500/30 bg-emerald-500/10 text-[11px] font-semibold tabular-nums text-emerald-300"
+                      className="border border-emerald-500/30 bg-emerald-500/10 text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-300"
                     >
-                      #{dashboard.leaguePosition}
-                      {dashboard.leagueName ? ` · ${dashboard.leagueName}` : ""}
+                      <Trophy className="mr-1 size-3" />
+                      {dashboard.leaguePosition != null ? `#${dashboard.leaguePosition}` : ""}
+                      {dashboard.leagueName
+                        ? `${dashboard.leaguePosition != null ? " · " : ""}${dashboard.leagueName}`
+                        : ""}
                       {dashboard.points != null ? ` · ${dashboard.points} pts` : ""}
+                      {dashboard.played != null ? ` (${dashboard.played}P)` : ""}
                       {dashboard.goalDifference != null
                         ? ` · ${dashboard.goalDifference >= 0 ? "+" : ""}${dashboard.goalDifference} GD`
                         : ""}
@@ -383,30 +441,17 @@ export default function HomeView() {
             </div>
 
             <div className="flex items-center gap-2">
-              {activeSave.isStale ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={Boolean(importProgress)}
-                  onClick={() => void startImport(activeSave.path)}
-                  className="gap-1.5 bg-amber-500 text-amber-950 hover:bg-amber-400"
-                >
-                  <RefreshCw className={cn("size-3.5", importProgress && "animate-spin")} />
-                  {t("saves.updateData")}
-                </Button>
-              ) : (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={loading}
-                  onClick={() => setReloadNonce((n) => n + 1)}
-                  className="gap-1.5 text-xs"
-                >
-                  <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
-                  {tr("Refresh", "Atualizar")}
-                </Button>
-              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={loading}
+                onClick={() => setReloadNonce((n) => n + 1)}
+                className="gap-1.5 text-xs"
+              >
+                <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+                {tr("Refresh", "Atualizar")}
+              </Button>
             </div>
           </CardContent>
         </Card>
@@ -418,15 +463,15 @@ export default function HomeView() {
           className={cn(
             "flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs",
             inLiveMatch
-              ? "border-emerald-500/45 bg-emerald-500/10 text-emerald-100"
-              : "border-amber-500/45 bg-amber-500/10 text-amber-100"
+              ? "border-emerald-500/45 bg-emerald-500/10 text-emerald-950 dark:text-emerald-100"
+              : "border-amber-500/45 bg-amber-500/10 text-amber-950 dark:text-amber-100"
           )}
         >
           <div className="flex min-w-0 items-center gap-3">
             {inLiveMatch ? (
-              <Radio className="size-4 shrink-0 animate-pulse text-emerald-400" />
+              <Radio className="size-4 shrink-0 animate-pulse text-emerald-600 dark:text-emerald-400" />
             ) : (
-              <AlertCircle className="size-4 shrink-0 text-amber-400" />
+              <AlertCircle className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
             )}
             <div className="min-w-0">
               <div className="font-semibold">
@@ -467,7 +512,7 @@ export default function HomeView() {
               type="button"
               size="xs"
               variant="secondary"
-              onClick={() => openManageProposal("game_match_status", {})}
+              onClick={() => openManageProposal("game_match_play", {})}
               className="gap-1"
             >
               <Swords className="size-3" />
@@ -486,7 +531,7 @@ export default function HomeView() {
             <Card className="border-border/80 bg-[var(--bg-surface)]">
               <CardHeader className="pb-2">
                 <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-                  <Swords className="size-4 text-emerald-400" />
+                  <Swords className="size-4 text-emerald-600 dark:text-emerald-400" />
                   {tr("Next Match", "Próximo Jogo")}
                 </CardTitle>
                 <CardDescription className="text-xs">
@@ -498,7 +543,7 @@ export default function HomeView() {
                   <CardAction>
                     <Badge
                       variant="outline"
-                      className="border-emerald-500/35 bg-emerald-500/10 text-[11px] font-semibold tabular-nums text-emerald-300"
+                      className="border-emerald-500/35 bg-emerald-500/10 text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-300"
                     >
                       {dashboard.nextMatch.daysUntil <= 0
                         ? tr("Matchday", "Hoje")
@@ -558,12 +603,7 @@ export default function HomeView() {
                         type="button"
                         size="sm"
                         variant="outline"
-                        onClick={() =>
-                          openManageProposal("game_opposition_report_read", {
-                            opponent: dashboard.nextMatch?.opponentName,
-                            club_uid: dashboard.nextMatch?.opponentClubUid,
-                          })
-                        }
+                        onClick={() => openManageProposal("game_opponent_report_read", {})}
                         className="gap-1.5 text-xs"
                       >
                         <Shield className="size-3.5" />
@@ -579,17 +619,102 @@ export default function HomeView() {
               </CardContent>
             </Card>
 
-            {/* Expiring Contracts & Actionable Signals Card */}
+            {/* Recent Results & Form Card */}
+            {recentResults.length > 0 && (
+              <Card className="border-border/80 bg-[var(--bg-surface)]">
+                <CardHeader className="pb-2">
+                  <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+                    <CalendarDays className="size-4 text-sky-600 dark:text-sky-400" />
+                    {tr("Recent Results", "Resultados Recentes")}
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    {tr(
+                      "Latest played fixtures and current match form.",
+                      "Últimos jogos disputados e forma atual."
+                    )}
+                  </CardDescription>
+                  <CardAction>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => setView("fixtures")}
+                      className="gap-1 text-xs text-muted-foreground hover:text-foreground"
+                    >
+                      {tr("All fixtures", "Todos os jogos")}
+                      <ArrowRight className="size-3" />
+                    </Button>
+                  </CardAction>
+                </CardHeader>
+                <CardContent className="space-y-1.5">
+                  {recentResults.slice(0, 5).map((fx) => {
+                    const opponent = fx.isManagedHome ? fx.awayClub : fx.homeClub;
+                    return (
+                      <div
+                        key={fx.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setView("fixtures")}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setView("fixtures");
+                          }
+                        }}
+                        className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-border/60 bg-[var(--bg-elevated)]/45 px-3 py-2 text-xs transition-colors hover:border-emerald-500/35 hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70"
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span className="w-16 shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                            {formatGameDate(fx.date, preferences.dateStyle)}
+                          </span>
+                          <span
+                            className={cn(
+                              "inline-flex size-5 shrink-0 items-center justify-center rounded border text-[10px] font-bold",
+                              fx.isManagedHome
+                                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                : "border-sky-500/40 bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                            )}
+                          >
+                            {fx.isManagedHome ? "H" : "A"}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="truncate font-medium text-foreground">{opponent}</div>
+                            <div className="truncate text-[10px] text-muted-foreground">
+                              {fx.competition}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2 tabular-nums">
+                          <span className="font-mono text-xs font-semibold text-foreground">
+                            {fx.homeGoals ?? 0} – {fx.awayGoals ?? 0}
+                          </span>
+                          <span
+                            className={cn(
+                              "inline-flex size-5 items-center justify-center rounded border text-[10px] font-bold",
+                              formPillClass(fx.result)
+                            )}
+                          >
+                            {fx.result ?? "—"}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </CardContent>
+              </Card>
+            )}
+
+            {/* Club Signals & Expiring Contracts Card */}
             <Card className="border-border/80 bg-[var(--bg-surface)]">
               <CardHeader className="pb-2">
                 <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-                  <FileWarning className="size-4 text-amber-400" />
-                  {tr("Expiring Contracts & Signals", "Contratos a Expirar & Alertas")}
+                  <FileWarning className="size-4 text-amber-600 dark:text-amber-400" />
+                  {tr("Club Signals & Expiring Contracts", "Alertas do Clube & Contratos a Expirar")}
                 </CardTitle>
                 <CardDescription className="text-xs">
                   {tr(
-                    "Click a player to inspect full radar & contract options, or ask OpenCode.",
-                    "Clica num jogador para ver o perfil completo ou pede conselho ao OpenCode."
+                    "Actionable alerts and expiring contracts. Click a player to inspect or ask OpenCode.",
+                    "Alertas acionáveis e contratos a expirar. Clica num jogador para ver o perfil ou pedir ajuda ao OpenCode."
                   )}
                 </CardDescription>
                 <CardAction>
@@ -598,76 +723,122 @@ export default function HomeView() {
                       <button
                         type="button"
                         onClick={() => openManageProposal("game_inbox_read", {})}
-                        className="inline-flex items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium tabular-nums text-sky-300 hover:bg-sky-500/20"
+                        className="inline-flex items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium tabular-nums text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
                       >
                         <Inbox className="size-3" />
                         {dashboard.unreadInboxCount}
                       </button>
                     )}
                     <Badge variant="outline" className="tabular-nums text-[11px]">
-                      {dashboard.expiringContracts.length}
+                      {signals.length + dashboard.expiringContracts.length}
                     </Badge>
                   </div>
                 </CardAction>
               </CardHeader>
-              <CardContent className="space-y-1.5">
-                {dashboard.expiringContracts.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-border/80 p-5 text-center text-xs text-muted-foreground">
-                    {tr(
-                      "No urgent contract expirations detected.",
-                      "Sem contratos urgentes a expirar."
-                    )}
-                  </div>
-                ) : (
-                  dashboard.expiringContracts.map((alert) => (
-                    <div
-                      key={alert.playerUid}
-                      onClick={() => openPlayerDrawer(alert.playerUid)}
-                      className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-border/60 bg-[var(--bg-elevated)]/45 px-3 py-2 transition-colors hover:border-emerald-500/35 hover:bg-[var(--bg-elevated)]"
-                    >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <SmallAvatar uniqueId={alert.uniqueId} name={alert.name} />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate text-xs font-semibold text-foreground">
-                              {alert.name}
-                            </span>
-                            <Badge
-                              variant="secondary"
-                              className="h-4 bg-[var(--bg-surface)] px-1 text-[10px]"
-                            >
-                              {alert.position}
-                            </Badge>
-                            {alert.age != null && (
-                              <span className="text-[11px] tabular-nums text-muted-foreground">
-                                {alert.age}y
-                              </span>
-                            )}
+              <CardContent className="space-y-3">
+                {/* Club Signals with Severity Badges */}
+                {signals.length > 0 && (
+                  <div className="space-y-1.5">
+                    {signals.map((sig, idx) => {
+                      const meta = signalSeverityMeta(sig.severity);
+                      return (
+                        <div
+                          key={`${sig.title}-${idx}`}
+                          className={cn(
+                            "flex items-start justify-between gap-2.5 rounded-lg border px-3 py-2 text-xs",
+                            meta.border
+                          )}
+                        >
+                          <div className="flex min-w-0 items-start gap-2">
+                            <div className="mt-0.5">{meta.icon}</div>
+                            <div className="min-w-0">
+                              <div className="font-semibold text-foreground">{sig.title}</div>
+                              {sig.detail && (
+                                <div className="mt-0.5 text-[11px] text-muted-foreground">
+                                  {sig.detail}
+                                </div>
+                              )}
+                            </div>
                           </div>
-                          <div className="mt-0.5 text-[11px] tabular-nums text-amber-300/90">
-                            {tr("Expires", "Expira")}{" "}
-                            {formatGameDate(alert.expiresOn, preferences.dateStyle)} ·{" "}
-                            {formatMoney(alert.wage, {
-                              ...moneyOpts,
-                              suffix: wagePeriodSuffix(preferences.wagePeriod),
-                            })}
+                          <Badge
+                            variant="outline"
+                            className={cn("shrink-0 text-[10px] uppercase", meta.badge)}
+                          >
+                            {sig.severity}
+                          </Badge>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Expiring Contracts List */}
+                <div className="space-y-1.5">
+                  {dashboard.expiringContracts.length === 0 ? (
+                    signals.length === 0 ? (
+                      <div className="rounded-lg border border-dashed border-border/80 p-5 text-center text-xs text-muted-foreground">
+                        {tr(
+                          "No urgent club signals or contract expirations detected.",
+                          "Sem alertas urgentes nem contratos a expirar."
+                        )}
+                      </div>
+                    ) : null
+                  ) : (
+                    dashboard.expiringContracts.map((alert) => (
+                      <div
+                        key={alert.playerUid}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => openPlayerDrawer(alert.playerUid)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            openPlayerDrawer(alert.playerUid);
+                          }
+                        }}
+                        className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-border/60 bg-[var(--bg-elevated)]/45 px-3 py-2 transition-colors hover:border-emerald-500/35 hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70"
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <SmallAvatar uniqueId={alert.uniqueId} name={alert.name} />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-xs font-semibold text-foreground">
+                                {alert.name}
+                              </span>
+                              <Badge
+                                variant="secondary"
+                                className="h-4 bg-[var(--bg-surface)] px-1 text-[10px]"
+                              >
+                                {alert.position}
+                              </Badge>
+                              {alert.age != null && (
+                                <span className="text-[11px] tabular-nums text-muted-foreground">
+                                  {alert.age}y
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 text-[11px] tabular-nums text-amber-700 dark:text-amber-300/90">
+                              {tr("Expires", "Expira")}{" "}
+                              {formatGameDate(alert.expiresOn, preferences.dateStyle)} ·{" "}
+                              {formatWage(alert.wage, preferences.wagePeriod, moneyOpts)}
+                            </div>
                           </div>
                         </div>
-                      </div>
 
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        onClick={(e) => handleContractOpenCode(e, alert)}
-                        className="shrink-0 gap-1 text-[11px] text-emerald-400 hover:bg-emerald-500/15 hover:text-emerald-300"
-                      >
-                        <Bot className="size-3" />
-                        {tr("Ask OpenCode", "OpenCode")}
-                      </Button>
-                    </div>
-                  ))
-                )}
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          onClick={(e) => handleContractOpenCode(e, alert)}
+                          className="shrink-0 gap-1 text-[11px] text-emerald-700 hover:bg-emerald-500/15 hover:text-emerald-800 dark:text-emerald-400 dark:hover:text-emerald-300"
+                        >
+                          <Bot className="size-3" />
+                          {tr("Ask OpenCode", "OpenCode")}
+                        </Button>
+                      </div>
+                    ))
+                  )}
+                </div>
               </CardContent>
             </Card>
           </div>
@@ -678,11 +849,18 @@ export default function HomeView() {
             <Card className="border-border/80 bg-[var(--bg-surface)]">
               <CardHeader className="pb-2">
                 <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-                  <Wallet className="size-4 text-emerald-400" />
+                  <Wallet className="size-4 text-emerald-600 dark:text-emerald-400" />
                   {tr("Finances Snapshot", "Resumo Financeiro")}
                 </CardTitle>
+                {dashboard.financeMonth && (
+                  <CardAction>
+                    <Badge variant="outline" className="text-[10px] text-muted-foreground">
+                      {dashboard.financeMonth}
+                    </Badge>
+                  </CardAction>
+                )}
               </CardHeader>
-              <CardContent className="space-y-4">
+              <CardContent className="space-y-3.5">
                 <div className="grid grid-cols-2 gap-3">
                   <div className="rounded-lg border border-border/70 bg-[var(--bg-elevated)]/55 p-3">
                     <div className="text-[11px] text-muted-foreground">
@@ -691,7 +869,9 @@ export default function HomeView() {
                     <div
                       className={cn(
                         "mt-1 text-base font-semibold tabular-nums",
-                        (dashboard.balance ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"
+                        (dashboard.balance ?? 0) >= 0
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-rose-600 dark:text-rose-400"
                       )}
                     >
                       {formatMoney(dashboard.balance, moneyOpts)}
@@ -701,11 +881,35 @@ export default function HomeView() {
                     <div className="text-[11px] text-muted-foreground">
                       {tr("Transfer Budget", "Orç. Transferências")}
                     </div>
-                    <div className="mt-1 text-base font-semibold tabular-nums text-sky-400">
+                    <div className="mt-1 text-base font-semibold tabular-nums text-sky-600 dark:text-sky-400">
                       {formatMoney(dashboard.transferBudget, moneyOpts)}
                     </div>
                   </div>
                 </div>
+
+                {/* Monthly Income & Expenditure */}
+                {hasMonthlyFinances && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="rounded-lg border border-border/70 bg-[var(--bg-elevated)]/40 px-3 py-2">
+                      <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                        <TrendingUp className="size-3 text-emerald-600 dark:text-emerald-400" />
+                        {tr("Income", "Receita")}
+                      </div>
+                      <div className="mt-0.5 text-sm font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                        {formatMoney(dashboard.income, moneyOpts)}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-border/70 bg-[var(--bg-elevated)]/40 px-3 py-2">
+                      <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                        <TrendingDown className="size-3 text-rose-600 dark:text-rose-400" />
+                        {tr("Expenditure", "Despesa")}
+                      </div>
+                      <div className="mt-0.5 text-sm font-semibold tabular-nums text-rose-600 dark:text-rose-400">
+                        {formatMoney(dashboard.expenditure, moneyOpts)}
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {/* Wage Spend vs Wage Budget */}
                 <div className="space-y-2 rounded-lg border border-border/70 bg-[var(--bg-elevated)]/40 p-3">
@@ -717,10 +921,10 @@ export default function HomeView() {
                       className={cn(
                         "font-semibold tabular-nums",
                         wagePct >= 100
-                          ? "text-rose-400"
+                          ? "text-rose-600 dark:text-rose-400"
                           : wagePct >= 85
-                            ? "text-amber-300"
-                            : "text-emerald-400"
+                            ? "text-amber-700 dark:text-amber-300"
+                            : "text-emerald-600 dark:text-emerald-400"
                       )}
                     >
                       {wagePct}%
@@ -732,17 +936,11 @@ export default function HomeView() {
                   />
                   <div className="flex items-center justify-between text-[11px] tabular-nums text-muted-foreground">
                     <span>
-                      {formatMoney(dashboard.wageSpend, {
-                        ...moneyOpts,
-                        suffix: wagePeriodSuffix(preferences.wagePeriod),
-                      })}
+                      {formatWage(dashboard.wageSpend, preferences.wagePeriod, moneyOpts)}
                     </span>
                     <span>
                       {tr("Budget", "Limite")}{" "}
-                      {formatMoney(dashboard.wageBudget, {
-                        ...moneyOpts,
-                        suffix: wagePeriodSuffix(preferences.wagePeriod),
-                      })}
+                      {formatWage(dashboard.wageBudget, preferences.wagePeriod, moneyOpts)}
                     </span>
                   </div>
                 </div>
@@ -753,7 +951,7 @@ export default function HomeView() {
             <Card className="border-border/80 bg-[var(--bg-surface)]">
               <CardHeader className="pb-2">
                 <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-                  <HeartPulse className="size-4 text-rose-400" />
+                  <HeartPulse className="size-4 text-rose-600 dark:text-rose-400" />
                   {tr("Squad Health", "Saúde do Plantel")}
                 </CardTitle>
               </CardHeader>
@@ -791,17 +989,51 @@ export default function HomeView() {
                   <button
                     type="button"
                     onClick={() => setView("players")}
-                    className="rounded-lg border border-border/70 bg-[var(--bg-elevated)]/50 p-2 text-center transition-colors hover:border-amber-400/40"
+                    className="rounded-lg border border-border/70 bg-[var(--bg-elevated)]/50 p-2 text-center transition-colors hover:border-amber-500/40"
                   >
                     <div className="flex items-center justify-center gap-0.5 text-[10px] text-muted-foreground">
-                      <Star className="size-2.5 text-amber-400" />
+                      <Star className="size-2.5 text-amber-500 dark:text-amber-400" />
                       {tr("Shortlist", "Lista")}
                     </div>
-                    <div className="mt-0.5 text-sm font-semibold text-amber-300">
+                    <div className="mt-0.5 text-sm font-semibold text-amber-700 dark:text-amber-300">
                       {dashboard.shortlistCount}
                     </div>
                   </button>
                 </div>
+
+                {/* Loans & Suspensions Pills */}
+                {hasAvailabilityPills && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
+                    {dashboard.loanedIn != null && (
+                      <Badge
+                        variant="outline"
+                        className="border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                      >
+                        {tr("Loaned In", "Emprestados (Entrada)")}: {dashboard.loanedIn}
+                      </Badge>
+                    )}
+                    {dashboard.loanedOut != null && (
+                      <Badge
+                        variant="outline"
+                        className="border-border bg-[var(--bg-elevated)] text-muted-foreground"
+                      >
+                        {tr("Loaned Out", "Emprestados (Saída)")}: {dashboard.loanedOut}
+                      </Badge>
+                    )}
+                    {dashboard.suspended != null && (
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          dashboard.suspended > 0
+                            ? "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                            : "border-border bg-[var(--bg-elevated)] text-muted-foreground"
+                        )}
+                      >
+                        {tr("Suspended", "Suspensos")}: {dashboard.suspended}
+                      </Badge>
+                    )}
+                  </div>
+                )}
 
                 {/* Injured Players List */}
                 <div className="space-y-1.5">
@@ -810,15 +1042,26 @@ export default function HomeView() {
                     <span className="tabular-nums">{dashboard.injuries.length}</span>
                   </div>
                   {dashboard.injuries.length === 0 ? (
-                    <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/[0.06] px-3 py-2.5 text-xs text-emerald-300">
-                      {tr("Full first-team squad fit and available.", "Plantel principal totalmente apto.")}
+                    <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/[0.06] px-3 py-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+                      {tr(
+                        "Full first-team squad fit and available.",
+                        "Plantel principal totalmente apto."
+                      )}
                     </div>
                   ) : (
                     dashboard.injuries.map((inj) => (
                       <div
                         key={inj.playerUid}
+                        role="button"
+                        tabIndex={0}
                         onClick={() => openPlayerDrawer(inj.playerUid)}
-                        className="flex cursor-pointer items-center justify-between gap-2.5 rounded-lg border border-rose-500/25 bg-rose-500/[0.05] px-3 py-2 transition-colors hover:border-rose-500/45 hover:bg-rose-500/[0.09]"
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            openPlayerDrawer(inj.playerUid);
+                          }
+                        }}
+                        className="flex cursor-pointer items-center justify-between gap-2.5 rounded-lg border border-rose-500/25 bg-rose-500/[0.05] px-3 py-2 transition-colors hover:border-rose-500/45 hover:bg-rose-500/[0.09] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70"
                       >
                         <div className="flex min-w-0 items-center gap-2">
                           <SmallAvatar uniqueId={inj.uniqueId} name={inj.name} />
@@ -834,14 +1077,14 @@ export default function HomeView() {
                                 {inj.position}
                               </Badge>
                             </div>
-                            <div className="truncate text-[11px] text-rose-300/90">
+                            <div className="truncate text-[11px] text-rose-700 dark:text-rose-300/90">
                               {inj.injury}
                             </div>
                           </div>
                         </div>
                         <Badge
                           variant="outline"
-                          className="shrink-0 border-rose-500/35 text-[10px] tabular-nums text-rose-300"
+                          className="shrink-0 border-rose-500/35 text-[10px] tabular-nums text-rose-700 dark:text-rose-300"
                         >
                           {inj.returnEstimate}
                         </Badge>

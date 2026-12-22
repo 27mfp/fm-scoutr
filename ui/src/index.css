@@ -1,6 +1,20 @@
 @import "tailwindcss";
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant data-horizontal (&:where([data-orientation="horizontal"], [data-horizontal]));
+@custom-variant data-vertical (&:where([data-orientation="vertical"], [data-vertical]));
+@custom-variant data-active (&:where([data-active], [data-active="true"], [data-state="active"]));
+@custom-variant data-checked (&:where([data-checked], [data-checked="true"], [data-state="checked"]));
+@custom-variant data-unchecked (&:where([data-unchecked], [data-state="unchecked"]));
+@custom-variant data-open (&:where([data-open], [data-state="open"]));
+@custom-variant data-closed (&:where([data-closed], [data-state="closed"]));
+@custom-variant data-disabled (&:where([data-disabled], [data-disabled="true"]));
+@custom-variant data-selected (&:where([data-selected], [data-selected="true"]));
+@custom-variant data-highlighted (&:where([data-highlighted], [data-highlighted="true"]));
+@custom-variant data-starting-style (&:where([data-starting-style]));
+@custom-variant data-ending-style (&:where([data-ending-style]));
+@custom-variant data-inset (&:where([data-inset]));
+@custom-variant data-popup-open (&:where([data-popup-open]));
 
 /* ==========================================================================
    Scoutr Tactical Slate — Design System Tokens
@@ -263,6 +277,15 @@
 
 .shimmer {
   animation: scoutr-shimmer 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* Compact Markdown styling inside Chat Messages */
