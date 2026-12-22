@@ -15138,7 +15138,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[test]
     fn filter_sections_handles_scrollview_h0_container_paths_on_fm27_build_27314995() {
         let mk = |path: &str, value: &str| {
             Element::parse(&json!({
@@ -15184,6 +15183,7 @@ pub(crate) mod tests {
         assert!(job_scope.contains_key(&3));
     }
 
+    #[test]
     fn job_market_filter_button_skips_apply_for_all_jobs_on_fm27_build_27314995() {
         use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
         use crate::game::ui::fake;
