@@ -189,6 +189,7 @@ pub fn domain_for(name: &str) -> ActionDomain {
         // Career & lifecycle
         "game_launch"
         | "game_state"
+        | "game_preferences_read"
         | "game_preferences_set"
         | "game_load_career"
         | "game_load_save"

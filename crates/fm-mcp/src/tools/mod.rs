@@ -964,8 +964,16 @@ pub const TOOLS: &[Tool] = &[
         run: crate::game::staff::staff_search,
     },
     Tool {
+        name: "game_preferences_read",
+        title: "Read client preferences",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: crate::game::preferences::preferences_read,
+    },
+    Tool {
         name: "game_preferences_set",
-        title: "Set client language",
+        title: "Set client preferences",
         backend: Backend::GameBridge,
         read_only: false,
         destructive: false,

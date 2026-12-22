@@ -220,6 +220,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_cup_draw",
             "game_staff_read",
             "game_staff_search",
+            "game_preferences_read",
             "game_preferences_set",
             "game_staff_responsibilities_read",
             "game_staff_responsibilities_set",
