@@ -24,6 +24,7 @@ use crate::game::player_actions;
 use crate::game::profile;
 use crate::game::recruitment;
 use crate::game::registration;
+use crate::game::reserve;
 use crate::game::roles;
 use crate::game::save_load;
 use crate::game::scouting;
@@ -1059,6 +1060,22 @@ pub const TOOLS: &[Tool] = &[
         read_only: true,
         destructive: false,
         run: youth::youth_candidates_read,
+    },
+    Tool {
+        name: "game_reserve_teams_list",
+        title: "List reserve, B-team, U21 and U18 squads",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: reserve::reserve_teams_list,
+    },
+    Tool {
+        name: "game_reserve_team_read",
+        title: "Read a reserve, B-team, U21 or U18 squad, training, dynamics or fixtures",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: reserve::reserve_team_read,
     },
     Tool {
         name: "game_opposition_report_read",

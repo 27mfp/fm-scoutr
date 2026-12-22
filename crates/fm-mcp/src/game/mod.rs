@@ -25,6 +25,7 @@ pub(crate) mod recruitment;
 pub(crate) mod recruitment_evidence;
 pub(crate) mod registration;
 pub(crate) mod report_sections;
+pub(crate) mod reserve;
 pub(crate) mod roles;
 pub(crate) mod save_load;
 pub(crate) mod scouting;

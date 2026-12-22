@@ -291,6 +291,8 @@ pub fn domain_for(name: &str) -> ActionDomain {
         | "game_discipline_read"
         | "game_discipline_manage"
         | "game_youth_candidates_read"
+        | "game_reserve_teams_list"
+        | "game_reserve_team_read"
         | "game_player_talk"
         | "game_player_follow"
         | "game_player_action"
