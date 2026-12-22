@@ -1613,3 +1613,110 @@ fn work_permit_skips_native_fallback_on_visible_fields_identity_error_or_conflic
         assert_eq!(native_called.load(Ordering::SeqCst), 0, "{case}");
     }
 }
+
+#[test]
+fn expiring_contracts_switches_to_fm27_contract_view_and_reads_club_link_and_end_date_text() {
+    use std::sync::{Arc, Mutex};
+    for (view_label, opt_lang) in [("Contract", "en"), ("Contrato", "pt")] {
+        let state = Arc::new(Mutex::new((false, false)));
+        let st = state.clone();
+        let s = ScriptedServer::start(move |line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            let mut guard = st.lock().unwrap();
+            let (dd_open, contract_view) = &mut *guard;
+            let res = match q["op"].as_str().unwrap() {
+                "ui_find" => {
+                    let mut nodes = vec![
+                        el("0/7", "PlayerSearchReport", None, &[]),
+                        el("0/7/1", "ViewDropdown", None, &["PlayerSearchReport"]),
+                        el("0/7/2", "playertable", None, &["PlayerSearchReport"]),
+                        el(
+                            "0/7/2/2/0/0/0/2/0",
+                            "primary-text",
+                            Some("Mauro Icardi"),
+                            &["player-name-button-template", "playertable"],
+                        ),
+                        el(
+                            "0/7/2/2/0/0/1/2/0",
+                            "primary-text",
+                            Some("Bukayo Saka"),
+                            &["player-name-button-template", "playertable"],
+                        ),
+                    ];
+                    if *contract_view {
+                        nodes.extend([
+                            el(
+                                "0/7/2/2/0/0/0/3/0",
+                                "primary-text",
+                                Some("Boca Juniors"),
+                                &["ClubLink", "playertable"],
+                            ),
+                            el(
+                                "0/7/2/2/0/0/0/7/0",
+                                "end-date-text",
+                                Some("31/12/2027"),
+                                &["hasenddate-visible", "playertable"],
+                            ),
+                            el(
+                                "0/7/2/2/0/0/1/3/0",
+                                "primary-text",
+                                Some("Arsenal"),
+                                &["ClubLink", "playertable"],
+                            ),
+                            el(
+                                "0/7/2/2/0/0/1/7/0",
+                                "end-date-text",
+                                Some("31/12/2027"),
+                                &["hasenddate-visible", "playertable"],
+                            ),
+                        ]);
+                    }
+                    if *dd_open {
+                        nodes.push(el("0/22", "FloatingElement", None, &[]));
+                        nodes.push(el("0/22/0", "text", Some(view_label), &["FloatingElement"]));
+                    }
+                    fake::find(&nodes, &q)
+                }
+                "ui_press" => {
+                    match q["path"].as_str().unwrap() {
+                        "0/7/1" => *dd_open = true,
+                        "0/22/0" => {
+                            *dd_open = false;
+                            *contract_view = true;
+                        }
+                        other => panic!("unexpected press {other}"),
+                    }
+                    json!({})
+                }
+                "translations" => json!({"strings": {}}),
+                other => panic!("unexpected op {other}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": res}).to_string()
+        });
+        let _e = BridgeEnv::set(s.addr());
+        let out = engine::execute(
+            "game_expiring_contracts_read",
+            &json!({"managed_club": "Arsenal", "as_of": "2027-06-30", "months": 12, "date_order": "dmy"}),
+        )
+        .unwrap_or_else(|e| panic!("{opt_lang}: {e:?}"));
+        assert_eq!(out["view_switched"], json!(true), "{opt_lang}");
+        assert_eq!(out["observed"], json!(2), "{opt_lang}");
+        assert_eq!(out["unclassified"], json!(0), "{opt_lang}");
+        assert_eq!(out["players"].as_array().unwrap().len(), 1, "{opt_lang}");
+        assert_eq!(
+            out["players"][0]["player"],
+            json!("Mauro Icardi"),
+            "{opt_lang}"
+        );
+        assert_eq!(
+            out["players"][0]["club"],
+            json!("Boca Juniors"),
+            "{opt_lang}"
+        );
+        assert_eq!(
+            out["players"][0]["contract_end"],
+            json!("2027-12-31"),
+            "{opt_lang}"
+        );
+    }
+}
