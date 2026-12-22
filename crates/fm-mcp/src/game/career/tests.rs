@@ -377,15 +377,54 @@ fn meeting_options_group_under_the_title_before_them_in_tree_order() {
 #[test]
 fn a_meeting_choice_is_a_number_or_a_label() {
     let labels = strings(&["Promessa", "Elogio", "Terminar conversa"]);
-    assert_eq!(resolve_choice(&Choice::Index(1), &labels), Some(1));
-    assert_eq!(resolve_choice(&Choice::Index(3), &labels), None);
+    assert_eq!(
+        resolve_choice(&Choice::Index(1), &labels),
+        ChoiceMatch::Matched(1)
+    );
+    assert_eq!(
+        resolve_choice(&Choice::Index(3), &labels),
+        ChoiceMatch::NotFound
+    );
     assert_eq!(
         resolve_choice(&Choice::Label(" elogio ".into()), &labels),
-        Some(1)
+        ChoiceMatch::Matched(1)
     );
-    assert_eq!(resolve_choice(&Choice::Label("Nada".into()), &labels), None);
+    assert_eq!(
+        resolve_choice(&Choice::Label("Nada".into()), &labels),
+        ChoiceMatch::NotFound
+    );
     assert!(is_end_label("Terminar conversa"));
     assert!(!is_end_label("Elogio"));
+
+    // Exact normalized label wins over substring, unique substring matches cleanly, and >1 match
+    // returns Ambiguous listing all matched options.
+    let keen_labels = strings(&[
+        "Muito interessado",
+        "Interessado",
+        "Ligeiramente interessado",
+    ]);
+    assert_eq!(
+        resolve_choice(&Choice::Label("interessado".into()), &keen_labels),
+        ChoiceMatch::Matched(1)
+    );
+    assert_eq!(
+        resolve_choice(&Choice::Label("ligeiramente".into()), &keen_labels),
+        ChoiceMatch::Matched(2)
+    );
+    let ambig_labels = strings(&["Muito interessado", "Ligeiramente interessado"]);
+    assert_eq!(
+        resolve_choice(&Choice::Label("interessado".into()), &ambig_labels),
+        ChoiceMatch::Ambiguous(strings(&["Muito interessado", "Ligeiramente interessado"]))
+    );
+    let en_labels = strings(&["We\u{2019}re very keen to sign him", "Not sure yet"]);
+    assert_eq!(
+        resolve_choice(&Choice::Label("very keen".into()), &en_labels),
+        ChoiceMatch::Matched(0)
+    );
+    assert_eq!(
+        resolve_choice(&Choice::Label("we're very keen".into()), &en_labels),
+        ChoiceMatch::Matched(0)
+    );
 
     let parsed = parse_choices(&json!({"choices": [0, "Elogio"]})).unwrap();
     assert_eq!(
@@ -4540,4 +4579,117 @@ fn round_zero_end_or_exit_buttons_visible_never_reports_concluded_true() {
         assert_eq!(res["rounds"], json!(0), "{panel}");
         assert_eq!(res["concluded"], json!(false), "{panel}");
     }
+}
+
+#[test]
+fn meeting_interact_early_close_uses_named_close_button_and_keeps_concluded_false() {
+    let mut round = 0usize;
+    let mut open = true;
+    let server = ScriptedServer::start(move |line| {
+        let req: Value = serde_json::from_str(line).unwrap();
+        let anchors = [
+            "StandardButton",
+            "SpeakToMeetingAnswerActionButton",
+            "NewsResponseOptionalButtons",
+        ];
+        let mut elements = vec![
+            el("0", "SIElement", QUICK_CHAT, "", &[]),
+            el("0/2/0", "SIText", "text", "Li Wei", &[QUICK_CHAT]),
+            el("0/2/1", "SIText", "text", "€43.5K p/w", &[QUICK_CHAT]),
+            // SIButton directly named `close-button` (not nested under a `close-button` ancestor).
+            el("0/9", "SIButton", CLOSE_BUTTON, "", &[QUICK_CHAT]),
+            el("0/4", "SIElement", MEETING_OPTIONS, "", &[QUICK_CHAT]),
+        ];
+        if round == 0 {
+            elements.push(el(
+                "0/4/0/0/0",
+                "SIText",
+                "text",
+                "We\u{2019}re very keen",
+                &anchors,
+            ));
+            elements.push(el("0/4/0/1/0", "SIText", "text", "Not sure", &anchors));
+        } else {
+            elements.push(el("0/4/0/0/0", "SIText", "text", "Agree", &anchors));
+            elements.push(el("0/4/0/1/0", "SIText", "text", "Walk away", &anchors));
+        }
+        let out = match req["op"].as_str().unwrap() {
+            "game_state" => game_state(if open { &[QUICK_CHAT] } else { &[] }),
+            "ui_find" => find_in(&elements, &req),
+            "ui_press" => {
+                if req["path"] == json!("0/9") {
+                    open = false;
+                } else {
+                    round += 1;
+                }
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        reply(line, out)
+    });
+    let _env = BridgeEnv::set(server.addr());
+
+    let res = meeting_interact(&[json!("very keen")], true).unwrap();
+    assert_eq!(res["closed"], json!(true));
+    assert_eq!(res["concluded"], json!(false));
+    assert_eq!(res["ended_with"], json!(CLOSE_BUTTON));
+    assert_eq!(res["rounds"], json!(1));
+    assert_eq!(presses(&server.requests()), ["0/4/0/0/0", "0/9"]);
+    // Short quick-chat lines ("Li Wei", "€43.5K p/w") are preserved.
+    let prompts = res["final_prompts"].as_array().unwrap();
+    assert!(prompts.contains(&json!("Li Wei")), "{prompts:?}");
+    assert!(prompts.contains(&json!("€43.5K p/w")), "{prompts:?}");
+}
+
+#[test]
+fn meeting_interact_propagates_end_meeting_press_error_without_falling_back_to_close_button() {
+    let server = ScriptedServer::start(move |line| {
+        let req: Value = serde_json::from_str(line).unwrap();
+        let anchors = [
+            "StandardButton",
+            "SpeakToMeetingAnswerActionButton",
+            "NewsResponseOptionalButtons",
+        ];
+        let elements = vec![
+            el("0", "SIElement", QUICK_CHAT, "", &[]),
+            el("0/4", "SIElement", MEETING_OPTIONS, "", &[QUICK_CHAT]),
+            el("0/4/0/0/0", "SIText", "text", "Continue talking", &anchors),
+            el("0/7", "SIElement", QUICK_CHAT_EXIT, "", &[QUICK_CHAT]),
+            el(
+                "0/7/0/0",
+                "SIText",
+                "text",
+                "End Chat",
+                &[OPTION_BUTTON, QUICK_CHAT_EXIT, QUICK_CHAT],
+            ),
+            el("0/9", "SIButton", CLOSE_BUTTON, "", &[QUICK_CHAT]),
+        ];
+        match req["op"].as_str().unwrap() {
+            "game_state" => reply(line, game_state(&[QUICK_CHAT])),
+            "ui_find" => reply(line, find_in(&elements, &req)),
+            "ui_press" => {
+                if req["path"] == json!("0/7/0/0") {
+                    json!({
+                        "id": id_of(line),
+                        "ok": false,
+                        "error": "bridge timeout pressing End Chat"
+                    })
+                    .to_string()
+                } else {
+                    panic!("must not fall back to pressing {:?}", req["path"]);
+                }
+            }
+            op => panic!("unexpected op {op}"),
+        }
+    });
+    let _env = BridgeEnv::set(server.addr());
+
+    let err = meeting_interact(&[], true).unwrap_err();
+    assert!(
+        err.message.contains("bridge timeout"),
+        "expected bridge error to propagate, got: {}",
+        err.message
+    );
+    assert_eq!(presses(&server.requests()), ["0/7/0/0"]);
 }

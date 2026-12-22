@@ -184,8 +184,10 @@ fn text_arg<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
 fn norm(text: &str) -> String {
     text.trim()
         .trim_end_matches(['!', '.', '…'])
-        .trim()
-        .replace('\u{2019}', "'")
+        .replace(['\u{2018}', '\u{2019}'], "'")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
         .to_lowercase()
 }
 
@@ -2186,11 +2188,83 @@ fn parse_choices(arguments: &Value) -> Result<Option<Vec<Choice>>, ToolError> {
         .map(Some)
 }
 
-/// The position among `labels` a choice names, or `None` when it is out of range or unknown.
-fn resolve_choice(choice: &Choice, labels: &[String]) -> Option<usize> {
+/// Result of matching a caller's [`Choice`] against the options currently displayed on screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ChoiceMatch {
+    Matched(usize),
+    NotFound,
+    Ambiguous(Vec<String>),
+}
+
+/// Resolve `choice` against `labels`:
+/// - `Choice::Index(i)` matches `i` when in range.
+/// - `Choice::Label(s)` matches (1) an exact normalized label first, then (2) a unique
+///   case-insensitive normalized substring, returning [`ChoiceMatch::Ambiguous`] listing all
+///   matched labels if more than one option matches.
+fn resolve_choice(choice: &Choice, labels: &[String]) -> ChoiceMatch {
     match choice {
-        Choice::Index(index) => (*index < labels.len()).then_some(*index),
-        Choice::Label(label) => position(labels, label),
+        Choice::Index(index) => {
+            if *index < labels.len() {
+                ChoiceMatch::Matched(*index)
+            } else {
+                ChoiceMatch::NotFound
+            }
+        }
+        Choice::Label(label) => {
+            let want = norm(label);
+            if want.is_empty() {
+                return ChoiceMatch::NotFound;
+            }
+            if let Some(idx) = labels.iter().position(|candidate| norm(candidate) == want) {
+                return ChoiceMatch::Matched(idx);
+            }
+            let matches: Vec<(usize, &String)> = labels
+                .iter()
+                .enumerate()
+                .filter(|(_, candidate)| norm(candidate).contains(&want))
+                .collect();
+            match matches.as_slice() {
+                [(idx, _)] => ChoiceMatch::Matched(*idx),
+                [] => ChoiceMatch::NotFound,
+                many => ChoiceMatch::Ambiguous(many.iter().map(|(_, s)| (*s).clone()).collect()),
+            }
+        }
+    }
+}
+
+fn resolve_choice_or_err(
+    choice: &Choice,
+    labels: &[String],
+    round: usize,
+    transcript: &[Value],
+) -> Result<usize, ToolError> {
+    let want = match choice {
+        Choice::Index(index) => format!("option {index}"),
+        Choice::Label(label) => label.clone(),
+    };
+    let step = format!("round {}", round + 1);
+    match resolve_choice(choice, labels) {
+        ChoiceMatch::Matched(idx) => Ok(idx),
+        ChoiceMatch::NotFound => Err(with_extra(
+            invalid_choice(&step, &want, labels),
+            vec![("transcript", json!(transcript))],
+        )),
+        ChoiceMatch::Ambiguous(matched) => Err(with_extra(
+            ToolError::invalid(
+                format!(
+                    "{step}: {want:?} matches {} options ({}); pass a more specific substring, the exact label, or a 0-based index",
+                    matched.len(),
+                    matched.join(", ")
+                ),
+                "Pass a 0-based option index, an exact label, or a unique substring matching only one option.",
+            )
+            .with_details(json!({
+                "step": step,
+                "matched": matched,
+                "options": labels,
+            })),
+            vec![("transcript", json!(transcript))],
+        )),
     }
 }
 
@@ -2394,19 +2468,25 @@ fn read_meeting(panel: &str) -> Result<Vec<Group>, ToolError> {
     Ok(group_options(&titles, &options))
 }
 
-/// Read the latest speaker / question lines displayed on the open meeting or job-interview card.
-fn read_meeting_prompts(panel: &str) -> Result<Vec<String>, ToolError> {
+/// Read the latest speaker / question lines displayed on the open meeting, quick-chat, or
+/// job-interview card. Quick-chat and player/agent cards relax the length floor so short agent
+/// names, roles (e.g. `"Lee's agent"`), and compact demand values (e.g. `"€43.5K p/w"`) are kept.
+pub(crate) fn read_meeting_prompts(panel: &str) -> Result<Vec<String>, ToolError> {
     let Some(root) = shown(json!({ "name": panel, "limit": 2 }))?
         .into_iter()
         .next()
     else {
         return Ok(Vec::new());
     };
+    let quick_chat_like = panel == QUICK_CHAT || panel == PLAYER_MEETING;
     let mut lines = Vec::new();
     for text in shown(json!({ "type": "SIText", "under": root.path, "limit": 80 }))? {
         if text.under(MEETING_OPTIONS)
             || text.under(MEETING_SUB_ACTIONS)
             || text.under(OPTION_BUTTON)
+            || text.under(QUICK_CHAT_EXIT)
+            || text.name.as_deref() == Some(CLOSE_BUTTON)
+            || text.under(CLOSE_BUTTON)
         {
             continue;
         }
@@ -2414,7 +2494,12 @@ fn read_meeting_prompts(panel: &str) -> Result<Vec<String>, ToolError> {
             continue;
         };
         let cleaned = strip_markup(raw).trim().to_string();
-        if cleaned.len() >= 12 && !lines.contains(&cleaned) {
+        let keep = if quick_chat_like {
+            cleaned.chars().count() >= 2 && cleaned.chars().any(char::is_alphanumeric)
+        } else {
+            cleaned.len() >= 12
+        };
+        if keep && !lines.contains(&cleaned) {
             lines.push(cleaned);
         }
     }
@@ -2481,15 +2566,15 @@ fn read_card(panel: &str) -> Result<Card, ToolError> {
     ))
 }
 
-/// Close the card: the end option when it is on screen, a sole leave option when no dialogue
-/// choices remain after at least one round, or the card's exit otherwise. Returns the closing
-/// label and whether that control itself proves a clean terminal finish.
-fn end_meeting(
+/// Locate the meeting's end option, sole leave option (after at least one round), or panel exit
+/// control. Returns `Ok(None)` specifically when no end/exit control exists; propagates any bridge
+/// error immediately.
+fn find_meeting_end(
     panel: &str,
     groups: &[Group],
     round: usize,
     left_by_choice: bool,
-) -> Result<(String, bool), ToolError> {
+) -> Result<Option<(String, Element, bool)>, ToolError> {
     let can_conclude = round > 0 && !left_by_choice;
     let options = flat(groups);
     let end = options
@@ -2501,24 +2586,37 @@ fn end_meeting(
         && !options.is_empty()
         && options.iter().all(|option| is_leave_label(&option.label)))
     .then(|| options[0]);
-    let (label, element, terminal) = match end.or(sole_leave) {
-        Some(option) => (
+    match end.or(sole_leave) {
+        Some(option) => Ok(Some((
             option.label.clone(),
             Element::parse(&json!({ "path": option.path, "shown": true })),
             can_conclude,
-        ),
+        ))),
         None => match meeting_exit(panel)? {
             Some((label, exit)) => {
                 let terminal = can_conclude && label != "exit";
-                (label, exit, terminal)
+                Ok(Some((label, exit, terminal)))
             }
-            None => {
-                return Err(not_confirmed(
-                    "meeting",
-                    "the meeting offers neither an end option nor an exit",
-                ));
-            }
+            None => Ok(None),
         },
+    }
+}
+
+/// Close the card: the end option when it is on screen, a sole leave option when no dialogue
+/// choices remain after at least one round, or the card's exit otherwise. Returns the closing
+/// label and whether that control itself proves a clean terminal finish.
+fn end_meeting(
+    panel: &str,
+    groups: &[Group],
+    round: usize,
+    left_by_choice: bool,
+) -> Result<(String, bool), ToolError> {
+    let Some((label, element, terminal)) = find_meeting_end(panel, groups, round, left_by_choice)?
+    else {
+        return Err(not_confirmed(
+            "meeting",
+            "the meeting offers neither an end option nor an exit",
+        ));
     };
     press(&element)?;
     pause();
@@ -2665,16 +2763,7 @@ pub fn meeting(arguments: &Value) -> ToolResult {
             .as_ref()
             .and_then(|given| given.get(round).cloned())
             .unwrap_or(Choice::Index(0));
-        let picked = resolve_choice(&choice, &labels).ok_or_else(|| {
-            let want = match &choice {
-                Choice::Index(index) => format!("option {index}"),
-                Choice::Label(label) => label.clone(),
-            };
-            with_extra(
-                invalid_choice(&format!("round {}", round + 1), &want, &labels),
-                vec![("transcript", json!(transcript))],
-            )
-        })?;
+        let picked = resolve_choice_or_err(&choice, &labels, round, &transcript)?;
         let option = options[picked];
         let has_dialogue_options = options
             .iter()
@@ -2794,7 +2883,7 @@ pub(crate) fn meeting_interact(choices: &[Value], close_after: bool) -> ToolResu
                 return Ok(json!({
                     "open": false,
                     "closed": true,
-                    "concluded": true,
+                    "concluded": round > 0 && !left_by_choice,
                     "panel": meeting_panel,
                     "rounds": round,
                     "ended_with": Value::Null,
@@ -2806,11 +2895,10 @@ pub(crate) fn meeting_interact(choices: &[Value], close_after: bool) -> ToolResu
             Card::Exit => {
                 let final_prompts = read_meeting_prompts(&meeting_panel)?;
                 let (end, end_terminal) = end_meeting(&meeting_panel, &[], round, left_by_choice)?;
-                wait_for_panel_closed("meeting", &meeting_panel)?;
                 return Ok(json!({
                     "open": false,
                     "closed": true,
-                    "concluded": end_terminal || (round > 0 && !left_by_choice),
+                    "concluded": end_terminal || (!left_by_choice && (round > 0 || is_end_label(&end))),
                     "panel": meeting_panel,
                     "rounds": round,
                     "ended_with": end,
@@ -2824,16 +2912,7 @@ pub(crate) fn meeting_interact(choices: &[Value], close_after: bool) -> ToolResu
         let prompts = read_meeting_prompts(&meeting_panel)?;
         let options = flat(&groups);
         let labels: Vec<String> = options.iter().map(|o| o.label.clone()).collect();
-        let picked = resolve_choice(choice, &labels).ok_or_else(|| {
-            let want = match choice {
-                Choice::Index(index) => format!("option {index}"),
-                Choice::Label(label) => label.clone(),
-            };
-            with_extra(
-                invalid_choice(&format!("round {}", round + 1), &want, &labels),
-                vec![("transcript", json!(transcript))],
-            )
-        })?;
+        let picked = resolve_choice_or_err(choice, &labels, round, &transcript)?;
         let option = options[picked];
         let has_dialogue_options = options
             .iter()
@@ -2895,11 +2974,10 @@ pub(crate) fn meeting_interact(choices: &[Value], close_after: bool) -> ToolResu
             let final_prompts = read_meeting_prompts(&meeting_panel)?;
             if close_after || round > 0 {
                 let (end, end_terminal) = end_meeting(&meeting_panel, &[], round, left_by_choice)?;
-                wait_for_panel_closed("meeting", &meeting_panel)?;
                 Ok(json!({
                     "open": false,
                     "closed": true,
-                    "concluded": end_terminal || (round > 0 && !left_by_choice),
+                    "concluded": end_terminal || (!left_by_choice && (round > 0 || is_end_label(&end))),
                     "panel": meeting_panel,
                     "rounds": round,
                     "ended_with": end,
@@ -2925,10 +3003,15 @@ pub(crate) fn meeting_interact(choices: &[Value], close_after: bool) -> ToolResu
             let final_prompts = read_meeting_prompts(&meeting_panel)?;
             let remaining = groups_json(&groups);
             if close_after {
-                let (end, terminal) =
-                    match end_meeting(&meeting_panel, &groups, round, left_by_choice) {
-                        Ok(res) => res,
-                        Err(_) => {
+                let (end, concluded) =
+                    match find_meeting_end(&meeting_panel, &groups, round, left_by_choice)? {
+                        Some((label, element, terminal)) => {
+                            press(&element)?;
+                            pause();
+                            wait_for_panel_closed("meeting", &meeting_panel)?;
+                            (label, terminal)
+                        }
+                        None => {
                             let card = shown(json!({ "name": meeting_panel, "limit": 2 }))?
                                 .into_iter()
                                 .next()
@@ -2939,7 +3022,11 @@ pub(crate) fn meeting_interact(choices: &[Value], close_after: bool) -> ToolResu
                                 json!({ "type": "SIButton", "under": card.path, "limit": 40 }),
                             )?
                             .into_iter()
-                            .find(|b| b.enabled && b.under("close-button"))
+                            .find(|b| {
+                                b.enabled
+                                    && (b.name.as_deref() == Some(CLOSE_BUTTON)
+                                        || b.under(CLOSE_BUTTON))
+                            })
                             .ok_or_else(|| {
                                 not_confirmed(
                                     "meeting",
@@ -2949,13 +3036,15 @@ pub(crate) fn meeting_interact(choices: &[Value], close_after: bool) -> ToolResu
                             press(&close_btn)?;
                             pause();
                             wait_for_panel_closed("meeting", &meeting_panel)?;
-                            ("close-button".to_string(), round > 0 && !left_by_choice)
+                            // Closing early via close-button while dialogue options remain is
+                            // an abort/dismissal, not a concluded conversation.
+                            (CLOSE_BUTTON.to_string(), false)
                         }
                     };
                 Ok(json!({
                     "open": false,
                     "closed": true,
-                    "concluded": terminal || (round > 0 && !left_by_choice),
+                    "concluded": concluded,
                     "panel": meeting_panel,
                     "rounds": round,
                     "ended_with": end,
