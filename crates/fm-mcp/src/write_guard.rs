@@ -276,6 +276,9 @@ fn native_flag(name: &str, arguments: &Value) -> NativeFlag {
         "game_trade_offer" => {
             if str_arg(arguments, "action").is_some_and(|a| a.eq_ignore_ascii_case("counter")) {
                 NativeFlag::SubmitDryRun
+            } else if str_arg(arguments, "action").is_some_and(|a| a.eq_ignore_ascii_case("accept"))
+            {
+                NativeFlag::ApplyDryRun
             } else {
                 NativeFlag::GuardOnly
             }
@@ -722,6 +725,15 @@ mod tests {
             enforce_and_prepare(shortlist, &json!({"players": ["A", "B"]})).unwrap(),
             GuardDecision::Run(json!({"players": ["A", "B"]}))
         );
+        let trade = find("game_trade_offer").unwrap();
+        assert_eq!(
+            enforce_and_prepare(trade, &json!({"action": "accept", "index": 0})).unwrap(),
+            GuardDecision::Run(json!({"action": "accept", "index": 0}))
+        );
+        assert!(matches!(
+            enforce_and_prepare(trade, &json!({"action": "reject", "index": 0})).unwrap(),
+            GuardDecision::DryRun(_)
+        ));
     }
 
     #[test]

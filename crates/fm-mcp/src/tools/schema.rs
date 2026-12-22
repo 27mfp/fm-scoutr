@@ -873,7 +873,11 @@ pub fn list() -> Vec<Value> {
              message's \"Ver Prop.\" action: a trade (TradeOfferTool, kind trade: what each club \
              gives) or a cash offer (TransferOfferTool, kind transfer: the club, the player, the \
              terms and the costs), with the Director of Football's advice and the actions; \
-             optionally answer it. accept and reject cannot be taken back; advice, on a trade only, \
+             optionally answer it. accept and reject cannot be taken back; when a counteroffer \
+             reply card (TransferOfferTool) shows no card-level accept button and index or \
+             message_id was passed, action accept falls back to the inbox message's unique enabled \
+             Accept option (apply: false previews without mutating; apply: true dispatches and \
+             verifies responded: true via inbox_list). advice, on a trade only, \
              asks the Director of Football first and keeps the offer open. counter, on a cash or \
              loan offer only, edits its terms (the kind is the card's: a loan's loan_terms, \
              clauses and loan_options, a transfer's fee, fees and clauses; or the Director of \
@@ -3801,40 +3805,63 @@ pub fn output(name: &str) -> Value {
             "dialog": {"type": ["object", "null"], "description": "The game's save-first question and the answer given, when it asked."},
             "next_step": {"type": "string"}
         }),
-        "game_trade_offer" => json!({
-            "kind": {"type": "string", "enum": ["trade", "transfer", "loan"], "description": "trade (TradeOfferTool) or a cash or loan offer (transfer, TransferOfferTool); counter replies transfer or loan, after the card's terms."},
-            "title": {"type": ["string", "null"]},
-            "speaker": {"type": ["string", "null"]},
-            "role": {"type": ["string", "null"]},
-            "advice": {"type": "array", "items": {"type": "string"}},
-            "actions": {"type": "array", "items": {"type": "string"}},
-            "receive": {"type": "object", "description": "What the club would receive: {club, items [{kind, value}]}."},
-            "give": {"type": "object", "description": "What the club would give: {club, items [{kind, value}]}."},
-            "club": {"type": ["string", "null"], "description": "A cash offer: the club offering."},
-            "player": {"type": ["string", "null"], "description": "A cash offer: the club's player it is for."},
-            "terms": {"type": "array", "description": "A cash offer: each term's label and the values shown under it (fee, instalments, add-ons)."},
-            "transfer_cost": {"type": ["object", "null"], "description": "A cash offer: the fee, {text, euros}."},
-            "total_cost": {"type": ["object", "null"], "description": "A cash offer: the fee with every add-on, {text, euros}."},
-            "notes": {"type": "array", "items": {"type": "string"}, "description": "A cash offer: the Director of Football's notes (deadline, sell-on, solidarity)."},
-            "pressed": {"type": ["string", "null"]},
-            "dialog": {"type": ["object", "null"]},
-            "offer": {"type": "object", "description": "After an answer: the offer as it was read before it."},
-            "request": {"type": "object", "description": "shop: your trade request as it was read before it was sent."},
-            "closed": {"type": "boolean", "description": "After an answer: whether the card closed."},
-            "offered": {"type": "array", "description": "counter: the offer's terms as the card opened."},
-            "used_suggestion": {"type": ["string", "null"], "description": "counter: the suggestion action pressed."},
-            "fee": {"type": ["object", "null"], "description": "counter: the fee set and the amount the card shows."},
-            "terms_set": {"type": "array", "items": {"type": "object"}, "description": "counter: each requested term as read back."},
-            "loan_terms": {"type": "array", "items": {"type": "object"}, "description": "counter on a loan: the loan's rows after the edits."},
-            "clauses": {"type": "array", "items": {"type": "object"}, "description": "counter: the clauses after the edits."},
-            "loan_options": {"type": "array", "items": {"type": "object"}, "description": "counter on a loan: the options after the edits."},
-            "fees": {"type": "array", "items": {"type": "object"}, "description": "counter on a transfer: the additional fees after the edits."},
-            "submitted": {"type": "boolean", "description": "counter: whether the counteroffer was sent."},
-            "undone": {"type": "integer", "description": "counter preview: the Undo presses that restored the offer's terms."},
-            "actions_restored": {"type": "array", "items": {"type": "string"}, "description": "counter preview: the card's actions after the undo, the ones it opened with."},
-            "message": {"type": ["object", "null"], "description": "counter sent: the offer's message read again, {index, title, body, responded}."},
-            "next_step": {"type": "string"}
-        }),
+        "game_trade_offer" => {
+            let mut props = serde_json::Map::new();
+            for part in [
+                json!({
+                    "kind": {"type": "string", "enum": ["trade", "transfer", "loan"], "description": "trade (TradeOfferTool) or a cash or loan offer (transfer, TransferOfferTool); counter replies transfer or loan, after the card's terms."},
+                    "title": {"type": ["string", "null"]},
+                    "speaker": {"type": ["string", "null"]},
+                    "role": {"type": ["string", "null"]},
+                    "advice": {"type": "array", "items": {"type": "string"}},
+                    "actions": {"type": "array", "items": {"type": "string"}},
+                    "receive": {"type": "object", "description": "What the club would receive: {club, items [{kind, value}]}."},
+                    "give": {"type": "object", "description": "What the club would give: {club, items [{kind, value}]}."},
+                    "club": {"type": ["string", "null"], "description": "A cash offer: the club offering."},
+                    "player": {"type": ["string", "null"], "description": "A cash offer: the club's player it is for."},
+                    "terms": {"type": "array", "description": "A cash offer: each term's label and the values shown under it (fee, instalments, add-ons)."},
+                    "transfer_cost": {"type": ["object", "null"], "description": "A cash offer: the fee, {text, euros}."},
+                    "total_cost": {"type": ["object", "null"], "description": "A cash offer: the fee with every add-on, {text, euros}."},
+                    "notes": {"type": "array", "items": {"type": "string"}, "description": "A cash offer: the Director of Football's notes (deadline, sell-on, solidarity)."}
+                }),
+                json!({
+                    "applied": {"type": "boolean", "description": "accept: false on dry-run preview, true once applied."},
+                    "dry_run": {"type": "boolean", "description": "accept preview: true when apply is false."},
+                    "via": {"type": "string", "enum": ["card", "inbox_option"], "description": "accept: whether the offer was accepted via the card button or via the inbox message's Accept option fallback."},
+                    "action_label": {"type": ["string", "null"], "description": "accept preview on card: the matched card action label."},
+                    "option_index": {"type": "integer", "description": "accept via inbox_option: the matched inbox option index."},
+                    "option_label": {"type": "string", "description": "accept via inbox_option: the matched inbox option label."},
+                    "index": {"type": "integer", "description": "accept via inbox_option: the verified inbox message index."},
+                    "message_id": {"type": "string", "description": "accept via inbox_option: the verified stable inbox message id."},
+                    "response": {"type": "object", "description": "accept via inbox_option: the raw inbox_respond bridge receipt."}
+                }),
+                json!({
+                    "pressed": {"type": ["string", "null"]},
+                    "dialog": {"type": ["object", "null"]},
+                    "offer": {"type": "object", "description": "After an answer: the offer as it was read before it."},
+                    "request": {"type": "object", "description": "shop: your trade request as it was read before it was sent."},
+                    "closed": {"type": "boolean", "description": "After an answer: whether the card closed."},
+                    "offered": {"type": "array", "description": "counter: the offer's terms as the card opened."},
+                    "used_suggestion": {"type": ["string", "null"], "description": "counter: the suggestion action pressed."},
+                    "fee": {"type": ["object", "null"], "description": "counter: the fee set and the amount the card shows."},
+                    "terms_set": {"type": "array", "items": {"type": "object"}, "description": "counter: each requested term as read back."},
+                    "loan_terms": {"type": "array", "items": {"type": "object"}, "description": "counter on a loan: the loan's rows after the edits."},
+                    "clauses": {"type": "array", "items": {"type": "object"}, "description": "counter: the clauses after the edits."},
+                    "loan_options": {"type": "array", "items": {"type": "object"}, "description": "counter on a loan: the options after the edits."},
+                    "fees": {"type": "array", "items": {"type": "object"}, "description": "counter on a transfer: the additional fees after the edits."},
+                    "submitted": {"type": "boolean", "description": "counter: whether the counteroffer was sent."},
+                    "undone": {"type": "integer", "description": "counter preview: the Undo presses that restored the offer's terms."},
+                    "actions_restored": {"type": "array", "items": {"type": "string"}, "description": "counter preview: the card's actions after the undo, the ones it opened with."},
+                    "message": {"type": ["object", "null"], "description": "counter sent: the offer's message read again, {index, title, body, responded}."},
+                    "next_step": {"type": "string"}
+                }),
+            ] {
+                if let Value::Object(map) = part {
+                    props.extend(map);
+                }
+            }
+            Value::Object(props)
+        }
         "game_meeting" => json!({
             "closed": {"type": "boolean"},
             "concluded": {"type": "boolean", "description": "False when the meeting was left by its exit: its message still waits, and reopening it resumes the conversation."},

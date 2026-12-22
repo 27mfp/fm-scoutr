@@ -3609,6 +3609,867 @@ fn contract_negotiate_output_schema_declares_the_new_term_and_type_fields() {
     }
 }
 
+#[test]
+fn inbox_accept_option_matching_en_pt_localized_and_fail_closed_cases() {
+    let opt = |index: i64, label: &str, action_id: i64, response_value: i64, dispatchable: bool| {
+        json!({
+            "index": index,
+            "label": label,
+            "action_id": action_id,
+            "response_id": 1,
+            "response_value": response_value,
+            "disabled": false,
+            "simple": true,
+            "needs_popup": false,
+            "needs_navigation": !dispatchable,
+            "requires_confirmation": false,
+            "dispatchable": dispatchable,
+        })
+    };
+    let before = json!({"actions": ["Negotiate Offer"]});
+
+    // EN "Accept" and PT "Aceitar" match uniquely and never match Reject/Negotiate/View/Board/Withdraw.
+    for (accept_label, reject_label, view_label) in [
+        ("Accept", "Reject", "View Offer"),
+        ("Aceitar", "Rejeitar", "Ver Prop."),
+        ("Accept Offer", "Reject Offer", "View Offer"),
+        ("Aceitar Proposta", "Rejeitar Proposta", "Ver Proposta"),
+    ] {
+        let reply = json!({
+            "index": 0,
+            "can_respond": true,
+            "responded": false,
+            "note": null,
+            "options": [
+                opt(0, view_label, 6, -1, false),
+                opt(1, reject_label, -1, 1, true),
+                opt(2, accept_label, -1, 2, true),
+            ]
+        });
+        let (idx, label, _) =
+            trade::inbox_accept_option_from(&reply, 0, &before).expect(accept_label);
+        assert_eq!(idx, 2);
+        assert_eq!(label, accept_label);
+    }
+
+    // Bound RESPONSE_ACCEPT ("ngap") matches even in another language without string table.
+    let bound_reply = json!({
+        "index": 0,
+        "can_respond": true,
+        "responded": false,
+        "note": null,
+        "options": [
+            opt(0, "Angebot ansehen", 6, -1, false),
+            opt(1, "Ablehnen", -1, 1_852_273_258_i64, true),
+            opt(2, "Annehmen", -1, 1_852_268_912_i64, true),
+        ]
+    });
+    let (idx, label, _) = trade::inbox_accept_option_from(&bound_reply, 0, &before).unwrap();
+    assert_eq!(idx, 2);
+    assert_eq!(label, "Annehmen");
+
+    // Localized via ADR 0013 string table (id 21117 -> "Annehmen").
+    labels::testing::set(&[(21117, "Annehmen")]);
+    let localized_reply = json!({
+        "index": 0,
+        "can_respond": true,
+        "responded": false,
+        "note": null,
+        "options": [
+            opt(0, "Angebot ansehen", 6, -1, false),
+            opt(1, "Annehmen", -1, 2, true),
+        ]
+    });
+    let localized_res = trade::inbox_accept_option_from(&localized_reply, 0, &before);
+    labels::testing::set(&[]);
+    let (idx, label, _) = localized_res.unwrap();
+    assert_eq!(idx, 1);
+    assert_eq!(label, "Annehmen");
+
+    // Non-accept options must NEVER match.
+    for bad in [
+        opt(0, "Reject", -1, 1, true),
+        opt(0, "Rejeitar", -1, 1, true),
+        opt(0, "Negotiate Offer", -1, 1_852_272_231_i64, true),
+        opt(0, "Negociar Proposta", -1, 2, true),
+        opt(0, "View Offer", 6, 2, true),
+        opt(0, "Interact with Board", 19, 2, true),
+        opt(0, "Withdraw", -1, 3, true),
+        opt(0, "Desistir", -1, 3, true),
+        opt(0, "Accept All", -1, 2, true),
+        opt(0, "Aceitar Todas", -1, 2, true),
+        opt(0, "Accept", -1, 1_852_273_258_i64, true), // RESPONSE_REJECT FourCC overrides label
+    ] {
+        assert!(!trade::is_inbox_accept_option(&bad), "must not match {bad}");
+    }
+
+    // Fail closed: 0 accept options -> InvalidArgument.
+    let no_accept = json!({
+        "index": 0,
+        "can_respond": true,
+        "responded": false,
+        "note": null,
+        "options": [
+            opt(0, "Interact with Board", 19, -2, false),
+            opt(1, "View Offer", 6, -1, false),
+            opt(2, "Withdraw", -1, 3, true),
+        ]
+    });
+    assert_eq!(
+        trade::inbox_accept_option_from(&no_accept, 0, &before)
+            .unwrap_err()
+            .code,
+        Code::InvalidArgument
+    );
+
+    // Fail closed: >1 accept options -> PreconditionFailed.
+    let ambiguous = json!({
+        "index": 0,
+        "can_respond": true,
+        "responded": false,
+        "note": null,
+        "options": [
+            opt(0, "Accept", -1, 2, true),
+            opt(1, "Accept Offer", -1, 3, true),
+        ]
+    });
+    assert_eq!(
+        trade::inbox_accept_option_from(&ambiguous, 0, &before)
+            .unwrap_err()
+            .code,
+        Code::PreconditionFailed
+    );
+
+    // Fail closed: disabled or non-dispatchable accept option -> PreconditionFailed.
+    let mut disabled = opt(0, "Accept", -1, 2, true);
+    disabled["disabled"] = json!(true);
+    let disabled_reply = json!({
+        "index": 0,
+        "can_respond": true,
+        "responded": false,
+        "note": null,
+        "options": [disabled]
+    });
+    assert_eq!(
+        trade::inbox_accept_option_from(&disabled_reply, 0, &before)
+            .unwrap_err()
+            .code,
+        Code::PreconditionFailed
+    );
+
+    // Fail closed: already responded or note present -> PreconditionFailed.
+    let already_responded = json!({
+        "index": 0,
+        "can_respond": true,
+        "responded": true,
+        "note": null,
+        "options": [opt(0, "Accept", -1, 2, true)]
+    });
+    assert_eq!(
+        trade::inbox_accept_option_from(&already_responded, 0, &before)
+            .unwrap_err()
+            .code,
+        Code::PreconditionFailed
+    );
+}
+
+#[test]
+fn trade_offer_counteroffer_reply_accept_preview_en_and_pt() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    };
+
+    for (card_action, view_lbl, reject_lbl, accept_lbl, title) in [
+        (
+            "Negotiate Offer",
+            "View Offer",
+            "Reject",
+            "Accept",
+            "Santa Clara reply to counteroffer for Afonso Ferreirinha",
+        ),
+        (
+            "Negociar Proposta",
+            "Ver Prop.",
+            "Rejeitar",
+            "Aceitar",
+            "Santa Clara responde à contraproposta por Afonso Ferreirinha",
+        ),
+    ] {
+        let respond_calls = Arc::new(AtomicU32::new(0));
+        let press_calls = Arc::new(AtomicU32::new(0));
+        let respond_srv = respond_calls.clone();
+        let press_srv = press_calls.clone();
+        let card_action_s = card_action.to_string();
+        let view_s = view_lbl.to_string();
+        let reject_s = reject_lbl.to_string();
+        let accept_s = accept_lbl.to_string();
+        let title_s = title.to_string();
+
+        let server = ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let result = match request["op"].as_str().unwrap() {
+                "game_state" => json!({"phase": "in_game", "open_panels": [OFFER_TOOL]}),
+                "ui_bindings" => json!({
+                    "records": [
+                        {"path": "x.NewsResponseOptionalButtons1.items0.0.Action", "record": {"ActionTitle": card_action_s, "ActionResponseValue": 1_852_272_231_i64}}
+                    ]
+                }),
+                "inbox_list" => json!({
+                    "partial": false,
+                    "messages": [{
+                        "index": 0,
+                        "id": "500:1",
+                        "title": title_s,
+                        "body": "Santa Clara have responded to our counteroffer for Afonso Ferreirinha.",
+                        "can_respond": true,
+                        "responded": false
+                    }]
+                }),
+                "inbox_options" => {
+                    assert_eq!(request["index"], json!(0));
+                    assert_eq!(request["chain"], json!(true));
+                    json!({
+                        "index": 0,
+                        "can_respond": true,
+                        "responded": false,
+                        "note": null,
+                        "options": [
+                            {"index": 0, "label": view_s, "action_id": 6, "response_id": -1, "response_value": -1, "disabled": false, "simple": false, "needs_popup": false, "needs_navigation": true, "requires_confirmation": false, "dispatchable": false},
+                            {"index": 1, "label": reject_s, "action_id": -1, "response_id": 1, "response_value": 1, "disabled": false, "simple": true, "needs_popup": false, "needs_navigation": false, "requires_confirmation": false, "dispatchable": true},
+                            {"index": 2, "label": accept_s, "action_id": -1, "response_id": 1, "response_value": 2, "disabled": false, "simple": true, "needs_popup": false, "needs_navigation": false, "requires_confirmation": false, "dispatchable": true}
+                        ]
+                    })
+                }
+                "ui_find" => match (request["name"].as_str(), request["under"].as_str()) {
+                    (Some(OFFER_TOOL), _) => json!({"matches": [
+                        {"path": "0/offer", "name": OFFER_TOOL, "type": "Panel", "shown": true, "enabled": true}
+                    ]}),
+                    (None, Some("0/offer")) => json!({"matches": [
+                        {"path": "0/offer/a1", "name": "text", "type": "SIText", "text": card_action_s, "shown": true, "enabled": true, "ancestors": ["TitleFrame", "StandardButton"]},
+                        {"path": "0/offer/club", "name": "club-player-text", "type": "SIText", "text": "Santa Clara", "shown": true, "enabled": true},
+                        {"path": "0/offer/player", "name": "player-text", "type": "SIText", "text": "(Afonso Ferreirinha)", "shown": true, "enabled": true}
+                    ]}),
+                    other => panic!("unexpected ui_find {other:?}"),
+                },
+                "inbox_respond" => {
+                    respond_srv.fetch_add(1, Ordering::SeqCst);
+                    panic!("inbox_respond must never be called on apply: false")
+                }
+                "ui_press" => {
+                    press_srv.fetch_add(1, Ordering::SeqCst);
+                    panic!("ui_press must never be called on apply: false")
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let preview = trade::trade_offer(&json!({
+            "action": "accept",
+            "index": 0,
+            "message_id": "500:1",
+            "apply": false
+        }))
+        .unwrap();
+        assert_eq!(preview["applied"], json!(false));
+        assert_eq!(preview["dry_run"], json!(true));
+        assert_eq!(preview["via"], json!("inbox_option"));
+        assert_eq!(preview["option_label"], json!(accept_lbl));
+        assert_eq!(preview["option_index"], json!(2));
+        assert_eq!(preview["index"], json!(0));
+        assert_eq!(preview["message_id"], json!("500:1"));
+        assert_eq!(preview["closed"], json!(false));
+        assert_eq!(preview["pressed"], Value::Null);
+        assert_eq!(preview["offer"]["club"], json!("Santa Clara"));
+        assert_eq!(respond_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(press_calls.load(Ordering::SeqCst), 0);
+        crate::tools::assert_reply_declared("game_trade_offer", &preview);
+    }
+}
+
+#[test]
+fn trade_offer_counteroffer_reply_accept_apply_en_verifies_responded_readback() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    };
+
+    let card_open = Arc::new(AtomicBool::new(true));
+    let responded = Arc::new(AtomicBool::new(false));
+    let post_dispatch_reads = Arc::new(AtomicU32::new(0));
+    let respond_calls = Arc::new(AtomicU32::new(0));
+
+    let card_open_srv = card_open.clone();
+    let responded_srv = responded.clone();
+    let post_reads_srv = post_dispatch_reads.clone();
+    let respond_srv = respond_calls.clone();
+
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => {
+                let panels = if card_open_srv.load(Ordering::SeqCst) {
+                    vec![OFFER_TOOL]
+                } else {
+                    vec!["PortalMessagesTool"]
+                };
+                json!({"phase": "in_game", "open_panels": panels})
+            }
+            "ui_bindings" => json!({
+                "records": [
+                    {"path": "x.NewsResponseOptionalButtons1.items0.0.Action", "record": {"ActionTitle": "Negotiate Offer", "ActionResponseValue": 1_852_272_231_i64}}
+                ]
+            }),
+            "inbox_list" => {
+                let is_responded = if responded_srv.load(Ordering::SeqCst) {
+                    // Simulate eventual consistency: first read still false, second read true.
+                    post_reads_srv.fetch_add(1, Ordering::SeqCst) >= 1
+                } else {
+                    false
+                };
+                json!({
+                    "partial": false,
+                    "messages": [{
+                        "index": 0,
+                        "id": "600:1",
+                        "title": "Santa Clara respond to counteroffer for Afonso Ferreirinha",
+                        "body": "Santa Clara have improved their offer for Afonso Ferreirinha.",
+                        "can_respond": !is_responded,
+                        "responded": is_responded
+                    }]
+                })
+            }
+            "inbox_options" => json!({
+                "index": 0,
+                "can_respond": true,
+                "responded": false,
+                "note": null,
+                "options": [
+                    {"index": 0, "label": "View Offer", "action_id": 6, "response_id": -1, "response_value": -1, "disabled": false, "simple": false, "needs_popup": false, "needs_navigation": true, "requires_confirmation": false, "dispatchable": false},
+                    {"index": 1, "label": "Reject", "action_id": -1, "response_id": 1, "response_value": 1, "disabled": false, "simple": true, "needs_popup": false, "needs_navigation": false, "requires_confirmation": false, "dispatchable": true},
+                    {"index": 2, "label": "Accept", "action_id": -1, "response_id": 1, "response_value": 2, "disabled": false, "simple": true, "needs_popup": false, "needs_navigation": false, "requires_confirmation": false, "dispatchable": true}
+                ]
+            }),
+            "ui_find" => match (request["name"].as_str(), request["under"].as_str()) {
+                (Some(OFFER_TOOL), _) => json!({"matches": [
+                    {"path": "0/offer", "name": OFFER_TOOL, "type": "Panel", "shown": true, "enabled": true}
+                ]}),
+                (None, Some("0/offer")) => json!({"matches": [
+                    {"path": "0/offer/a1", "name": "text", "type": "SIText", "text": "Negotiate Offer", "shown": true, "enabled": true, "ancestors": ["TitleFrame", "StandardButton"]},
+                    {"path": "0/offer/club", "name": "club-player-text", "type": "SIText", "text": "Santa Clara", "shown": true, "enabled": true},
+                    {"path": "0/offer/player", "name": "player-text", "type": "SIText", "text": "(Afonso Ferreirinha)", "shown": true, "enabled": true}
+                ]}),
+                (Some(BACK_BUTTON), _) => json!({"matches": [
+                    {"path": "0/bar/back", "name": BACK_BUTTON, "type": "SIButton", "shown": true, "enabled": true}
+                ]}),
+                other => panic!("unexpected ui_find {other:?}"),
+            },
+            "ui_press" => {
+                assert_eq!(request["path"], json!("0/bar/back"));
+                card_open_srv.store(false, Ordering::SeqCst);
+                json!({"pressed": true})
+            }
+            "inbox_respond" => {
+                assert!(
+                    !card_open_srv.load(Ordering::SeqCst),
+                    "card closed before dispatch"
+                );
+                assert_eq!(request["index"], json!(0));
+                assert_eq!(request["option_index"], json!(2));
+                assert_eq!(request["confirm"], json!(true));
+                assert_eq!(request["accept_confirmation"], json!(true));
+                respond_srv.fetch_add(1, Ordering::SeqCst);
+                responded_srv.store(true, Ordering::SeqCst);
+                json!({"dispatched": true, "responded": true, "can_respond": false, "verified": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let accepted = trade::trade_offer(&json!({
+        "action": "accept",
+        "index": 0,
+        "message_id": "600:1",
+        "apply": true
+    }))
+    .unwrap();
+    assert_eq!(accepted["applied"], json!(true));
+    assert_eq!(accepted["via"], json!("inbox_option"));
+    assert_eq!(accepted["pressed"], json!("Accept"));
+    assert_eq!(accepted["option_label"], json!("Accept"));
+    assert_eq!(accepted["option_index"], json!(2));
+    assert_eq!(accepted["index"], json!(0));
+    assert_eq!(accepted["message_id"], json!("600:1"));
+    assert_eq!(accepted["closed"], json!(true));
+    assert_eq!(accepted["message"]["responded"], json!(true));
+    assert_eq!(respond_calls.load(Ordering::SeqCst), 1);
+    assert!(!card_open.load(Ordering::SeqCst));
+    assert!(post_dispatch_reads.load(Ordering::SeqCst) >= 2);
+    crate::tools::assert_reply_declared("game_trade_offer", &accepted);
+}
+
+#[test]
+fn trade_offer_counteroffer_reply_accept_apply_pt_with_reindexed_message_id() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    };
+
+    let card_open = Arc::new(AtomicBool::new(true));
+    let responded = Arc::new(AtomicBool::new(false));
+    let respond_calls = Arc::new(AtomicU32::new(0));
+
+    let card_open_srv = card_open.clone();
+    let responded_srv = responded.clone();
+    let respond_srv = respond_calls.clone();
+
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => {
+                let panels = if card_open_srv.load(Ordering::SeqCst) {
+                    vec![OFFER_TOOL]
+                } else {
+                    vec!["PortalMessagesTool"]
+                };
+                json!({"phase": "in_game", "open_panels": panels})
+            }
+            "ui_bindings" => json!({
+                "records": [
+                    {"path": "x.NewsResponseOptionalButtons1.items0.0.Action", "record": {"ActionTitle": "Negociar Proposta", "ActionResponseValue": 1_852_272_231_i64}}
+                ]
+            }),
+            "inbox_list" => {
+                let is_responded = responded_srv.load(Ordering::SeqCst);
+                json!({
+                    "partial": false,
+                    "messages": [
+                        {
+                            "index": 0,
+                            "id": "700:0",
+                            "title": "Relatório de treino",
+                            "body": "Resumo semanal.",
+                            "can_respond": false,
+                            "responded": false
+                        },
+                        {
+                            "index": 1,
+                            "id": "700:7",
+                            "title": "Santa Clara responde à contraproposta por Afonso Ferreirinha",
+                            "body": "O Santa Clara apresentou nova resposta por Afonso Ferreirinha.",
+                            "can_respond": !is_responded,
+                            "responded": is_responded
+                        }
+                    ]
+                })
+            }
+            "inbox_options" => {
+                assert_eq!(request["index"], json!(1), "resolved by stable message_id");
+                json!({
+                    "index": 1,
+                    "can_respond": true,
+                    "responded": false,
+                    "note": null,
+                    "options": [
+                        {"index": 0, "label": "Ver Prop.", "action_id": 6, "response_id": -1, "response_value": -1, "disabled": false, "simple": false, "needs_popup": false, "needs_navigation": true, "requires_confirmation": false, "dispatchable": false},
+                        {"index": 1, "label": "Rejeitar", "action_id": -1, "response_id": 1, "response_value": 1, "disabled": false, "simple": true, "needs_popup": false, "needs_navigation": false, "requires_confirmation": false, "dispatchable": true},
+                        {"index": 2, "label": "Aceitar", "action_id": -1, "response_id": 1, "response_value": 2, "disabled": false, "simple": true, "needs_popup": false, "needs_navigation": false, "requires_confirmation": false, "dispatchable": true}
+                    ]
+                })
+            }
+            "ui_find" => match (request["name"].as_str(), request["under"].as_str()) {
+                (Some(OFFER_TOOL), _) => json!({"matches": [
+                    {"path": "0/offer", "name": OFFER_TOOL, "type": "Panel", "shown": true, "enabled": true}
+                ]}),
+                (None, Some("0/offer")) => json!({"matches": [
+                    {"path": "0/offer/a1", "name": "text", "type": "SIText", "text": "Negociar Proposta", "shown": true, "enabled": true, "ancestors": ["TitleFrame", "StandardButton"]},
+                    {"path": "0/offer/club", "name": "club-player-text", "type": "SIText", "text": "Santa Clara", "shown": true, "enabled": true},
+                    {"path": "0/offer/player", "name": "player-text", "type": "SIText", "text": "(Afonso Ferreirinha)", "shown": true, "enabled": true}
+                ]}),
+                (Some(BACK_BUTTON), _) => json!({"matches": [
+                    {"path": "0/bar/back", "name": BACK_BUTTON, "type": "SIButton", "shown": true, "enabled": true}
+                ]}),
+                other => panic!("unexpected ui_find {other:?}"),
+            },
+            "ui_press" => {
+                assert_eq!(request["path"], json!("0/bar/back"));
+                card_open_srv.store(false, Ordering::SeqCst);
+                json!({"pressed": true})
+            }
+            "inbox_respond" => {
+                assert_eq!(request["index"], json!(1));
+                assert_eq!(request["option_index"], json!(2));
+                respond_srv.fetch_add(1, Ordering::SeqCst);
+                responded_srv.store(true, Ordering::SeqCst);
+                json!({"dispatched": true, "responded": true, "can_respond": false, "verified": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    // Caller passes stale index 0, but message_id "700:7" resolves to index 1.
+    let accepted = trade::trade_offer(&json!({
+        "action": "accept",
+        "index": 0,
+        "message_id": "700:7",
+        "apply": true
+    }))
+    .unwrap();
+    assert_eq!(accepted["applied"], json!(true));
+    assert_eq!(accepted["via"], json!("inbox_option"));
+    assert_eq!(accepted["pressed"], json!("Aceitar"));
+    assert_eq!(accepted["option_label"], json!("Aceitar"));
+    assert_eq!(accepted["index"], json!(1));
+    assert_eq!(accepted["message_id"], json!("700:7"));
+    assert_eq!(accepted["message"]["responded"], json!(true));
+    assert_eq!(respond_calls.load(Ordering::SeqCst), 1);
+    crate::tools::assert_reply_declared("game_trade_offer", &accepted);
+}
+
+#[test]
+fn trade_offer_accept_refuses_when_neither_card_nor_inbox_has_accept() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    };
+
+    for (card_action, board_lbl, view_lbl, withdraw_lbl) in [
+        (
+            "Negotiate Offer",
+            "Interact with Board",
+            "View Offer",
+            "Withdraw",
+        ),
+        (
+            "Negociar Proposta",
+            "Interagir com a Direcção",
+            "Ver Prop.",
+            "Desistir",
+        ),
+    ] {
+        let respond_calls = Arc::new(AtomicU32::new(0));
+        let respond_srv = respond_calls.clone();
+        let card_s = card_action.to_string();
+        let board_s = board_lbl.to_string();
+        let view_s = view_lbl.to_string();
+        let withdraw_s = withdraw_lbl.to_string();
+
+        let server = ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let result = match request["op"].as_str().unwrap() {
+                "game_state" => json!({"phase": "in_game", "open_panels": [OFFER_TOOL]}),
+                "ui_bindings" => json!({
+                    "records": [
+                        {"path": "x.NewsResponseOptionalButtons1.items0.0.Action", "record": {"ActionTitle": card_s, "ActionResponseValue": 1_852_272_231_i64}}
+                    ]
+                }),
+                "inbox_list" => json!({
+                    "partial": false,
+                    "messages": [{
+                        "index": 0,
+                        "id": "800:1",
+                        "title": "Rosario Central willing to discuss deal for Franco Cervi",
+                        "body": "Rosario Central are willing to discuss a deal for Franco Cervi.",
+                        "can_respond": true,
+                        "responded": false
+                    }]
+                }),
+                "inbox_options" => json!({
+                    "index": 0,
+                    "can_respond": true,
+                    "responded": false,
+                    "note": null,
+                    "options": [
+                        {"index": 0, "label": board_s, "action_id": 19, "response_id": -1, "response_value": -2, "disabled": false, "simple": false, "needs_popup": false, "needs_navigation": true, "requires_confirmation": false, "dispatchable": false},
+                        {"index": 1, "label": view_s, "action_id": 6, "response_id": -1, "response_value": -1, "disabled": false, "simple": false, "needs_popup": false, "needs_navigation": true, "requires_confirmation": false, "dispatchable": false},
+                        {"index": 2, "label": withdraw_s, "action_id": -1, "response_id": 1, "response_value": 3, "disabled": false, "simple": true, "needs_popup": false, "needs_navigation": false, "requires_confirmation": false, "dispatchable": true}
+                    ]
+                }),
+                "ui_find" => match (request["name"].as_str(), request["under"].as_str()) {
+                    (Some(OFFER_TOOL), _) => json!({"matches": [
+                        {"path": "0/offer", "name": OFFER_TOOL, "type": "Panel", "shown": true, "enabled": true}
+                    ]}),
+                    (None, Some("0/offer")) => json!({"matches": [
+                        {"path": "0/offer/a1", "name": "text", "type": "SIText", "text": card_s, "shown": true, "enabled": true, "ancestors": ["TitleFrame", "StandardButton"]},
+                        {"path": "0/offer/club", "name": "club-player-text", "type": "SIText", "text": "Rosario Central", "shown": true, "enabled": true},
+                        {"path": "0/offer/player", "name": "player-text", "type": "SIText", "text": "(Franco Cervi)", "shown": true, "enabled": true}
+                    ]}),
+                    other => panic!("unexpected ui_find {other:?}"),
+                },
+                "inbox_respond" => {
+                    respond_srv.fetch_add(1, Ordering::SeqCst);
+                    panic!("inbox_respond must never be called without an accept option")
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        for apply in [false, true] {
+            let err = trade::trade_offer(&json!({
+                "action": "accept",
+                "index": 0,
+                "message_id": "800:1",
+                "apply": apply
+            }))
+            .unwrap_err();
+            assert_eq!(err.code, Code::InvalidArgument);
+            assert!(
+                err.message.contains("no accept option"),
+                "got {}",
+                err.message
+            );
+        }
+        assert_eq!(respond_calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
+fn trade_offer_accept_refuses_when_index_and_message_id_omitted() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => json!({"phase": "in_game", "open_panels": [OFFER_TOOL]}),
+            "ui_bindings" => json!({
+                "records": [
+                    {"path": "x.NewsResponseOptionalButtons1.items0.0.Action", "record": {"ActionTitle": "Negotiate Offer", "ActionResponseValue": 1_852_272_231_i64}}
+                ]
+            }),
+            "ui_find" => match (request["name"].as_str(), request["under"].as_str()) {
+                (Some(OFFER_TOOL), _) => json!({"matches": [
+                    {"path": "0/offer", "name": OFFER_TOOL, "type": "Panel", "shown": true, "enabled": true}
+                ]}),
+                (None, Some("0/offer")) => json!({"matches": [
+                    {"path": "0/offer/a1", "name": "text", "type": "SIText", "text": "Negotiate Offer", "shown": true, "enabled": true, "ancestors": ["TitleFrame", "StandardButton"]},
+                    {"path": "0/offer/club", "name": "club-player-text", "type": "SIText", "text": "Santa Clara", "shown": true, "enabled": true},
+                    {"path": "0/offer/player", "name": "player-text", "type": "SIText", "text": "(Afonso Ferreirinha)", "shown": true, "enabled": true}
+                ]}),
+                other => panic!("unexpected ui_find {other:?}"),
+            },
+            op => panic!("unexpected op {op} (must not probe inbox without index/message_id)"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    for apply in [false, true] {
+        let err = trade::trade_offer(&json!({
+            "action": "accept",
+            "apply": apply
+        }))
+        .unwrap_err();
+        assert_eq!(err.code, Code::InvalidArgument);
+        assert!(
+            err.message.contains("the offer shows no \"accept\" action"),
+            "got {}",
+            err.message
+        );
+    }
+}
+
+#[test]
+fn trade_offer_accept_refuses_when_message_id_shifted_before_dispatch() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    };
+
+    let card_open = Arc::new(AtomicBool::new(true));
+    let shifted = Arc::new(AtomicBool::new(false));
+    let respond_calls = Arc::new(AtomicU32::new(0));
+
+    let card_open_srv = card_open.clone();
+    let shifted_srv = shifted.clone();
+    let respond_srv = respond_calls.clone();
+
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => {
+                let panels = if card_open_srv.load(Ordering::SeqCst) {
+                    vec![OFFER_TOOL]
+                } else {
+                    vec!["PortalMessagesTool"]
+                };
+                json!({"phase": "in_game", "open_panels": panels})
+            }
+            "ui_bindings" => json!({
+                "records": [
+                    {"path": "x.NewsResponseOptionalButtons1.items0.0.Action", "record": {"ActionTitle": "Negotiate Offer", "ActionResponseValue": 1_852_272_231_i64}}
+                ]
+            }),
+            "inbox_list" => {
+                if shifted_srv.load(Ordering::SeqCst) {
+                    // A new message arrived at index 0 right before dispatch, pushing 900:1 to index 1!
+                    json!({
+                        "partial": false,
+                        "messages": [
+                            {
+                                "index": 0,
+                                "id": "900:99",
+                                "title": "Another club offer for a different player",
+                                "body": "New offer arrived.",
+                                "can_respond": true,
+                                "responded": false
+                            },
+                            {
+                                "index": 1,
+                                "id": "900:1",
+                                "title": "Santa Clara respond to counteroffer for Afonso Ferreirinha",
+                                "body": "Santa Clara have improved their offer for Afonso Ferreirinha.",
+                                "can_respond": true,
+                                "responded": false
+                            }
+                        ]
+                    })
+                } else {
+                    json!({
+                        "partial": false,
+                        "messages": [{
+                            "index": 0,
+                            "id": "900:1",
+                            "title": "Santa Clara respond to counteroffer for Afonso Ferreirinha",
+                            "body": "Santa Clara have improved their offer for Afonso Ferreirinha.",
+                            "can_respond": true,
+                            "responded": false
+                        }]
+                    })
+                }
+            }
+            "inbox_options" => json!({
+                "index": 0,
+                "can_respond": true,
+                "responded": false,
+                "note": null,
+                "options": [
+                    {"index": 0, "label": "View Offer", "action_id": 6, "response_id": -1, "response_value": -1, "disabled": false, "simple": false, "needs_popup": false, "needs_navigation": true, "requires_confirmation": false, "dispatchable": false},
+                    {"index": 1, "label": "Accept", "action_id": -1, "response_id": 1, "response_value": 2, "disabled": false, "simple": true, "needs_popup": false, "needs_navigation": false, "requires_confirmation": false, "dispatchable": true}
+                ]
+            }),
+            "ui_find" => match (request["name"].as_str(), request["under"].as_str()) {
+                (Some(OFFER_TOOL), _) => json!({"matches": [
+                    {"path": "0/offer", "name": OFFER_TOOL, "type": "Panel", "shown": true, "enabled": true}
+                ]}),
+                (None, Some("0/offer")) => json!({"matches": [
+                    {"path": "0/offer/a1", "name": "text", "type": "SIText", "text": "Negotiate Offer", "shown": true, "enabled": true, "ancestors": ["TitleFrame", "StandardButton"]},
+                    {"path": "0/offer/club", "name": "club-player-text", "type": "SIText", "text": "Santa Clara", "shown": true, "enabled": true},
+                    {"path": "0/offer/player", "name": "player-text", "type": "SIText", "text": "(Afonso Ferreirinha)", "shown": true, "enabled": true}
+                ]}),
+                (Some(BACK_BUTTON), _) => json!({"matches": [
+                    {"path": "0/bar/back", "name": BACK_BUTTON, "type": "SIButton", "shown": true, "enabled": true}
+                ]}),
+                other => panic!("unexpected ui_find {other:?}"),
+            },
+            "ui_press" => {
+                assert_eq!(request["path"], json!("0/bar/back"));
+                card_open_srv.store(false, Ordering::SeqCst);
+                shifted_srv.store(true, Ordering::SeqCst);
+                json!({"pressed": true})
+            }
+            "inbox_respond" => {
+                respond_srv.fetch_add(1, Ordering::SeqCst);
+                panic!("inbox_respond must never fire after message_id shifted")
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let err = trade::trade_offer(&json!({
+        "action": "accept",
+        "index": 0,
+        "message_id": "900:1",
+        "apply": true
+    }))
+    .unwrap_err();
+    assert_eq!(err.code, Code::PreconditionFailed);
+    assert!(err.message.contains("shifted"), "got {}", err.message);
+    assert_eq!(respond_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn trade_offer_card_level_accept_respects_apply_flag() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    };
+
+    let open = Arc::new(AtomicBool::new(true));
+    let presses = Arc::new(AtomicU32::new(0));
+    let open_srv = open.clone();
+    let presses_srv = presses.clone();
+
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => {
+                let panels = if open_srv.load(Ordering::SeqCst) {
+                    vec![OFFER_TOOL]
+                } else {
+                    vec!["PortalScreen"]
+                };
+                json!({"phase": "in_game", "open_panels": panels})
+            }
+            "ui_bindings" => json!({
+                "records": [
+                    {"path": "x.NewsResponseOptionalButtons1.items0.0.Action", "record": {"ActionTitle": "Accept Offer", "ActionResponseValue": 1_852_268_912_i64}},
+                    {"path": "x.NewsResponseOptionalButtons1.items0.1.Action", "record": {"ActionTitle": "Reject Offer", "ActionResponseValue": 1_852_273_258_i64}}
+                ]
+            }),
+            "ui_find" => match (request["name"].as_str(), request["under"].as_str()) {
+                (Some(OFFER_TOOL), _) => json!({"matches": [
+                    {"path": "0/offer", "name": OFFER_TOOL, "type": "Panel", "shown": true, "enabled": true}
+                ]}),
+                (None, Some("0/offer")) => json!({"matches": [
+                    {"path": "0/offer/a1", "name": "text", "type": "SIText", "text": "Accept Offer", "shown": true, "enabled": true, "ancestors": ["TitleFrame", "StandardButton"]},
+                    {"path": "0/offer/a2", "name": "text", "type": "SIText", "text": "Reject Offer", "shown": true, "enabled": true, "ancestors": ["TitleFrame", "StandardButton"]},
+                    {"path": "0/offer/club", "name": "club-player-text", "type": "SIText", "text": "Stoke", "shown": true, "enabled": true},
+                    {"path": "0/offer/player", "name": "player-text", "type": "SIText", "text": "(Lawrence Ennali)", "shown": true, "enabled": true}
+                ]}),
+                other => panic!("unexpected ui_find {other:?}"),
+            },
+            "ui_press" => {
+                assert_eq!(request["path"], json!("0/offer/a1"));
+                presses_srv.fetch_add(1, Ordering::SeqCst);
+                open_srv.store(false, Ordering::SeqCst);
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+
+    let preview = trade::trade_offer(&json!({"action": "accept", "apply": false})).unwrap();
+    assert_eq!(preview["applied"], json!(false));
+    assert_eq!(preview["dry_run"], json!(true));
+    assert_eq!(preview["via"], json!("card"));
+    assert_eq!(preview["action_label"], json!("Accept Offer"));
+    assert_eq!(preview["pressed"], Value::Null);
+    assert_eq!(presses.load(Ordering::SeqCst), 0);
+    assert!(open.load(Ordering::SeqCst));
+    crate::tools::assert_reply_declared("game_trade_offer", &preview);
+
+    let applied = trade::trade_offer(&json!({"action": "accept", "apply": true})).unwrap();
+    assert_eq!(applied["applied"], json!(true));
+    assert_eq!(applied["via"], json!("card"));
+    assert_eq!(applied["pressed"], json!("Accept Offer"));
+    assert_eq!(applied["closed"], json!(true));
+    assert_eq!(presses.load(Ordering::SeqCst), 1);
+    assert!(!open.load(Ordering::SeqCst));
+    crate::tools::assert_reply_declared("game_trade_offer", &applied);
+}
+
 mod bug_history;
 
 mod contract_cards;
