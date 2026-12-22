@@ -98,8 +98,62 @@ fn pick_opposition_report_entry(entries: &[Element]) -> Option<&Element> {
         .find(|el| plain(el).is_some_and(|t| labels::is_label(&t, &REPORT_ENTRY_KEY)))
 }
 
+/// Pick the Data Hub submenu `NavEntry` inside the `FloatingElement` opened by clicking Data Hub
+/// on FM27 (`Key Findings`, `Last Match`, `Team Analytics`, `Player Analytics`, `Formation
+/// Analysis`, `Goal Analysis`, `Set Piece Analysis` — or localized equivalents). If a specific
+/// `requested_tab` uniquely matches one entry label, pick it; otherwise pick slot 0
+/// (`Key Findings` / `Conclusões Importantes`), which is language-neutral.
+fn pick_data_hub_menu_entry(entries: &[Element], requested_tab: Option<&str>) -> Option<Element> {
+    if let Some(wanted) = requested_tab.map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = wanted.to_lowercase();
+        let exact: Vec<&Element> = entries
+            .iter()
+            .filter(|el| plain(el).is_some_and(|t| t.to_lowercase() == lower))
+            .collect();
+        if exact.len() == 1 {
+            return Some(exact[0].clone());
+        }
+        let partial: Vec<&Element> = entries
+            .iter()
+            .filter(|el| plain(el).is_some_and(|t| t.to_lowercase().contains(&lower)))
+            .collect();
+        if partial.len() == 1 {
+            return Some(partial[0].clone());
+        }
+    }
+    entries.first().cloned()
+}
+
+/// Find the deepest visible `FloatingElement` submenu entries (`NavEntry`, falling back to
+/// `SIText`) currently open on screen.
+fn poll_data_hub_menu_entries() -> Result<Option<(String, Vec<Element>)>, ToolError> {
+    poll_for(MENU_TRIES, || {
+        let Some(menu) = find(json!({ "name": MENU, "limit": 4 }))?
+            .into_iter()
+            .find(|el| el.shown && el.children > 0)
+        else {
+            return Ok(None);
+        };
+        let level = format!("{}/{}", menu.path, menu.children.saturating_sub(1));
+        let navs = shown(json!({ "name": "NavEntry", "under": level, "limit": 30 }))?;
+        if !navs.is_empty() {
+            return Ok(Some((menu.path, navs)));
+        }
+        let navs_all = shown(json!({ "name": "NavEntry", "under": menu.path, "limit": 30 }))?;
+        if !navs_all.is_empty() {
+            return Ok(Some((menu.path, navs_all)));
+        }
+        let texts = shown(json!({ "type": "SIText", "under": menu.path, "limit": 30 }))?;
+        Ok((!texts.is_empty()).then_some((menu.path, texts)))
+    })
+}
+
 /// Open the Data Hub (`TacticalPlannerTool` -> Data Hub), the analysts' report on the club itself.
-fn open_data_hub() -> Result<String, ToolError> {
+/// On FM27 build 27314995+ (both EN and PT), pressing Data Hub on the tactics secondary bar opens
+/// a 7-item `FloatingElement` submenu (`Key Findings` / `Conclusões Importantes`, etc.); pressing
+/// an entry inside it opens the `"Data Hub"` panel (#423). Narrow windows may first open a
+/// `More`/`Mais` overflow menu containing the Data Hub entry.
+fn open_data_hub(requested_tab: Option<&str>) -> Result<String, ToolError> {
     if !panel_open(DATA_HUB)? {
         let bar = ensure_tactics_bar()?;
         let tab = wait_for(STEP, "the Data Hub tab showing", || {
@@ -107,28 +161,35 @@ fn open_data_hub() -> Result<String, ToolError> {
             Ok(pick_data_hub_tab(&tabs).cloned())
         })?;
         press(&tab)?;
-        // On narrow/tiled windows, slot 5 is the `Mais`/`More` overflow dropdown rather than
-        // Data Hub itself: if a `FloatingElement` menu opens instead of `Data Hub`, pick the
-        // Data Hub entry inside it.
         if !panel_open(DATA_HUB)?
-            && let Some(menu) = poll_for(MENU_TRIES, || {
-                Ok(find(json!({ "name": MENU, "limit": 4 }))?
-                    .into_iter()
-                    .find(|el| el.shown)
-                    .map(|el| el.path))
-            })?
-            && let Some(entry) = shown(json!({ "type": "SIText", "under": menu, "limit": 30 }))?
-                .into_iter()
-                .find(|el| plain(el).is_some_and(|t| labels::is_label(&t, &DATA_HUB_KEY)))
+            && let Some((menu_path, entries)) = poll_data_hub_menu_entries()?
         {
-            press(&entry)?;
+            // Narrow-window overflow menu (`Mais`/`More`) lists Data Hub itself first.
+            let overflow_hit = entries
+                .iter()
+                .find(|el| plain(el).is_some_and(|t| labels::is_label(&t, &DATA_HUB_KEY)))
+                .cloned();
+            if let Some(entry) = overflow_hit {
+                press(&entry)?;
+                if !panel_open(DATA_HUB)?
+                    && let Some((_, sub_entries)) = poll_data_hub_menu_entries()?
+                    && let Some(sub) = pick_data_hub_menu_entry(&sub_entries, requested_tab)
+                {
+                    press(&sub)?;
+                }
+            } else if let Some(entry) = pick_data_hub_menu_entry(&entries, requested_tab) {
+                let _ = menu_path;
+                press(&entry)?;
+            }
         }
         wait_for_panel(STEP, DATA_HUB)?;
     }
-    find(json!({ "name": DATA_HUB, "limit": 3 }))?
-        .into_iter()
-        .next()
-        .map(|el| el.path)
+    let matches = find(json!({ "name": DATA_HUB, "limit": 5 }))?;
+    matches
+        .iter()
+        .find(|el| el.shown)
+        .or_else(|| matches.first())
+        .map(|el| el.path.clone())
         .ok_or_else(|| not_confirmed(STEP, "the Data Hub is open but not found"))
 }
 
@@ -598,12 +659,9 @@ pub(crate) fn parse_conclusions(texts: &[Element]) -> Value {
 /// or the texts of another tab (last match, team and player analyses, formation, goals, set
 /// pieces).
 pub fn data_hub_read(arguments: &Value) -> ToolResult {
-    let root = open_data_hub()?;
-    read_tab(
-        ReportRoot::DataHub(&root),
-        tab_arg(arguments),
-        parse_conclusions,
-    )
+    let tab = tab_arg(arguments);
+    let root = open_data_hub(tab)?;
+    read_tab(ReportRoot::DataHub(&root), tab, parse_conclusions)
 }
 
 #[cfg(test)]

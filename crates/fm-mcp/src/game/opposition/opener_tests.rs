@@ -270,3 +270,172 @@ fn club_data_hub_retains_its_separate_navigation_contract() {
     assert_eq!(sent.len(), 1);
     assert!(sent[0].get("expect").is_none());
 }
+
+#[test]
+fn data_hub_opens_through_fm27_floating_nav_entry_dropdown_in_en_and_pt() {
+    use std::sync::{Arc, Mutex};
+
+    for (lang, entries, expected_pressed_idx, req_tab) in [
+        (
+            "en_default",
+            vec![
+                "Key Findings",
+                "Last Match",
+                "Team Analytics",
+                "Player Analytics",
+                "Formation Analysis",
+                "Goal Analysis",
+                "Set Piece Analysis",
+            ],
+            0usize,
+            None,
+        ),
+        (
+            "pt_default",
+            vec![
+                "Conclusões Importantes",
+                "Último Jogo",
+                "Análises de Equipa",
+                "Análises de Jogadores",
+                "Análise da Formação",
+                "Análise dos Golos",
+                "Análise das Bolas Paradas",
+            ],
+            0usize,
+            None,
+        ),
+        (
+            "en_requested_tab",
+            vec![
+                "Key Findings",
+                "Last Match",
+                "Team Analytics",
+                "Player Analytics",
+                "Formation Analysis",
+                "Goal Analysis",
+                "Set Piece Analysis",
+            ],
+            5usize,
+            Some("Goal Analysis"),
+        ),
+    ] {
+        let state = Arc::new(Mutex::new((false, false, Vec::<String>::new())));
+        let st = state.clone();
+        let menu_labels: Vec<String> = entries.into_iter().map(String::from).collect();
+        let server = ScriptedServer::start(move |line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            let mut guard = st.lock().unwrap();
+            let (menu_open, hub_open, pressed) = &mut *guard;
+            let reply = match q["op"].as_str().unwrap() {
+                "game_state" => {
+                    let mut panels = vec!["TacticalPlannerTool"];
+                    if *hub_open {
+                        panels.push("Data Hub");
+                    }
+                    json!({ "is_live_match": false, "open_panels": panels })
+                }
+                "ui_find" => {
+                    let mut nodes = vec![
+                        element("0/5", Some("TacticalPlannerTool"), "View", None, &[]),
+                        element(
+                            "0/5/bar",
+                            Some("SecondaryNavigationBarTabs"),
+                            "View",
+                            None,
+                            &["TacticalPlannerTool"],
+                        ),
+                    ];
+                    for (i, label) in [
+                        "Overview",
+                        "Set Pieces",
+                        "Penalties",
+                        "Opposition",
+                        "Tactics Feedback",
+                        "Data Hub",
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        nodes.push(element(
+                            &format!("0/5/bar/{i}"),
+                            Some("text"),
+                            "SIText",
+                            Some(label),
+                            &["SecondaryNavigationBarTabs"],
+                        ));
+                    }
+                    if *menu_open {
+                        let mut fl = element("0/22", Some("FloatingElement"), "View", None, &[]);
+                        fl["children"] = json!(1);
+                        nodes.push(fl);
+                        for (i, label) in menu_labels.iter().enumerate() {
+                            nodes.push(element(
+                                &format!("0/22/0/{i}"),
+                                Some("NavEntry"),
+                                "SIButton",
+                                Some(label),
+                                &["FloatingElement"],
+                            ));
+                        }
+                    }
+                    if *hub_open {
+                        nodes.push(element("0/9", Some("Data Hub"), "View", None, &[]));
+                        for (i, label) in menu_labels.iter().enumerate() {
+                            nodes.push(element(
+                                &format!("0/9/h0/{i}"),
+                                Some(TAB_TITLE),
+                                "SIText",
+                                Some(label),
+                                &["TabButtons", "Data Hub"],
+                            ));
+                        }
+                        nodes.push(element(
+                            "0/9/body",
+                            Some("text"),
+                            "SIText",
+                            Some("Club summary text"),
+                            &["Data Hub"],
+                        ));
+                    }
+                    find(&nodes, &q)
+                }
+                "ui_press" => {
+                    let p = q["path"].as_str().unwrap().to_string();
+                    if p == "0/5/bar/5" {
+                        *menu_open = true;
+                    } else if p.starts_with("0/22/0/") {
+                        *menu_open = false;
+                        *hub_open = true;
+                    }
+                    pressed.push(p);
+                    json!({ "via": "SIButton.Submit" })
+                }
+                "translations" => json!({ "strings": {} }),
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id_of(line), "ok": true, "result": reply }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let args = match req_tab {
+            Some(t) => json!({ "tab": t }),
+            None => json!({}),
+        };
+        let out = engine::execute("game_data_hub_read", &args)
+            .unwrap_or_else(|e| panic!("{lang}: {e:?}"));
+        let pressed = state.lock().unwrap().2.clone();
+        assert_eq!(
+            pressed[0], "0/5/bar/5",
+            "{lang}: should press Data Hub secondary tab first"
+        );
+        assert_eq!(
+            pressed[1],
+            format!("0/22/0/{expected_pressed_idx}"),
+            "{lang}: should press expected FloatingElement NavEntry"
+        );
+        if let Some(t) = req_tab {
+            assert_eq!(out["tab"], t, "{lang}");
+        } else {
+            assert!(out.get("summary").is_some(), "{lang}: overview parsed");
+        }
+    }
+}
