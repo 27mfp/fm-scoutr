@@ -239,6 +239,7 @@ fn native_flag(name: &str, arguments: &Value) -> NativeFlag {
             }
         }
         "game_agent_offers_manage" => NativeFlag::ConfirmDryRun,
+        "game_transferroom_manage" => NativeFlag::ApplyDryRun,
         "game_match_sub"
         | "game_match_tactics"
         | "game_scouting_manage"

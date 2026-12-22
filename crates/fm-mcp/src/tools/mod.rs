@@ -270,6 +270,14 @@ pub const TOOLS: &[Tool] = &[
         run: transferroom::transferroom_read,
     },
     Tool {
+        name: "game_transferroom_manage",
+        title: "Create, edit or delete TransferRoom In requirements",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: transferroom::transferroom_manage,
+    },
+    Tool {
         name: "game_scout_reports_read",
         title: "Read scout player recommendations",
         backend: Backend::GameBridge,
