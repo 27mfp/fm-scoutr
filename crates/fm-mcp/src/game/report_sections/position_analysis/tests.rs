@@ -2,6 +2,7 @@ use crate::{
     engine,
     game::{
         bridge::tests::{BridgeEnv, ScriptedServer, id_of},
+        labels,
         ui::fake::{element, find},
     },
     reply::{Code, ToolResult},
@@ -17,6 +18,13 @@ const SECTION: &str = "0/2/0/1/2";
 const SLOTS: [&str; 14] = [
     "ST", "AML", "AMC", "AMR", "ML", "MC", "MR", "WBL", "DM", "WBR", "DL", "DC", "DR", "GK",
 ];
+const PT_COMPACT_LABELS: [&str; 14] = [
+    "PL", "MOE", "MOC", "MOD", "ME", "MC", "MD", "DAE", "MD", "DAD", "DE", "DC", "DD", "GR",
+];
+const PT_LONG_LABELS: [&str; 14] = [
+    "PL (C)", "MO (E)", "MO (C)", "MO (D)", "M (E)", "M (C)", "M (D)", "DA (E)", "MD", "DA (D)",
+    "D (E)", "D (C)", "D (D)", "GR",
+];
 // Santa Clara, Goal Analysis → Positions, English. The first diagram has a
 // named PositionsTemplate wrapper; the second has no such named ancestor.
 const COUNTS: [[u32; 14]; 2] = [
@@ -24,7 +32,12 @@ const COUNTS: [[u32; 14]; 2] = [
     [12, 1, 2, 0, 0, 5, 0, 0, 1, 0, 1, 0, 1, 0],
 ];
 
-fn fixture() -> Vec<Value> {
+fn fixture_with(
+    outer_title: &str,
+    subtab_caption: &str,
+    headings: [&str; 2],
+    labels_for_slots: [&str; 14],
+) -> Vec<Value> {
     let nav = ["GoalAnalysis", "TabButtons", "TeamReport"];
     let mut outer = element(
         "0/1",
@@ -57,7 +70,7 @@ fn fixture() -> Vec<Value> {
             "0/1/0",
             Some("navigation-tab-title-text"),
             "SIText",
-            Some("Goal Analysis"),
+            Some(outer_title),
             &nav,
         ),
         element(
@@ -72,7 +85,7 @@ fn fixture() -> Vec<Value> {
             &format!("{BUTTON}/0"),
             None,
             "SIText",
-            Some("Positions"),
+            Some(subtab_caption),
             &[
                 "PositionsButton",
                 "SIStyleSetter_LastTab",
@@ -112,7 +125,7 @@ fn fixture() -> Vec<Value> {
         "0", "1/0", "1/1", "1/2", "2/0", "2/1", "2/2", "3/0", "3/1", "3/2", "4/0", "4/1", "4/2",
         "5",
     ];
-    for (side, heading) in ["Scoring", "Conceding"].into_iter().enumerate() {
+    for (side, heading) in headings.into_iter().enumerate() {
         let frame = format!("{SECTION}/{side}/0/0");
         nodes.push(element(
             &format!("{frame}/0/0"),
@@ -149,7 +162,7 @@ fn fixture() -> Vec<Value> {
                 &format!("{row}/2/0/0/0"),
                 Some("LabelText"),
                 "SIText",
-                Some(slot),
+                Some(labels_for_slots[i]),
                 &chain,
             ));
             chain.insert(0, "ValueFrame");
@@ -165,8 +178,29 @@ fn fixture() -> Vec<Value> {
     nodes
 }
 
+fn fixture() -> Vec<Value> {
+    fixture_with(
+        "Goal Analysis",
+        "Positions",
+        ["Scoring", "Conceding"],
+        SLOTS,
+    )
+}
+
+fn pt_fixture() -> Vec<Value> {
+    fixture_with(
+        "Análise dos Golos",
+        "Posições",
+        ["Finalização", "Concedidos"],
+        PT_COMPACT_LABELS,
+    )
+}
+
 fn by_name<'a>(ns: &'a mut [Value], name: &str) -> &'a mut Value {
     ns.iter_mut().find(|n| n["name"] == name).unwrap()
+}
+fn by_path<'a>(ns: &'a mut [Value], path: &str) -> &'a mut Value {
+    ns.iter_mut().find(|n| n["path"] == path).unwrap()
 }
 fn run(mut nodes: Vec<Value>, later: &'static str) -> ToolResult {
     nodes.reverse();
@@ -217,6 +251,7 @@ fn run(mut nodes: Vec<Value>, later: &'static str) -> ToolResult {
 
 #[test]
 fn captured_en_positions_keep_both_literal_panels_and_zeroes_without_navigation() {
+    labels::testing::set(&[]);
     let out = run(fixture(), "stable").unwrap();
     assert_eq!(out["scope"], "visible_goal_position_panels");
     assert_eq!(out["analysis_tab"], "Goal Analysis");
@@ -237,7 +272,50 @@ fn captured_en_positions_keep_both_literal_panels_and_zeroes_without_navigation(
 }
 
 #[test]
+fn captured_pt_positions_keep_both_literal_panels_and_zeroes_without_navigation() {
+    labels::testing::set(&[]);
+    labels::testing::translate("positions", "Posições");
+    for (outer, headings, slot_labels) in [
+        (
+            "Análise dos Golos",
+            ["Finalização", "Concedidos"],
+            PT_COMPACT_LABELS,
+        ),
+        ("Análise de Golos", ["Marcados", "Sofridos"], PT_LONG_LABELS),
+        (
+            "Análise dos Golos",
+            ["Golos Marcados", "Golos Sofridos"],
+            PT_COMPACT_LABELS,
+        ),
+    ] {
+        let out = run(
+            fixture_with(outer, "Posições", headings, slot_labels),
+            "stable",
+        )
+        .unwrap();
+        assert_eq!(out["scope"], "visible_goal_position_panels");
+        assert_eq!(out["analysis_tab"], outer);
+        assert_eq!(out["analysis_subtab"], "Posições");
+        assert_eq!(out["sections"], json!({}));
+        assert_eq!(out["not_rendered"].as_array().unwrap().len(), 8);
+        let panels = out["analysis_position_panels"].as_array().unwrap();
+        assert_eq!(panels.len(), 2);
+        for (i, heading) in headings.into_iter().enumerate() {
+            let rows: Vec<_> = slot_labels
+                .into_iter()
+                .zip(COUNTS[i])
+                .map(|(label, count)| json!({"label":label,"count":count}))
+                .collect();
+            assert_eq!(panels[i], json!({"heading":heading,"positions":rows}));
+        }
+        assert!(!out.to_string().contains("999"));
+    }
+    labels::testing::set(&[]);
+}
+
+#[test]
 fn positions_reject_ambiguous_or_unselected_controls_and_unbound_content() {
+    labels::testing::set(&[]);
     for (name, field, bad) in [
         ("navigation-tab-default-default", "classes", json!([])),
         (
@@ -287,6 +365,7 @@ fn positions_reject_ambiguous_or_unselected_controls_and_unbound_content() {
 
 #[test]
 fn positions_reject_orphans_crosswired_counts_and_uncaptured_labels() {
+    labels::testing::set(&[]);
     for (name, field, bad) in [
         ("text", "text", json!("Conceding")),
         ("PositionsTemplate_Item", "shown", json!(false)),
@@ -322,12 +401,113 @@ fn positions_reject_orphans_crosswired_counts_and_uncaptured_labels() {
 }
 
 #[test]
+fn positions_pt_reject_mixed_locales_crosswired_labels_and_mismatched_panels() {
+    labels::testing::set(&[]);
+    labels::testing::translate("positions", "Posições");
+    for (label, ns) in [
+        (
+            "pt_tab_with_en_subtab",
+            fixture_with(
+                "Análise dos Golos",
+                "Positions",
+                ["Finalização", "Concedidos"],
+                PT_COMPACT_LABELS,
+            ),
+        ),
+        (
+            "en_tab_with_pt_subtab",
+            fixture_with("Goal Analysis", "Posições", ["Scoring", "Conceding"], SLOTS),
+        ),
+        (
+            "pt_tab_with_en_headings",
+            fixture_with(
+                "Análise dos Golos",
+                "Posições",
+                ["Scoring", "Conceding"],
+                PT_COMPACT_LABELS,
+            ),
+        ),
+        (
+            "pt_tab_with_mixed_heading_pair",
+            fixture_with(
+                "Análise dos Golos",
+                "Posições",
+                ["Finalização", "Sofridos"],
+                PT_COMPACT_LABELS,
+            ),
+        ),
+        (
+            "pt_tab_with_duplicate_headings",
+            fixture_with(
+                "Análise dos Golos",
+                "Posições",
+                ["Concedidos", "Concedidos"],
+                PT_COMPACT_LABELS,
+            ),
+        ),
+        (
+            "pt_tab_with_en_slot_labels",
+            fixture_with(
+                "Análise dos Golos",
+                "Posições",
+                ["Finalização", "Concedidos"],
+                SLOTS,
+            ),
+        ),
+        (
+            "en_tab_with_pt_slot_labels",
+            fixture_with(
+                "Goal Analysis",
+                "Positions",
+                ["Scoring", "Conceding"],
+                PT_COMPACT_LABELS,
+            ),
+        ),
+    ] {
+        assert_eq!(
+            run(ns, "stable").unwrap_err().code,
+            Code::PreconditionFailed,
+            "{label}"
+        );
+    }
+
+    // Crosswired PT slot label ("GR" in "ST" slot) must fail closed.
+    let mut crosswired = pt_fixture();
+    by_path(
+        &mut crosswired,
+        &format!("{SECTION}/0/0/0/1/0/0/0/1/0/0/0/0/2/0/0/0"),
+    )["text"] = json!("GR");
+    assert_eq!(
+        run(crosswired, "stable").unwrap_err().code,
+        Code::PreconditionFailed
+    );
+
+    // Disagreed PT label style between Scoring ("PL") and Conceding ("PL (C)") must fail closed.
+    let mut disagreed = pt_fixture();
+    by_path(
+        &mut disagreed,
+        &format!("{SECTION}/1/0/0/1/0/0/0/1/0/0/0/0/2/0/0/0"),
+    )["text"] = json!("PL (C)");
+    assert_eq!(
+        run(disagreed, "stable").unwrap_err().code,
+        Code::PreconditionFailed
+    );
+    labels::testing::set(&[]);
+}
+
+#[test]
 fn positions_refuse_partial_or_changing_captures() {
+    labels::testing::set(&[]);
     for change in ["truncated", "value", "selection"] {
         assert_eq!(
             run(fixture(), change).unwrap_err().code,
             Code::PreconditionFailed,
-            "{change}"
+            "en/{change}"
+        );
+        assert_eq!(
+            run(pt_fixture(), change).unwrap_err().code,
+            Code::PreconditionFailed,
+            "pt/{change}"
         );
     }
 }

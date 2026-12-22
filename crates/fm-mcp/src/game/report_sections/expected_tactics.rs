@@ -3,6 +3,7 @@ use super::{
     Element, R, SECTIONS, Value, content, json, named, panel, team_analysis, texts, ui,
     unavailable, unique, visible,
 };
+use std::collections::{BTreeMap, BTreeSet};
 
 const OUTER: &str = "FormationAnalysis";
 const OUTER_BODY: &str = "FormationAnalysis-Content";
@@ -19,40 +20,228 @@ const PANE_TYPE: &str = "BindableVariableSizedGridElement";
 const FIELD: &str = "Frame-panel";
 const DESCRIPTION: &str = "ExpectedTacticDescriptionView";
 const TABS: [&str; 3] = ["ExpectedFormation", SUBTAB, STYLE_SUBTAB];
-type Pitch = [(&'static str, &'static str); 11];
-const PT_SLOTS: Pitch = [
-    ("GK", "GR"),
-    ("DR", "D (D)"),
-    ("DCR", "D (C)"),
-    ("DCL", "D (C)"),
-    ("DL", "D (E)"),
-    ("DMR", "MD"),
-    ("DML", "MD"),
-    ("AMR", "MO (D)"),
-    ("AMC", "MO (C)"),
-    ("AML", "MO (E)"),
-    ("ST", "PL (C)"),
+const LINEUP_SIZE: usize = 11;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Locale {
+    Pt,
+    En,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlotLine {
+    Gk,
+    Defender,
+    WingBack,
+    Outfield,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PitchSlotSpec {
+    id: &'static str,
+    en_position: &'static str,
+    pt_position: &'static str,
+    line: SlotLine,
+}
+
+impl PitchSlotSpec {
+    fn expected_position(self, locale: Locale) -> &'static str {
+        match locale {
+            Locale::En => self.en_position,
+            Locale::Pt => self.pt_position,
+        }
+    }
+}
+
+/// Complete FM27 `FM.UI.PositionID` pitch slots in canonical back-to-front, right-to-left order.
+/// Bind every visible player by its named pitch owner, never by list order or guessed roles.
+const PITCH_SLOTS: [PitchSlotSpec; 26] = [
+    PitchSlotSpec {
+        id: "GK",
+        en_position: "GK",
+        pt_position: "GR",
+        line: SlotLine::Gk,
+    },
+    PitchSlotSpec {
+        id: "DR",
+        en_position: "D (R)",
+        pt_position: "D (D)",
+        line: SlotLine::Defender,
+    },
+    PitchSlotSpec {
+        id: "DCR",
+        en_position: "D (C)",
+        pt_position: "D (C)",
+        line: SlotLine::Defender,
+    },
+    PitchSlotSpec {
+        id: "DC",
+        en_position: "D (C)",
+        pt_position: "D (C)",
+        line: SlotLine::Defender,
+    },
+    PitchSlotSpec {
+        id: "DCL",
+        en_position: "D (C)",
+        pt_position: "D (C)",
+        line: SlotLine::Defender,
+    },
+    PitchSlotSpec {
+        id: "DL",
+        en_position: "D (L)",
+        pt_position: "D (E)",
+        line: SlotLine::Defender,
+    },
+    PitchSlotSpec {
+        id: "WBR",
+        en_position: "WB (R)",
+        pt_position: "DA (D)",
+        line: SlotLine::WingBack,
+    },
+    PitchSlotSpec {
+        id: "DMR",
+        en_position: "DM",
+        pt_position: "MD",
+        line: SlotLine::Outfield,
+    },
+    PitchSlotSpec {
+        id: "DMC",
+        en_position: "DM",
+        pt_position: "MD",
+        line: SlotLine::Outfield,
+    },
+    PitchSlotSpec {
+        id: "DM",
+        en_position: "DM",
+        pt_position: "MD",
+        line: SlotLine::Outfield,
+    },
+    PitchSlotSpec {
+        id: "DML",
+        en_position: "DM",
+        pt_position: "MD",
+        line: SlotLine::Outfield,
+    },
+    PitchSlotSpec {
+        id: "WBL",
+        en_position: "WB (L)",
+        pt_position: "DA (E)",
+        line: SlotLine::WingBack,
+    },
+    PitchSlotSpec {
+        id: "MR",
+        en_position: "M (R)",
+        pt_position: "M (D)",
+        line: SlotLine::Outfield,
+    },
+    PitchSlotSpec {
+        id: "MCR",
+        en_position: "M (C)",
+        pt_position: "M (C)",
+        line: SlotLine::Outfield,
+    },
+    PitchSlotSpec {
+        id: "MC",
+        en_position: "M (C)",
+        pt_position: "M (C)",
+        line: SlotLine::Outfield,
+    },
+    PitchSlotSpec {
+        id: "MCL",
+        en_position: "M (C)",
+        pt_position: "M (C)",
+        line: SlotLine::Outfield,
+    },
+    PitchSlotSpec {
+        id: "ML",
+        en_position: "M (L)",
+        pt_position: "M (E)",
+        line: SlotLine::Outfield,
+    },
+    PitchSlotSpec {
+        id: "AMR",
+        en_position: "AM (R)",
+        pt_position: "MO (D)",
+        line: SlotLine::Outfield,
+    },
+    PitchSlotSpec {
+        id: "AMCR",
+        en_position: "AM (C)",
+        pt_position: "MO (C)",
+        line: SlotLine::Outfield,
+    },
+    PitchSlotSpec {
+        id: "AMC",
+        en_position: "AM (C)",
+        pt_position: "MO (C)",
+        line: SlotLine::Outfield,
+    },
+    PitchSlotSpec {
+        id: "AMCL",
+        en_position: "AM (C)",
+        pt_position: "MO (C)",
+        line: SlotLine::Outfield,
+    },
+    PitchSlotSpec {
+        id: "AML",
+        en_position: "AM (L)",
+        pt_position: "MO (E)",
+        line: SlotLine::Outfield,
+    },
+    PitchSlotSpec {
+        id: "STR",
+        en_position: "ST (C)",
+        pt_position: "PL (C)",
+        line: SlotLine::Outfield,
+    },
+    PitchSlotSpec {
+        id: "ST",
+        en_position: "ST (C)",
+        pt_position: "PL (C)",
+        line: SlotLine::Outfield,
+    },
+    PitchSlotSpec {
+        id: "STC",
+        en_position: "ST (C)",
+        pt_position: "PL (C)",
+        line: SlotLine::Outfield,
+    },
+    PitchSlotSpec {
+        id: "STL",
+        en_position: "ST (C)",
+        pt_position: "PL (C)",
+        line: SlotLine::Outfield,
+    },
 ];
 
-// Captured independently of the Portuguese XI. Bind by the named pitch owner,
-// never by list order, player name, translated position or formation alone.
-const EN_SLOTS: Pitch = [
-    ("GK", "GK"),
-    ("DCR", "D (C)"),
-    ("DC", "D (C)"),
-    ("DCL", "D (C)"),
-    ("WBR", "WB (R)"),
-    ("DMR", "DM"),
-    ("DML", "DM"),
-    ("WBL", "WB (L)"),
-    ("AMR", "AM (R)"),
-    ("AML", "AM (L)"),
-    ("ST", "ST (C)"),
-];
+fn canonical_slot_key(id: &'static str) -> &'static str {
+    match id {
+        "DMC" => "DM",
+        "STC" => "ST",
+        other => other,
+    }
+}
 
-struct Profile {
-    slots: &'static Pitch,
-    exact_formation: Option<&'static str>,
+fn is_known_position_label(text: &str) -> bool {
+    PITCH_SLOTS
+        .iter()
+        .any(|spec| spec.en_position == text || spec.pt_position == text)
+}
+
+fn resolve_slot_spec(node: &Element) -> R<(usize, PitchSlotSpec)> {
+    let matches: Vec<(usize, PitchSlotSpec)> = node
+        .ancestors
+        .iter()
+        .take_while(|ancestor| ancestor.as_str() != FIELD)
+        .filter_map(|ancestor| {
+            PITCH_SLOTS
+                .iter()
+                .enumerate()
+                .find(|(_, spec)| spec.id == ancestor.as_str())
+                .map(|(idx, spec)| (idx, *spec))
+        })
+        .collect();
+    unique(matches, "known expected tactics pitch slot ancestor")
 }
 
 fn clear(n: &Element) -> bool {
@@ -247,6 +436,8 @@ fn slot_text(n: &Element, slot: &Element, slot_id: &str) -> bool {
 
 #[derive(Debug, PartialEq, Eq)]
 struct Slot {
+    order: usize,
+    line: SlotLine,
     owner: String,
     common: String,
     slot: &'static str,
@@ -254,42 +445,32 @@ struct Slot {
     displayed_position: String,
 }
 
-fn read_slot(
+fn read_bound_slot(
     pitch: &Element,
     all: &[Element],
-    slot_id: &'static str,
-    expected_position: &str,
+    common: &str,
+    name: &Element,
+    pos: &Element,
+    locale: Locale,
 ) -> R<Slot> {
+    let (order, spec) = resolve_slot_spec(name)?;
+    let (pos_order, pos_spec) = resolve_slot_spec(pos)?;
+    if order != pos_order || spec != pos_spec {
+        return Err(unavailable(
+            "expected tactics name and position do not share one slot owner",
+        ));
+    }
     let slot = unique(
-        content_nodes(pitch, slot_id)?,
+        content_nodes(pitch, spec.id)?,
         "named expected tactics pitch slot",
     )?;
     let owned: Vec<_> = all
         .iter()
-        .filter(|n| slot_text(n, &slot, slot_id))
+        .filter(|n| slot_text(n, &slot, spec.id))
         .collect();
-    if owned.len() != 2 {
-        return Err(unavailable(
-            "expected tactics slot does not contain two owned visible fields",
-        ));
-    }
-    let cell = |suffix: &str| {
-        unique(
-            owned
-                .iter()
-                .copied()
-                .filter(|n| n.path.ends_with(suffix))
-                .collect(),
-            "visible expected tactics slot field",
-        )
-    };
-    let name = cell("/1/0")?;
-    let pos = cell("/2/0")?;
-    let common = name
-        .path
-        .strip_suffix("/1/0")
-        .ok_or_else(|| unavailable("no expected tactics slot binding"))?;
-    if pos.path.strip_suffix("/2/0") != Some(common)
+    if owned.len() != 2
+        || !slot.contains(name)
+        || !slot.contains(pos)
         || !common.starts_with(&format!("{}/", slot.path))
     {
         return Err(unavailable(
@@ -300,26 +481,66 @@ fn read_slot(
         content(name).ok_or_else(|| unavailable("visible expected tactics name is missing"))?;
     let displayed_position =
         content(pos).ok_or_else(|| unavailable("visible expected tactics position is missing"))?;
-    if displayed_position != expected_position
+    if displayed_position != spec.expected_position(locale)
         || displayed_player == "-"
         || displayed_player == "–"
         || displayed_player == "—"
-        || PT_SLOTS
-            .iter()
-            .chain(&EN_SLOTS)
-            .any(|(_, position)| *position == displayed_player)
+        || is_known_position_label(&displayed_player)
     {
         return Err(unavailable(
             "expected tactics pitch role or player label does not match the captured layout",
         ));
     }
     Ok(Slot {
+        order,
+        line: spec.line,
         owner: slot.path,
         common: common.to_owned(),
-        slot: slot_id,
+        slot: spec.id,
         displayed_player,
         displayed_position,
     })
+}
+
+fn validate_formation_shape(formation: &str, slots: &[Slot]) -> R<()> {
+    let token = formation.split_whitespace().next().unwrap_or("");
+    let parts: Option<Vec<u8>> = token
+        .split(['-', '–', '‑'])
+        .map(|part| {
+            (part.len() == 1 && part.as_bytes()[0].is_ascii_digit())
+                .then(|| part.parse::<u8>().ok().filter(|n| (1..=9).contains(n)))
+                .flatten()
+        })
+        .collect();
+    let Some(parts) = parts else {
+        return Err(unavailable(
+            "expected tactics formation does not match the captured pitch layout",
+        ));
+    };
+    let outfield_sum: u16 = parts.iter().map(|&n| u16::from(n)).sum();
+    let Some(&first_line) = parts.first() else {
+        return Err(unavailable(
+            "expected tactics formation does not match the captured pitch layout",
+        ));
+    };
+    let defenders = slots
+        .iter()
+        .filter(|s| s.line == SlotLine::Defender)
+        .count();
+    let wingbacks = slots
+        .iter()
+        .filter(|s| s.line == SlotLine::WingBack)
+        .count();
+    let back_line = usize::from(first_line);
+    if !(3..=5).contains(&parts.len())
+        || outfield_sum != 10
+        || (back_line != defenders && back_line != defenders + wingbacks)
+    {
+        return Err(unavailable(
+            "expected tactics formation does not match the captured pitch layout",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -331,7 +552,7 @@ struct Capture {
     tactical_note: String,
 }
 
-fn read(pane: &Element, profile: &Profile) -> R<Capture> {
+fn read(pane: &Element, locale: Locale) -> R<Capture> {
     let pitch = unique(content_nodes(pane, FIELD)?, "expected tactics pitch")?;
     let description = unique(
         content_nodes(pane, DESCRIPTION)?,
@@ -347,21 +568,58 @@ fn read(pane: &Element, profile: &Profile) -> R<Capture> {
     }
     // Scope away unrelated analytics, hover text and the portal behind the report.
     let all = texts(pane)?;
-    let pitch_fields = all
+    let pitch_texts: Vec<&Element> = all
         .iter()
         .filter(|n| pitch.contains(n) && field(n) && n.under("BindingRoot") && n.under(FIELD))
-        .count();
-    if pitch_fields != 2 * profile.slots.len() {
+        .collect();
+    if pitch_texts.len() != 2 * LINEUP_SIZE {
         return Err(unavailable(
-            "expected tactics pitch does not have exactly the captured 22 visible fields",
+            "expected tactics pitch does not have exactly 11 bound visible player slots (22 fields)",
         ));
     }
-    let slots: Vec<_> = profile
-        .slots
-        .iter()
-        .copied()
-        .map(|(slot, pos)| read_slot(&pitch, &all, slot, pos))
-        .collect::<R<_>>()?;
+    let mut bindings: BTreeMap<&str, (Option<&Element>, Option<&Element>)> = BTreeMap::new();
+    for node in pitch_texts {
+        if let Some(common) = node.path.strip_suffix("/1/0") {
+            let entry = bindings.entry(common).or_default();
+            if entry.0.replace(node).is_some() {
+                return Err(unavailable("duplicate expected tactics player binding"));
+            }
+        } else if let Some(common) = node.path.strip_suffix("/2/0") {
+            let entry = bindings.entry(common).or_default();
+            if entry.1.replace(node).is_some() {
+                return Err(unavailable("duplicate expected tactics position binding"));
+            }
+        } else {
+            return Err(unavailable(
+                "expected tactics pitch field does not match the captured slot binding",
+            ));
+        }
+    }
+    if bindings.len() != LINEUP_SIZE {
+        return Err(unavailable(
+            "expected tactics pitch does not have 11 distinct slot bindings",
+        ));
+    }
+    let mut seen_slots = BTreeSet::new();
+    let mut slots = Vec::with_capacity(LINEUP_SIZE);
+    for (common, pair) in bindings {
+        let (Some(name), Some(pos)) = pair else {
+            return Err(unavailable(
+                "expected tactics slot does not contain two owned visible fields",
+            ));
+        };
+        let slot = read_bound_slot(&pitch, &all, common, name, pos, locale)?;
+        if !seen_slots.insert(canonical_slot_key(slot.slot)) {
+            return Err(unavailable("expected tactics pitch repeats a slot"));
+        }
+        slots.push(slot);
+    }
+    let gk_count = slots.iter().filter(|s| s.line == SlotLine::Gk).count();
+    if gk_count != 1 {
+        return Err(unavailable(
+            "expected tactics pitch must contain exactly one goalkeeper slot",
+        ));
+    }
     if slots.iter().enumerate().any(|(i, a)| {
         slots[i + 1..].iter().any(|b| {
             a.owner == b.owner
@@ -371,6 +629,8 @@ fn read(pane: &Element, profile: &Profile) -> R<Capture> {
     }) {
         return Err(unavailable("expected tactics pitch slot owners overlap"));
     }
+    slots.sort_by_key(|s| s.order);
+
     let read_description_field = |suffix: u8| {
         let path = format!("{}/{suffix}", description.path);
         let n = unique(
@@ -384,25 +644,9 @@ fn read(pane: &Element, profile: &Profile) -> R<Capture> {
     };
     let formation = read_description_field(0)?;
     let tactical_note = read_description_field(1)?;
-    // The string stays literal; this only rejects a novel widget or a swapped field.
-    let shape: Vec<_> = formation
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .split('-')
-        .collect();
-    if profile
-        .exact_formation
-        .is_some_and(|expected| formation != expected)
-        || shape.len() < 3
-        || !shape
-            .iter()
-            .all(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
-    {
-        return Err(unavailable(
-            "expected tactics formation does not match the captured pitch layout",
-        ));
-    }
+    // The string stays literal; this only rejects a novel widget, a swapped field,
+    // or a formation whose back-line / outfield counts disagree with the pitch slots.
+    validate_formation_shape(&formation, &slots)?;
     Ok(Capture {
         pitch: pitch.path,
         description: description.path,
@@ -422,15 +666,9 @@ pub(super) fn read_if_active(
     };
     // Validate the language of the rendered presentation after proving the
     // selected control and pane. These strings are not navigation targets.
-    let profile = match (tab.title.as_str(), initial.title.as_str()) {
-        ("Análise da Formação", TAB_TITLE) => Profile {
-            slots: &PT_SLOTS,
-            exact_formation: None,
-        },
-        ("Formation Analysis", EN_TITLE) => Profile {
-            slots: &EN_SLOTS,
-            exact_formation: Some("5-2-3 DM Wide"),
-        },
+    let locale = match (tab.title.as_str(), initial.title.as_str()) {
+        ("Análise da Formação", TAB_TITLE) => Locale::Pt,
+        ("Formation Analysis", EN_TITLE) => Locale::En,
         _ => {
             return Err(unavailable(
                 "expected tactics tab and subtab do not match one captured presentation",
@@ -455,11 +693,11 @@ pub(super) fn read_if_active(
             ))
         }
     };
-    let first = read(&initial.pane, &profile)?;
+    let first = read(&initial.pane, locale)?;
     confirm()?;
     ui::pause();
     confirm()?;
-    let second = read(&initial.pane, &profile)?;
+    let second = read(&initial.pane, locale)?;
     confirm()?;
     if first != second {
         return Err(unavailable(

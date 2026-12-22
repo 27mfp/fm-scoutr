@@ -3,6 +3,7 @@ use crate::{
     engine,
     game::{
         bridge::tests::{BridgeEnv, ScriptedServer, id_of},
+        labels,
         ui::fake,
     },
     reply::Code,
@@ -24,7 +25,12 @@ fn el(p: &str, name: &str, kind: &str, text: Option<&str>, anc: &[&str]) -> Valu
     fake::element(p, Some(name), kind, text, anc)
 }
 
-fn fixture() -> Vec<Value> {
+fn fixture_with(
+    outer_title: &str,
+    subtab_caption: Option<&str>,
+    headings: [&str; 2],
+    chart_title: &str,
+) -> Vec<Value> {
     let outer = [GOAL, "TabButtons", "TeamReport"];
     let mut button = el(
         &format!("{BASE}/0/0/0"),
@@ -67,7 +73,7 @@ fn fixture() -> Vec<Value> {
             "0/7/1/0",
             "navigation-tab-title-text",
             "SIText",
-            Some("Goal Analysis"),
+            Some(outer_title),
             &outer,
         ),
         button,
@@ -103,7 +109,22 @@ fn fixture() -> Vec<Value> {
             &["PortalScreen"],
         ),
     ];
-    for (card, title) in ["Scoring", "Conceding"].into_iter().enumerate() {
+    if let Some(caption) = subtab_caption {
+        ns.push(fake::element(
+            &format!("{BASE}/0/0/0/0"),
+            None,
+            "SIText",
+            Some(caption),
+            &[
+                BUTTON,
+                "SIStyleSetter_FirstTab",
+                "TabButtons",
+                GOAL,
+                "GoalAnalysis-Content",
+            ],
+        ));
+    }
+    for (card, title) in headings.into_iter().enumerate() {
         let o = format!("{P}/{card}/0/0");
         let t = format!("{o}/2");
         ns.extend([
@@ -119,7 +140,7 @@ fn fixture() -> Vec<Value> {
                 &format!("{t}/0/2/0"),
                 "text",
                 "SIText",
-                Some("Goal Times"),
+                Some(chart_title),
                 &[TEMPLATE, "Frame", SECTION, "TabsContent", GOAL],
             ),
             el(
@@ -179,6 +200,24 @@ fn fixture() -> Vec<Value> {
         }
     }
     ns
+}
+
+fn fixture() -> Vec<Value> {
+    fixture_with(
+        "Goal Analysis",
+        None,
+        ["Scoring", "Conceding"],
+        "Goal Times",
+    )
+}
+
+fn pt_fixture() -> Vec<Value> {
+    fixture_with(
+        "Análise dos Golos",
+        Some("Golos"),
+        ["Finalização", "Concedidos"],
+        "Altura dos Golos",
+    )
 }
 
 fn by_path<'a>(ns: &'a mut [Value], path: &str) -> &'a mut Value {
@@ -249,6 +288,7 @@ fn panel(heading: &str, counts: [u32; 7]) -> Value {
 
 #[test]
 fn captured_en_goals_uses_labelled_timing_rows_without_navigation() {
+    labels::testing::set(&[]);
     let out = run(fixture(), "stable").unwrap();
     assert_eq!(out["scope"], "visible_goal_timing_panels");
     assert_eq!(out["analysis_tab"], "Goal Analysis");
@@ -267,7 +307,52 @@ fn captured_en_goals_uses_labelled_timing_rows_without_navigation() {
 }
 
 #[test]
+fn captured_pt_goals_uses_labelled_timing_rows_without_navigation() {
+    labels::testing::set(&[]);
+    labels::testing::translate("goals", "Golos");
+    for (outer, headings, chart) in [
+        (
+            "Análise dos Golos",
+            ["Finalização", "Concedidos"],
+            "Altura dos Golos",
+        ),
+        (
+            "Análise de Golos",
+            ["Marcados", "Sofridos"],
+            "Momento dos Golos",
+        ),
+        (
+            "Análise dos Golos",
+            ["Golos Marcados", "Golos Sofridos"],
+            "Minutos dos Golos",
+        ),
+    ] {
+        let out = run(
+            fixture_with(outer, Some("Golos"), headings, chart),
+            "stable",
+        )
+        .unwrap();
+        assert_eq!(out["scope"], "visible_goal_timing_panels");
+        assert_eq!(out["analysis_tab"], outer);
+        assert_eq!(out["analysis_subtab"], "Golos");
+        assert_eq!(out["sections"], json!({}));
+        assert_eq!(
+            out["analysis_goal_timing_panels"],
+            json!([panel(headings[0], COUNTS[0]), panel(headings[1], COUNTS[1])])
+        );
+        let missing = out["not_rendered"].as_array().unwrap();
+        assert_eq!(missing.len(), 8);
+        assert!(missing.contains(&json!("goals_for")) && missing.contains(&json!("goals_against")));
+        assert!(!out.to_string().contains("999"));
+        assert!(!out.to_string().contains("888"));
+        assert!(!out.to_string().contains("Portal view"));
+    }
+    labels::testing::set(&[]);
+}
+
+#[test]
 fn goals_timing_keeps_heading_ownership_when_physical_panels_swap() {
+    labels::testing::set(&[]);
     let mut ns = fixture();
     for (path, label) in [("0", "Conceding"), ("1", "Scoring")] {
         by_path(&mut ns, &format!("{P}/{path}/0/0/0"))["text"] = json!(label);
@@ -277,10 +362,24 @@ fn goals_timing_keeps_heading_ownership_when_physical_panels_swap() {
         out["analysis_goal_timing_panels"],
         json!([panel("Scoring", COUNTS[1]), panel("Conceding", COUNTS[0])])
     );
+
+    let mut pt_ns = pt_fixture();
+    for (path, label) in [("0", "Concedidos"), ("1", "Finalização")] {
+        by_path(&mut pt_ns, &format!("{P}/{path}/0/0/0"))["text"] = json!(label);
+    }
+    let pt_out = run(pt_ns, "stable").unwrap();
+    assert_eq!(
+        pt_out["analysis_goal_timing_panels"],
+        json!([
+            panel("Finalização", COUNTS[1]),
+            panel("Concedidos", COUNTS[0])
+        ])
+    );
 }
 
 #[test]
 fn goals_timing_fails_closed_for_wrong_or_ambiguous_selection() {
+    labels::testing::set(&[]);
     for (name, field, bad) in [
         ("navigation-tab-default-default", "classes", json!([])),
         (
@@ -288,6 +387,7 @@ fn goals_timing_fails_closed_for_wrong_or_ambiguous_selection() {
             "text",
             json!("Análise dos Golos"),
         ),
+        ("navigation-tab-title-text", "text", json!("Goals Analysis")),
         (BUTTON, "classes", json!(["buttongroup__button--inactive"])),
         (BUTTON, "type", json!("VisualElement")),
         (BUTTON, "enabled", json!(false)),
@@ -332,6 +432,7 @@ fn goals_timing_fails_closed_for_wrong_or_ambiguous_selection() {
 
 #[test]
 fn goals_timing_rejects_bad_headings_wrong_pair_owners_and_noninteger_counts() {
+    labels::testing::set(&[]);
     let row = first_row();
     for (path, field, bad) in [
         (format!("{P}/0/0/0/0"), "text", json!("Conceding")),
@@ -394,9 +495,107 @@ fn goals_timing_rejects_bad_headings_wrong_pair_owners_and_noninteger_counts() {
 }
 
 #[test]
+fn goals_timing_pt_rejects_mixed_locales_mismatched_headings_and_bad_charts() {
+    labels::testing::set(&[]);
+    labels::testing::translate("goals", "Golos");
+    for (label, ns) in [
+        (
+            "pt_tab_with_en_subtab",
+            fixture_with(
+                "Análise dos Golos",
+                Some("Goals"),
+                ["Finalização", "Concedidos"],
+                "Altura dos Golos",
+            ),
+        ),
+        (
+            "en_tab_with_pt_subtab",
+            fixture_with(
+                "Goal Analysis",
+                Some("Golos"),
+                ["Scoring", "Conceding"],
+                "Goal Times",
+            ),
+        ),
+        (
+            "pt_tab_with_en_headings",
+            fixture_with(
+                "Análise dos Golos",
+                Some("Golos"),
+                ["Scoring", "Conceding"],
+                "Altura dos Golos",
+            ),
+        ),
+        (
+            "pt_tab_with_mixed_heading_pair",
+            fixture_with(
+                "Análise dos Golos",
+                Some("Golos"),
+                ["Finalização", "Sofridos"],
+                "Altura dos Golos",
+            ),
+        ),
+        (
+            "pt_tab_with_duplicate_headings",
+            fixture_with(
+                "Análise dos Golos",
+                Some("Golos"),
+                ["Concedidos", "Concedidos"],
+                "Altura dos Golos",
+            ),
+        ),
+        (
+            "pt_tab_with_en_chart_title",
+            fixture_with(
+                "Análise dos Golos",
+                Some("Golos"),
+                ["Finalização", "Concedidos"],
+                "Goal Times",
+            ),
+        ),
+        (
+            "pt_tab_with_types_chart_title",
+            fixture_with(
+                "Análise dos Golos",
+                Some("Golos"),
+                ["Finalização", "Concedidos"],
+                "Tipos de Golos",
+            ),
+        ),
+        (
+            "en_tab_with_pt_chart_title",
+            fixture_with(
+                "Goal Analysis",
+                Some("Goals"),
+                ["Scoring", "Conceding"],
+                "Altura dos Golos",
+            ),
+        ),
+    ] {
+        assert_eq!(
+            run(ns, "stable").unwrap_err().code,
+            Code::PreconditionFailed,
+            "{label}"
+        );
+    }
+
+    let mut disagreed_charts = pt_fixture();
+    by_path(&mut disagreed_charts, &format!("{P}/1/0/0/2/0/2/0"))["text"] =
+        json!("Momento dos Golos");
+    assert_eq!(
+        run(disagreed_charts, "stable").unwrap_err().code,
+        Code::PreconditionFailed
+    );
+    labels::testing::set(&[]);
+}
+
+#[test]
 fn goals_timing_fails_closed_when_readback_changes_or_is_truncated() {
+    labels::testing::set(&[]);
     for mode in ["selection_drift", "pane_drift", "value_drift", "partial"] {
         let error = run(fixture(), mode).unwrap_err();
-        assert_eq!(error.code, Code::PreconditionFailed, "{mode}");
+        assert_eq!(error.code, Code::PreconditionFailed, "en/{mode}");
+        let pt_error = run(pt_fixture(), mode).unwrap_err();
+        assert_eq!(pt_error.code, Code::PreconditionFailed, "pt/{mode}");
     }
 }
