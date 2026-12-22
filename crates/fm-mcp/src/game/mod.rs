@@ -7,6 +7,7 @@ pub mod bridge;
 pub(crate) mod career;
 pub(crate) mod club;
 pub(crate) mod club_actions;
+pub(crate) mod competitions;
 pub(crate) mod cup_draw;
 pub(crate) mod feedback;
 pub(crate) mod inbox_flags;

@@ -347,6 +347,8 @@ pub fn domain_for(name: &str) -> ActionDomain {
         | "game_finances_read"
         | "game_club_facilities_read"
         | "game_standings_read"
+        | "game_competitions_list"
+        | "game_competition_read"
         | "game_supporters_read"
         | "save_finances_read"
         | "save_facilities_read" => ActionDomain::Club,

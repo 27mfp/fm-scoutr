@@ -2892,6 +2892,31 @@ pub fn list() -> Vec<Value> {
             json!(["player"]),
         ),
         tool(
+            "game_competitions_list",
+            "List all active competitions visible for the managed club/nation from FM27's live subtab catalog (returns clean name and competition_id). Fog-of-war safe and read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_competition_read",
+            "Open and read a live fog-of-war-safe competition section (overview, stages, fixtures, rules, team_stats, player_stats, suspensions, season_preview, award_winners, past_winners) for any active competition in EN or PT.",
+            json!({
+                "competition": {
+                    "type": "string",
+                    "description": "Competition name or unique substring (e.g. \"Premier League\", \"Champions League\"). Defaults to the first active competition."
+                },
+                "competition_id": {
+                    "type": "integer",
+                    "description": "Exact competition_id from game_competitions_list (overrides competition name)."
+                },
+                "section": {
+                    "type": "string",
+                    "enum": ["overview", "stages", "fixtures", "rules", "team_stats", "player_stats", "suspensions", "season_preview", "award_winners", "past_winners"],
+                    "default": "overview",
+                    "description": "Competition sub-section to read (default overview)."
+                }
+            }),
+        ),
+        tool(
             "game_standings_read",
             "Open CompetitionSite (PortalScreen -> Competições) for the requested competition \
              (or the club's primary league) and read all league tables (position, team, played, \
@@ -4175,6 +4200,28 @@ pub fn output(name: &str) -> Value {
             "action": {"type": "string"},
             "confirmed": {"type": "boolean"},
             "changed": {"type": "boolean"}
+        }),
+        "game_competitions_list" => json!({
+            "fog_of_war_safe": {"type": "boolean"},
+            "count": {"type": "integer"},
+            "competitions": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_competition_read" => json!({
+            "fog_of_war_safe": {"type": "boolean"},
+            "competition": {"type": "string"},
+            "competition_id": {"type": "integer"},
+            "section": {"type": "string"},
+            "panel": {"type": "string"},
+            "dropdowns": {"type": "array", "items": {"type": "string"}},
+            "text_count": {"type": "integer"},
+            "leaders_count": {"type": "integer"},
+            "leaders": {"type": "array", "items": {"type": "object"}},
+            "suspensions_count": {"type": "integer"},
+            "suspensions": {"type": "array", "items": {"type": "object"}},
+            "award_title": {"type": ["string", "null"]},
+            "history_count": {"type": "integer"},
+            "history": {"type": "array", "items": {"type": "object"}},
+            "texts": {"type": "array", "items": {"type": "string"}}
         }),
         "game_standings_read" => json!({
             "competition": {"type": "string"},

@@ -15,6 +15,7 @@ use crate::fog::{self, FogOfWar};
 use crate::game::advice;
 use crate::game::career;
 use crate::game::club as game_club;
+use crate::game::competitions;
 use crate::game::feedback;
 use crate::game::lineup;
 use crate::game::match_day;
@@ -1155,6 +1156,22 @@ pub const TOOLS: &[Tool] = &[
         read_only: true,
         destructive: false,
         run: game_club::standings_read,
+    },
+    Tool {
+        name: "game_competitions_list",
+        title: "List active club competitions and IDs",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: competitions::competitions_list,
+    },
+    Tool {
+        name: "game_competition_read",
+        title: "Read live competition overview, stages, fixtures, rules, stats or awards",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: competitions::competition_read,
     },
     Tool {
         name: "game_supporters_read",
