@@ -6257,10 +6257,23 @@ fn filter_sections(list: &FilterList) -> BTreeMap<usize, BTreeMap<usize, Element
             .parse()
             .ok()
     }
+    // On FM27 build 27314995, a ScrollView's `unity-content-container` lives under its shadow
+    // hierarchy branch (`<scrollview>/h0/0/0`) while its rendered items sit directly under
+    // `<scrollview>/0/<index>` (#424). Accept either the direct container path or its logical
+    // `<scrollview>/0` sibling prefix.
+    let container_prefixes: Vec<String> = list
+        .containers
+        .iter()
+        .map(|container| {
+            container
+                .strip_suffix("/h0/0/0")
+                .map(|base| format!("{base}/0"))
+                .unwrap_or_else(|| container.clone())
+        })
+        .collect();
     let mut sections: BTreeMap<usize, BTreeMap<usize, Element>> = BTreeMap::new();
     for el in &list.boxes {
-        let holding: Vec<&String> = list
-            .containers
+        let holding: Vec<&String> = container_prefixes
             .iter()
             .filter(|container| el.path.starts_with(&format!("{container}/")))
             .collect();
@@ -6313,18 +6326,27 @@ fn filter_open() -> Result<bool, ToolError> {
     Ok(filter_list()?.is_some())
 }
 
-/// The `Filtrar` button: the one text in the job table header's actions.
+/// The `Filtrar` / `Filter` button inside `header-actions` under `JobMarketTableBlock` (#424).
+/// FM27 build 27314995 renders `"Apply for all jobs"` inside ancestor `apply-for-all-jobs` before
+/// `"Filter"` in the same `header-actions` container, so skip `apply-for-all-jobs` descendants and
+/// prefer an exact localized Filter label when multiple texts remain.
 fn filter_button(root: &str) -> Result<Element, ToolError> {
     let actions = find(json!({ "name": JOB_TABLE_ACTIONS, "under": root, "limit": 5 }))?;
     for container in actions
         .into_iter()
         .filter(|container| container.under(JOB_TABLE_BLOCK))
     {
-        if let Some(button) =
-            shown(json!({ "type": "SIText", "under": container.path, "limit": 5 }))?
+        let candidates: Vec<Element> =
+            shown(json!({ "type": "SIText", "under": container.path, "limit": 20 }))?
                 .into_iter()
-                .next()
-        {
+                .filter(|el| !el.under("apply-for-all-jobs"))
+                .collect();
+        if let Some(labeled) = candidates.iter().find(|el| {
+            plain(el).is_some_and(|t| crate::game::labels::is_label(&t, &["Filtrar", "Filter"]))
+        }) {
+            return Ok(labeled.clone());
+        }
+        if let Some(button) = candidates.into_iter().next() {
             return Ok(button);
         }
     }
@@ -15112,6 +15134,107 @@ pub(crate) mod tests {
             let error = super::super::staff_advert_place(&json!({})).unwrap_err();
             assert_eq!(error.code, Code::NotConfirmed);
             assert!(state.lock().unwrap().placed.is_none());
+        }
+    }
+
+    #[test]
+    #[test]
+    fn filter_sections_handles_scrollview_h0_container_paths_on_fm27_build_27314995() {
+        let mk = |path: &str, value: &str| {
+            Element::parse(&json!({
+                "path": path,
+                "name": "CheckboxDefault",
+                "type": "SICheckBox",
+                "value": value,
+                "shown": true,
+                "enabled": true,
+                "ancestors": ["filterobjectlist", "FloatingElement"],
+            }))
+        };
+        let list = FilterList {
+            containers: vec![
+                "0/22/0/0/1/0/0/0/0/0/0/h0/0/0".into(),
+                "0/22/0/0/1/0/0/0/0/0/0/0/0/0/0/1/0/0/h0/0/0".into(),
+                "0/22/0/0/1/0/0/0/0/0/0/0/1/0/0/1/0/0/h0/0/0".into(),
+            ],
+            boxes: vec![
+                mk(
+                    "0/22/0/0/1/0/0/0/0/0/0/0/0/0/0/1/0/0/0/0/0/0/0/0/0/0",
+                    "true",
+                ),
+                mk(
+                    "0/22/0/0/1/0/0/0/0/0/0/0/0/0/0/1/0/0/0/1/0/0/0/0/0/0",
+                    "true",
+                ),
+                mk(
+                    "0/22/0/0/1/0/0/0/0/0/0/0/0/0/0/1/0/0/0/2/0/0/0/0/0/0",
+                    "true",
+                ),
+                mk(
+                    "0/22/0/0/1/0/0/0/0/0/0/0/0/0/0/1/0/0/0/3/0/0/0/0/0/0",
+                    "true",
+                ),
+            ],
+        };
+        let sections = filter_sections(&list);
+        let job_scope = sections.get(&0).expect("section 0 (Job Scope)");
+        assert_eq!(job_scope.len(), 4);
+        assert!(job_scope.contains_key(&1));
+        assert!(job_scope.contains_key(&2));
+        assert!(job_scope.contains_key(&3));
+    }
+
+    fn job_market_filter_button_skips_apply_for_all_jobs_on_fm27_build_27314995() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use crate::game::ui::fake;
+
+        for (apply_label, filter_label) in [
+            ("Apply for all jobs", "Filter"),
+            ("Candidatar-se a todos os empregos", "Filtrar"),
+        ] {
+            let elements = vec![
+                fake::element("0/7", Some("JobMarketReport"), "View", None, &[]),
+                fake::element(
+                    "0/7/1",
+                    Some(JOB_TABLE_ACTIONS),
+                    "View",
+                    None,
+                    &["header", JOB_TABLE_BLOCK, "JobMarketReport"],
+                ),
+                fake::element(
+                    "0/7/1/0/2",
+                    None,
+                    "SIText",
+                    Some(apply_label),
+                    &[
+                        "SimpleButton",
+                        "apply-for-all-jobs",
+                        JOB_TABLE_ACTIONS,
+                        "header",
+                        JOB_TABLE_BLOCK,
+                    ],
+                ),
+                fake::element(
+                    "0/7/1/1/0",
+                    None,
+                    "SIText",
+                    Some(filter_label),
+                    &[JOB_TABLE_ACTIONS, "header", JOB_TABLE_BLOCK],
+                ),
+            ];
+            let server = ScriptedServer::start(move |line| {
+                let req: Value = serde_json::from_str(line).unwrap();
+                let res = match req["op"].as_str().unwrap() {
+                    "ui_find" => fake::find(&elements, &req),
+                    "translations" => json!({ "strings": {} }),
+                    other => panic!("unexpected op {other}"),
+                };
+                json!({ "id": id_of(line), "ok": true, "result": res }).to_string()
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let btn = filter_button("0/7").expect("must find Filter button (#424)");
+            assert_eq!(btn.path, "0/7/1/1/0");
+            assert_eq!(btn.text.as_deref(), Some(filter_label));
         }
     }
 }
