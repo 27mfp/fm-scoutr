@@ -133,8 +133,13 @@ pub fn game_launch(arguments: &Value) -> ToolResult {
     ))
 }
 
-pub fn ui_tree(_: &Value) -> ToolResult {
-    bridge::dump_ui().map_err(refused(
+pub fn ui_tree(arguments: &Value) -> ToolResult {
+    bridge::dump_ui_with(
+        text(arguments, "under"),
+        integer(arguments, "max_depth"),
+        integer(arguments, "max_nodes"),
+    )
+    .map_err(refused(
         "Call game_state; the UI tree is only there once the game has drawn a screen.",
     ))
 }
@@ -211,9 +216,56 @@ pub fn game_continue(arguments: &Value) -> ToolResult {
 }
 
 pub fn reference_fields(arguments: &Value) -> ToolResult {
-    bridge::reference_fields(text(arguments, "type").unwrap_or_default()).map_err(refused(
-        "Pass type as a full FM.UI reference type name, e.g. FM.UI.TacticReference.",
-    ))
+    let type_name = text(arguments, "type")
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let under = text(arguments, "under")
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let limit = integer(arguments, "limit");
+    let bound = flag(arguments, "bound", false) || under.is_some() || limit.is_some();
+
+    if bound {
+        return bridge::bound_reference_fields(type_name, under, limit)
+            .map_err(refused(
+                "Open a screen in the running game and retry, optionally narrowing with type or under.",
+            ))?
+            .ok_or_else(|| {
+                ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "the installed FmAgent.dll has no bound_reference_fields op",
+                    "Build and install the current plugin (docs/developing.md), restart the game, and retry.",
+                )
+            });
+    }
+
+    let Some(reference_type) = type_name else {
+        return Err(ToolError::invalid(
+            "game_debug_reference_fields requires type unless bound is true",
+            "Pass type (e.g. FM.UI.TacticReference) or set bound: true to inspect live bound references on the open screen.",
+        ));
+    };
+
+    match bridge::reference_fields(reference_type) {
+        Ok(reply) => Ok(reply),
+        Err(error) if error.code == Code::BackendError => {
+            if let Ok(Some(bound_reply)) =
+                bridge::bound_reference_fields(Some(reference_type), None, None)
+                && bound_reply
+                    .get("type_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    > 0
+            {
+                return Ok(bound_reply);
+            }
+            Err(refused(
+                "Pass type as a full FM.UI reference type name, e.g. FM.UI.TacticReference, or set bound: true to inspect live bound references on the open screen.",
+            )(error))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub fn board_requests(_: &Value) -> ToolResult {

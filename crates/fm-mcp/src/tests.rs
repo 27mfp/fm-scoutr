@@ -1303,3 +1303,149 @@ fn national_and_career_writes_preview_without_a_game_and_validate_mode() {
         &json!({"action":"remove","advert":"Coach"})
     ));
 }
+
+#[test]
+fn game_ui_tree_forwards_optional_under_and_budget_and_keeps_default_empty() {
+    let server = ScriptedServer::start(|line| {
+        format!(
+            r#"{{"id":{},"ok":true,"result":{{"documents":[],"nodes":0,"found":0,"truncated":false,"errors":[]}}}}"#,
+            id_of(line)
+        )
+    });
+    let _env = BridgeEnv::set(server.addr());
+
+    let default_resp = call("game_ui_tree", json!({}));
+    assert_eq!(default_resp["result"]["isError"], false, "{default_resp}");
+
+    let scoped_resp = call(
+        "game_ui_tree",
+        json!({"under": "0/1/2", "max_depth": 24, "max_nodes": 5000}),
+    );
+    assert_eq!(scoped_resp["result"]["isError"], false, "{scoped_resp}");
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0]["op"], "dump_ui");
+    assert!(requests[0].get("under").is_none());
+    assert!(requests[0].get("max_depth").is_none());
+    assert!(requests[0].get("max_nodes").is_none());
+
+    assert_eq!(requests[1]["op"], "dump_ui");
+    assert_eq!(requests[1]["under"], "0/1/2");
+    assert_eq!(requests[1]["max_depth"], 24);
+    assert_eq!(requests[1]["max_nodes"], 5000);
+
+    // Schema rejects out-of-range budget arguments before touching the bridge.
+    let too_deep = call("game_ui_tree", json!({"max_depth": 33}));
+    assert_eq!(error_of(&too_deep)["code"], "invalid_argument");
+    let too_small = call("game_ui_tree", json!({"max_nodes": 50}));
+    assert_eq!(error_of(&too_small)["code"], "invalid_argument");
+}
+
+#[test]
+fn game_debug_reference_fields_supports_bound_mode_and_instance_fallback() {
+    // 1. Static GetInstance() hit stays on reference_fields without calling bound_reference_fields.
+    {
+        let static_server = ScriptedServer::start(|line| {
+            format!(
+                r#"{{"id":{},"ok":true,"result":{{"type":"FM.UI.BoardRequestReference","count":1,"properties":["Foo"],"values":false}}}}"#,
+                id_of(line)
+            )
+        });
+        let _env = BridgeEnv::set(static_server.addr());
+        let static_resp = call(
+            "game_debug_reference_fields",
+            json!({"type": "BoardRequestReference"}),
+        );
+        assert_eq!(static_resp["result"]["isError"], false, "{static_resp}");
+        let static_reqs = static_server.requests();
+        assert_eq!(static_reqs.len(), 1);
+        assert_eq!(static_reqs[0]["op"], "reference_fields");
+    }
+
+    // 2. Instance-shaped reference failing static GetInstance() falls back to bound_reference_fields.
+    {
+        let fallback_server = ScriptedServer::start(|line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let id = req["id"].as_i64().unwrap();
+            match req["op"].as_str() {
+                Some("reference_fields") => json!({
+                    "id": id,
+                    "ok": false,
+                    "error": "InvalidOperationException: no static GetInstance()",
+                })
+                .to_string(),
+                Some("bound_reference_fields") => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "types": [{
+                            "type": "FM.UI.PlayerReportReference",
+                            "count": 1,
+                            "properties": [{"name": "Person"}],
+                            "contexts": ["PlayerContext"],
+                        }],
+                        "type_count": 1,
+                        "complete": true,
+                        "values": false,
+                    },
+                })
+                .to_string(),
+                other => panic!("unexpected op {other:?}"),
+            }
+        });
+        let _env = BridgeEnv::set(fallback_server.addr());
+        let fallback_resp = call(
+            "game_debug_reference_fields",
+            json!({"type": "PlayerReportReference"}),
+        );
+        assert_eq!(fallback_resp["result"]["isError"], false, "{fallback_resp}");
+        assert_eq!(structured(&fallback_resp)["type_count"], 1);
+        let reqs = fallback_server.requests();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0]["op"], "reference_fields");
+        assert_eq!(reqs[1]["op"], "bound_reference_fields");
+        assert_eq!(reqs[1]["type"], "PlayerReportReference");
+    }
+
+    // 3. Explicit bound: true works without type and forwards under/limit.
+    {
+        let bound_server = ScriptedServer::start(|line| {
+            format!(
+                r#"{{"id":{},"ok":true,"result":{{"types":[],"type_count":0,"complete":true,"values":false}}}}"#,
+                id_of(line)
+            )
+        });
+        let _env = BridgeEnv::set(bound_server.addr());
+        let bound_resp = call(
+            "game_debug_reference_fields",
+            json!({"bound": true, "under": "TacticsPanel", "limit": 250}),
+        );
+        assert_eq!(bound_resp["result"]["isError"], false, "{bound_resp}");
+        let bound_reqs = bound_server.requests();
+        assert_eq!(bound_reqs.len(), 1);
+        assert_eq!(bound_reqs[0]["op"], "bound_reference_fields");
+        assert!(bound_reqs[0].get("type").is_none());
+        assert_eq!(bound_reqs[0]["under"], "TacticsPanel");
+        assert_eq!(bound_reqs[0]["limit"], 250);
+    }
+
+    // 4. Empty call without type or bound: true fails cleanly with invalid_argument.
+    let empty_resp = call("game_debug_reference_fields", json!({}));
+    assert_eq!(error_of(&empty_resp)["code"], "invalid_argument");
+
+    // 5. Explicit bound: true against an older plugin returns precondition_failed.
+    {
+        let old_server = TestServer::start(|line| {
+            json!({
+                "id": id_of(line),
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'bound_reference_fields'",
+            })
+            .to_string()
+        });
+        let _env = BridgeEnv::set(old_server.addr());
+        let old_resp = call("game_debug_reference_fields", json!({"bound": true}));
+        assert_eq!(error_of(&old_resp)["code"], "precondition_failed");
+    }
+}
