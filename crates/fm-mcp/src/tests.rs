@@ -244,6 +244,8 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_medical_read",
             "game_medical_manage",
             "game_standings_read",
+            "game_competitions_list",
+            "game_competition_read",
             "game_supporters_read",
             "game_promises_read",
             "game_internationals_read",
