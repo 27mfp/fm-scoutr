@@ -280,8 +280,8 @@ fn meeting_exit(panel: &str) -> Result<Option<(String, Element)>, ToolError> {
         };
     }
     if let Some(card) = card {
-        if let Some(exit) = exit_button_under(&card.path)? {
-            return Ok(Some(exit));
+        if let Some((_, exit)) = exit_button_under(&card.path)? {
+            return Ok(Some(classify_continue_exit(exit)));
         }
         if let Some(exit) = shown(json!({ "name": MEETING_EXIT, "under": card.path, "limit": 5 }))?
             .into_iter()
@@ -2315,8 +2315,7 @@ fn meeting_containers(panel: &str) -> Result<(Option<String>, Vec<Element>), Too
             "under": root,
             "limit": FIND_LIMIT,
         }))?);
-    }
-    if containers.is_empty() {
+    } else {
         containers = shown_named(MEETING_OPTIONS)?;
         // Always inspect SubActions as well (used by PlayerAndAgentMeetingDynamicCard,
         // BoardMeetingDynamicCard, job interviews, and some TeamSpeakToDynamicCard rounds).
@@ -2365,17 +2364,14 @@ fn read_meeting(panel: &str) -> Result<Vec<Group>, ToolError> {
     // Fallback for large 13+ player TeamSpeakToDynamicCard / interview cards where container queries
     // miss SpeakToMeetingAnswerActionButton nodes: scan answer buttons directly.
     if raw_options.is_empty() {
-        let mut buttons = match card_path.as_deref() {
+        let buttons = match card_path.as_deref() {
             Some(root) => shown(json!({
                 "name": MEETING_ANSWER_BUTTON,
                 "under": root,
                 "limit": FIND_LIMIT,
             }))?,
-            None => Vec::new(),
+            None => shown_named(MEETING_ANSWER_BUTTON)?,
         };
-        if buttons.is_empty() {
-            buttons = shown_named(MEETING_ANSWER_BUTTON)?;
-        }
         for btn in buttons {
             for text in shown(json!({ "type": "SIText", "under": btn.path, "limit": 20 }))? {
                 let Some(label) = text.text.clone().filter(|label| !label.trim().is_empty()) else {
@@ -2488,14 +2484,20 @@ fn read_card(panel: &str) -> Result<Card, ToolError> {
 /// Close the card: the end option when it is on screen, a sole leave option when no dialogue
 /// choices remain after at least one round, or the card's exit otherwise. Returns the closing
 /// label and whether that control itself proves a clean terminal finish.
-fn end_meeting(panel: &str, groups: &[Group], round: usize) -> Result<(String, bool), ToolError> {
+fn end_meeting(
+    panel: &str,
+    groups: &[Group],
+    round: usize,
+    left_by_choice: bool,
+) -> Result<(String, bool), ToolError> {
+    let can_conclude = round > 0 && !left_by_choice;
     let options = flat(groups);
     let end = options
         .iter()
         .copied()
         .find(|option| is_end_label(&option.label));
     let sole_leave = (end.is_none()
-        && round > 0
+        && can_conclude
         && !options.is_empty()
         && options.iter().all(|option| is_leave_label(&option.label)))
     .then(|| options[0]);
@@ -2503,11 +2505,11 @@ fn end_meeting(panel: &str, groups: &[Group], round: usize) -> Result<(String, b
         Some(option) => (
             option.label.clone(),
             Element::parse(&json!({ "path": option.path, "shown": true })),
-            true,
+            can_conclude,
         ),
         None => match meeting_exit(panel)? {
             Some((label, exit)) => {
-                let terminal = label != "exit";
+                let terminal = can_conclude && label != "exit";
                 (label, exit, terminal)
             }
             None => {
@@ -2577,10 +2579,10 @@ fn check_inbox_resolution(origin: &InboxOrigin) -> Option<bool> {
         }
         InboxOrigin::Multiple(ids) => {
             let Ok(list) = bridge::inbox_list(false, false) else {
-                return None;
+                return Some(false);
             };
             if list["partial"] == true {
-                return None;
+                return Some(false);
             }
             let any_resolved = list["messages"].as_array().is_some_and(|messages| {
                 ids.iter().any(|id| {
@@ -2590,7 +2592,7 @@ fn check_inbox_resolution(origin: &InboxOrigin) -> Option<bool> {
                         .is_some_and(message_resolved)
                 })
             });
-            any_resolved.then_some(true)
+            Some(any_resolved)
         }
     }
 }
@@ -2645,7 +2647,7 @@ pub fn meeting(arguments: &Value) -> ToolResult {
         let groups = match read_card(&meeting_panel)? {
             Card::Closed => break (None, round > 0 && !left_by_choice),
             Card::Exit => {
-                let (end, end_terminal) = end_meeting(&meeting_panel, &[], round)?;
+                let (end, end_terminal) = end_meeting(&meeting_panel, &[], round, left_by_choice)?;
                 let terminal = end_terminal || (round > 0 && !left_by_choice);
                 break (Some(end), terminal);
             }
@@ -2653,7 +2655,7 @@ pub fn meeting(arguments: &Value) -> ToolResult {
         };
         let explicit_done = choices.as_ref().is_some_and(|given| round >= given.len());
         if explicit_done || round >= MAX_ROUNDS {
-            let (end, terminal) = end_meeting(&meeting_panel, &groups, round)?;
+            let (end, terminal) = end_meeting(&meeting_panel, &groups, round, left_by_choice)?;
             break (Some(end), terminal);
         }
         let prompts = read_meeting_prompts(&meeting_panel)?;
@@ -2719,12 +2721,23 @@ pub fn meeting(arguments: &Value) -> ToolResult {
     };
     wait_for_panel_closed("meeting", &meeting_panel)
         .map_err(|error| with_extra(error, vec![("transcript", json!(transcript))]))?;
-    if ended_with.as_deref() == Some("exit")
-        && round > 0
-        && !left_by_choice
-        && let Some(resolved) = check_inbox_resolution(&origin)
-    {
-        concluded = resolved;
+    if ended_with.as_deref() == Some("exit") && round > 0 && !left_by_choice {
+        match &origin {
+            InboxOrigin::None => {}
+            InboxOrigin::Single(_) => {
+                if let Some(resolved) = check_inbox_resolution(&origin) {
+                    concluded = resolved;
+                }
+            }
+            InboxOrigin::Multiple(_) => {
+                // Multiple pending inbox rows are ambiguous: they can veto a tentative
+                // Card::Exit conclusion on error/partial/unresolved read-back, but must never
+                // upgrade an early exit taken while dialogue options remained on screen.
+                if concluded && let Some(resolved) = check_inbox_resolution(&origin) {
+                    concluded = resolved;
+                }
+            }
+        }
     }
     let ended_with = if concluded && ended_with.as_deref() == Some("exit") {
         Some("completed".into())

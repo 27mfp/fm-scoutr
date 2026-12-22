@@ -3615,6 +3615,20 @@ fn meeting_cards_in_en_and_pt_strip_promise_badges_and_press_real_answers() {
             "Let's leave it there.",
         ),
         (MEETING, MEETING_OPTIONS, "<b>Promessa:</b>", "Sim", "Não"),
+        (
+            QUICK_CHAT,
+            MEETING_OPTIONS,
+            "Promessa",
+            "Prometo dar mais minutos.",
+            "Vamos ver como corre.",
+        ),
+        (
+            QUICK_CHAT,
+            MEETING_OPTIONS,
+            "Promise",
+            "I'll give you more minutes.",
+            "Let's see how things go.",
+        ),
     ] {
         let mut open = true;
         let server = ScriptedServer::start(move |line| {
@@ -3705,32 +3719,15 @@ fn meeting_cards_in_en_and_pt_strip_promise_badges_and_press_real_answers() {
 
 #[test]
 fn meeting_clean_completion_reports_concluded_true_across_en_pt_and_panels() {
-    // 1. BoardMeetingDynamicCard (EN), 1 round, multiple pending inbox messages: the board
-    //    meeting's row flips to responded: true, can_respond: false while another offer stays open.
+    // 1. BoardMeetingDynamicCard (EN), 1 round, multiple pending inbox messages: after round 0
+    //    the card clears its options to Card::Exit and the board meeting's row flips to
+    //    responded: true, can_respond: false while another offer stays open.
     {
         let (mut round, mut open) = (0usize, true);
         let server = ScriptedServer::start(move |line| {
             let req: Value = serde_json::from_str(line).unwrap();
-            let elements = vec![
+            let mut elements = vec![
                 el("0", "SIElement", BOARD_MEETING, "", &[]),
-                el(
-                    "0/4",
-                    "SIElement",
-                    MEETING_SUB_ACTIONS,
-                    "",
-                    &[BOARD_MEETING],
-                ),
-                el(
-                    "0/4/0/0",
-                    "SIText",
-                    "text",
-                    if round == 0 {
-                        "I need one more month."
-                    } else {
-                        "Thank you for your time."
-                    },
-                    &[OPTION_BUTTON, MEETING_SUB_ACTIONS, BOARD_MEETING],
-                ),
                 el(
                     "0/9",
                     "SIText",
@@ -3739,6 +3736,22 @@ fn meeting_clean_completion_reports_concluded_true_across_en_pt_and_panels() {
                     &[BOARD_MEETING],
                 ),
             ];
+            if round == 0 {
+                elements.push(el(
+                    "0/4",
+                    "SIElement",
+                    MEETING_SUB_ACTIONS,
+                    "",
+                    &[BOARD_MEETING],
+                ));
+                elements.push(el(
+                    "0/4/0/0",
+                    "SIText",
+                    "text",
+                    "I need one more month.",
+                    &[OPTION_BUTTON, MEETING_SUB_ACTIONS, BOARD_MEETING],
+                ));
+            }
             let out = match req["op"].as_str().unwrap() {
                 "game_state" => game_state(if open {
                     &[INBOX, BOARD_MEETING]
@@ -4159,5 +4172,372 @@ fn early_leave_or_unresolved_exit_never_reports_concluded_true() {
         assert_eq!(res["concluded"], json!(false));
         assert_eq!(res["ended_with"], json!("exit"));
         assert_eq!(res["rounds"], json!(0));
+    }
+}
+
+#[test]
+fn multiple_inbox_origin_vetoes_unconfirmed_exit_and_never_upgrades_early_exit() {
+    // 1. Card::Exit with 2 pending inbox rows: unresolved, partial: true, and bridge error must
+    //    all downgrade the tentative Card::Exit conclusion to concluded: false.
+    for mode in ["unresolved", "partial", "error"] {
+        let (mut round, mut open, mut reads) = (0usize, true, 0usize);
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let mut elements = vec![
+                el("0", "SIElement", BOARD_MEETING, "", &[]),
+                el(
+                    "0/9",
+                    "SIText",
+                    MEETING_EXIT,
+                    "Leave Meeting",
+                    &[BOARD_MEETING],
+                ),
+            ];
+            if round == 0 {
+                elements.push(el(
+                    "0/4",
+                    "SIElement",
+                    MEETING_SUB_ACTIONS,
+                    "",
+                    &[BOARD_MEETING],
+                ));
+                elements.push(el(
+                    "0/4/0/0",
+                    "SIText",
+                    "text",
+                    "Agreed.",
+                    &[OPTION_BUTTON, MEETING_SUB_ACTIONS, BOARD_MEETING],
+                ));
+            }
+            let out = match req["op"].as_str().unwrap() {
+                "game_state" => game_state(if open {
+                    &[INBOX, BOARD_MEETING]
+                } else {
+                    &[INBOX]
+                }),
+                "inbox_list" => {
+                    reads += 1;
+                    if reads == 1 || mode == "unresolved" {
+                        json!({
+                            "partial": false,
+                            "messages": [
+                                {"index": 0, "id": "offer:1", "can_respond": true, "responded": false},
+                                {"index": 1, "id": "board:42", "can_respond": true, "responded": false},
+                            ]
+                        })
+                    } else if mode == "partial" {
+                        json!({"partial": true, "messages": []})
+                    } else {
+                        return format!(
+                            r#"{{"id":{},"ok":false,"error":"inbox unavailable"}}"#,
+                            req["id"]
+                        );
+                    }
+                }
+                "ui_find" => find_in(&elements, &req),
+                "ui_press" => {
+                    if req["path"] == json!("0/9") {
+                        open = false;
+                    } else {
+                        round += 1;
+                    }
+                    json!({"pressed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            reply(line, out)
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let res = meeting(&json!({"choices": [0]})).unwrap();
+        assert_eq!(res["closed"], json!(true), "{mode}");
+        assert_eq!(res["concluded"], json!(false), "{mode}");
+        assert_eq!(res["ended_with"], json!("exit"), "{mode}");
+    }
+
+    // 2. Early exit while round 2 dialogue options remain: even if an unrelated pending row flips
+    //    to resolved, an ambiguous Multiple snapshot must NOT upgrade concluded to true.
+    {
+        let (mut round, mut open) = (0usize, true);
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let elements = vec![
+                el("0", "SIElement", BOARD_MEETING, "", &[]),
+                el(
+                    "0/4",
+                    "SIElement",
+                    MEETING_SUB_ACTIONS,
+                    "",
+                    &[BOARD_MEETING],
+                ),
+                el(
+                    "0/4/0/0",
+                    "SIText",
+                    "text",
+                    if round == 0 {
+                        "Round 1 answer"
+                    } else {
+                        "Round 2 dialogue still open"
+                    },
+                    &[OPTION_BUTTON, MEETING_SUB_ACTIONS, BOARD_MEETING],
+                ),
+                el(
+                    "0/9",
+                    "SIText",
+                    MEETING_EXIT,
+                    "Leave Meeting",
+                    &[BOARD_MEETING],
+                ),
+            ];
+            let out = match req["op"].as_str().unwrap() {
+                "game_state" => game_state(if open {
+                    &[INBOX, BOARD_MEETING]
+                } else {
+                    &[INBOX]
+                }),
+                "inbox_list" => json!({
+                    "partial": false,
+                    "messages": [
+                        {"index": 0, "id": "offer:1", "can_respond": open, "responded": !open},
+                        {"index": 1, "id": "board:42", "can_respond": true, "responded": false},
+                    ]
+                }),
+                "ui_find" => find_in(&elements, &req),
+                "ui_press" => {
+                    if req["path"] == json!("0/9") {
+                        open = false;
+                    } else {
+                        round += 1;
+                    }
+                    json!({"pressed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            reply(line, out)
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let res = meeting(&json!({"choices": [0]})).unwrap();
+        assert_eq!(res["closed"], json!(true));
+        assert_eq!(res["concluded"], json!(false));
+        assert_eq!(res["ended_with"], json!("exit"));
+    }
+}
+
+#[test]
+fn clearing_meeting_options_reaches_exit_without_leaking_background_sub_actions() {
+    let (mut round, mut open) = (0usize, true);
+    let server = ScriptedServer::start(move |line| {
+        let req: Value = serde_json::from_str(line).unwrap();
+        let mut elements = vec![
+            el("0", "SIElement", BOARD_MEETING, "", &[]),
+            el(
+                "0/9",
+                "SIText",
+                MEETING_EXIT,
+                "Leave Meeting",
+                &[BOARD_MEETING],
+            ),
+            // Background screen keeps a shown SubActions with a clickable option the whole time.
+            el(
+                "1/2",
+                "SIElement",
+                MEETING_SUB_ACTIONS,
+                "",
+                &["PortalScreen"],
+            ),
+            el(
+                "1/2/0/0",
+                "SIText",
+                "text",
+                "Background action",
+                &[OPTION_BUTTON, MEETING_SUB_ACTIONS, "PortalScreen"],
+            ),
+        ];
+        if round == 0 {
+            elements.push(el(
+                "0/4",
+                "SIElement",
+                MEETING_SUB_ACTIONS,
+                "",
+                &[BOARD_MEETING],
+            ));
+            elements.push(el(
+                "0/4/0/0",
+                "SIText",
+                "text",
+                "Real meeting answer",
+                &[OPTION_BUTTON, MEETING_SUB_ACTIONS, BOARD_MEETING],
+            ));
+        }
+        let out = match req["op"].as_str().unwrap() {
+            "game_state" => game_state(if open {
+                &["PortalScreen", BOARD_MEETING]
+            } else {
+                &["PortalScreen"]
+            }),
+            "ui_find" => find_in(&elements, &req),
+            "ui_press" => {
+                assert_ne!(
+                    req["path"],
+                    json!("1/2/0/0"),
+                    "must never press background SubActions after meeting options clear"
+                );
+                if req["path"] == json!("0/9") {
+                    open = false;
+                } else {
+                    round += 1;
+                }
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        reply(line, out)
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let res = meeting(&json!({})).unwrap();
+    assert_eq!(res["closed"], json!(true));
+    assert_eq!(res["concluded"], json!(true));
+    assert_eq!(res["ended_with"], json!("completed"));
+    assert_eq!(res["rounds"], json!(1));
+    assert_eq!(presses(&server.requests()), ["0/4/0/0", "0/9"]);
+}
+
+#[test]
+fn non_quick_chat_exit_buttons_visible_leave_label_normalizes_to_exit_and_checks_inbox() {
+    for leave_label in ["Leave Meeting", "Sair da reunião"] {
+        let (mut round, mut open) = (0usize, true);
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let mut elements = vec![
+                el("0", "SIElement", PLAYER_MEETING, "", &[]),
+                el("0/7", "SIElement", QUICK_CHAT_EXIT, "", &[PLAYER_MEETING]),
+                el(
+                    "0/7/0/0",
+                    "SIText",
+                    "text",
+                    leave_label,
+                    &[OPTION_BUTTON, QUICK_CHAT_EXIT, PLAYER_MEETING],
+                ),
+            ];
+            if round == 0 {
+                elements.push(el(
+                    "0/4",
+                    "SIElement",
+                    MEETING_SUB_ACTIONS,
+                    "",
+                    &[PLAYER_MEETING],
+                ));
+                elements.push(el(
+                    "0/4/0/0",
+                    "SIText",
+                    "text",
+                    "Let's talk.",
+                    &[OPTION_BUTTON, MEETING_SUB_ACTIONS, PLAYER_MEETING],
+                ));
+            }
+            let out = match req["op"].as_str().unwrap() {
+                "game_state" => game_state(if open {
+                    &[INBOX, PLAYER_MEETING]
+                } else {
+                    &[INBOX]
+                }),
+                "inbox_list" => json!({
+                    "partial": false,
+                    "messages": [{"index": 0, "id": "m:7", "can_respond": true, "responded": false}]
+                }),
+                "ui_find" => find_in(&elements, &req),
+                "ui_press" => {
+                    if req["path"] == json!("0/7/0/0") {
+                        open = false;
+                    } else {
+                        round += 1;
+                    }
+                    json!({"pressed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            reply(line, out)
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let res = meeting(&json!({"choices": [0]})).unwrap();
+        assert_eq!(res["closed"], json!(true), "{leave_label}");
+        assert_eq!(res["concluded"], json!(false), "{leave_label}");
+        assert_eq!(res["ended_with"], json!("exit"), "{leave_label}");
+    }
+}
+
+#[test]
+fn round_zero_end_or_exit_buttons_visible_never_reports_concluded_true() {
+    // 1. choices: [] when round-0 options already contain an end option ("Terminar conversa" / "End Meeting").
+    for end_label in ["Terminar conversa", "End Meeting"] {
+        let mut open = true;
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let elements = vec![
+                el("0", "SIElement", MEETING, "", &[]),
+                el("0/4", "SIElement", MEETING_OPTIONS, "", &[MEETING]),
+                el(
+                    "0/4/0/0",
+                    "SIText",
+                    "text",
+                    end_label,
+                    &[OPTION_BUTTON, MEETING_OPTIONS, MEETING],
+                ),
+            ];
+            let out = match req["op"].as_str().unwrap() {
+                "game_state" => game_state(if open { &[MEETING] } else { &[] }),
+                "ui_find" => find_in(&elements, &req),
+                "ui_press" => {
+                    open = false;
+                    json!({"pressed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            reply(line, out)
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let res = meeting(&json!({"choices": []})).unwrap();
+        assert_eq!(res["closed"], json!(true), "{end_label}");
+        assert_eq!(res["rounds"], json!(0), "{end_label}");
+        assert_eq!(res["concluded"], json!(false), "{end_label}");
+    }
+
+    // 2. Card opens directly on ExitButtonsVisible at round 0 (both QuickChat and BoardMeeting).
+    for (panel, exit_label) in [(QUICK_CHAT, "End Chat"), (BOARD_MEETING, "End Meeting")] {
+        let mut open = true;
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let elements = vec![
+                el("0", "SIElement", panel, "", &[]),
+                el("0/7", "SIElement", QUICK_CHAT_EXIT, "", &[panel]),
+                el(
+                    "0/7/0/0",
+                    "SIText",
+                    "text",
+                    exit_label,
+                    &[OPTION_BUTTON, QUICK_CHAT_EXIT, panel],
+                ),
+            ];
+            let out = match req["op"].as_str().unwrap() {
+                "game_state" => {
+                    if open {
+                        game_state(&[panel])
+                    } else {
+                        game_state(&[])
+                    }
+                }
+                "ui_find" => find_in(&elements, &req),
+                "ui_press" => {
+                    open = false;
+                    json!({"pressed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            reply(line, out)
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let res = meeting(&json!({"choices": []})).unwrap();
+        assert_eq!(res["closed"], json!(true), "{panel}");
+        assert_eq!(res["rounds"], json!(0), "{panel}");
+        assert_eq!(res["concluded"], json!(false), "{panel}");
     }
 }
