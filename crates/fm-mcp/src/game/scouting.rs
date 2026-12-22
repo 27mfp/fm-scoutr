@@ -1180,29 +1180,109 @@ fn find_in_remove_submenu(
     }
 }
 
-/// The `game_shortlist_manage` tool: add, move, or remove a player on the club's shortlists via
-/// `PlayerReport` -> "Transfer" / "Transferência" -> "Add To Shortlist" / "Juntar à Lista
-/// Preferencial" (single-shortlist duration submenu or multi-shortlist target -> duration submenu),
-/// "Move To Shortlist" / "Mover Para Lista Preferencial", or "Remove From Shortlist" / "Retirar
-/// da Lista Preferencial".
-pub fn shortlist_manage(arguments: &Value) -> ToolResult {
-    let player = arguments
-        .get("player")
-        .and_then(Value::as_str)
+/// Maximum number of players allowed in a single `game_shortlist_manage` batch call.
+pub(crate) const MAX_SHORTLIST_BATCH: usize = 25;
+
+enum ShortlistTarget<'a> {
+    Single(&'a str),
+    Batch(Vec<&'a str>),
+}
+
+struct ParsedShortlistManage<'a> {
+    target: ShortlistTarget<'a>,
+    action: String,
+    shortlist: Option<&'a str>,
+    duration: &'a str,
+}
+
+fn clean_shortlist_text<'a>(raw: &'a Value, field: &str, next: &str) -> Result<&'a str, ToolError> {
+    raw.as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            ToolError::invalid(
-                "player is required",
-                "Pass the player's name (for example from game_recruitment_read or game_shortlist_read).",
-            )
-        })?;
-    let action = arguments
-        .get("action")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .map(str::to_lowercase)
-        .unwrap_or_else(|| "add".to_string());
+        .filter(|s| !s.is_empty() && s.chars().count() <= 200 && !s.chars().any(char::is_control))
+        .ok_or_else(|| ToolError::invalid(format!("{field} must be a non-empty string"), next))
+}
+
+fn parse_shortlist_manage_args(arguments: &Value) -> Result<ParsedShortlistManage<'_>, ToolError> {
+    let has_player = arguments.get("player").is_some_and(|v| !v.is_null());
+    let has_players = arguments.get("players").is_some_and(|v| !v.is_null());
+    if has_player && has_players {
+        return Err(ToolError::invalid(
+            "pass either `player` or `players`, not both",
+            "Use `player` for a single player or `players` for a batch of 1–25 players.",
+        ));
+    }
+    let target = if has_players {
+        let list = arguments
+            .get("players")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    "players must be an array of player names",
+                    "Pass 1–25 distinct player names in `players`.",
+                )
+            })?;
+        if list.is_empty() {
+            return Err(ToolError::invalid(
+                "players must contain at least one player name",
+                "Pass 1–25 distinct player names in `players`, or use `player` for one player.",
+            ));
+        }
+        if list.len() > MAX_SHORTLIST_BATCH {
+            return Err(ToolError::invalid(
+                format!(
+                    "players exceeds batch limit ({} > {MAX_SHORTLIST_BATCH})",
+                    list.len()
+                ),
+                format!("Split the batch into chunks of at most {MAX_SHORTLIST_BATCH} players."),
+            ));
+        }
+        let mut parsed: Vec<&str> = Vec::with_capacity(list.len());
+        for (i, item) in list.iter().enumerate() {
+            let name = clean_shortlist_text(
+                item,
+                &format!("players[{i}]"),
+                "Pass non-empty player names as shown by the game.",
+            )?;
+            if let Some(prev) = parsed.iter().copied().find(|prev| {
+                prev.to_lowercase() == name.to_lowercase()
+                    || super::recruitment::same_player(prev, name)
+                    || super::recruitment::same_player(name, prev)
+            }) {
+                return Err(ToolError::invalid(
+                    format!("duplicate or colliding player {name:?} (matches {prev:?}) in players"),
+                    "Remove duplicate or abbreviated-duplicate player names from `players` and retry.",
+                ));
+            }
+            parsed.push(name);
+        }
+        ShortlistTarget::Batch(parsed)
+    } else if has_player {
+        let player = clean_shortlist_text(
+            &arguments["player"],
+            "player",
+            "Pass the player's name (for example from game_recruitment_read or game_shortlist_read).",
+        )?;
+        ShortlistTarget::Single(player)
+    } else {
+        return Err(ToolError::invalid(
+            "player or players is required",
+            "Pass `player` for one player or `players` (1–25 names) for a batch.",
+        ));
+    };
+
+    let action = match arguments.get("action") {
+        None | Some(Value::Null) => "add".to_string(),
+        Some(v) => v
+            .as_str()
+            .map(str::trim)
+            .map(str::to_lowercase)
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    "action must be a string",
+                    "Pass action as \"add\", \"remove\", or \"move\".",
+                )
+            })?,
+    };
     if !matches!(action.as_str(), "add" | "remove" | "move") {
         return Err(ToolError::invalid(
             format!("unknown action {action:?}"),
@@ -1211,19 +1291,11 @@ pub fn shortlist_manage(arguments: &Value) -> ToolResult {
     }
     let shortlist = match arguments.get("shortlist") {
         None | Some(Value::Null) => None,
-        Some(v) => {
-            let s = v
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    ToolError::invalid(
-                        "shortlist must be a non-empty string",
-                        "Pass the target shortlist name or omit shortlist.",
-                    )
-                })?;
-            Some(s)
-        }
+        Some(v) => Some(clean_shortlist_text(
+            v,
+            "shortlist",
+            "Pass the target shortlist name or omit shortlist.",
+        )?),
     };
     if action == "move" && shortlist.is_none() {
         return Err(ToolError::invalid(
@@ -1231,13 +1303,215 @@ pub fn shortlist_manage(arguments: &Value) -> ToolResult {
             "Pass the destination shortlist name (for example from game_shortlists_list).",
         ));
     }
-    let duration = arguments
-        .get("duration")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("indefinitely");
+    let duration = match arguments.get("duration") {
+        None | Some(Value::Null) => "indefinitely",
+        Some(v) => clean_shortlist_text(
+            v,
+            "duration",
+            "Pass a shortlist duration such as \"indefinitely\", \"1 month\", \"3 months\", \"6 months\", \"1 year\", or omit duration.",
+        )?,
+    };
 
+    Ok(ParsedShortlistManage {
+        target,
+        action,
+        shortlist,
+        duration,
+    })
+}
+
+/// Pre-guard validation shared with `visible_actions::validate_mode` so invalid arguments fail
+/// closed before dry-run or bridge calls.
+pub(crate) fn validate_shortlist_manage_args(arguments: &Value) -> Result<(), ToolError> {
+    parse_shortlist_manage_args(arguments).map(|_| ())
+}
+
+/// The `game_shortlist_manage` tool: add, move, or remove one player (`player`) or a batch of
+/// 1–25 distinct players (`players`) on the club's shortlists via `PlayerReport` -> "Transfer" /
+/// "Transferência" -> "Add To Shortlist" / "Juntar à Lista Preferencial" (single-shortlist
+/// duration submenu or multi-shortlist target -> duration submenu), "Move To Shortlist" / "Mover
+/// Para Lista Preferencial", or "Remove From Shortlist" / "Retirar da Lista Preferencial".
+pub fn shortlist_manage(arguments: &Value) -> ToolResult {
+    let parsed = parse_shortlist_manage_args(arguments)?;
+    match parsed.target {
+        ShortlistTarget::Single(player) => {
+            crate::write_guard::check_expect(arguments, 1, "shortlist player")?;
+            shortlist_manage_single(player, &parsed.action, parsed.shortlist, parsed.duration)
+        }
+        ShortlistTarget::Batch(players) => {
+            let apply = arguments
+                .get("apply")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !apply {
+                let mut preview = json!({
+                    "applied": false,
+                    "dry_run": true,
+                    "tool": "game_shortlist_manage",
+                    "batch": true,
+                    "action": parsed.action,
+                    "players": players,
+                    "planned_count": players.len(),
+                    "next_step": format!(
+                        "Dry run: nothing was changed. Review the planned players and call game_shortlist_manage again with apply: true and expect: {} to execute it.",
+                        players.len()
+                    ),
+                });
+                if let Some(s) = parsed.shortlist {
+                    preview["shortlist"] = json!(s);
+                }
+                if parsed.action != "remove" {
+                    preview["duration"] = json!(parsed.duration);
+                }
+                return Ok(preview);
+            }
+            crate::write_guard::check_expect(arguments, players.len(), "shortlist batch players")?;
+            shortlist_manage_batch(&players, &parsed.action, parsed.shortlist, parsed.duration)
+        }
+    }
+}
+
+fn shortlist_manage_batch(
+    players: &[&str],
+    action: &str,
+    shortlist: Option<&str>,
+    duration: &str,
+) -> ToolResult {
+    let mut results = Vec::with_capacity(players.len());
+    let mut changed_count = 0usize;
+    let mut unchanged_count = 0usize;
+
+    for (idx, requested) in players.iter().enumerate() {
+        match shortlist_manage_single(requested, action, shortlist, duration) {
+            Ok(mut item) => {
+                if item["changed"].as_bool() == Some(true) {
+                    changed_count += 1;
+                } else {
+                    unchanged_count += 1;
+                }
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("requested_player".into(), json!(requested));
+                }
+                results.push(item);
+            }
+            Err(err) => {
+                let mut details = json!({
+                    "batch": true,
+                    "action": action,
+                    "failed_index": idx,
+                    "failed_player": requested,
+                    "completed_count": results.len(),
+                    "changed_count": changed_count,
+                    "unchanged_count": unchanged_count,
+                    "completed": results,
+                    "remaining": &players[idx + 1..],
+                });
+                if let Some(cause) = err.details {
+                    details["cause_details"] = *cause;
+                }
+                let next_step = if results.is_empty() {
+                    err.next_step
+                } else {
+                    format!(
+                        "Batch stopped after {} completed player(s); inspect `details.completed`, then fix `details.failed_player` and retry `details.failed_player` with `details.remaining`. ({})",
+                        results.len(),
+                        err.next_step
+                    )
+                };
+                let mut enriched = ToolError::new(
+                    err.code,
+                    err.backend,
+                    format!(
+                        "batch shortlist {action} failed at index {idx} ({requested:?}) after {} completed: {}",
+                        results.len(),
+                        err.message
+                    ),
+                    next_step,
+                )
+                .with_details(details);
+                // Never advertise automatic retry once earlier players were already processed.
+                if !results.is_empty() {
+                    enriched.retryable = false;
+                } else {
+                    enriched.retryable = err.retryable;
+                }
+                return Err(enriched);
+            }
+        }
+    }
+
+    let canonical_shortlist = {
+        let mut seen: Option<&str> = None;
+        let mut consistent = true;
+        for item in &results {
+            if let Some(s) = item.get("shortlist").and_then(Value::as_str) {
+                match seen {
+                    None => seen = Some(s),
+                    Some(prev) if prev == s => {}
+                    Some(_) => {
+                        consistent = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if consistent {
+            seen.or(shortlist)
+        } else {
+            shortlist
+        }
+    };
+    let canonical_duration = if action == "remove" || changed_count == 0 {
+        None
+    } else {
+        let mut seen: Option<&str> = None;
+        let mut consistent = true;
+        for item in &results {
+            if item["changed"].as_bool() != Some(true) {
+                continue;
+            }
+            match item.get("duration").and_then(Value::as_str) {
+                Some(d) => match seen {
+                    None => seen = Some(d),
+                    Some(prev) if prev == d => {}
+                    Some(_) => {
+                        consistent = false;
+                        break;
+                    }
+                },
+                None => {
+                    consistent = false;
+                    break;
+                }
+            }
+        }
+        if consistent { seen } else { None }
+    };
+
+    let mut reply = json!({
+        "changed": changed_count > 0,
+        "action": action,
+        "batch": true,
+        "requested_count": players.len(),
+        "changed_count": changed_count,
+        "unchanged_count": unchanged_count,
+        "results": results,
+    });
+    if let Some(s) = canonical_shortlist {
+        reply["shortlist"] = json!(s);
+    }
+    if let Some(d) = canonical_duration {
+        reply["duration"] = json!(d);
+    }
+    Ok(reply)
+}
+
+fn shortlist_manage_single(
+    player: &str,
+    action: &str,
+    shortlist: Option<&str>,
+    duration: &str,
+) -> ToolResult {
     let shown_name = open_player(player)?;
 
     // Open the player's Transfer secondary tab dropdown via mapped `label_ids.rs` key.
@@ -1263,7 +1537,7 @@ pub fn shortlist_manage(arguments: &Value) -> ToolResult {
             }
         }
 
-        match action.as_str() {
+        match action {
             "add" => {
                 if let Some(ref rem_row) = remove_row
                     && add_row.is_none()
@@ -5710,6 +5984,597 @@ mod tests {
 
         let err = pick_unique_shortlist(&rows, "bloqueada", "test").unwrap_err();
         assert_eq!(err.code, Code::NotConfirmed);
+    }
+
+    #[test]
+    fn shortlist_manage_batch_validates_inputs_and_dry_run_without_bridge() {
+        for bad in [
+            json!({ "action": "add" }),
+            json!({ "player": "Alpha", "players": ["Beta"], "action": "add" }),
+            json!({ "players": [], "action": "add" }),
+            json!({ "players": ["   "], "action": "add" }),
+            json!({ "players": ["João Silva", "  joão silva "], "action": "add" }),
+            json!({ "players": ["Alpha  One", "Alpha One"], "action": "add" }),
+            json!({ "players": ["Jorge Silva", "J. Silva"], "action": "add" }),
+            json!({ "players": ["Bad\nName"], "action": "add" }),
+            json!({ "players": ["x".repeat(201)], "action": "add" }),
+            json!({ "players": ["Alpha"], "action": "add", "duration": "   " }),
+            json!({ "players": ["Alpha"], "action": "add", "duration": "1\tmonth" }),
+            json!({ "players": ["Alpha"], "action": "add", "duration": "d".repeat(201) }),
+            json!({ "players": ["Alpha", "Beta"], "action": "move" }),
+            json!({
+                "players": (0..=MAX_SHORTLIST_BATCH)
+                    .map(|i| format!("Player {i}"))
+                    .collect::<Vec<_>>(),
+                "action": "add",
+            }),
+        ] {
+            let err = crate::engine::execute("game_shortlist_manage", &bad).unwrap_err();
+            assert_eq!(err.code, Code::InvalidArgument, "case: {bad}");
+        }
+
+        // Batch dry-run succeeds without any bridge running and reports planned_count.
+        let preview = crate::engine::execute(
+            "game_shortlist_manage",
+            &json!({
+                "players": ["  Alpha One ", "Beta Two"],
+                "action": "add",
+                "shortlist": "Targets",
+                "duration": "3 months",
+            }),
+        )
+        .unwrap();
+        crate::tools::assert_reply_declared("game_shortlist_manage", &preview);
+        assert_eq!(preview["dry_run"], true);
+        assert_eq!(preview["applied"], false);
+        assert_eq!(preview["batch"], true);
+        assert_eq!(preview["action"], "add");
+        assert_eq!(preview["planned_count"], 2);
+        assert_eq!(preview["players"], json!(["Alpha One", "Beta Two"]));
+        assert_eq!(preview["shortlist"], "Targets");
+        assert_eq!(preview["duration"], "3 months");
+        assert!(preview["next_step"].as_str().unwrap().contains("expect: 2"));
+
+        let rem_preview = crate::engine::execute(
+            "game_shortlist_manage",
+            &json!({
+                "players": ["Alpha One"],
+                "action": "remove",
+                "shortlist": "Targets",
+            }),
+        )
+        .unwrap();
+        crate::tools::assert_reply_declared("game_shortlist_manage", &rem_preview);
+        assert_eq!(rem_preview["planned_count"], 1);
+        assert!(rem_preview.get("duration").is_none());
+    }
+
+    #[test]
+    fn shortlist_manage_batch_enforces_expect_and_live_match_guards() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+
+        let live_match = Arc::new(AtomicBool::new(false));
+        let ui_calls = Arc::new(AtomicUsize::new(0));
+        let lm = live_match.clone();
+        let calls = ui_calls.clone();
+        let srv = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let reply = match req["op"].as_str().unwrap() {
+                "game_state" => json!({
+                    "phase": if lm.load(Ordering::SeqCst) { "in_match" } else { "in_game" },
+                    "is_live_match": lm.load(Ordering::SeqCst),
+                    "open_panels": ["PlayerReport"],
+                }),
+                other => {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    panic!("unexpected bridge op {other} before guard refusal");
+                }
+            };
+            json!({ "id": id_of(line), "ok": true, "result": reply }).to_string()
+        });
+        let _env = BridgeEnv::set(srv.addr());
+
+        // Batch expect mismatch fails closed before any UI lookup or click.
+        let err = crate::engine::execute(
+            "game_shortlist_manage",
+            &json!({
+                "players": ["Alpha One", "Beta Two"],
+                "action": "add",
+                "apply": true,
+                "expect": 3,
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, Code::PreconditionFailed);
+        assert_eq!(err.details.as_ref().unwrap()["expected"], 3);
+        assert_eq!(err.details.as_ref().unwrap()["actual"], 2);
+        assert_eq!(ui_calls.load(Ordering::SeqCst), 0);
+
+        // Single-player expect mismatch also fails closed.
+        let err = crate::engine::execute(
+            "game_shortlist_manage",
+            &json!({
+                "player": "Alpha One",
+                "action": "add",
+                "apply": true,
+                "expect": 2,
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, Code::PreconditionFailed);
+        assert_eq!(ui_calls.load(Ordering::SeqCst), 0);
+
+        // Live match refuses batch apply before any UI op.
+        live_match.store(true, Ordering::SeqCst);
+        let err = crate::engine::execute(
+            "game_shortlist_manage",
+            &json!({
+                "players": ["Alpha One", "Beta Two"],
+                "action": "add",
+                "apply": true,
+                "expect": 2,
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, Code::PreconditionFailed);
+        assert!(err.message.contains("live match"));
+        assert_eq!(ui_calls.load(Ordering::SeqCst), 0);
+    }
+
+    struct BatchShortlistMock {
+        active: String,
+        players: std::collections::BTreeMap<String, ShortlistMenuMock>,
+        links: Vec<(u64, String)>,
+        followed: Vec<String>,
+    }
+
+    impl BatchShortlistMock {
+        fn elements(&self) -> Vec<Value> {
+            use crate::game::ui::fake;
+            let mut nodes = self
+                .players
+                .get(&self.active)
+                .map(ShortlistMenuMock::elements)
+                .unwrap_or_default();
+            for (i, (id, name)) in self.links.iter().enumerate() {
+                nodes.push(fake::element(
+                    &format!("0/roster/{i}"),
+                    Some("player-link"),
+                    "SIText",
+                    Some(&format!("<link=\"{id}\">{name}</link>")),
+                    &["SquadTable"],
+                ));
+            }
+            nodes
+        }
+    }
+
+    fn start_batch_shortlist_server(
+        state: std::sync::Arc<std::sync::Mutex<BatchShortlistMock>>,
+    ) -> crate::game::bridge::tests::ScriptedServer {
+        use crate::game::bridge::tests::{ScriptedServer, id_of};
+        use crate::game::ui::fake;
+        ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let op = req["op"].as_str().unwrap();
+            let reply = match op {
+                "game_state" => {
+                    let st = state.lock().unwrap();
+                    let mut panels = vec!["PlayerReport"];
+                    if st.players.get(&st.active).is_some_and(|p| p.modal_open) {
+                        panels.push("GenericModalDialog");
+                    }
+                    json!({ "is_live_match": false, "open_panels": panels })
+                }
+                "ui_find" => {
+                    let nodes = state.lock().unwrap().elements();
+                    fake::find(&nodes, &req)
+                }
+                "ui_press" => {
+                    let mut st = state.lock().unwrap();
+                    if let Some(link_id) = req.get("link").and_then(Value::as_u64) {
+                        let target = st
+                            .links
+                            .iter()
+                            .find(|(id, _)| *id == link_id)
+                            .map(|(_, name)| name.clone())
+                            .expect("known player link id");
+                        st.followed.push(target.clone());
+                        st.active = target;
+                        return json!({ "id": id_of(line), "ok": true, "result": { "pressed": true } }).to_string();
+                    }
+                    let path = req["path"].as_str().unwrap().to_string();
+                    let active = st.active.clone();
+                    let p = st.players.get_mut(&active).expect("active player");
+                    p.pressed.push(path.clone());
+                    if path == "0/report/tabs/transfer" {
+                        p.menu_open = !p.menu_open;
+                        p.sub1_kind = None;
+                        p.sub2_open = false;
+                    } else if path.starts_with("0/fe/0/") && path.ends_with("/child") {
+                        let idx: usize = path
+                            .strip_prefix("0/fe/0/")
+                            .unwrap()
+                            .strip_suffix("/child")
+                            .unwrap()
+                            .parse()
+                            .unwrap();
+                        let mut kinds = Vec::new();
+                        if p.add_lists.is_some() {
+                            kinds.push("add");
+                        }
+                        if p.move_lists.is_some() {
+                            kinds.push("move");
+                        }
+                        if p.remove_entry
+                            .as_ref()
+                            .is_some_and(|(_, ls)| !ls.is_empty())
+                        {
+                            kinds.push("remove");
+                        }
+                        p.sub1_kind = kinds.get(idx).copied();
+                        p.sub2_open = false;
+                    } else if path.starts_with("0/fe/0/") && path.ends_with("/label") {
+                        p.menu_open = false;
+                        if p.remove_triggers_modal {
+                            p.modal_open = true;
+                        }
+                    } else if path.starts_with("0/fe/1/") && path.ends_with("/child") {
+                        p.sub2_open = true;
+                    } else if path.starts_with("0/fe/1/") && path.ends_with("/label") {
+                        let was_remove = p.sub1_kind == Some("remove");
+                        p.menu_open = false;
+                        p.sub1_kind = None;
+                        if was_remove && p.remove_triggers_modal {
+                            p.modal_open = true;
+                        }
+                    } else if path.starts_with("0/fe/2/") {
+                        p.menu_open = false;
+                        p.sub1_kind = None;
+                        p.sub2_open = false;
+                    } else if path == "0/modal/yes" {
+                        p.modal_open = false;
+                    }
+                    json!({ "pressed": true })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id_of(line), "ok": true, "result": reply }).to_string()
+        })
+    }
+
+    #[test]
+    fn shortlist_manage_batch_add_move_remove_in_en_and_pt() {
+        use crate::game::bridge::tests::BridgeEnv;
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+
+        for (pt, p1, p2, p3, list_a, list_b, dur_in, dur_out) in [
+            (
+                false,
+                "Alpha Striker",
+                "Beta Winger",
+                "Gamma Keeper",
+                "AlphaList",
+                "BetaList",
+                "3 months",
+                "3 Months",
+            ),
+            (
+                true,
+                "Avancado Alfa",
+                "Extremo Beta",
+                "Guarda Gama",
+                "Alvos A",
+                "Alvos B",
+                "3 meses",
+                "3 Meses",
+            ),
+        ] {
+            let mut players = BTreeMap::new();
+            let mk = |name: &str, add: Option<Vec<&str>>, rem: Option<(String, Vec<&str>)>| {
+                ShortlistMenuMock {
+                    pt,
+                    player: name.to_string(),
+                    add_lists: add.map(|v| v.into_iter().map(String::from).collect()),
+                    move_lists: Some(vec![(list_b.to_string(), true)]),
+                    remove_entry: rem.map(|(l, v)| (l, v.into_iter().map(String::from).collect())),
+                    remove_triggers_modal: true,
+                    menu_open: false,
+                    sub1_kind: None,
+                    sub2_open: false,
+                    modal_open: false,
+                    pressed: Vec::new(),
+                }
+            };
+            // p1 & p3 can be added to list_a; p2 is already on list_a.
+            let rem_single = if pt {
+                format!("Retirar da Lista Preferencial ({list_a})")
+            } else {
+                format!("Remove From Shortlist ({list_a})")
+            };
+            players.insert(p1.into(), mk(p1, Some(vec![list_a, list_b]), None));
+            players.insert(
+                p2.into(),
+                mk(p2, Some(vec![list_b]), Some((rem_single.clone(), vec![]))),
+            );
+            players.insert(p3.into(), mk(p3, Some(vec![list_a, list_b]), None));
+
+            let state = Arc::new(Mutex::new(BatchShortlistMock {
+                active: p1.to_string(),
+                players,
+                links: vec![(101, p1.into()), (102, p2.into()), (103, p3.into())],
+                followed: Vec::new(),
+            }));
+            let srv = start_batch_shortlist_server(state.clone());
+            let _env = BridgeEnv::set(srv.addr());
+
+            // 1. Batch add across 3 players (2 changed + 1 already_shortlisted no-op).
+            let reply = crate::engine::execute(
+                "game_shortlist_manage",
+                &json!({
+                    "players": [p1, p2, p3],
+                    "action": "add",
+                    "shortlist": list_a.to_lowercase(),
+                    "duration": dur_in,
+                    "apply": true,
+                    "expect": 3,
+                }),
+            )
+            .unwrap();
+            crate::tools::assert_reply_declared("game_shortlist_manage", &reply);
+            assert_eq!(reply["changed"], true);
+            assert_eq!(reply["batch"], true);
+            assert_eq!(reply["action"], "add");
+            assert_eq!(reply["requested_count"], 3);
+            assert_eq!(reply["changed_count"], 2);
+            assert_eq!(reply["unchanged_count"], 1);
+            assert_eq!(reply["shortlist"], list_a);
+            assert_eq!(reply["duration"], dur_out);
+            let items = reply["results"].as_array().unwrap();
+            assert_eq!(items.len(), 3);
+            assert_eq!(items[0]["changed"], true);
+            assert_eq!(items[0]["requested_player"], p1);
+            assert_eq!(items[1]["changed"], false);
+            assert_eq!(items[1]["already_shortlisted"], true);
+            assert_eq!(items[2]["changed"], true);
+            assert_eq!(items[2]["requested_player"], p3);
+            // p1 was already open; p2 and p3 were followed.
+            assert_eq!(state.lock().unwrap().followed, vec![p2, p3]);
+
+            // 2. Batch move p1 and p3 to list_b.
+            let moved = crate::engine::execute(
+                "game_shortlist_manage",
+                &json!({
+                    "players": [p1, p3],
+                    "action": "move",
+                    "shortlist": list_b,
+                    "duration": dur_in,
+                    "apply": true,
+                    "expect": 2,
+                }),
+            )
+            .unwrap();
+            crate::tools::assert_reply_declared("game_shortlist_manage", &moved);
+            assert_eq!(moved["changed"], true);
+            assert_eq!(moved["batch"], true);
+            assert_eq!(moved["action"], "move");
+            assert_eq!(moved["changed_count"], 2);
+            assert_eq!(moved["unchanged_count"], 0);
+            assert_eq!(moved["shortlist"], list_b);
+            assert_eq!(moved["duration"], dur_out);
+
+            // 3. Batch remove p1 and p3 from list_b with modal confirmation.
+            {
+                let mut st = state.lock().unwrap();
+                let rem_b = if pt {
+                    format!("Retirar da Lista Preferencial ({list_b})")
+                } else {
+                    format!("Remove From Shortlist ({list_b})")
+                };
+                for name in [p1, p3] {
+                    let p = st.players.get_mut(name).unwrap();
+                    p.remove_entry = Some((rem_b.clone(), vec![]));
+                }
+            }
+            let removed = crate::engine::execute(
+                "game_shortlist_manage",
+                &json!({
+                    "players": [p1, p3],
+                    "action": "remove",
+                    "shortlist": list_b,
+                    "apply": true,
+                    "expect": 2,
+                }),
+            )
+            .unwrap();
+            crate::tools::assert_reply_declared("game_shortlist_manage", &removed);
+            assert_eq!(removed["changed"], true);
+            assert_eq!(removed["batch"], true);
+            assert_eq!(removed["action"], "remove");
+            assert_eq!(removed["changed_count"], 2);
+            assert_eq!(removed["shortlist"], list_b);
+            assert!(removed.get("duration").is_none());
+            for item in removed["results"].as_array().unwrap() {
+                assert_eq!(item["dialog_confirmed"], true);
+            }
+
+            // 4. All-no-op batch (changed_count == 0) omits top-level duration.
+            let noop = crate::engine::execute(
+                "game_shortlist_manage",
+                &json!({
+                    "players": [p2],
+                    "action": "add",
+                    "shortlist": list_a,
+                    "duration": dur_in,
+                    "apply": true,
+                    "expect": 1,
+                }),
+            )
+            .unwrap();
+            crate::tools::assert_reply_declared("game_shortlist_manage", &noop);
+            assert_eq!(noop["changed"], false);
+            assert_eq!(noop["changed_count"], 0);
+            assert_eq!(noop["unchanged_count"], 1);
+            assert!(noop.get("duration").is_none());
+
+            // 5. Batch move where destination has no duration submenu (duration: null) omits top-level duration.
+            {
+                let mut st = state.lock().unwrap();
+                for name in [p1, p3] {
+                    st.players.get_mut(name).unwrap().move_lists =
+                        Some(vec![(list_b.to_string(), false)]);
+                }
+            }
+            let moved_no_dur = crate::engine::execute(
+                "game_shortlist_manage",
+                &json!({
+                    "players": [p1, p3],
+                    "action": "move",
+                    "shortlist": list_b,
+                    "duration": dur_in,
+                    "apply": true,
+                    "expect": 2,
+                }),
+            )
+            .unwrap();
+            crate::tools::assert_reply_declared("game_shortlist_manage", &moved_no_dur);
+            assert_eq!(moved_no_dur["changed"], true);
+            assert_eq!(moved_no_dur["changed_count"], 2);
+            assert!(moved_no_dur.get("duration").is_none());
+        }
+    }
+
+    #[test]
+    fn shortlist_manage_batch_stops_fail_fast_and_reports_partial_progress() {
+        use crate::game::bridge::tests::BridgeEnv;
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+
+        let mut players = BTreeMap::new();
+        players.insert(
+            "Player One".into(),
+            ShortlistMenuMock {
+                pt: false,
+                player: "Player One".into(),
+                add_lists: Some(vec!["Targets".into(), "Backup".into()]),
+                move_lists: None,
+                remove_entry: None,
+                remove_triggers_modal: false,
+                menu_open: false,
+                sub1_kind: None,
+                sub2_open: false,
+                modal_open: false,
+                pressed: Vec::new(),
+            },
+        );
+        players.insert(
+            "Player Two".into(),
+            ShortlistMenuMock {
+                pt: false,
+                player: "Player Two".into(),
+                // Targets is absent here, so Player Two fails with InvalidArgument + available_shortlists.
+                add_lists: Some(vec!["OtherList".into(), "Backup".into()]),
+                move_lists: None,
+                remove_entry: None,
+                remove_triggers_modal: false,
+                menu_open: false,
+                sub1_kind: None,
+                sub2_open: false,
+                modal_open: false,
+                pressed: Vec::new(),
+            },
+        );
+        players.insert(
+            "Player Three".into(),
+            ShortlistMenuMock {
+                pt: false,
+                player: "Player Three".into(),
+                add_lists: Some(vec!["Targets".into(), "Backup".into()]),
+                move_lists: None,
+                remove_entry: None,
+                remove_triggers_modal: false,
+                menu_open: false,
+                sub1_kind: None,
+                sub2_open: false,
+                modal_open: false,
+                pressed: Vec::new(),
+            },
+        );
+
+        let state = Arc::new(Mutex::new(BatchShortlistMock {
+            active: "Player One".into(),
+            players,
+            links: vec![
+                (201, "Player One".into()),
+                (202, "Player Two".into()),
+                (203, "Player Three".into()),
+            ],
+            followed: Vec::new(),
+        }));
+        let srv = start_batch_shortlist_server(state.clone());
+        let _env = BridgeEnv::set(srv.addr());
+
+        let err = crate::engine::execute(
+            "game_shortlist_manage",
+            &json!({
+                "players": ["Player One", "Player Two", "Player Three"],
+                "action": "add",
+                "shortlist": "Targets",
+                "apply": true,
+                "expect": 3,
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, Code::InvalidArgument);
+        assert!(!err.retryable);
+        let details = err.details.expect("batch failure details");
+        assert_eq!(details["batch"], true);
+        assert_eq!(details["failed_index"], 1);
+        assert_eq!(details["failed_player"], "Player Two");
+        assert_eq!(details["completed_count"], 1);
+        assert_eq!(details["changed_count"], 1);
+        assert_eq!(details["unchanged_count"], 0);
+        assert_eq!(details["completed"].as_array().unwrap().len(), 1);
+        assert_eq!(details["completed"][0]["player"], "Player One");
+        assert_eq!(details["remaining"], json!(["Player Three"]));
+        assert_eq!(
+            details["cause_details"]["available_shortlists"],
+            json!(["OtherList", "Backup"])
+        );
+        assert!(err.next_step.contains("details.failed_player"));
+        assert!(err.next_step.contains("details.remaining"));
+        // Player Three must never be opened after Player Two failed.
+        {
+            let st = state.lock().unwrap();
+            assert_eq!(st.followed, vec!["Player Two"]);
+            assert!(!st.players["Player Two"].menu_open);
+            assert!(st.players["Player Three"].pressed.is_empty());
+        }
+
+        // Index-0 failure reports completed_count: 0, remaining of 2, and preserves retryability.
+        let err0 = crate::engine::execute(
+            "game_shortlist_manage",
+            &json!({
+                "players": ["Player Two", "Player One", "Player Three"],
+                "action": "add",
+                "shortlist": "Targets",
+                "apply": true,
+                "expect": 3,
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(err0.code, Code::InvalidArgument);
+        assert!(!err0.retryable);
+        let d0 = err0.details.expect("index-0 failure details");
+        assert_eq!(d0["failed_index"], 0);
+        assert_eq!(d0["failed_player"], "Player Two");
+        assert_eq!(d0["completed_count"], 0);
+        assert_eq!(d0["remaining"], json!(["Player One", "Player Three"]));
     }
 
     #[test]

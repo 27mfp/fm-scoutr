@@ -304,12 +304,7 @@ pub(crate) fn validate_mode(name: &str, v: &Value) -> R<()> {
             }
         }
         "game_shortlist_manage" => {
-            let action = v["action"].as_str().map(str::trim).unwrap_or("add");
-            if action.eq_ignore_ascii_case("move")
-                || v.get("shortlist").is_some_and(|x| !x.is_null())
-            {
-                required(v, "shortlist")?;
-            }
+            super::scouting::validate_shortlist_manage_args(v)?;
         }
         _ => {}
     }

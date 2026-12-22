@@ -9,8 +9,8 @@
 //!   first and **fails closed** during a live match or whenever live-match state cannot be read
 //!   (match-day, lifecycle and low-level UI tools are exempt).
 //! - Batch write tools (`game_squad_register`, `game_squad_numbers_set`, `game_career_manage`,
-//!   `game_advice_apply`) also accept `expect` so `apply: true` refuses if the game's planned item
-//!   count changed since the dry run.
+//!   `game_advice_apply`, `game_shortlist_manage`) also accept `expect` so `apply: true` refuses
+//!   if the planned item count changed since the dry run.
 
 use serde_json::{Map, Value, json};
 
@@ -33,6 +33,7 @@ pub const BATCH_COUNT_TOOLS: &[&str] = &[
     "game_squad_numbers_set",
     "game_career_manage",
     "game_advice_apply",
+    "game_shortlist_manage",
 ];
 
 /// Stamp the unified write-guard properties onto a tool's input schema.
@@ -275,6 +276,13 @@ fn native_flag(name: &str, arguments: &Value) -> NativeFlag {
         "game_trade_offer" => {
             if str_arg(arguments, "action").is_some_and(|a| a.eq_ignore_ascii_case("counter")) {
                 NativeFlag::SubmitDryRun
+            } else {
+                NativeFlag::GuardOnly
+            }
+        }
+        "game_shortlist_manage" => {
+            if has_non_null(arguments, "players") {
+                NativeFlag::ApplyDryRun
             } else {
                 NativeFlag::GuardOnly
             }
@@ -703,6 +711,16 @@ mod tests {
         assert_eq!(
             dec,
             GuardDecision::Run(json!({"name": "Player", "submit": false}))
+        );
+
+        let shortlist = find("game_shortlist_manage").unwrap();
+        assert!(matches!(
+            enforce_and_prepare(shortlist, &json!({"player": "A"})).unwrap(),
+            GuardDecision::DryRun(_)
+        ));
+        assert_eq!(
+            enforce_and_prepare(shortlist, &json!({"players": ["A", "B"]})).unwrap(),
+            GuardDecision::Run(json!({"players": ["A", "B"]}))
         );
     }
 
