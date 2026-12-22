@@ -352,6 +352,7 @@ internal sealed class Request
     public string TypeName;
     public string Panel;
     public string AssetGuid;
+    public int? ObjectId;
     public string Experiment;
     public string Filter;
     public readonly List<string> Properties = new();
@@ -441,6 +442,11 @@ internal sealed class Request
             request.Tempo = Text(root, "tempo");
             request.Panel = Text(root, "panel");
             request.AssetGuid = Text(root, "asset_guid");
+            if (root.TryGetProperty("object_id", out var objectId) && objectId.ValueKind == JsonValueKind.Number
+                && objectId.TryGetInt32(out var parsedObjectId))
+            {
+                request.ObjectId = parsedObjectId;
+            }
             request.Experiment = Text(root, "experiment");
             request.Filter = Text(root, "filter");
             return request;
@@ -533,10 +539,11 @@ internal static class Ops
             case "open_tab":
                 return OpenTab.Run(request.Panel);
             case "open_secondary_tab":
-                return OpenTab.Run(request.Panel, secondary: true, assetGuid: request.AssetGuid);
+                return OpenTab.Run(request.Panel, secondary: true, assetGuid: request.AssetGuid,
+                    explicitObjectId: request.ObjectId);
             case "open_bound_secondary_tab":
                 return OpenTab.Run(request.Panel, secondary: true, assetGuid: request.AssetGuid,
-                    useTabObject: true);
+                    useTabObject: true, explicitObjectId: request.ObjectId);
             case "lineup_read":
                 return Inbox.BeginLineup();
             case "event_log_start":

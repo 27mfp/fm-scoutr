@@ -562,6 +562,7 @@ internal static class SubtabsDiscovery
             isAction = Safe(() => tab.IsActionEntry);
         }
         if (string.IsNullOrEmpty(label)) label = rowLabel;
+        if (!string.IsNullOrEmpty(label)) label = StructuredText.Unpack(label);
 
         var key = (parentLabel ?? "") + "|" + (assetGuid ?? "") + "|" + panelUid + "|" + (label ?? "");
         if (!dedup.Add(key)) return label;

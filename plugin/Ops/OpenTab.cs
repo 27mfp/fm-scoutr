@@ -24,10 +24,18 @@ internal static class OpenTab
 {
     private const int MaxListed = 400;
 
-    public static object Run(string panel, bool secondary = false, string assetGuid = null, bool useTabObject = false)
+    public static object Run(string panel, bool secondary = false, string assetGuid = null, bool useTabObject = false, int? explicitObjectId = null)
     {
         var objectId = -1;
-        if (secondary && useTabObject)
+        if (secondary && explicitObjectId.HasValue)
+        {
+            if (explicitObjectId.Value < 0)
+            {
+                throw new ArgumentException("object_id must be non-negative");
+            }
+            objectId = explicitObjectId.Value;
+        }
+        else if (secondary && useTabObject)
         {
             var resolved = ObjectIdOf(assetGuid);
             if (!resolved.HasValue)
@@ -141,9 +149,9 @@ internal static class OpenTab
 
     private static Task<object> LoadSecondary(string name, string guid, int objectId)
     {
-        if (string.IsNullOrEmpty(name) || !Guid.TryParseExact(guid, "N", out _))
+        if (!Guid.TryParseExact(guid, "N", out _))
         {
-            throw new ArgumentException("a secondary tab asset requires a panel name and asset GUID");
+            throw new ArgumentException("a secondary tab asset requires a valid 32-char asset GUID");
         }
         if (_pending != null || RetainedAssets.Count >= MaxRetainedAssets)
         {
@@ -179,7 +187,7 @@ internal static class OpenTab
             if (!pending.Handle.IsDone && now < pending.Deadline) return;
             _pending = null;
             var id = pending.Handle.IsDone ? pending.Handle.Result : null;
-            if (id == null || !string.Equals(id.name, pending.Name, StringComparison.Ordinal))
+            if (id == null || (!string.IsNullOrEmpty(pending.Name) && !string.Equals(id.name, pending.Name, StringComparison.Ordinal)))
             {
                 pending.Completion.TrySetResult(new Dictionary<string, object>
                 {

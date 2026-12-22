@@ -904,6 +904,38 @@ pub fn open_secondary_tab(
     }
 }
 
+/// Select a secondary tab for an explicit entity `object_id` (e.g. a reserve/U21/U18 team ID or
+/// competition ID discovered via `list_subtabs`). Returns the resolved `PanelID` name when
+/// dispatched, or `Ok(None)` when the bridge did not dispatch or is an older plugin.
+pub fn open_secondary_tab_for_object(
+    panel: Option<&str>,
+    asset_guid: &str,
+    object_id: i64,
+) -> Result<Option<String>, ToolError> {
+    let mut fields = Map::from_iter([
+        ("asset_guid".into(), json!(asset_guid)),
+        ("object_id".into(), json!(object_id)),
+    ]);
+    if let Some(panel) = panel.map(str::trim).filter(|s| !s.is_empty()) {
+        fields.insert("panel".into(), json!(panel));
+    }
+    match request("open_bound_secondary_tab", fields) {
+        Ok(reply) if reply["dispatched"] == json!(true) => Ok(reply["panel"]
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| panel.map(str::to_string))),
+        Ok(_) => Ok(None),
+        Err(error)
+            if error.code == Code::BackendError
+                && error.message
+                    == "NotSupportedException: unknown op 'open_bound_secondary_tab'" =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// The persons the open screens have bound: one row per bindings record that carries a person,
 /// with its identity, the node's path and the record's text and number entries. `filter` keeps
 /// only paths containing that text. Read-only.
@@ -1497,5 +1529,24 @@ pub(crate) mod tests {
                 serde_json::from_str(&server.request()).expect("the request is JSON");
             assert_eq!(request["op"], json!(op));
         }
+    }
+
+    #[test]
+    fn open_secondary_tab_for_object_sends_object_id_and_returns_panel() {
+        let asset = "7957386accba7b44d81ac248d04efbac";
+        let server = TestServer::start(|line| {
+            format!(
+                r#"{{"id":{},"ok":true,"result":{{"dispatched":true,"panel":"TeamSquadReport","object_id":2000778596}}}}"#,
+                id_of(line)
+            )
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let panel = open_secondary_tab_for_object(None, asset, 2000778596).unwrap();
+        assert_eq!(panel.as_deref(), Some("TeamSquadReport"));
+        let request: Value = serde_json::from_str(&server.request()).unwrap();
+        assert_eq!(request["op"], json!("open_bound_secondary_tab"));
+        assert_eq!(request["asset_guid"], json!(asset));
+        assert_eq!(request["object_id"], json!(2000778596));
+        assert!(request.get("panel").is_none());
     }
 }
