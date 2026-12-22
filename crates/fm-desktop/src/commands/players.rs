@@ -12,7 +12,7 @@ use fm_store::notes::{self, NoteKind};
 use fm_store::saved_filters::{self, SavedFilter};
 use fm_store::shortlist;
 use serde_json::Value;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 use crate::domain::{labels, nations, player_edit, player_profile, tactical_ai};
 use crate::dto::{
@@ -262,16 +262,25 @@ fn filter_and_sort_indices(
 }
 
 #[tauri::command]
-pub fn players_query(
-    state: State<'_, AppState>,
+pub async fn players_query(
+    app: AppHandle,
     req: PlayersQueryReq,
 ) -> Result<PlayersQueryRes, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        players_query_sync(&state, req)
+    })
+    .await
+    .map_err(|e| format!("players query task failed: {e}"))?
+}
+
+fn players_query_sync(state: &AppState, req: PlayersQueryReq) -> Result<PlayersQueryRes, String> {
     let snap = state.ensure_players_snapshot(req.save_id)?;
     let sl = shortlist::load_from(&shortlist::data_path());
     let shortlist_set = sl.players(&snap.career);
     let notes_store = notes::load_from(&notes::data_path());
 
-    let (indices, role_scores_map) = filter_and_sort_indices(&state, &snap, &req, &shortlist_set)?;
+    let (indices, role_scores_map) = filter_and_sort_indices(state, &snap, &req, &shortlist_set)?;
     let total = snap.players.len();
     let filtered = indices.len();
     let limit = if req.limit == 0 {
@@ -668,9 +677,24 @@ pub fn player_shortlist_toggle(career: String, uid: i64) -> Result<bool, String>
 }
 
 #[tauri::command]
-pub fn player_edit_apply(
-    state: State<'_, AppState>,
+pub async fn player_edit_apply(
+    app: AppHandle,
     save_path: String,
+    uid: u32,
+    changes: Vec<FieldEditDto>,
+    allow_borrowed: bool,
+) -> Result<EditOutcomeDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        player_edit_apply_sync(&state, &save_path, uid, changes, allow_borrowed)
+    })
+    .await
+    .map_err(|e| format!("player edit task failed: {e}"))?
+}
+
+fn player_edit_apply_sync(
+    state: &AppState,
+    save_path: &str,
     uid: u32,
     changes: Vec<FieldEditDto>,
     allow_borrowed: bool,
@@ -793,4 +817,387 @@ pub fn saved_filter_delete(name: String) -> Result<(), String> {
     let mut store = saved_filters::try_load_from(&path)?;
     store.remove(name.trim());
     saved_filters::save_to(&path, &store).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn player_edit_fields(
+    app: AppHandle,
+    save_id: i64,
+    uid: i64,
+) -> Result<Vec<crate::dto::PlayerEditFieldDto>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let snap = state.ensure_players_snapshot(save_id)?;
+        let ordinal = snap
+            .players
+            .iter()
+            .position(|p| p.row.uid == uid)
+            .ok_or_else(|| format!("Player uid {uid} not found in snapshot {save_id}"))?
+            as i64;
+        let cat = state.open_catalog_ro()?;
+        let raw = cat
+            .player_profile(save_id, ordinal, uid)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Archived profile missing for player uid {uid}"))?;
+        extract_player_edit_fields(&raw)
+    })
+    .await
+    .map_err(|e| format!("player edit fields task failed: {e}"))?
+}
+
+pub(crate) fn extract_player_edit_fields(
+    json_str: &str,
+) -> Result<Vec<crate::dto::PlayerEditFieldDto>, String> {
+    use fm_core::patch::{ContractField, Field, FixedField};
+    let val: Value = serde_json::from_str(json_str)
+        .map_err(|e| format!("Archived profile is not valid JSON: {e}"))?;
+    let obj = val
+        .as_object()
+        .ok_or_else(|| String::from("Archived profile is not a JSON object"))?;
+
+    let mut out = Vec::new();
+    let mut push_field = |key: String,
+                          label: String,
+                          group: &str,
+                          kind: &str,
+                          range: (u32, u32),
+                          step: u32,
+                          v: Option<&Value>| {
+        if let Some(raw) = v.and_then(|x| u32::try_from(x.as_u64()?).ok()) {
+            let (min, max) = range;
+            out.push(crate::dto::PlayerEditFieldDto {
+                key,
+                label,
+                group: group.to_owned(),
+                kind: kind.to_owned(),
+                original: raw.clamp(min, max),
+                min,
+                max,
+                step,
+            });
+        }
+    };
+
+    type CoreEditSpec = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        (u32, u32),
+        u32,
+    );
+    let core_specs: [CoreEditSpec; 12] = [
+        (
+            "ability.current",
+            "ability.current",
+            "Current Ability",
+            "Ability",
+            "ability",
+            Field::AbilityCurrent.range(),
+            1,
+        ),
+        (
+            "ability.potential",
+            "ability.potential",
+            "Potential Ability",
+            "Ability",
+            "ability",
+            Field::AbilityPotential.range(),
+            1,
+        ),
+        (
+            "condition",
+            "raw_condition",
+            "Condition",
+            "Match Readiness",
+            "condition",
+            FixedField::Condition.range(),
+            100,
+        ),
+        (
+            "match_sharpness",
+            "raw_match_sharpness",
+            "Match Sharpness",
+            "Match Readiness",
+            "sharpness",
+            FixedField::MatchSharpness.range(),
+            100,
+        ),
+        (
+            "transfer_value",
+            "transfer_value",
+            "Transfer Value",
+            "Club & Contract",
+            "money",
+            FixedField::TransferValue.range(),
+            100_000,
+        ),
+        (
+            "contract.wage",
+            "contract.wage",
+            "Weekly Wage",
+            "Club & Contract",
+            "wage",
+            ContractField::Wage.range(),
+            500,
+        ),
+        (
+            "height",
+            "height_cm",
+            "Height (cm)",
+            "Club & Contract",
+            "height",
+            FixedField::Height.range(),
+            1,
+        ),
+        (
+            "reputation.home",
+            "reputation.home",
+            "Home Reputation",
+            "Reputation",
+            "reputation",
+            FixedField::ReputationHome.range(),
+            100,
+        ),
+        (
+            "reputation.current",
+            "reputation.current",
+            "Current Reputation",
+            "Reputation",
+            "reputation",
+            FixedField::ReputationCurrent.range(),
+            100,
+        ),
+        (
+            "reputation.world",
+            "reputation.world",
+            "World Reputation",
+            "Reputation",
+            "reputation",
+            FixedField::ReputationWorld.range(),
+            100,
+        ),
+        (
+            "left_foot",
+            "left_foot",
+            "Left Foot",
+            "Feet",
+            "foot",
+            Field::Attribute(String::new()).range(),
+            1,
+        ),
+        (
+            "right_foot",
+            "right_foot",
+            "Right Foot",
+            "Feet",
+            "foot",
+            Field::Attribute(String::new()).range(),
+            1,
+        ),
+    ];
+
+    for (key, path, label, group, kind, range, step) in core_specs {
+        let v = match path.split_once('.') {
+            Some((s, j)) => obj.get(s).and_then(|sub| sub.get(j)),
+            None => obj.get(path),
+        };
+        push_field(
+            key.to_owned(),
+            label.to_owned(),
+            group,
+            kind,
+            range,
+            step,
+            v,
+        );
+    }
+
+    if let Some(attrs) = obj.get("attributes").and_then(Value::as_object) {
+        let attr_range = Field::Attribute(String::new()).range();
+        for g in &player_profile::ATTRIBUTE_GROUPS {
+            for &ak in g.keys {
+                let fk = format!("attribute.{ak}");
+                if Field::named(&fk).is_some() {
+                    push_field(
+                        fk,
+                        player_profile::attribute_label(ak),
+                        g.label,
+                        "attribute",
+                        attr_range,
+                        1,
+                        attrs.get(ak),
+                    );
+                }
+            }
+        }
+        for &hk in &player_profile::HIDDEN_ATTRIBUTES {
+            let fk = format!("attribute.{hk}");
+            if Field::named(&fk).is_some() {
+                push_field(
+                    fk,
+                    player_profile::attribute_label(hk),
+                    "Hidden",
+                    "attribute",
+                    attr_range,
+                    1,
+                    attrs.get(hk),
+                );
+            }
+        }
+    }
+
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn player_shortlist_sync_live(
+    app: AppHandle,
+    career: String,
+    save_id: i64,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let live_res = fm_mcp::tools::call("game_shortlist_read", &serde_json::json!({}))
+            .ok_or_else(|| String::from("game_shortlist_read tool is unavailable"))?;
+        if live_res["isError"].as_bool() == Some(true) {
+            let msg = live_res["content"][0]["text"]
+                .as_str()
+                .unwrap_or("Live shortlist read failed");
+            return Err(msg.to_owned());
+        }
+        let snap = state.ensure_players_snapshot(save_id)?;
+
+        // Match live shortlist entries by uid, unique_id, or folded name.
+        let mut live_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut live_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        let rows = live_res["players"]
+            .as_array()
+            .or_else(|| live_res["rows"].as_array())
+            .or_else(|| live_res["shortlist"].as_array());
+        if let Some(arr) = rows {
+            for item in arr {
+                if let Some(uid) = item["uid"].as_i64().or_else(|| item["player_uid"].as_i64()) {
+                    live_ids.insert(uid);
+                }
+                if let Some(uniq) = item["unique_id"].as_i64() {
+                    live_ids.insert(uniq);
+                }
+                if let Some(name) = item["name"].as_str().or_else(|| item["player"].as_str()) {
+                    let folded = fm_store::filters::fold(name.trim());
+                    if !folded.is_empty() {
+                        live_names.insert(folded);
+                    }
+                }
+            }
+        }
+
+        let path = shortlist::data_path();
+        let mut sl = shortlist::try_load_from(&path)?;
+        let mut matched = 0usize;
+        let mut added = 0usize;
+        for p in snap.players.iter() {
+            let hit = live_ids.contains(&p.row.uid)
+                || p.row.unique_id.is_some_and(|u| live_ids.contains(&u))
+                || live_names.contains(&fm_store::filters::fold(&p.row.name));
+            if hit {
+                matched += 1;
+                if !sl.contains(career.trim(), p.row.uid) {
+                    sl.toggle(career.trim(), p.row.uid);
+                    added += 1;
+                }
+            }
+        }
+        if added > 0 {
+            shortlist::save_to(&path, &sl).map_err(|e| e.to_string())?;
+        }
+        Ok(serde_json::json!({
+            "liveCount": rows.map_or(0, Vec::len),
+            "matched": matched,
+            "added": added,
+        }))
+    })
+    .await
+    .map_err(|e| format!("shortlist sync task failed: {e}"))?
+}
+
+#[cfg(test)]
+mod edit_field_tests {
+    use super::*;
+
+    #[test]
+    fn extract_player_edit_fields_maps_core_and_attributes() {
+        let sample = serde_json::json!({
+            "ability": { "current": 152, "potential": 185 },
+            "raw_condition": 9800,
+            "raw_match_sharpness": 9200,
+            "transfer_value": 45_000_000,
+            "contract": { "wage": 120_000 },
+            "height_cm": 183,
+            "reputation": { "home": 7500, "current": 7000, "world": 6500 },
+            "left_foot": 14,
+            "right_foot": 20,
+            "attributes": {
+                "finishing": 17,
+                "pace": 18,
+                "decisions": 16,
+                "professionalism": 19
+            }
+        });
+        let fields = extract_player_edit_fields(&sample.to_string()).expect("valid json");
+        let ca = fields
+            .iter()
+            .find(|f| f.key == "ability.current")
+            .expect("ca");
+        assert_eq!(ca.original, 152);
+        assert_eq!(
+            (ca.min, ca.max),
+            fm_core::patch::Field::AbilityCurrent.range()
+        );
+
+        let wage = fields
+            .iter()
+            .find(|f| f.key == "contract.wage")
+            .expect("wage");
+        assert_eq!(wage.original, 120_000);
+
+        let finishing = fields
+            .iter()
+            .find(|f| f.key == "attribute.finishing")
+            .expect("finishing");
+        assert_eq!(finishing.original, 17);
+        assert_eq!((finishing.min, finishing.max), (1, 20));
+
+        let pace = fields
+            .iter()
+            .find(|f| f.key == "attribute.pace")
+            .expect("pace");
+        assert_eq!(pace.group, "Physical");
+        assert_eq!(pace.original, 18);
+    }
+
+    #[test]
+    fn extract_player_edit_fields_clamps_out_of_range_values() {
+        let sample = serde_json::json!({
+            "ability": { "current": 999, "potential": 0 },
+            "attributes": { "finishing": 99 }
+        });
+        let fields = extract_player_edit_fields(&sample.to_string()).expect("valid json");
+        let ca = fields
+            .iter()
+            .find(|f| f.key == "ability.current")
+            .expect("ca");
+        let pa = fields
+            .iter()
+            .find(|f| f.key == "ability.potential")
+            .expect("pa");
+        let fin = fields
+            .iter()
+            .find(|f| f.key == "attribute.finishing")
+            .expect("finishing");
+        assert_eq!(ca.original, fm_core::patch::Field::AbilityCurrent.range().1);
+        assert_eq!(pa.original, 1);
+        assert_eq!(fin.original, 20);
+    }
 }

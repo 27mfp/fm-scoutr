@@ -50,7 +50,17 @@ pub fn chat_set_option(
     option_id: String,
     value_id: String,
 ) -> Result<(), String> {
-    state.chat.set_option(&option_id, &value_id)
+    state.chat.set_option(&option_id, &value_id)?;
+    let agent_id = state.chat.active_agent_id();
+    let mut prefs = state.prefs.write().unwrap_or_else(|e| e.into_inner());
+    prefs
+        .chat
+        .choices
+        .entry(agent_id)
+        .or_default()
+        .insert(option_id, value_id);
+    let _ = crate::domain::preferences::save_to(&state.prefs_path, &prefs);
+    Ok(())
 }
 
 #[tauri::command]
@@ -87,4 +97,13 @@ pub fn chat_conversation_open(state: State<'_, AppState>, id: i64) -> Result<Cha
 #[tauri::command]
 pub fn chat_conversation_delete(state: State<'_, AppState>, id: i64) -> Result<(), String> {
     state.chat.delete_conversation(id)
+}
+
+#[tauri::command]
+pub fn chat_authenticate(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    method_id: String,
+) -> Result<(), String> {
+    state.chat.authenticate(&app, &method_id)
 }

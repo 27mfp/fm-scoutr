@@ -47,13 +47,23 @@ pub fn manage_catalog() -> Result<Vec<ManageActionSpecDto>, String> {
                 })
                 .collect();
             let requires_apply = !s.read_only;
+            let backend = match s.backend {
+                fm_mcp::reply::Backend::GameBridge => "game",
+                fm_mcp::reply::Backend::SaveReader => "save",
+                fm_mcp::reply::Backend::DesktopFallback => "desktop",
+                fm_mcp::reply::Backend::None => "server",
+            }
+            .to_owned();
             ManageActionSpecDto {
                 name: s.name.to_owned(),
                 title: s.title.to_owned(),
                 description: s.description,
                 domain: s.domain.slug().to_owned(),
                 domain_label: s.domain.label().to_owned(),
+                backend,
                 read_only: s.read_only,
+                destructive: s.destructive,
+                has_expect_guard: s.has_expect_guard,
                 requires_apply,
                 params,
                 input_schema: s.input_schema,
@@ -63,7 +73,13 @@ pub fn manage_catalog() -> Result<Vec<ManageActionSpecDto>, String> {
 }
 
 #[tauri::command]
-pub fn manage_live_probe() -> Result<LiveStatusDto, String> {
+pub async fn manage_live_probe() -> Result<LiveStatusDto, String> {
+    tauri::async_runtime::spawn_blocking(manage_live_probe_sync)
+        .await
+        .map_err(|e| format!("probe task failed: {e}"))?
+}
+
+fn manage_live_probe_sync() -> Result<LiveStatusDto, String> {
     let live = engine::probe_live();
     let mut in_game_date = None;
     let mut club_name = None;
@@ -113,7 +129,21 @@ pub fn manage_live_probe() -> Result<LiveStatusDto, String> {
 }
 
 #[tauri::command]
-pub fn manage_action_run(action: String, args: Value, apply: bool) -> Result<ActionRunDto, String> {
+pub async fn manage_action_run(
+    action: String,
+    args: Value,
+    apply: bool,
+) -> Result<ActionRunDto, String> {
+    tauri::async_runtime::spawn_blocking(move || manage_action_run_sync(action, args, apply))
+        .await
+        .map_err(|e| format!("action task failed: {e}"))?
+}
+
+fn manage_action_run_sync(
+    action: String,
+    args: Value,
+    apply: bool,
+) -> Result<ActionRunDto, String> {
     let started = Instant::now();
     let title = engine::action(&action)
         .map(|s| s.title.to_owned())

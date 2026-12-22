@@ -35,6 +35,33 @@ pub struct ActiveCatalogSnapshot {
     pub table: Arc<CatalogTable>,
 }
 
+/// Small bounded cache (~200 KB) of the most recently viewed club's squad JSONs + injuries +
+/// formation so `squad_read`, `squad_best_xi`, and formation changes never re-open `.fm` twice.
+pub struct CachedClubSquad {
+    pub save_path: String,
+    pub modified_ms: Option<u128>,
+    pub club_uid: u32,
+    pub club_name: String,
+    pub in_game_date: Option<String>,
+    pub formation: Option<String>,
+    pub player_jsons: Vec<String>,
+    pub injured_uids: std::collections::HashSet<u64>,
+}
+
+pub struct StagedNewGenPlan {
+    pub plan_id: String,
+    pub snapshot_id: i64,
+    pub pack_path: PathBuf,
+    pub manifest_path: PathBuf,
+    pub mutation: String,
+    pub unique_id: Option<u32>,
+    pub face: Option<String>,
+    pub replace: bool,
+    pub manifest_bytes: Vec<u8>,
+    pub preview_result: serde_json::Value,
+    pub switch_career: bool,
+}
+
 pub struct AppState {
     pub catalog_path: PathBuf,
     pub prefs_path: PathBuf,
@@ -45,7 +72,9 @@ pub struct AppState {
     pub active_players: Mutex<Option<Arc<ActivePlayersSnapshot>>>,
     pub active_clubs: Mutex<Option<ActiveCatalogSnapshot>>,
     pub active_staff: Mutex<Option<ActiveCatalogSnapshot>>,
+    pub active_squad: Mutex<Option<Arc<CachedClubSquad>>>,
     pub import_running: AtomicBool,
+    pub staged_newgen: Mutex<Option<StagedNewGenPlan>>,
     pub chat: Arc<ChatBridge>,
 }
 
@@ -68,7 +97,9 @@ impl AppState {
             active_players: Mutex::new(None),
             active_clubs: Mutex::new(None),
             active_staff: Mutex::new(None),
+            active_squad: Mutex::new(None),
             import_running: AtomicBool::new(false),
+            staged_newgen: Mutex::new(None),
             chat: Arc::new(ChatBridge::new(catalog_path)),
         };
         // Initial graphics scan runs synchronously or can be triggered from setup; keeping
@@ -87,8 +118,13 @@ impl AppState {
         crate::artwork::clear_thumb_mem_cache();
         let fresh = GraphicsIndex::scan(folder.as_deref());
         let mut guard = self.graphics.write().unwrap_or_else(|e| e.into_inner());
-        *guard = fresh.clone();
-        fresh
+        guard.replace_pack(fresh);
+        drop(guard);
+        trim_heap();
+        self.graphics
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn open_catalog_ro(&self) -> Result<Catalog, String> {
@@ -260,6 +296,7 @@ impl AppState {
             .unwrap_or_else(|e| e.into_inner()) = None;
         *self.active_clubs.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.active_staff.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.active_squad.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
@@ -308,5 +345,19 @@ pub fn apply_engine_preferences(prefs: &Preferences, initial: bool) {
     };
     if prefs.fog_of_war || !initial || fog::get() == FogOfWar::Unset {
         fog::set(fog_val);
+    }
+}
+
+/// Ask glibc on Linux to return freed heap pages above the arena top back to the OS.
+pub fn trim_heap() {
+    #[cfg(target_os = "linux")]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: `malloc_trim(0)` is a standard glibc thread-safe allocator hint with no pointers.
+        unsafe {
+            let _ = malloc_trim(0);
+        }
     }
 }

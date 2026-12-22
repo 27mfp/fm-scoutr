@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod chat;
 pub mod dashboard;
 pub mod manage;
+pub mod newgen;
 pub mod players;
 pub mod saves;
 pub mod settings;

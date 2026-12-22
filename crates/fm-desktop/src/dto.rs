@@ -138,6 +138,10 @@ pub struct DashboardFinancesDto {
     pub balance: Option<i64>,
     pub income: Option<i64>,
     pub expenditure: Option<i64>,
+    #[serde(default)]
+    pub transfer_budget: Option<i64>,
+    #[serde(default)]
+    pub wage_budget: Option<i64>,
     pub balance_formatted: Option<String>,
     pub income_formatted: Option<String>,
     pub expenditure_formatted: Option<String>,
@@ -216,6 +220,16 @@ pub struct DashboardDto {
     pub expiring_contracts: Vec<ContractAlertDto>,
     #[serde(default)]
     pub shortlist_count: usize,
+    #[serde(default)]
+    pub league_position: Option<i64>,
+    #[serde(default)]
+    pub league_name: Option<String>,
+    #[serde(default)]
+    pub points: Option<i64>,
+    #[serde(default)]
+    pub played: Option<i64>,
+    #[serde(default)]
+    pub goal_difference: Option<i64>,
     pub squad_health: SquadHealthDto,
     pub signals: Vec<DashboardSignalDto>,
 }
@@ -464,6 +478,8 @@ pub struct CatalogRowDto {
     pub unique_id: Option<i64>,
     pub club_uid: Option<i64>,
     pub cells: Vec<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -724,12 +740,51 @@ pub struct SnapshotDiffDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FieldChangeDto {
+    pub path: String,
+    pub old: String,
+    pub new: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowDiffDto {
+    pub key: Vec<String>,
+    pub name: Option<String>,
+    pub change: String,
+    pub fields: Vec<FieldChangeDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditJournalDto {
+    pub path: String,
+    pub file_name: String,
+    pub save_name: String,
+    pub modified_ms: u64,
+    pub edits: usize,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoOutcomeDto {
+    pub output_path: String,
+    pub restored_fields: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TableMetaDto {
     pub name: String,
     pub label: String,
     pub carries_season: bool,
     #[serde(default)]
     pub row_count: i64,
+    #[serde(default)]
+    pub compressed_bytes: u64,
+    #[serde(default)]
+    pub columns: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -769,7 +824,10 @@ pub struct ManageActionSpecDto {
     pub description: String,
     pub domain: String,
     pub domain_label: String,
+    pub backend: String,
     pub read_only: bool,
+    pub destructive: bool,
+    pub has_expect_guard: bool,
     pub requires_apply: bool,
     pub params: Vec<ManageParamSpecDto>,
     pub input_schema: Value,
@@ -941,6 +999,9 @@ pub struct ChatStateDto {
     pub usage: Option<ChatUsageDto>,
     pub login_hint: Option<String>,
     pub error: Option<String>,
+    pub resumed: bool,
+    pub auth_methods: Vec<ChatAuthMethodDto>,
+    pub available_commands: Vec<ChatCommandDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -961,4 +1022,113 @@ pub struct ConversationSummaryDto {
 pub struct ChatEventEnvelope {
     pub kind: String,
     pub payload: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerEditFieldDto {
+    pub key: String,
+    pub label: String,
+    pub group: String,
+    pub kind: String,
+    pub original: u32,
+    pub min: u32,
+    pub max: u32,
+    pub step: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WritableFieldSpecDto {
+    pub key: String,
+    pub label: String,
+    pub group: String,
+    pub min: u32,
+    pub max: u32,
+    pub step: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FixtureMatchStatDto {
+    pub player_uid: Option<i64>,
+    pub player_name: String,
+    pub position: Option<String>,
+    pub minutes: Option<u32>,
+    pub goals: Option<u32>,
+    pub assists: Option<u32>,
+    pub rating: Option<f64>,
+    pub passes_completed: Option<u32>,
+    pub passes_attempted: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompetitionStandingRowDto {
+    pub position: i64,
+    pub club_uid: Option<i64>,
+    pub club_unique_id: Option<i64>,
+    pub club_name: String,
+    pub is_managed: bool,
+    pub played: i64,
+    pub won: i64,
+    pub drawn: i64,
+    pub lost: i64,
+    pub goals_for: i64,
+    pub goals_against: i64,
+    pub goal_difference: i64,
+    pub points: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompetitionTableDto {
+    pub competition_id: Option<u64>,
+    pub competition_name: String,
+    pub club_count: usize,
+    pub contains_managed: bool,
+    pub rows: Vec<CompetitionStandingRowDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompetitionLeaderDto {
+    pub player_uid: i64,
+    pub unique_id: Option<i64>,
+    pub name: String,
+    pub club: String,
+    pub position: String,
+    pub appearances: i64,
+    pub minutes: i64,
+    pub goals: i64,
+    pub assists: i64,
+    pub avg_rating: Option<f64>,
+    pub xg: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompetitionsOverviewDto {
+    pub managed_club_uid: Option<u32>,
+    pub managed_club_name: Option<String>,
+    pub tables: Vec<CompetitionTableDto>,
+    pub top_scorers: Vec<CompetitionLeaderDto>,
+    pub top_assists: Vec<CompetitionLeaderDto>,
+    pub top_rated: Vec<CompetitionLeaderDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatAuthMethodDto {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatCommandDto {
+    pub name: String,
+    pub description: String,
+    pub source: String,
 }

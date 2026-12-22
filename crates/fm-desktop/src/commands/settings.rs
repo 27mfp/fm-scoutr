@@ -1,7 +1,8 @@
 //! Display preferences and graphics-pack rescanning IPC commands.
 
 use std::path::PathBuf;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 use crate::artwork::configured_folder;
 use crate::domain::preferences::{
@@ -134,19 +135,53 @@ pub fn preferences_save(
 }
 
 #[tauri::command]
-pub fn graphics_rescan(
-    state: State<'_, AppState>,
+pub async fn graphics_rescan(
+    app: AppHandle,
     custom_folder: Option<String>,
 ) -> Result<GraphicsSummaryDto, String> {
-    let custom = custom_folder
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
-    if let Some(ref p) = custom
-        && !p.is_dir()
-    {
-        return Err(format!("Graphics folder does not exist: {}", p.display()));
-    }
-    let _ = state.scan_graphics_now(custom);
-    Ok(graphics_summary_dto(&state))
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let custom = custom_folder
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        if let Some(ref p) = custom
+            && !p.is_dir()
+        {
+            return Err(format!("Graphics folder does not exist: {}", p.display()));
+        }
+        let _ = state.scan_graphics_now(custom);
+        Ok(graphics_summary_dto(&state))
+    })
+    .await
+    .map_err(|e| format!("graphics rescan task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn graphics_choose_folder(app: AppHandle) -> Result<GraphicsSummaryDto, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog()
+        .file()
+        .set_title("Choose Football Manager Graphics Folder")
+        .pick_folder(move |fp| {
+            let _ = tx.send(fp.and_then(|p| p.into_path().ok()));
+        });
+    let picked = tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten())
+        .await
+        .map_err(|e| format!("Graphics folder dialog failed: {e}"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if let Some(path) = picked {
+            if !path.is_dir() {
+                return Err(format!(
+                    "Graphics folder does not exist: {}",
+                    path.display()
+                ));
+            }
+            let _ = state.scan_graphics_now(Some(path));
+        }
+        Ok(graphics_summary_dto(&state))
+    })
+    .await
+    .map_err(|e| format!("graphics scan task failed: {e}"))?
 }

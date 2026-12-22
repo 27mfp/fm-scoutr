@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use fm_chat::acp::{
@@ -61,6 +61,10 @@ struct Inner {
     generation: u64,
     pending_delta: Option<PendingDelta>,
     flush_scheduled: bool,
+    resumed: bool,
+    saved_choices: std::collections::BTreeMap<String, String>,
+    auth_methods: Vec<crate::dto::ChatAuthMethodDto>,
+    agent_commands: Vec<crate::dto::ChatCommandDto>,
 }
 
 impl Default for Inner {
@@ -85,6 +89,10 @@ impl Default for Inner {
             generation: 0,
             pending_delta: None,
             flush_scheduled: false,
+            resumed: false,
+            saved_choices: std::collections::BTreeMap::new(),
+            auth_methods: Vec::new(),
+            agent_commands: Vec::new(),
         }
     }
 }
@@ -121,6 +129,14 @@ impl ChatBridge {
             fenced: false,
         });
         out
+    }
+
+    pub fn active_agent_id(&self) -> String {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .agent_id
+            .clone()
     }
 
     pub fn state_dto(&self) -> ChatStateDto {
@@ -238,6 +254,28 @@ impl ChatBridge {
             launch.program = exe.to_string_lossy().into_owned();
             launch.args = vec![fm_chat::pi::COMMAND.to_owned()];
             launch.unset.push(fm_chat::pi::local::APPROVAL.to_owned());
+            if prefs.chat.pi_local {
+                let chat_prefs = fm_chat::ChatPreferences {
+                    agent: prefs.chat.agent.clone(),
+                    custom_command: prefs.chat.custom_command.clone(),
+                    proposals: prefs.chat.proposals,
+                    claude_login: match prefs.chat.claude_login {
+                        ClaudeLogin::Subscription => fm_chat::ClaudeLogin::Subscription,
+                        ClaudeLogin::ApiKey => fm_chat::ClaudeLogin::ApiKey,
+                    },
+                    pi_local: true,
+                    choices: prefs.chat.choices.clone(),
+                };
+                if let Ok(profile) = fm_chat::pi::local::Profile::current()
+                    && let Some(selection) = profile.selected(&chat_prefs)
+                    && let Ok(token) = selection.approval()
+                {
+                    launch.args.push(fm_chat::pi::local::FLAG.to_owned());
+                    launch
+                        .env
+                        .push((fm_chat::pi::local::APPROVAL.to_owned(), token));
+                }
+            }
         }
         if preset.id == "claude" && prefs.chat.claude_login == ClaudeLogin::Subscription {
             launch.unset.push(CLAUDE_API_KEY_ENV.to_owned());
@@ -269,6 +307,15 @@ impl ChatBridge {
             g.error = None;
             g.pending_delta = None;
             g.flush_scheduled = false;
+            g.resumed = false;
+            g.auth_methods.clear();
+            g.agent_commands.clear();
+            g.saved_choices = prefs
+                .chat
+                .choices
+                .get(preset.id)
+                .cloned()
+                .unwrap_or_default();
             (g.generation, old)
         };
         if let Some(old) = old_conn {
@@ -307,11 +354,7 @@ impl ChatBridge {
                 }
             };
             if is_current {
-                emit_event(
-                    app,
-                    "status",
-                    json!({ "status": "failed", "message": msg }),
-                );
+                emit_event(app, "status", json!({ "status": "failed", "message": msg }));
             }
             msg
         })?;
@@ -477,13 +520,30 @@ impl ChatBridge {
     }
 
     pub fn set_option(&self, option_id: &str, value_id: &str) -> Result<(), String> {
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.saved_choices
+            .insert(option_id.to_owned(), value_id.to_owned());
         let conn = g
             .connection
             .as_ref()
             .ok_or_else(|| String::from("No active chat session."))?;
         conn.set_config_option(option_id, value_id)
             .map_err(|e| e.to_string())
+    }
+
+    pub fn authenticate(&self, app: &AppHandle, method_id: &str) -> Result<(), String> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = g
+            .connection
+            .as_ref()
+            .ok_or_else(|| String::from("No active chat session to authenticate."))?;
+        conn.authenticate(fm_chat::acp::AuthMethodId::new(method_id.trim().to_owned()))
+            .map_err(|e| e.to_string())?;
+        g.status = "starting".into();
+        g.auth_methods.clear();
+        drop(g);
+        emit_event(app, "status", json!({ "status": "starting" }));
+        Ok(())
     }
 
     pub fn answer_permission(
@@ -514,11 +574,7 @@ impl ChatBridge {
             });
         drop(g);
         if let Some((idx, entry)) = delta {
-            emit_event(
-                app,
-                "entry_delta",
-                json!({ "index": idx, "entry": entry }),
-            );
+            emit_event(app, "entry_delta", json!({ "index": idx, "entry": entry }));
         }
         Ok(())
     }
@@ -642,9 +698,12 @@ fn handle_acp_event(
             Event::Ready {
                 session,
                 system_prompt,
+                resumed,
                 ..
             } => {
                 g.system_prompt_sent = system_prompt;
+                g.resumed = resumed;
+                g.auth_methods.clear();
                 g.resume_session_id = g
                     .connection
                     .as_ref()
@@ -655,6 +714,17 @@ fn handle_acp_event(
                 if let Some(opts) = session.config_options {
                     g.config_options = opts;
                     let dto_opts = map_config_options(&g.config_options);
+                    // Restore persisted per-agent option choices (model, effort, speed) when valid.
+                    if let Some(conn) = g.connection.as_ref() {
+                        for opt in &dto_opts {
+                            if let Some(wanted) = g.saved_choices.get(&opt.id)
+                                && wanted != &opt.current_value
+                                && opt.options.iter().any(|c| &c.id == wanted)
+                            {
+                                let _ = conn.set_config_option(&opt.id, wanted);
+                            }
+                        }
+                    }
                     emit_event(app, "config_options", json!({ "options": dto_opts }));
                 }
                 if g.connection.is_some()
@@ -662,7 +732,11 @@ fn handle_acp_event(
                 {
                     match dispatch_prompt_locked(&mut g, &q, &ask_ctx) {
                         Ok(()) => {
-                            emit_event(app, "status", json!({ "status": "answering" }));
+                            emit_event(
+                                app,
+                                "status",
+                                json!({ "status": "answering", "resumed": resumed }),
+                            );
                         }
                         Err(msg) => {
                             g.status = "ready".into();
@@ -674,16 +748,32 @@ fn handle_acp_event(
                     }
                 } else {
                     g.status = "ready".into();
-                    emit_event(app, "status", json!({ "status": "ready" }));
+                    emit_event(
+                        app,
+                        "status",
+                        json!({ "status": "ready", "resumed": resumed }),
+                    );
                 }
             }
-            Event::AuthRequired { .. } => {
+            Event::AuthRequired { methods } => {
                 g.status = "no_login".into();
                 g.login_hint = Some(login_hint.to_owned());
+                g.auth_methods = methods
+                    .into_iter()
+                    .map(|m| crate::dto::ChatAuthMethodDto {
+                        id: m.id.0.to_string(),
+                        name: m.name,
+                        description: m.description,
+                    })
+                    .collect();
                 emit_event(
                     app,
                     "status",
-                    json!({ "status": "no_login", "loginHint": login_hint }),
+                    json!({
+                        "status": "no_login",
+                        "loginHint": login_hint,
+                        "authMethods": g.auth_methods,
+                    }),
                 );
             }
             Event::Update(update) => {
@@ -701,6 +791,19 @@ fn handle_acp_event(
                     g.config_options = change.config_options.clone();
                     let dto_opts = map_config_options(&g.config_options);
                     emit_event(app, "config_options", json!({ "options": dto_opts }));
+                }
+                if let SessionUpdate::AvailableCommandsUpdate(cmds) = update.as_ref() {
+                    g.agent_commands = cmds
+                        .available_commands
+                        .iter()
+                        .map(|c| crate::dto::ChatCommandDto {
+                            name: c.name.clone(),
+                            description: c.description.clone(),
+                            source: "agent".into(),
+                        })
+                        .collect();
+                    let all_cmds = combined_commands(&g.agent_commands);
+                    emit_event(app, "commands", json!({ "commands": all_cmds }));
                 }
 
                 let prev_usage = g.thread.usage;
@@ -976,19 +1079,56 @@ fn enqueue_coalesced_delta(
     }
     if !g.flush_scheduled {
         g.flush_scheduled = true;
-        let app_timer = app.clone();
-        let inner_timer = Arc::clone(inner);
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(CHUNK_COALESCE_MS));
-            let mut guard = inner_timer.lock().unwrap_or_else(|e| e.into_inner());
-            guard.flush_scheduled = false;
-            if guard.generation == generation {
-                flush_pending_delta(&app_timer, &mut guard);
-            } else {
-                guard.pending_delta = None;
-            }
-        });
+        schedule_coalesced_flush(app.clone(), Arc::clone(inner), generation);
     }
+}
+
+/// Single reusable background coalescer thread so rapid ACP streaming deltas never spawn
+/// 50 OS threads/sec (ADR 0016).
+struct CoalesceTask {
+    app: AppHandle,
+    inner: Arc<Mutex<Inner>>,
+    generation: u64,
+}
+
+fn schedule_coalesced_flush(app: AppHandle, inner: Arc<Mutex<Inner>>, generation: u64) {
+    let task = CoalesceTask {
+        app,
+        inner,
+        generation,
+    };
+    static QUEUE: OnceLock<Arc<(Mutex<Vec<CoalesceTask>>, Condvar)>> = OnceLock::new();
+    let q = QUEUE.get_or_init(|| {
+        let arc = Arc::new((Mutex::new(Vec::<CoalesceTask>::new()), Condvar::new()));
+        let worker = Arc::clone(&arc);
+        let _ = std::thread::Builder::new()
+            .name("scoutr-chat-flusher".into())
+            .spawn(move || {
+                loop {
+                    let batch = {
+                        let mut pending = worker.0.lock().unwrap_or_else(|e| e.into_inner());
+                        while pending.is_empty() {
+                            pending = worker.1.wait(pending).unwrap_or_else(|e| e.into_inner());
+                        }
+                        std::mem::take(&mut *pending)
+                    };
+                    std::thread::sleep(Duration::from_millis(CHUNK_COALESCE_MS));
+                    for t in batch {
+                        let mut guard = t.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.flush_scheduled = false;
+                        if guard.generation == t.generation {
+                            flush_pending_delta(&t.app, &mut guard);
+                        } else {
+                            guard.pending_delta = None;
+                        }
+                    }
+                }
+            });
+        arc
+    });
+    let mut pending = q.0.lock().unwrap_or_else(|e| e.into_inner());
+    pending.push(task);
+    q.1.notify_one();
 }
 
 fn emit_splice(app: &AppHandle, thread: &Thread, splice: fm_chat::thread::Splice) {
@@ -1164,7 +1304,27 @@ fn snapshot_dto(g: &Inner) -> ChatStateDto {
             .map(|(used, size)| ChatUsageDto { used, size }),
         login_hint: g.login_hint.clone(),
         error: g.error.clone(),
+        resumed: g.resumed,
+        auth_methods: g.auth_methods.clone(),
+        available_commands: combined_commands(&g.agent_commands),
     }
+}
+
+fn combined_commands(agent_cmds: &[crate::dto::ChatCommandDto]) -> Vec<crate::dto::ChatCommandDto> {
+    let mut out: Vec<crate::dto::ChatCommandDto> = chat_commands::SCOUTR_COMMANDS
+        .iter()
+        .map(|c| crate::dto::ChatCommandDto {
+            name: c.name.to_owned(),
+            description: c.label_en.to_owned(),
+            source: "scoutr".into(),
+        })
+        .collect();
+    for c in agent_cmds {
+        if !out.iter().any(|existing| existing.name == c.name) {
+            out.push(c.clone());
+        }
+    }
+    out
 }
 
 fn program_on_path(program: &str) -> bool {
@@ -1185,4 +1345,33 @@ fn program_on_path(program: &str) -> bool {
         vec![program.to_owned()]
     };
     std::env::split_paths(&paths).any(|dir| candidates.iter().any(|c| dir.join(c).is_file()))
+}
+
+#[cfg(test)]
+mod chat_bridge_tests {
+    use super::*;
+
+    #[test]
+    fn combined_commands_merges_and_deduplicates_scoutr_and_agent() {
+        let agent = vec![
+            crate::dto::ChatCommandDto {
+                name: "compact".to_owned(),
+                description: "Compact session".to_owned(),
+                source: "agent".to_owned(),
+            },
+            crate::dto::ChatCommandDto {
+                name: "custom_tool".to_owned(),
+                description: "Agent custom".to_owned(),
+                source: "agent".to_owned(),
+            },
+        ];
+        let merged = combined_commands(&agent);
+        assert!(merged.iter().any(|c| c.name == "custom_tool"));
+        assert!(merged.iter().any(|c| c.name == "compact"));
+        let compact_count = merged.iter().filter(|c| c.name == "compact").count();
+        assert_eq!(
+            compact_count, 1,
+            "duplicate slash command should be deduplicated"
+        );
+    }
 }

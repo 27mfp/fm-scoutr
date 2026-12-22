@@ -1,13 +1,14 @@
-//! Zero-copy `scoutr-art://` custom URI protocol and local FM graphics-pack indexer.
+//! Zero-copy `scoutr-art://` custom URI protocol and low-RAM local FM graphics-pack indexer.
 //!
 //! Supported URIs (both Linux `scoutr-art://...` and Windows WebView2 `http://scoutr-art.localhost/...`):
 //! - `scoutr-art://portrait/{unique_id}` (optional `?size=160`)
 //! - `scoutr-art://club/{database_id}` (optional `?size=128`)
+//! - `scoutr-art://club-icon/{database_id}` (optional `?size=64`)
 //! - `scoutr-art://comp/{database_id}`
+//! - `scoutr-art://flag/{database_id}`
 //! - `scoutr-art://save-club/{club_uid}` (resolved via active snapshot/save `ArtworkIds`)
 
 use std::collections::{HashMap, HashSet, hash_map::Entry};
-use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{
     Arc, Mutex, OnceLock,
@@ -112,14 +113,23 @@ enum Source {
     Generated,
 }
 
-#[derive(Debug)]
+/// 10-byte arena-backed file reference: shares one parent `PathBuf` + one contiguous `rel_arena`
+/// across 350k+ graphics entries with zero per-entry heap allocations (ADR 0016).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CompactPath {
+    dir: u32,
+    start: u32,
+    len: u16,
+}
+
+#[derive(Debug, Clone, Copy)]
 struct Portrait {
     source: Source,
-    path: Option<PathBuf>,
+    path: Option<CompactPath>,
 }
 
 impl Portrait {
-    fn merge(&mut self, source: Source, path: PathBuf) {
+    fn merge(&mut self, source: Source, path: CompactPath, dirs: &[PathBuf], arena: &str) {
         use Source::*;
         match (self.source, source) {
             (Extracted, Explicit) => {
@@ -134,28 +144,72 @@ impl Portrait {
                 self.path = None;
             }
             _ => {
-                if let Some(known) = &self.path
-                    && known != &path
-                    && fs::canonicalize(known)
-                        .ok()
-                        .zip(fs::canonicalize(path).ok())
-                        .is_none_or(|(a, b)| a != b)
+                if let Some(known) = self.path
+                    && known != path
                 {
-                    self.path = None;
+                    let a = resolve_raw(dirs, arena, known);
+                    let b = resolve_raw(dirs, arena, path);
+                    let same = a
+                        .and_then(|p| fs::canonicalize(p).ok())
+                        .zip(b.and_then(|p| fs::canonicalize(p).ok()))
+                        .is_some_and(|(pa, pb)| pa == pb);
+                    if !same {
+                        self.path = None;
+                    }
                 }
             }
         }
     }
 }
 
+fn resolve_raw(dirs: &[PathBuf], arena: &str, cp: CompactPath) -> Option<PathBuf> {
+    let dir = dirs.get(cp.dir as usize)?;
+    let start = cp.start as usize;
+    let end = start.checked_add(cp.len as usize)?;
+    let rel = arena.get(start..end)?;
+    Some(dir.join(rel))
+}
+
 #[derive(Debug, Default)]
 struct Pack {
+    dirs: Vec<PathBuf>,
+    rel_arena: String,
     faces: HashMap<i64, Portrait>,
-    clubs: HashMap<i64, (Option<u64>, PathBuf)>,
-    club_icons: HashMap<i64, PathBuf>,
-    competitions: HashMap<i64, (Option<u64>, PathBuf)>,
-    flags: HashMap<i64, PathBuf>,
+    clubs: HashMap<i64, (Option<u64>, CompactPath)>,
+    club_icons: HashMap<i64, CompactPath>,
+    competitions: HashMap<i64, (Option<u64>, CompactPath)>,
+    flags: HashMap<i64, CompactPath>,
     roots: Vec<PathBuf>,
+}
+
+impl Pack {
+    fn resolve(&self, cp: CompactPath) -> Option<PathBuf> {
+        resolve_raw(&self.dirs, &self.rel_arena, cp)
+    }
+
+    fn intern_dir(&mut self, dir: &Path) -> u32 {
+        let idx = self.dirs.len() as u32;
+        self.dirs.push(dir.to_path_buf());
+        idx
+    }
+
+    fn intern_rel(&mut self, dir: u32, rel: &str) -> Option<CompactPath> {
+        let start = u32::try_from(self.rel_arena.len()).ok()?;
+        let len = u16::try_from(rel.len()).ok()?;
+        self.rel_arena.push_str(rel);
+        Some(CompactPath { dir, start, len })
+    }
+
+    fn shrink(&mut self) {
+        self.dirs.shrink_to_fit();
+        self.rel_arena.shrink_to_fit();
+        self.faces.shrink_to_fit();
+        self.clubs.shrink_to_fit();
+        self.club_icons.shrink_to_fit();
+        self.competitions.shrink_to_fit();
+        self.flags.shrink_to_fit();
+        self.roots.shrink_to_fit();
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -179,34 +233,43 @@ impl GraphicsIndex {
                 continue;
             }
             gfx.roots.push(root.clone());
-            let walk = walkdir::WalkDir::new(&root)
+            // Collect only config.xml files first and sort those (~500 paths) instead of sorting
+            // hundreds of thousands of image entries during WalkDir traversal.
+            let mut found_cfgs: Vec<PathBuf> = walkdir::WalkDir::new(&root)
                 .follow_links(false)
-                .sort_by_file_name()
-                .max_depth(16);
-            for e in walk.into_iter().flatten() {
-                if e.file_type().is_file()
-                    && e.file_name().eq_ignore_ascii_case("config.xml")
-                    && configs.insert(
-                        e.path()
-                            .canonicalize()
-                            .unwrap_or_else(|_| e.path().to_path_buf()),
-                    )
-                    && let Ok(xml) = fs::read_to_string(e.path())
+                .max_depth(16)
+                .into_iter()
+                .flatten()
+                .filter(|e| {
+                    e.file_type().is_file() && e.file_name().eq_ignore_ascii_case("config.xml")
+                })
+                .map(|e| e.into_path())
+                .collect();
+            found_cfgs.sort();
+            for cfg_path in found_cfgs {
+                if configs.insert(cfg_path.canonicalize().unwrap_or_else(|_| cfg_path.clone()))
+                    && let Ok(xml) = fs::read_to_string(&cfg_path)
                 {
                     let legacy_base = generated_base.as_ref().is_some_and(|base| {
                         root_real
                             .as_ref()
-                            .zip(e.path().strip_prefix(&root).ok())
+                            .zip(cfg_path.strip_prefix(&root).ok())
                             .is_some_and(|(real, sub)| real.join(sub).starts_with(base))
                     });
-                    gfx.read_config(e.path().parent().unwrap_or(&root), &xml, legacy_base);
+                    gfx.read_config(cfg_path.parent().unwrap_or(&root), &xml, legacy_base);
                 }
             }
         }
+        gfx.shrink();
         Self {
             pack: Arc::new(gfx),
             ..Self::default()
         }
+    }
+
+    /// Replace only the scanned pack while preserving already-loaded catalog/save artwork IDs.
+    pub fn replace_pack(&mut self, fresh: Self) {
+        self.pack = fresh.pack;
     }
 
     pub fn set_catalog_ids(&mut self, ids: Arc<ArtworkIds>) {
@@ -217,20 +280,39 @@ impl GraphicsIndex {
         self.save_ids = ids;
     }
 
-    pub fn face(&self, person_public_id: i64) -> Option<&Path> {
-        self.pack.faces.get(&person_public_id)?.path.as_deref()
+    pub fn face(&self, person_public_id: i64) -> Option<PathBuf> {
+        let cp = self.pack.faces.get(&person_public_id)?.path?;
+        self.pack.resolve(cp)
     }
 
-    pub fn club_by_database_id(&self, db_id: i64) -> Option<&Path> {
-        self.pack
+    pub fn club_by_database_id(&self, db_id: i64) -> Option<PathBuf> {
+        let cp = self
+            .pack
             .clubs
             .get(&db_id)
-            .map(|(_, p)| p.as_path())
-            .or_else(|| self.pack.club_icons.get(&db_id).map(PathBuf::as_path))
+            .map(|(_, p)| *p)
+            .or_else(|| self.pack.club_icons.get(&db_id).copied())?;
+        self.pack.resolve(cp)
     }
 
-    pub fn competition_by_database_id(&self, db_id: i64) -> Option<&Path> {
-        self.pack.competitions.get(&db_id).map(|(_, p)| p.as_path())
+    pub fn club_icon_by_database_id(&self, db_id: i64) -> Option<PathBuf> {
+        let cp = self
+            .pack
+            .club_icons
+            .get(&db_id)
+            .copied()
+            .or_else(|| self.pack.clubs.get(&db_id).map(|(_, p)| *p))?;
+        self.pack.resolve(cp)
+    }
+
+    pub fn competition_by_database_id(&self, db_id: i64) -> Option<PathBuf> {
+        let cp = self.pack.competitions.get(&db_id).map(|(_, p)| *p)?;
+        self.pack.resolve(cp)
+    }
+
+    pub fn flag_by_database_id(&self, db_id: i64) -> Option<PathBuf> {
+        let cp = self.pack.flags.get(&db_id).copied()?;
+        self.pack.resolve(cp)
     }
 
     pub fn club_unique_id(&self, club_uid: i64) -> Option<i64> {
@@ -247,7 +329,7 @@ impl GraphicsIndex {
             .is_some_and(|p| p.path.is_some())
     }
 
-    pub fn save_club(&self, club_uid: i64) -> Option<&Path> {
+    pub fn save_club(&self, club_uid: i64) -> Option<PathBuf> {
         let db_id = self.club_unique_id(club_uid)?;
         self.club_by_database_id(db_id)
     }
@@ -299,26 +381,157 @@ impl GraphicsIndex {
     }
 }
 
-impl Pack {
-    fn read_config(&mut self, dir: &Path, xml: &str, legacy_base: bool) {
-        let Ok(doc) = roxmltree::Document::parse(xml) else {
-            return;
+/// 64-bit FNV-1a hash of exact filename bytes so 350k-entry directory presence sets use ~4 MB
+/// instead of ~70 MB of `OsString` heap allocations during `config.xml` scanning.
+#[inline]
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+fn unescape_xml_attr(raw: &str) -> std::borrow::Cow<'_, str> {
+    if !raw.contains('&') {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let out = raw
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">");
+    std::borrow::Cow::Owned(out)
+}
+
+/// Zero-DOM streaming scanner for FM `config.xml` `<record from="..." to="..."/>` tags.
+/// Eliminates the ~250 MB `roxmltree` DOM allocation on large 25 MB facepack manifests.
+fn scan_config_records<'a>(xml: &'a str, mut on_record: impl FnMut(&str, &str)) {
+    let bytes = xml.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    while i < len {
+        let Some(rel_lt) = memchr_byte(bytes, b'<', i) else {
+            break;
         };
-        let files: Option<HashSet<OsString>> = fs::read_dir(dir).ok().map(|es| {
-            let ok = |e: &fs::DirEntry| {
-                e.file_type()
-                    .is_ok_and(|t| t.is_file() || (t.is_symlink() && e.path().is_file()))
-            };
-            es.flatten().filter(ok).map(|e| e.file_name()).collect()
-        });
-        let area = |p: &Path| image_dimensions(p).map_or(0, |(w, h)| u64::from(w) * u64::from(h));
-        for rec in doc.descendants().filter(|n| n.has_tag_name("record")) {
-            let Some((k, uid, img)) = parse_record(dir, rec, files.as_ref()) else {
-                continue;
-            };
-            if legacy_base && matches!(k, MappingKind::Club | MappingKind::ClubIcon) {
+        i = rel_lt + 1;
+        if i >= len {
+            break;
+        }
+        // Skip XML comments <!-- ... -->
+        if bytes[i..].starts_with(b"!--") {
+            i += 3;
+            while i + 2 < len {
+                if bytes[i] == b'-' && bytes[i + 1] == b'-' && bytes[i + 2] == b'>' {
+                    i += 3;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        // Match `<record` followed by ASCII whitespace
+        if !bytes[i..].starts_with(b"record") {
+            continue;
+        }
+        let after_name = i + 6;
+        if after_name >= len || !bytes[after_name].is_ascii_whitespace() {
+            continue;
+        }
+        i = after_name;
+        let mut from_val: Option<&'a str> = None;
+        let mut to_val: Option<&'a str> = None;
+        while i < len {
+            while i < len && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= len || bytes[i] == b'>' || bytes[i] == b'/' {
+                break;
+            }
+            let attr_start = i;
+            while i < len && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' && bytes[i] != b'>'
+            {
+                i += 1;
+            }
+            let attr_name = &xml[attr_start..i];
+            while i < len && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= len || bytes[i] != b'=' {
                 continue;
             }
+            i += 1;
+            while i < len && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= len || (bytes[i] != b'"' && bytes[i] != b'\'') {
+                continue;
+            }
+            let quote = bytes[i];
+            i += 1;
+            let val_start = i;
+            let Some(val_end) = memchr_byte(bytes, quote, i) else {
+                break;
+            };
+            let val = &xml[val_start..val_end];
+            i = val_end + 1;
+            if attr_name == "from" {
+                from_val = Some(val);
+            } else if attr_name == "to" {
+                to_val = Some(val);
+            }
+        }
+        if let (Some(f), Some(t)) = (from_val, to_val) {
+            let f_unesc = unescape_xml_attr(f);
+            let t_unesc = unescape_xml_attr(t);
+            on_record(f_unesc.as_ref(), t_unesc.as_ref());
+        }
+    }
+}
+
+#[inline]
+fn memchr_byte(haystack: &[u8], needle: u8, start: usize) -> Option<usize> {
+    haystack[start..]
+        .iter()
+        .position(|&b| b == needle)
+        .map(|p| start + p)
+}
+
+impl Pack {
+    fn read_config(&mut self, dir: &Path, xml: &str, legacy_base: bool) {
+        let files: Option<HashSet<u64>> = fs::read_dir(dir).ok().map(|es| {
+            let mut set = HashSet::new();
+            for e in es.flatten() {
+                if e.file_type()
+                    .is_ok_and(|t| t.is_file() || (t.is_symlink() && e.path().is_file()))
+                {
+                    set.insert(fnv1a_64(e.file_name().as_encoded_bytes()));
+                }
+            }
+            set
+        });
+        let dir_idx = self.intern_dir(dir);
+        let area = |p: &Path| image_dimensions(p).map_or(0, |(w, h)| u64::from(w) * u64::from(h));
+        let mut rel_buf = String::with_capacity(64);
+        scan_config_records(xml, |from, to| {
+            let Some((k, u)) = parse_destination(to) else {
+                return;
+            };
+            let Some(uid) = u.parse::<i64>().ok().filter(|&n| valid_art_id(n)) else {
+                return;
+            };
+            if legacy_base && matches!(k, MappingKind::Club | MappingKind::ClubIcon) {
+                return;
+            }
+            rel_buf.clear();
+            if !resolve_image_rel(dir, from, files.as_ref(), &mut rel_buf) {
+                return;
+            }
+            let Some(cp) = self.intern_rel(dir_idx, &rel_buf) else {
+                return;
+            };
             match k {
                 MappingKind::Person | MappingKind::GeneratedPerson => {
                     let source = if matches!(k, MappingKind::GeneratedPerson) {
@@ -332,19 +545,24 @@ impl Pack {
                         Entry::Vacant(slot) => {
                             slot.insert(Portrait {
                                 source,
-                                path: Some(img),
+                                path: Some(cp),
                             });
                         }
-                        Entry::Occupied(mut slot) => slot.get_mut().merge(source, img),
+                        Entry::Occupied(mut slot) => {
+                            slot.get_mut()
+                                .merge(source, cp, &self.dirs, &self.rel_arena);
+                        }
                     }
                 }
                 MappingKind::ClubIcon => {
-                    self.club_icons.entry(uid).or_insert(img);
+                    self.club_icons.entry(uid).or_insert(cp);
                 }
                 MappingKind::NationFlag => {
-                    self.flags.entry(uid).or_insert(img);
+                    self.flags.entry(uid).or_insert(cp);
                 }
                 MappingKind::Club | MappingKind::Competition => {
+                    let dirs = &self.dirs;
+                    let arena = &self.rel_arena;
                     let logos = if matches!(k, MappingKind::Club) {
                         &mut self.clubs
                     } else {
@@ -352,23 +570,25 @@ impl Pack {
                     };
                     match logos.entry(uid) {
                         Entry::Vacant(s) => {
-                            s.insert((None, img));
+                            s.insert((None, cp));
                         }
                         Entry::Occupied(mut s) => {
                             let known = s.get().0.unwrap_or_else(|| {
-                                let a = area(&s.get().1);
+                                let p = resolve_raw(dirs, arena, s.get().1);
+                                let a = p.as_deref().map_or(0, area);
                                 s.get_mut().0 = Some(a);
                                 a
                             });
-                            let a = area(&img);
+                            let full_new = dir.join(&rel_buf);
+                            let a = area(&full_new);
                             if a > known {
-                                s.insert((Some(a), img));
+                                s.insert((Some(a), cp));
                             }
                         }
                     }
                 }
             }
-        }
+        });
     }
 }
 
@@ -380,17 +600,6 @@ enum MappingKind {
     ClubIcon,
     Competition,
     NationFlag,
-}
-
-fn parse_record(
-    dir: &Path,
-    rec: roxmltree::Node<'_, '_>,
-    files: Option<&HashSet<OsString>>,
-) -> Option<(MappingKind, i64, PathBuf)> {
-    let (k, u) = parse_destination(rec.attribute("to")?)?;
-    let uid = u.parse::<i64>().ok().filter(|&n| valid_art_id(n))?;
-    let img = image_path_cached(dir, rec.attribute("from")?, files)?;
-    Some((k, uid, img))
 }
 
 fn parse_destination(dst: &str) -> Option<(MappingKind, &str)> {
@@ -435,8 +644,13 @@ pub fn clear_thumb_mem_cache() {
     }
 }
 
+const MAX_THUMB_CACHE: usize = 2048;
+
 fn cache_thumb(key: ThumbKey, val: PathBuf) -> PathBuf {
     if let Ok(mut c) = THUMB_CACHE.get_or_init(Default::default).lock() {
+        if c.len() >= MAX_THUMB_CACHE {
+            c.clear();
+        }
         c.insert(key, val.clone());
     }
     val
@@ -525,38 +739,62 @@ pub fn thumb_for(path: &Path, target_px: u32) -> PathBuf {
     cache_thumb(key, dst)
 }
 
-fn image_path_cached(dir: &Path, src: &str, files: Option<&HashSet<OsString>>) -> Option<PathBuf> {
+fn has_supported_ext(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+}
+
+fn resolve_image_rel(
+    dir: &Path,
+    src: &str,
+    files: Option<&HashSet<u64>>,
+    out: &mut String,
+) -> bool {
     let rel = Path::new(src);
     let mut comps = rel.components();
-    let Component::Normal(first) = comps.next()? else {
-        return None;
+    let Some(Component::Normal(first)) = comps.next() else {
+        return false;
     };
     let single = comps.next().is_none();
     if !single && !rel.components().all(|c| matches!(c, Component::Normal(_))) {
-        return None;
+        return false;
     }
-    let sup = |p: &Path| {
-        let ext = p.extension().and_then(|s| s.to_str());
-        ext.is_some_and(|e| EXTS.iter().any(|s| e.eq_ignore_ascii_case(s)))
-    };
-    if single && let Some(fs_set) = files {
-        if sup(rel) && fs_set.contains(first) {
-            return Some(dir.join(first));
+    if single && let Some(fs_hashes) = files {
+        let Some(first_str) = first.to_str() else {
+            return false;
+        };
+        if has_supported_ext(first_str) && fs_hashes.contains(&fnv1a_64(first_str.as_bytes())) {
+            out.push_str(first_str);
+            return true;
         }
-        let stem = Path::new(first);
-        return EXTS
-            .iter()
-            .map(|e| stem.with_extension(e))
-            .find(|c| fs_set.contains(c.as_os_str()))
-            .map(|c| dir.join(c));
+        let stem = first_str.rsplit_once('.').map_or(first_str, |(s, _)| s);
+        for ext in EXTS {
+            out.clear();
+            out.push_str(stem);
+            out.push('.');
+            out.push_str(ext);
+            if fs_hashes.contains(&fnv1a_64(out.as_bytes())) {
+                return true;
+            }
+        }
+        out.clear();
+        return false;
     }
     let stem = dir.join(rel);
-    if sup(&stem) && stem.is_file() {
-        return Some(stem);
+    if has_supported_ext(src) && stem.is_file() {
+        out.push_str(src);
+        return true;
     }
-    EXTS.iter()
-        .map(|e| stem.with_extension(e))
-        .find(|c| c.is_file())
+    for ext in EXTS {
+        let cand = rel.with_extension(ext);
+        if dir.join(&cand).is_file()
+            && let Some(s) = cand.to_str()
+        {
+            out.push_str(s);
+            return true;
+        }
+    }
+    false
 }
 
 pub fn roots(configured: Option<&Path>) -> Vec<PathBuf> {
@@ -678,10 +916,12 @@ pub fn handle_uri_scheme(
     let source_path = {
         let gfx = state.graphics.read().unwrap_or_else(|e| e.into_inner());
         match kind.as_str() {
-            "portrait" | "person" => gfx.face(id).map(Path::to_path_buf),
-            "club" => gfx.club_by_database_id(id).map(Path::to_path_buf),
-            "comp" | "competition" => gfx.competition_by_database_id(id).map(Path::to_path_buf),
-            "save-club" => gfx.save_club(id).map(Path::to_path_buf),
+            "portrait" | "person" => gfx.face(id),
+            "club" => gfx.club_by_database_id(id),
+            "club-icon" => gfx.club_icon_by_database_id(id),
+            "comp" | "competition" => gfx.competition_by_database_id(id),
+            "flag" | "nation" => gfx.flag_by_database_id(id),
+            "save-club" => gfx.save_club(id),
             _ => None,
         }
     };
@@ -695,8 +935,61 @@ pub fn handle_uri_scheme(
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime_for(&served))
-        .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
-        .header("Access-Control-Allow-Origin", "*")
+        .header(header::CACHE_CONTROL, "public, max-age=3600")
         .body(bytes)
-        .unwrap_or_else(|_| not_found())
+        .expect("art response")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streaming_config_scanner_parses_records_and_skips_comments() {
+        let xml = r#"
+<record>
+  <!-- <record from="ignored" to="graphics/pictures/person/999/portrait"/> -->
+  <list id="maps">
+    <record from="12345" to="graphics/pictures/person/12345/portrait"/>
+    <record to='graphics/pictures/club/777/logo' from='benfica&amp;co'/>
+    <record from="a001" to="graphics/pictures/person/r-2000123456/portrait"/>
+  </list>
+</record>
+"#;
+        let mut pairs = Vec::new();
+        scan_config_records(xml, |f, t| pairs.push((f.to_owned(), t.to_owned())));
+        assert_eq!(pairs.len(), 3);
+        assert_eq!(
+            pairs[0],
+            (
+                "12345".into(),
+                "graphics/pictures/person/12345/portrait".into()
+            )
+        );
+        assert_eq!(
+            pairs[1],
+            (
+                "benfica&co".into(),
+                "graphics/pictures/club/777/logo".into()
+            )
+        );
+        assert_eq!(
+            pairs[2],
+            (
+                "a001".into(),
+                "graphics/pictures/person/r-2000123456/portrait".into()
+            )
+        );
+    }
+
+    #[test]
+    fn compact_path_arena_resolves_back_to_original_path() {
+        let mut pack = Pack::default();
+        let d = pack.intern_dir(Path::new("/tmp/faces"));
+        let cp = pack.intern_rel(d, "12345.png").unwrap();
+        assert_eq!(
+            pack.resolve(cp),
+            Some(PathBuf::from("/tmp/faces/12345.png"))
+        );
+    }
 }

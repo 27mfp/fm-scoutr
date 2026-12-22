@@ -7,8 +7,11 @@ use std::time::Instant;
 use fm_core::SaveFile;
 use fm_core::patch::{self, Field, Preset, PresetField, PresetOp};
 use fm_store::custom_presets;
-use tauri::State;
+use std::sync::Arc;
+use std::time::UNIX_EPOCH;
+use tauri::{AppHandle, Manager};
 
+use crate::commands::dashboard::find_matching_snapshot;
 use crate::domain::{dashboard, player_edit, squad, tactical_ai};
 use crate::dto::{
     BestXiBenchDto, BestXiDto, BestXiStarterDto, BulkPresetDto, CustomFieldOpDto,
@@ -16,6 +19,7 @@ use crate::dto::{
     SquadPlayerDto,
 };
 use crate::state::AppState;
+use crate::state::CachedClubSquad;
 
 fn resolve_club(opened: &SaveFile, requested: Option<u32>) -> Result<(u32, String), String> {
     if let Some(uid) = requested {
@@ -112,11 +116,11 @@ fn match_formation_token(raw: &str) -> Option<&'static str> {
         while let Some(pos) = text[idx..].find(spec.name) {
             let start = idx + pos;
             let end = start + pat.len();
-            let left_ok = start == 0 || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'-');
+            let left_ok = start == 0
+                || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'-');
             let right_ok = end == bytes.len()
                 || !(bytes[end].is_ascii_alphanumeric()
-                    || (bytes[end] == b'-'
-                        && bytes.get(end + 1).is_some_and(u8::is_ascii_digit)));
+                    || (bytes[end] == b'-' && bytes.get(end + 1).is_some_and(u8::is_ascii_digit)));
             if left_ok && right_ok {
                 return Some(spec.name);
             }
@@ -149,26 +153,163 @@ fn pick_club_formation(rows: &[String], club_uid: u32) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn file_modified_ms(path: &Path) -> Option<u128> {
+    std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis())
+}
+
+fn load_club_squad_cached(
+    state: &AppState,
+    save_path: &str,
+    club_uid: Option<u32>,
+) -> Result<Arc<CachedClubSquad>, String> {
+    let trimmed = save_path.trim();
+    let path = Path::new(trimmed);
+    let mod_ms = file_modified_ms(path);
+
+    // Check bounded single-club cache first (makes squad_best_xi and formation switches instant!).
+    {
+        let guard = state.active_squad.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = guard.as_ref()
+            && cached.save_path == trimmed
+            && cached.modified_ms == mod_ms
+            && (club_uid.is_none() || club_uid == Some(cached.club_uid))
+        {
+            return Ok(Arc::clone(cached));
+        }
+    }
+
+    // Try SQLite-first when a matching imported snapshot exists (zero 450 MB .fm decompression!).
+    let loaded = if let Some(snap) = find_matching_snapshot(state, path)
+        && let Ok(cat) = state.open_catalog_ro()
+        && let Ok(players_snap) = state.ensure_players_snapshot(snap.id)
+    {
+        let resolved: Option<(u32, String)> = if let Some(req_uid) = club_uid {
+            let cname = state
+                .ensure_clubs_snapshot(snap.id)
+                .ok()
+                .and_then(|tbl| {
+                    tbl.rows
+                        .iter()
+                        .find(|r| r.uid == i64::from(req_uid))
+                        .and_then(|r| r.cells.first().and_then(|c| c.clone()))
+                })
+                .unwrap_or_else(|| format!("Club #{req_uid}"));
+            Some((req_uid, cname))
+        } else {
+            players_snap
+                .managed_club
+                .as_ref()
+                .and_then(|(u, n)| u32::try_from(*u).ok().map(|uid| (uid, n.clone())))
+        };
+
+        if let Some((uid, club_name)) = resolved {
+            let target_uid = i64::from(uid);
+            let mut player_jsons = Vec::new();
+            for (ord, p) in players_snap.players.iter().enumerate() {
+                if p.row.club_uid == Some(target_uid)
+                    && let Ok(Some(raw)) = cat.player_profile(snap.id, ord as i64, p.row.uid)
+                {
+                    player_jsons.push(raw);
+                }
+            }
+            let parsed = squad::parse_squad_rows(&player_jsons);
+            let uid_set: HashSet<u64> = parsed.iter().map(|r| r.uid).collect();
+            let inj_rows = cat
+                .table_rows(snap.id, "injuries", 0, 20_000)
+                .unwrap_or_default();
+            let injured_uids =
+                dashboard::injured_uid_set(&inj_rows, &uid_set, snap.game_date.as_deref());
+            let tactic_rows = cat
+                .table_rows(snap.id, "tactics", 0, 1024)
+                .unwrap_or_default();
+            let formation = pick_club_formation(&tactic_rows, uid);
+            Some(CachedClubSquad {
+                save_path: trimmed.to_owned(),
+                modified_ms: mod_ms,
+                club_uid: uid,
+                club_name,
+                in_game_date: snap.game_date.clone(),
+                formation,
+                player_jsons,
+                injured_uids,
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let cached = match loaded {
+        Some(c) => Arc::new(c),
+        None => {
+            let opened = SaveFile::open(path).map_err(|e| e.to_string())?;
+            let in_game_date = opened.info().game_date.map(|d| d.to_string());
+            let (uid, club_name) = resolve_club(&opened, club_uid)?;
+            let player_jsons = fm_core::players::read_club(opened.container(), opened.info(), uid)
+                .map_err(|e| e.to_string())?;
+            let parsed = squad::parse_squad_rows(&player_jsons);
+            let uid_set: HashSet<u64> = parsed.iter().map(|r| r.uid).collect();
+            let inj_rows = opened
+                .table("injuries")
+                .ok()
+                .flatten()
+                .map_or_default(|t| t.rows);
+            let injured_uids =
+                dashboard::injured_uid_set(&inj_rows, &uid_set, in_game_date.as_deref());
+            let formation = opened
+                .table_limited("tactics", 1024)
+                .ok()
+                .flatten()
+                .and_then(|t| pick_club_formation(&t.rows, uid));
+            Arc::new(CachedClubSquad {
+                save_path: trimmed.to_owned(),
+                modified_ms: mod_ms,
+                club_uid: uid,
+                club_name,
+                in_game_date,
+                formation,
+                player_jsons,
+                injured_uids,
+            })
+        }
+    };
+
+    *state.active_squad.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&cached));
+    Ok(cached)
+}
+
 #[tauri::command]
-pub fn squad_read(
-    state: State<'_, AppState>,
+pub async fn squad_read(
+    app: AppHandle,
     save_path: String,
     club_uid: Option<u32>,
 ) -> Result<SquadDto, String> {
-    let opened = SaveFile::open(Path::new(save_path.trim())).map_err(|e| e.to_string())?;
-    let in_game_date = opened.info().game_date.map(|d| d.to_string());
-    let (uid, club_name) = resolve_club(&opened, club_uid)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        squad_read_sync(&state, &save_path, club_uid)
+    })
+    .await
+    .map_err(|e| format!("squad read task failed: {e}"))?
+}
 
-    let jsons = fm_core::players::read_club(opened.container(), opened.info(), uid)
-        .map_err(|e| e.to_string())?;
-    let parsed = squad::parse_squad_rows(&jsons);
-    let uid_set: HashSet<u64> = parsed.iter().map(|r| r.uid).collect();
-    let inj_rows = opened
-        .table("injuries")
-        .ok()
-        .flatten()
-        .map_or_default(|t| t.rows);
-    let injured_uids = dashboard::injured_uid_set(&inj_rows, &uid_set, in_game_date.as_deref());
+fn squad_read_sync(
+    state: &AppState,
+    save_path: &str,
+    club_uid: Option<u32>,
+) -> Result<SquadDto, String> {
+    let cached = load_club_squad_cached(state, save_path, club_uid)?;
+    let uid = cached.club_uid;
+    let club_name = cached.club_name.clone();
+    let in_game_date = cached.in_game_date.clone();
+    let injured_uids = &cached.injured_uids;
+    let parsed = squad::parse_squad_rows(&cached.player_jsons);
     let ov = squad::analyze_overview(&parsed, in_game_date.as_deref());
 
     let rows: Vec<SquadPlayerDto> = parsed
@@ -200,11 +341,7 @@ pub fn squad_read(
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .club_unique_id(i64::from(uid));
-    let formation = opened
-        .table_limited("tactics", 1024)
-        .ok()
-        .flatten()
-        .and_then(|t| pick_club_formation(&t.rows, uid));
+    let formation = cached.formation.clone();
 
     Ok(SquadDto {
         club_name,
@@ -234,28 +371,25 @@ pub fn squad_read(
 }
 
 #[tauri::command]
-pub fn squad_best_xi(
+pub async fn squad_best_xi(
+    app: AppHandle,
     save_path: String,
     formation: String,
     first_team_only: bool,
     club_uid: Option<u32>,
 ) -> Result<BestXiDto, String> {
-    let opened = SaveFile::open(Path::new(save_path.trim())).map_err(|e| e.to_string())?;
-    let in_game_date = opened.info().game_date.map(|d| d.to_string());
-    let (uid, _) = resolve_club(&opened, club_uid)?;
-    let jsons = fm_core::players::read_club(opened.container(), opened.info(), uid)
-        .map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let cached = load_club_squad_cached(&state, &save_path, club_uid)?;
+        let injured_uids = &cached.injured_uids;
+        let res = tactical_ai::solve_best_xi(&formation, &cached.player_jsons, first_team_only);
+        Ok(build_best_xi_dto(res, injured_uids))
+    })
+    .await
+    .map_err(|e| format!("best xi task failed: {e}"))?
+}
 
-    let parsed = squad::parse_squad_rows(&jsons);
-    let uid_set: HashSet<u64> = parsed.iter().map(|r| r.uid).collect();
-    let inj_rows = opened
-        .table("injuries")
-        .ok()
-        .flatten()
-        .map_or_default(|t| t.rows);
-    let injured_uids = dashboard::injured_uid_set(&inj_rows, &uid_set, in_game_date.as_deref());
-
-    let res = tactical_ai::solve_best_xi(&formation, &jsons, first_team_only);
+fn build_best_xi_dto(res: tactical_ai::BestXiResult, injured_uids: &HashSet<u64>) -> BestXiDto {
     let starters = res
         .starters
         .into_iter()
@@ -293,7 +427,7 @@ pub fn squad_best_xi(
         })
         .collect();
 
-    Ok(BestXiDto {
+    BestXiDto {
         formation: res.formation.to_owned(),
         average_rating: (res.average_rating * 10.0).round() / 10.0,
         considered_players: res.considered_players,
@@ -303,7 +437,7 @@ pub fn squad_best_xi(
             .iter()
             .map(|f| f.name.to_owned())
             .collect(),
-    })
+    }
 }
 
 fn preset_op_to_dto(op: PresetOp) -> (String, i64) {
@@ -379,9 +513,35 @@ pub fn squad_bulk_presets() -> Result<Vec<BulkPresetDto>, String> {
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn squad_bulk_apply(
-    state: State<'_, AppState>,
+pub async fn squad_bulk_apply(
+    app: AppHandle,
     save_path: String,
+    preset_name: String,
+    first_team_only: bool,
+    player_uids: Option<Vec<u32>>,
+    custom_fields: Option<Vec<CustomFieldOpDto>>,
+    allow_borrowed: bool,
+) -> Result<EditOutcomeDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        squad_bulk_apply_sync(
+            &state,
+            &save_path,
+            preset_name,
+            first_team_only,
+            player_uids,
+            custom_fields,
+            allow_borrowed,
+        )
+    })
+    .await
+    .map_err(|e| format!("squad bulk apply task failed: {e}"))?
+}
+
+#[allow(clippy::too_many_arguments)]
+fn squad_bulk_apply_sync(
+    state: &AppState,
+    save_path: &str,
     preset_name: String,
     first_team_only: bool,
     player_uids: Option<Vec<u32>>,
@@ -470,6 +630,78 @@ pub fn squad_bulk_apply(
     })
 }
 
+#[tauri::command]
+pub fn squad_writable_fields() -> Result<Vec<crate::dto::WritableFieldSpecDto>, String> {
+    let specs = custom_presets::all_writable_fields();
+    Ok(specs
+        .into_iter()
+        .filter_map(|s| {
+            let f = Field::named(s.key)?;
+            let (min, max) = f.range();
+            let step = match s.key {
+                "condition" | "match_sharpness" | "reputation.home" | "reputation.current"
+                | "reputation.world" => 100,
+                "transfer_value" => 100_000,
+                "contract.wage" => 500,
+                _ => 1,
+            };
+            Some(crate::dto::WritableFieldSpecDto {
+                key: s.key.to_owned(),
+                label: s.label.to_owned(),
+                group: s.group.to_owned(),
+                min,
+                max,
+                step,
+            })
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub fn squad_bulk_preset_save(
+    name: String,
+    fields: Vec<CustomFieldOpDto>,
+) -> Result<Vec<BulkPresetDto>, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Preset name cannot be empty.".into());
+    }
+    if fields.is_empty() {
+        return Err("Add at least one field operation to save a preset.".into());
+    }
+    let saved_fields = fields
+        .iter()
+        .map(|d| {
+            let _ = Field::named(&d.field)
+                .ok_or_else(|| format!("Unknown writable field {:?}", d.field))?;
+            let op = dto_to_preset_op(d)?;
+            Ok(custom_presets::SavedPresetField {
+                field: d.field.clone(),
+                op: custom_presets::CustomOp::from(op),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let preset = custom_presets::SavedPreset {
+        name: trimmed.to_owned(),
+        fields: saved_fields,
+    };
+    let _ = preset.to_core_preset()?;
+    let path = custom_presets::config_path();
+    let mut store = custom_presets::try_load_from(&path)?;
+    store.upsert(preset);
+    custom_presets::save_to(&path, &store).map_err(|e| e.to_string())?;
+    squad_bulk_presets()
+}
+
+#[tauri::command]
+pub fn squad_bulk_preset_delete(name: String) -> Result<Vec<BulkPresetDto>, String> {
+    let path = custom_presets::config_path();
+    let mut store = custom_presets::try_load_from(&path)?;
+    store.remove(name.trim());
+    custom_presets::save_to(&path, &store).map_err(|e| e.to_string())?;
+    squad_bulk_presets()
+}
+
 #[cfg(test)]
 mod formation_tests {
     use super::*;
@@ -492,5 +724,19 @@ mod formation_tests {
             r#"{"club_uid":7,"tactic_index":0,"formation":"4-2-3-1","name":"Main"}"#.to_owned(),
         ];
         assert_eq!(pick_club_formation(&rows2, 7).as_deref(), Some("4-2-3-1"));
+    }
+}
+
+#[cfg(test)]
+mod squad_writable_tests {
+    use super::*;
+
+    #[test]
+    fn squad_writable_fields_exposes_all_core_and_attribute_specs() {
+        let list = squad_writable_fields().expect("writable fields");
+        assert!(
+            list.iter()
+                .any(|f| f.key == "attribute.pace" && f.group == "Physical")
+        );
     }
 }

@@ -485,7 +485,11 @@ pub fn build_dashboard_data(
             }
         }
     }
-    expiring.sort_by(|a, b| a.contract_end.cmp(&b.contract_end).then(a.name.cmp(&b.name)));
+    expiring.sort_by(|a, b| {
+        a.contract_end
+            .cmp(&b.contract_end)
+            .then(a.name.cmp(&b.name))
+    });
     expiring.truncate(12);
     d.expiring_contracts = expiring;
     d.wage_spend = (wage_n > 0).then_some(wage_sum);
@@ -508,13 +512,8 @@ pub fn build_dashboard_data(
             d.latest_expenditure,
         ) = parse_finances_latest(finances, uid);
     }
-    d.injured_players = parse_club_injuries(
-        injuries,
-        &uids,
-        &names,
-        &meta,
-        d.in_game_date.as_deref(),
-    );
+    d.injured_players =
+        parse_club_injuries(injuries, &uids, &names, &meta, d.in_game_date.as_deref());
     d.injured_count = d.injured_players.len();
     d
 }
@@ -530,7 +529,8 @@ mod round2_tests {
             r#"{"uid":20,"unique_id":2002,"name":"Youth","age":17,"position":"ST","team_slot":2,"ability":{"current":90},"contract":{"wage":10000,"end":"2026-09-01"}}"#.to_owned(),
         ];
         let injuries = vec![
-            r#"{"player_uid":10,"kind":"typed","type_name":"Sprain","date":"2026-08-01"}"#.to_owned(),
+            r#"{"player_uid":10,"kind":"typed","type_name":"Sprain","date":"2026-08-01"}"#
+                .to_owned(),
         ];
         let data = build_dashboard_data(
             Some(1),
