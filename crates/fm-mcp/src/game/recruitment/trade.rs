@@ -33,8 +33,8 @@ const TRADE_TITLE: &str = "mls-trade-offer-text";
 const ITEM_KIND: &str = "primary-text";
 /// The "Adicionar" dropdowns and the "Confirmar" button inside the sections.
 const SECTION_CONTROL: &str = "label";
-/// The message action that opens the offer ("Ver Prop.").
-const VIEW_ACTION: &[&str] = &["Ver Prop.", "Ver Proposta"];
+/// The message action that opens the offer ("Ver Prop." / "View Offer").
+const VIEW_ACTION: &[&str] = &["Ver Prop.", "Ver Proposta", "View Offer"];
 /// The card's answers, by their bound `ActionResponseValue` FourCC on current bridges (#96,
 /// ADR 0012) and by the start of their label as a fallback on older bridges.
 const RESPONSE_ACCEPT: i64 = 1_852_268_912; // "ngap"
@@ -45,8 +45,14 @@ const RESPONSE_DOF_SUGGESTION: i64 = 1_849_970_502; // "nDOF"
 /// "Fomentar o negócio" / "Instigate Trade" on our own trade request (live 2026-12-08).
 const RESPONSE_SHOP: i64 = 1_852_272_752; // "ngpp"
 
-const ACCEPT: &[&str] = &["Aceitar", "Aceitar Proposta"];
-const REJECT: &[&str] = &["Rejeitar", "Rejeitar Proposta"];
+const ACCEPT: &[&str] = &["Aceitar", "Aceitar Proposta", "Accept", "Accept Offer"];
+const REJECT: &[&str] = &["Rejeitar", "Rejeitar Proposta", "Reject", "Reject Offer"];
+/// Exact localized labels accepted for the inbox-option fallback when a counteroffer reply card
+/// shows no card-level Accept button (matched via `labels::is_label`, ADR 0013).
+const INBOX_ACCEPT: &[&str] = &["Aceitar", "Accept", "Aceitar Proposta", "Accept Offer"];
+/// Known non-accept inbox `action_id`s ("View Offer" and "Interact with Board", ADR 0012).
+const VIEW_OFFER_ACTION_ID: i64 = 6;
+const INTERACT_WITH_BOARD_ACTION_ID: i64 = 19;
 const ADVICE: &[&str] = &["Pedir opinião", "Ask For Advice"];
 const ANSWERS: [(&str, i64, &[&str]); 3] = [
     ("accept", RESPONSE_ACCEPT, ACCEPT),
@@ -401,13 +407,10 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
         ),
     };
     let (index, expected_id) = offer_index(arguments)?;
-    let (card, root) = match index {
-        Some(index) => {
-            let (card, root, _) = resolve_trade_for_index(index, expected_id)?;
-            (card, root)
-        }
+    let (card, root, resolved_id) = match index {
+        Some(index) => resolve_trade_for_index(index, expected_id)?,
         None => match trade_root()? {
-            Some(open) => open,
+            Some((card, root)) => (card, root, None),
             None => {
                 return Err(ToolError::new(
                     Code::PreconditionFailed,
@@ -429,33 +432,65 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
                 "Call again with action accept or reject to answer, or advice to ask the Director of Football first."
             }
             Card::Transfer => {
-                "Call again with apply: true and action accept or reject to answer, or counter with apply: false to shape other terms; the Director of Football's advice is already in advice and notes. A club's reply to a counteroffer can show no accept on the card: answer it from its message (game_inbox_respond)."
+                "Call again with apply: true and action accept or reject to answer, or counter with apply: false to shape other terms; the Director of Football's advice is already in advice and notes. When a club's reply to a counteroffer shows no accept on the card, call action accept with index or message_id (apply: false to preview, apply: true to accept via the inbox option)."
             }
         });
         return Ok(reply);
     };
 
+    let apply = arguments
+        .get("apply")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let texts = card_texts(&root)?;
     let bound_label = crate::game::ui::speak_to_action_label(response_value)?;
-    let button = action_texts(&texts)
-        .into_iter()
-        .find(|text| {
-            plain(text).is_some_and(|shown| {
-                bound_label
-                    .as_deref()
-                    .is_some_and(|want| shown.eq_ignore_ascii_case(want))
-                    || (bound_label.is_none() && action_starts_with(&shown, labels))
-            })
+    let button = action_texts(&texts).into_iter().find(|text| {
+        plain(text).is_some_and(|shown| {
+            bound_label
+                .as_deref()
+                .is_some_and(|want| shown.eq_ignore_ascii_case(want))
+                || (bound_label.is_none() && action_starts_with(&shown, labels))
         })
-        .ok_or_else(|| {
+    });
+    let Some(button) = button else {
+        if action == "accept" && card == Card::Transfer {
+            if let Some(idx) = index {
+                return accept_via_inbox_option(
+                    idx,
+                    expected_id,
+                    resolved_id.as_deref(),
+                    &before,
+                    apply,
+                );
+            }
             let mut error = ToolError::invalid(
                 format!("the offer shows no {action:?} action"),
-                "Read the offer and pick one of its actions.",
+                "Read the offer and pick one of its actions, or pass index or message_id if this is a counteroffer reply whose inbox message offers Accept.",
             );
             error.details = Some(Box::new(json!({ "actions": before["actions"] })));
-            error
-        })?;
+            return Err(error);
+        }
+        let mut error = ToolError::invalid(
+            format!("the offer shows no {action:?} action"),
+            "Read the offer and pick one of its actions.",
+        );
+        error.details = Some(Box::new(json!({ "actions": before["actions"] })));
+        return Err(error);
+    };
     let pressed = plain(button);
+    if action == "accept" && !apply {
+        return Ok(json!({
+            "applied": false,
+            "dry_run": true,
+            "via": "card",
+            "action_label": pressed,
+            "pressed": Value::Null,
+            "dialog": Value::Null,
+            "offer": before,
+            "closed": false,
+            "next_step": "Dry run: nothing was sent. Call game_trade_offer again with action accept and apply: true to accept the offer.",
+        }));
+    }
     press(button)?;
     // Accept and reject end the card, which first redraws (its actions go) and then closes, live
     // 2026-12-01; the advice only adds a bubble and keeps it open.
@@ -483,6 +518,10 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
         "offer": before,
         "closed": closed,
     });
+    if action == "accept" {
+        reply["applied"] = json!(true);
+        reply["via"] = json!("card");
+    }
     if closed {
         reply["next_step"] = json!(
             "The offer is answered: the other club's reply arrives in the inbox (game_advance, then game_inbox_list)."
@@ -503,6 +542,336 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
         );
     }
     Ok(reply)
+}
+
+/// Whether one `inbox_options` record represents an Accept action: located by its bound
+/// `RESPONSE_ACCEPT` (`"ngap"`, ADR 0012) or exact localized Accept label via `labels::is_label`
+/// (ADR 0013), and never matching Reject, Negotiate, Advice, View Offer, or Interact with Board.
+pub(super) fn is_inbox_accept_option(option: &Value) -> bool {
+    if matches!(
+        option["action_id"].as_i64(),
+        Some(VIEW_OFFER_ACTION_ID | INTERACT_WITH_BOARD_ACTION_ID)
+    ) {
+        return false;
+    }
+    let response_value = option["response_value"].as_i64();
+    if matches!(
+        response_value,
+        Some(RESPONSE_REJECT | RESPONSE_NEGOTIATE | RESPONSE_ADVICE)
+    ) {
+        return false;
+    }
+    if response_value == Some(RESPONSE_ACCEPT) {
+        return true;
+    }
+    option["label"]
+        .as_str()
+        .is_some_and(|label| crate::game::labels::is_label(label, INBOX_ACCEPT))
+}
+
+/// Extract the unique, enabled, safely dispatchable Accept option from an `inbox_options` reply.
+/// Fails closed if 0 or >1 accept options exist, or if any dispatch safety invariant fails.
+pub(super) fn inbox_accept_option_from(
+    reply: &Value,
+    expected_index: i64,
+    before: &Value,
+) -> Result<(i64, String, Value), ToolError> {
+    if reply["index"] != json!(expected_index)
+        || reply["can_respond"] != json!(true)
+        || reply["responded"] != json!(false)
+        || !reply["note"].is_null()
+    {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the inbox message is not respondable or its options could not be verified",
+            "Refresh the inbox (game_inbox_list) and verify the offer is still pending.",
+        )
+        .with_details(json!({
+            "actions": before["actions"],
+            "inbox_options_reply": reply,
+        })));
+    }
+    let options = reply["options"].as_array().ok_or_else(|| {
+        ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the inbox message returned no options list",
+            "Refresh the inbox (game_inbox_list) and inspect the message.",
+        )
+    })?;
+    let matches: Vec<(usize, &Value)> = options
+        .iter()
+        .enumerate()
+        .filter(|(_, option)| is_inbox_accept_option(option))
+        .collect();
+    match matches.as_slice() {
+        [] => Err(ToolError::invalid(
+            "the offer shows no \"accept\" action and the inbox message offers no accept option",
+            "Read the offer and its inbox options; outgoing bid replies or non-acceptable offers cannot be accepted here.",
+        )
+        .with_details(json!({
+            "actions": before["actions"],
+            "inbox_options": options,
+        }))),
+        [_, _, ..] => Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the inbox message exposes more than one accept option; refusing ambiguous accept",
+            "Inspect the message options with game_inbox_options and choose explicitly.",
+        )
+        .with_details(json!({
+            "actions": before["actions"],
+            "inbox_options": options,
+        }))),
+        [(position, option)] => {
+            let opt_idx = option["index"].as_i64().ok_or_else(|| {
+                ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "the inbox accept option has no valid index",
+                    "Refresh the inbox and inspect with game_inbox_options.",
+                )
+            })?;
+            let label = option["label"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ToolError::new(
+                        Code::PreconditionFailed,
+                        Backend::GameBridge,
+                        "the inbox accept option has no label",
+                        "Refresh the inbox and inspect with game_inbox_options.",
+                    )
+                })?;
+            if usize::try_from(opt_idx).ok() != Some(*position)
+                || options
+                    .iter()
+                    .filter(|o| o["index"] == json!(opt_idx))
+                    .count()
+                    != 1
+                || option["disabled"] != json!(false)
+                || option["dispatchable"] != json!(true)
+                || option["simple"] != json!(true)
+                || option["needs_navigation"] != json!(false)
+                || option["needs_popup"] != json!(false)
+                || option["response_id"].as_i64().is_none_or(|v| v < 0)
+                || option["response_value"].as_i64().is_none_or(|v| v < 0)
+            {
+                return Err(ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "the inbox accept option is disabled or not safely dispatchable",
+                    "Inspect the offer and its inbox options with game_inbox_options before acting.",
+                )
+                .with_details(json!({
+                    "actions": before["actions"],
+                    "option": option,
+                })));
+            }
+            Ok((opt_idx, label.to_string(), (*option).clone()))
+        }
+    }
+}
+
+/// Verify that `index` in `inbox_list` uniquely names the expected pending offer message.
+fn verify_pending_offer_message(
+    index: i64,
+    expected_id: Option<&str>,
+) -> Result<(String, Value), ToolError> {
+    let list = bridge::inbox_list(false, false)?;
+    if list.get("partial") == Some(&json!(true)) {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the inbox list was incomplete; refusing to accept offer by index",
+            "Refresh the inbox (game_inbox_list) and retry.",
+        ));
+    }
+    let messages = list["messages"].as_array().ok_or_else(|| {
+        ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the inbox list returned no messages array",
+            "Refresh the inbox (game_inbox_list) and retry.",
+        )
+    })?;
+    let mut matching = messages.iter().filter(|m| m["index"] == json!(index));
+    let message = matching.next().ok_or_else(|| {
+        ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("the inbox no longer lists a message at index {index}"),
+            "Refresh the inbox (game_inbox_list) and retry with the current message_id.",
+        )
+    })?;
+    if matching.next().is_some() {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("the inbox lists duplicate messages at index {index}"),
+            "Refresh the inbox (game_inbox_list) and retry with message_id.",
+        ));
+    }
+    let id = message["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                "the inbox message has no stable id; refusing to accept offer",
+                "Refresh the inbox (game_inbox_list) and retry.",
+            )
+        })?;
+    if messages.iter().filter(|m| m["id"] == json!(id)).count() != 1 {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the inbox message id is not unique; refusing to accept offer",
+            "Refresh the inbox (game_inbox_list) and retry.",
+        ));
+    }
+    if expected_id.is_some_and(|want| want != id) {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the inbox message shifted before accepting the offer; nothing was sent",
+            "Refresh the inbox (game_inbox_list) and retry with the current message_id.",
+        )
+        .with_details(json!({
+            "index": index,
+            "expected_message_id": expected_id,
+            "actual_message_id": id,
+        })));
+    }
+    if message["responded"] != json!(false) || message.get("can_respond") == Some(&json!(false)) {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the inbox offer is already responded or no longer respondable; nothing was sent",
+            "Refresh the inbox (game_inbox_list) to check its current status.",
+        )
+        .with_details(json!({
+            "index": index,
+            "message_id": id,
+            "responded": message["responded"],
+            "can_respond": message["can_respond"],
+        })));
+    }
+    Ok((id.to_string(), message.clone()))
+}
+
+/// Fallback for `action: "accept"` on a counteroffer reply `TransferOfferTool` card that shows no
+/// card-level Accept button: verify the exact inbox message and its unique enabled Accept option,
+/// preview cleanly when `apply` is false, or close the card, re-verify stability, dispatch
+/// `inbox_respond`, and confirm `responded: true` via independent `inbox_list` read-back.
+fn accept_via_inbox_option(
+    index: i64,
+    expected_id: Option<&str>,
+    resolved_id: Option<&str>,
+    before: &Value,
+    apply: bool,
+) -> ToolResult {
+    let want_id = expected_id.or(resolved_id);
+    let (stable_id, _) = verify_pending_offer_message(index, want_id)?;
+    let reply = bridge::inbox_options(index, true)?;
+    let (opt_idx, opt_label, opt_value) = inbox_accept_option_from(&reply, index, before)?;
+    if !apply {
+        return Ok(json!({
+            "applied": false,
+            "dry_run": true,
+            "via": "inbox_option",
+            "option_index": opt_idx,
+            "option_label": opt_label,
+            "pressed": Value::Null,
+            "index": index,
+            "message_id": stable_id,
+            "dialog": Value::Null,
+            "offer": before,
+            "closed": false,
+            "next_step": "Dry run: the offer card shows no accept button, so accepting will dispatch the inbox message's accept option. Call game_trade_offer again with action accept, the same message_id or index, and apply: true to accept.",
+        }));
+    }
+
+    if panel_open(OFFER_TOOL)? {
+        leave_card(OFFER_TOOL)?;
+    }
+
+    // Re-verify the exact pending message and accept option right before index-based dispatch.
+    let (checked_id, _) = verify_pending_offer_message(index, Some(&stable_id))?;
+    let checked_reply = bridge::inbox_options(index, true)?;
+    let (checked_idx, checked_label, checked_opt) =
+        inbox_accept_option_from(&checked_reply, index, before)?;
+    if checked_id != stable_id
+        || checked_idx != opt_idx
+        || checked_label != opt_label
+        || checked_opt != opt_value
+    {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the inbox offer message or its accept option changed before dispatch; nothing was sent",
+            "Refresh the inbox (game_inbox_list) and retry with the current message_id.",
+        )
+        .with_details(json!({
+            "index": index,
+            "message_id": stable_id,
+            "option_index": opt_idx,
+            "option_label": opt_label,
+        })));
+    }
+
+    let response = bridge::inbox_respond(index, opt_idx, true, true)?;
+    let mut message = None;
+    let responded = wait_tries(
+        "trade",
+        "the offer's inbox message reading as responded",
+        MESSAGE_READS,
+        || {
+            message = crate::game::career::message_by_id(&stable_id)?;
+            Ok(message
+                .as_ref()
+                .is_some_and(|m| m["responded"] == json!(true))
+                .then_some(()))
+        },
+    );
+    if let Err(error) = responded {
+        return Err(not_confirmed(
+            "trade",
+            format!(
+                "inbox accept option {opt_label:?} was dispatched but {}",
+                error.message.trim_start_matches("trade: ")
+            ),
+        )
+        .with_details(json!({
+            "via": "inbox_option",
+            "index": index,
+            "message_id": stable_id,
+            "option_index": opt_idx,
+            "option_label": opt_label,
+            "response": response,
+            "message": message,
+        })));
+    }
+
+    Ok(json!({
+        "applied": true,
+        "via": "inbox_option",
+        "pressed": opt_label,
+        "option_index": opt_idx,
+        "option_label": opt_label,
+        "index": index,
+        "message_id": stable_id,
+        "dialog": Value::Null,
+        "offer": before,
+        "closed": true,
+        "response": response,
+        "message": message,
+        "next_step": "The offer was accepted via its inbox option and confirmed responded: the next step arrives in the inbox (game_advance, then game_inbox_list).",
+    }))
 }
 
 /// The one action of the manager's own trade request (`TradeOfferTool` with no receiving club),
