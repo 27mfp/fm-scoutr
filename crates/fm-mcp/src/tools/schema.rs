@@ -2712,6 +2712,31 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_reserve_teams_list",
+            "List all non-first-team squads (Reserve, B-Team, U23, U21, U19, U18) for the managed club with their live team_id and subtabs. Fog-of-war safe and read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_reserve_team_read",
+            "Open and read a reserve, B-team, U21, or U18 section (squad, dynamics, training, individual_training, mentoring, training_intensity, coach_assignments, staff, fixtures, competitions) with strict team-ownership verification. Leaves the team's panel open for follow-up actions. Fog-of-war safe and read-only.",
+            json!({
+                "team": {
+                    "type": "string",
+                    "description": "Reserve/youth team name or alias (e.g. \"U21\", \"Sub-21\", \"U18\", \"B Team\", or exact name from game_reserve_teams_list)."
+                },
+                "team_id": {
+                    "type": "integer",
+                    "description": "Exact team_id from game_reserve_teams_list (overrides team name)."
+                },
+                "section": {
+                    "type": "string",
+                    "enum": ["squad", "dynamics", "training", "individual_training", "mentoring", "training_intensity", "coach_assignments", "staff", "fixtures", "competitions"],
+                    "default": "squad",
+                    "description": "Team sub-section to open and read (default squad)."
+                }
+            }),
+        ),
+        tool(
             "game_youth_candidates_read",
             "Open the squad screen's Camadas Jovens -> Candidatos da formação page and read the \
              youth intake. Before the intake day: the preview (verdict, and per position a \
@@ -4554,6 +4579,24 @@ pub fn output(name: &str) -> Value {
             "previous":{"type":"string"},"language":{"type":"string"},
             "updated":{"type":"object"},
             "preferences_left_open":{"type":"boolean"}
+        }),
+        "game_reserve_teams_list" => json!({
+            "fog_of_war_safe": {"type": "boolean"},
+            "count": {"type": "integer"},
+            "teams": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_reserve_team_read" => json!({
+            "fog_of_war_safe": {"type": "boolean"},
+            "team": {"type": "string"},
+            "team_id": {"type": "integer"},
+            "section": {"type": "string"},
+            "panel": {"type": "string"},
+            "team_verified": {"type": "boolean"},
+            "text_count": {"type": "integer"},
+            "player_count": {"type": ["integer", "null"]},
+            "visible_players_count": {"type": "integer"},
+            "visible_players": {"type": "array", "items": {"type": "string"}},
+            "texts": {"type": "array", "items": {"type": "string"}}
         }),
         "game_youth_candidates_read" => json!({
             "stage": {"type": "string", "description": "preview before the intake day, candidates from it, unknown otherwise."},

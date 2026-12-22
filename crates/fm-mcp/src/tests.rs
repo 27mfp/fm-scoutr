@@ -232,6 +232,8 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_player_talk",
             "game_player_action",
             "game_youth_candidates_read",
+            "game_reserve_teams_list",
+            "game_reserve_team_read",
             "game_opposition_report_read",
             "game_data_hub_read",
             "game_set_piece_routine",
