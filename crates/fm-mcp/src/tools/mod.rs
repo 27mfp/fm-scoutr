@@ -17,6 +17,7 @@ use crate::game::agent;
 use crate::game::career;
 use crate::game::club as game_club;
 use crate::game::competitions;
+use crate::game::dof;
 use crate::game::feedback;
 use crate::game::lineup;
 use crate::game::match_day;
@@ -269,6 +270,14 @@ pub const TOOLS: &[Tool] = &[
         read_only: true,
         destructive: false,
         run: transferroom::transferroom_read,
+    },
+    Tool {
+        name: "game_dof_target_manage",
+        title: "Read or manage Director of Football transfer targets and contract delegation",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: dof::dof_target_manage,
     },
     Tool {
         name: "game_transferroom_manage",

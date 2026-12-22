@@ -461,6 +461,34 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_dof_target_manage",
+            "Read Director of Football transfer activity and offered DoF player actions (action: \"read\", read-only), add/remove a player as a DoF transfer target via RecruitmentDofTransferTargetCard (action: \"add\" / \"remove\", with optional transfer_type, playing_time, priority), or delegate an own player's contract renewal to the Director of Football (action: \"delegate_contract\") in English or Portuguese. apply defaults to false (dry-run preview & clean card close); pass apply: true to submit with independent read-back verification.",
+            json!({
+                "action": {
+                    "type": "string",
+                    "enum": ["read", "add", "remove", "delegate_contract"],
+                    "description": "Operation to perform (default: \"read\")."
+                },
+                "player": {
+                    "type": "string",
+                    "description": "Player name (optional for read; required for add, remove, delegate_contract)."
+                },
+                "transfer_type": {
+                    "type": "string",
+                    "enum": ["transfer", "loan"],
+                    "description": "For add: target transfer type (default: \"transfer\")."
+                },
+                "playing_time": {
+                    "type": "string",
+                    "description": "For add: optional Agreed Playing Time dropdown option."
+                },
+                "priority": {
+                    "type": "string",
+                    "description": "For add: optional Priority dropdown option (e.g. \"Top Target\", \"High\", \"Normal\")."
+                }
+            }),
+        ),
+        tool(
             "game_transferroom_manage",
             "Create, edit, or delete TransferRoom In club requirements on TransferRoomInTool / TransferRoomAdvertCard. Defaults to dry-run preview (apply: false), validating and closing the card cleanly without submitting. With apply: true, submits or deletes the requirement and confirms the updated count via independent read-back.",
             json!({
@@ -4964,6 +4992,25 @@ pub fn output(name: &str) -> Value {
             "count": {"type": "integer"},
             "opportunities": {"type": "array", "items": {"type": "object"}},
             "items": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_dof_target_manage" => json!({
+            "fog_of_war_safe": {"type": "boolean"},
+            "action": {"type": "string"},
+            "dry_run": {"type": "boolean"},
+            "applied": {"type": "boolean"},
+            "verified": {"type": "boolean"},
+            "dialog_confirmed": {"type": "boolean"},
+            "card_closed": {"type": "boolean"},
+            "player": {"type": "string"},
+            "matched_path": {"type": "array", "items": {"type": "string"}},
+            "enabled": {"type": "boolean"},
+            "configured": {"type": "object"},
+            "card": {"type": "object"},
+            "transfer_activity": {"type": "object"},
+            "player_dof": {"type": ["object", "null"]},
+            "offered_dof_actions": {"type": "array", "items": {"type": "object"}},
+            "dof_actions_after": {"type": "array", "items": {"type": "object"}},
+            "action_result": {"type": "object"}
         }),
         "game_transferroom_manage" => json!({
             "action": {"type": "string"},
