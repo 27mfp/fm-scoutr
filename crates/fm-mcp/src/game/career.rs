@@ -2760,6 +2760,226 @@ pub fn meeting(arguments: &Value) -> ToolResult {
     }))
 }
 
+/// Step through an already-open meeting or quick-chat card (`QuickChatDynamicCard`,
+/// `PlayerAndAgentMeetingDynamicCard`, `TeamSpeakToDynamicCard`, `BoardMeetingDynamicCard`) for
+/// `choices` (0-based index or label substring), capturing prompts and remaining options AFTER the
+/// final choice so caller tools like `game_agent_interact` never lose the agent's reply. When
+/// `close_after` is true (or only exit remains), closes the card cleanly and confirms it closed.
+pub(crate) fn meeting_interact(choices: &[Value], close_after: bool) -> ToolResult {
+    let opening_panels = open_panels()?;
+    let Some(meeting_panel) = open_meeting_panel(&opening_panels) else {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!(
+                "no meeting or quick chat is open (none of {MEETING}, {PLAYER_MEETING}, {BOARD_MEETING}, or {QUICK_CHAT} is in open_panels)"
+            ),
+            "Open the conversation first, then call game_agent_interact or game_meeting.",
+        ));
+    };
+
+    let parsed_choices: Vec<Choice> = if choices.is_empty() {
+        Vec::new()
+    } else {
+        parse_choices(&json!({ "choices": choices }))?.unwrap_or_default()
+    };
+
+    let mut transcript: Vec<Value> = Vec::new();
+    let mut round = 0usize;
+    let mut left_by_choice = false;
+
+    for choice in &parsed_choices {
+        let groups = match read_card(&meeting_panel)? {
+            Card::Closed => {
+                return Ok(json!({
+                    "open": false,
+                    "closed": true,
+                    "concluded": true,
+                    "panel": meeting_panel,
+                    "rounds": round,
+                    "ended_with": Value::Null,
+                    "transcript": transcript,
+                    "final_prompts": [],
+                    "groups": [],
+                }));
+            }
+            Card::Exit => {
+                let final_prompts = read_meeting_prompts(&meeting_panel)?;
+                let (end, end_terminal) = end_meeting(&meeting_panel, &[], round, left_by_choice)?;
+                wait_for_panel_closed("meeting", &meeting_panel)?;
+                return Ok(json!({
+                    "open": false,
+                    "closed": true,
+                    "concluded": end_terminal || (round > 0 && !left_by_choice),
+                    "panel": meeting_panel,
+                    "rounds": round,
+                    "ended_with": end,
+                    "transcript": transcript,
+                    "final_prompts": final_prompts,
+                    "groups": [],
+                }));
+            }
+            Card::Options(groups) => groups,
+        };
+        let prompts = read_meeting_prompts(&meeting_panel)?;
+        let options = flat(&groups);
+        let labels: Vec<String> = options.iter().map(|o| o.label.clone()).collect();
+        let picked = resolve_choice(choice, &labels).ok_or_else(|| {
+            let want = match choice {
+                Choice::Index(index) => format!("option {index}"),
+                Choice::Label(label) => label.clone(),
+            };
+            with_extra(
+                invalid_choice(&format!("round {}", round + 1), &want, &labels),
+                vec![("transcript", json!(transcript))],
+            )
+        })?;
+        let option = options[picked];
+        let has_dialogue_options = options
+            .iter()
+            .any(|candidate| !is_leave_label(&candidate.label) && !is_end_label(&candidate.label));
+        left_by_choice = is_leave_label(&option.label) && (round == 0 || has_dialogue_options);
+        let group = groups.iter().find(|group| {
+            group
+                .options
+                .iter()
+                .any(|candidate| candidate.index == option.index)
+        });
+        transcript.push(json!({
+            "round": round + 1,
+            "prompts": prompts,
+            "groups": groups_json(&groups),
+            "chosen": {
+                "index": option.index,
+                "label": option.label,
+                "group": group.and_then(|g| g.title.clone()),
+            },
+        }));
+        let before: Vec<(&str, &str)> = options
+            .iter()
+            .map(|o| (o.path.as_str(), o.label.as_str()))
+            .collect();
+        press(&Element::parse(
+            &json!({ "path": option.path, "shown": true }),
+        ))?;
+        pause();
+        wait_for("meeting", "the meeting moving on after the choice", || {
+            if !panel_open(&meeting_panel)? {
+                return Ok(Some(()));
+            }
+            let now = read_meeting(&meeting_panel)?;
+            let after: Vec<(&str, &str)> = flat(&now)
+                .into_iter()
+                .map(|o| (o.path.as_str(), o.label.as_str()))
+                .collect();
+            let exit = after.is_empty() && meeting_exit(&meeting_panel)?.is_some();
+            Ok((exit || (!after.is_empty() && after != before)).then_some(()))
+        })
+        .map_err(|error| with_extra(error, vec![("transcript", json!(transcript))]))?;
+        round += 1;
+    }
+
+    match read_card(&meeting_panel)? {
+        Card::Closed => Ok(json!({
+            "open": false,
+            "closed": true,
+            "concluded": round > 0 && !left_by_choice,
+            "panel": meeting_panel,
+            "rounds": round,
+            "ended_with": Value::Null,
+            "transcript": transcript,
+            "final_prompts": [],
+            "groups": [],
+        })),
+        Card::Exit => {
+            let final_prompts = read_meeting_prompts(&meeting_panel)?;
+            if close_after || round > 0 {
+                let (end, end_terminal) = end_meeting(&meeting_panel, &[], round, left_by_choice)?;
+                wait_for_panel_closed("meeting", &meeting_panel)?;
+                Ok(json!({
+                    "open": false,
+                    "closed": true,
+                    "concluded": end_terminal || (round > 0 && !left_by_choice),
+                    "panel": meeting_panel,
+                    "rounds": round,
+                    "ended_with": end,
+                    "transcript": transcript,
+                    "final_prompts": final_prompts,
+                    "groups": [],
+                }))
+            } else {
+                Ok(json!({
+                    "open": true,
+                    "closed": false,
+                    "concluded": false,
+                    "panel": meeting_panel,
+                    "rounds": round,
+                    "ended_with": Value::Null,
+                    "transcript": transcript,
+                    "final_prompts": final_prompts,
+                    "groups": [],
+                }))
+            }
+        }
+        Card::Options(groups) => {
+            let final_prompts = read_meeting_prompts(&meeting_panel)?;
+            let remaining = groups_json(&groups);
+            if close_after {
+                let (end, terminal) =
+                    match end_meeting(&meeting_panel, &groups, round, left_by_choice) {
+                        Ok(res) => res,
+                        Err(_) => {
+                            let card = shown(json!({ "name": meeting_panel, "limit": 2 }))?
+                                .into_iter()
+                                .next()
+                                .ok_or_else(|| {
+                                    not_confirmed("meeting", "quick chat panel not found for close")
+                                })?;
+                            let close_btn = shown(
+                                json!({ "type": "SIButton", "under": card.path, "limit": 40 }),
+                            )?
+                            .into_iter()
+                            .find(|b| b.enabled && b.under("close-button"))
+                            .ok_or_else(|| {
+                                not_confirmed(
+                                    "meeting",
+                                    "neither end option nor close-button found",
+                                )
+                            })?;
+                            press(&close_btn)?;
+                            pause();
+                            wait_for_panel_closed("meeting", &meeting_panel)?;
+                            ("close-button".to_string(), round > 0 && !left_by_choice)
+                        }
+                    };
+                Ok(json!({
+                    "open": false,
+                    "closed": true,
+                    "concluded": terminal || (round > 0 && !left_by_choice),
+                    "panel": meeting_panel,
+                    "rounds": round,
+                    "ended_with": end,
+                    "transcript": transcript,
+                    "final_prompts": final_prompts,
+                    "groups": remaining,
+                }))
+            } else {
+                Ok(json!({
+                    "open": true,
+                    "closed": false,
+                    "concluded": false,
+                    "panel": meeting_panel,
+                    "rounds": round,
+                    "ended_with": Value::Null,
+                    "transcript": transcript,
+                    "final_prompts": final_prompts,
+                    "groups": remaining,
+                }))
+            }
+        }
+    }
+}
+
 fn uncertain_interview() -> ToolError {
     ToolError::new(
         Code::PreconditionFailed,

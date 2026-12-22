@@ -3,6 +3,7 @@
 
 pub(crate) mod adverts;
 pub(crate) mod advice;
+pub(crate) mod agent;
 pub mod bridge;
 pub(crate) mod career;
 pub(crate) mod club;
