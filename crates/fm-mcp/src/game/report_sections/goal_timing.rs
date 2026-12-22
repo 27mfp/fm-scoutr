@@ -1,8 +1,9 @@
-//! Captured English Goal Analysis → Goals timing rows, with literal panel headings.
+//! Captured EN/PT Goal Analysis → Goals timing rows, with literal panel headings.
 use super::{
     Element, GOAL, R, SECTIONS, Value, content, goal_body, inside_report_body, json, named, panel,
     team_analysis, texts, ui, unavailable, unique, visible,
 };
+use crate::game::labels;
 use std::collections::BTreeSet;
 
 const SECTION: &str = "GoalsSection";
@@ -22,6 +23,79 @@ const ROW_CHAIN: [&str; 9] = [
     GOAL,
 ];
 
+#[derive(Clone, Copy)]
+struct Locale {
+    tab_titles: &'static [&'static str],
+    subtab_default: &'static str,
+    subtab_labels: &'static [&'static str],
+    subtab_forbidden: &'static [&'static str],
+    heading_pairs: &'static [[&'static str; 2]],
+    chart_titles: &'static [&'static str],
+}
+
+const EN: Locale = Locale {
+    tab_titles: &["Goal Analysis"],
+    subtab_default: "Goals",
+    subtab_labels: &["Goals"],
+    subtab_forbidden: &["Golos"],
+    heading_pairs: &[["Scoring", "Conceding"]],
+    chart_titles: &["Goal Times"],
+};
+
+const PT: Locale = Locale {
+    tab_titles: &["Análise dos Golos", "Análise de Golos"],
+    subtab_default: "Golos",
+    subtab_labels: &["Golos", "Goals"],
+    subtab_forbidden: &["Goals"],
+    heading_pairs: &[
+        ["Finalização", "Concedidos"],
+        ["Marcados", "Sofridos"],
+        ["Golos Marcados", "Golos Sofridos"],
+    ],
+    chart_titles: &[
+        "Altura dos Golos",
+        "Momento dos Golos",
+        "Momentos dos Golos",
+        "Minutos dos Golos",
+        "Minutos de Golo",
+        "Tempo dos Golos",
+        "Tempos dos Golos",
+        "Tempos de Golo",
+        "Períodos dos Golos",
+    ],
+};
+
+fn is_literal(text: &str, literals: &[&str]) -> bool {
+    let normalized = labels::norm(text);
+    literals
+        .iter()
+        .any(|candidate| labels::norm(candidate) == normalized)
+}
+
+fn matches_locale_label(text: &str, allowed: &[&str], forbidden_literals: &[&str]) -> bool {
+    !is_literal(text, forbidden_literals) && labels::is_label(text, allowed)
+}
+
+fn all_headings(locale: &Locale) -> Vec<&'static str> {
+    locale
+        .heading_pairs
+        .iter()
+        .flat_map(|pair| pair.iter().copied())
+        .collect()
+}
+
+fn select_locale(tab_title: &str) -> R<(&'static Locale, &'static Locale)> {
+    if matches_locale_label(tab_title, EN.tab_titles, PT.tab_titles) {
+        Ok((&EN, &PT))
+    } else if matches_locale_label(tab_title, PT.tab_titles, EN.tab_titles) {
+        Ok((&PT, &EN))
+    } else {
+        Err(unavailable(
+            "selected Goals analysis presentation is not captured; tab left unchanged",
+        ))
+    }
+}
+
 fn prefix(n: &Element, labels: &[&str]) -> bool {
     n.ancestors
         .iter()
@@ -39,9 +113,10 @@ struct Selection {
     pane: String,
     button: Element,
     section: Element,
+    subtab: String,
 }
 
-fn selection(root: &Element) -> R<Option<Selection>> {
+fn selection(root: &Element, locale: &Locale) -> R<Option<Selection>> {
     let controls = named(root, &[BUTTON])?;
     // Legacy Goal Analysis views without the captured active control still use
     // the existing explicit-section path. Never activate this reader by caption.
@@ -87,10 +162,29 @@ fn selection(root: &Element) -> R<Option<Selection>> {
             "Goals selection and content have different owners",
         ));
     }
+    let captions = texts(&button)?;
+    let subtab = if captions.is_empty() {
+        locale.subtab_default.to_owned()
+    } else {
+        let caption = unique(captions, "Goals caption")?;
+        let text = ui::plain(&caption)
+            .ok_or_else(|| unavailable("unrecognized selected Goals caption"))?;
+        if caption.path != format!("{}/0", button.path)
+            || !prefix(
+                &caption,
+                &[BUTTON, "SIStyleSetter_FirstTab", "TabButtons", GOAL],
+            )
+            || !matches_locale_label(&text, locale.subtab_labels, locale.subtab_forbidden)
+        {
+            return Err(unavailable("unrecognized selected Goals caption"));
+        }
+        text
+    };
     Ok(Some(Selection {
         pane: pane.path,
         button,
         section,
+        subtab,
     }))
 }
 
@@ -104,11 +198,12 @@ struct Bucket {
 #[derive(Debug, PartialEq, Eq)]
 struct Panel {
     template: String,
-    heading: &'static str,
+    heading: String,
+    chart_title: String,
     buckets: Vec<Bucket>,
 }
 
-fn read(section: &Element) -> R<Vec<Panel>> {
+fn read(section: &Element, locale: &Locale, other: &Locale) -> R<Vec<Panel>> {
     let templates =
         visible(json!({"under":section.path,"name":TEMPLATE,"type":"TemplateContainer"}))?;
     if templates.len() != 2
@@ -137,6 +232,11 @@ fn read(section: &Element) -> R<Vec<Panel>> {
             "expected exactly seven visible time ranges in each Goals panel",
         ));
     }
+    let expected_headings = all_headings(locale);
+    let foreign_headings = all_headings(other);
+    let mut known_headings = expected_headings.clone();
+    known_headings.extend(&foreign_headings);
+
     let mut panels = Vec::new();
     for template in templates {
         let owner = template
@@ -155,16 +255,14 @@ fn read(section: &Element) -> R<Vec<Panel>> {
                 .filter(|n| {
                     n.path.starts_with(&owner_prefix)
                         && !template.contains(n)
-                        && matches!(n.text.as_deref(), Some("Scoring" | "Conceding"))
+                        && ui::plain(n).is_some_and(|t| is_literal(&t, &known_headings))
                 })
                 .collect(),
             "literal phase heading under one Goals panel owner",
         )?;
-        let header = match heading.text.as_deref() {
-            Some("Scoring") => "Scoring",
-            Some("Conceding") => "Conceding",
-            _ => return Err(unavailable("unknown Goals panel heading")),
-        };
+        let header = ui::plain(heading)
+            .filter(|t| matches_locale_label(t, &expected_headings, &foreign_headings))
+            .ok_or_else(|| unavailable("unknown Goals panel heading"))?;
         if heading.path != format!("{owner}/0")
             || heading.name.as_deref() != Some("text")
             || !prefix(heading, &OWNER_CHAIN)
@@ -187,9 +285,11 @@ fn read(section: &Element) -> R<Vec<Panel>> {
                 .collect(),
             "Goals timing chart heading",
         )?;
+        let chart_title = ui::plain(title)
+            .filter(|t| matches_locale_label(t, locale.chart_titles, other.chart_titles))
+            .ok_or_else(|| unavailable("unrecognized Goal Times chart layout"))?;
         if chart.len() != 1 + 2 * BINS.len()
             || title.name.as_deref() != Some("text")
-            || title.text.as_deref() != Some("Goal Times")
             || !title.under(TEMPLATE)
         {
             return Err(unavailable("unrecognized Goal Times chart layout"));
@@ -243,16 +343,35 @@ fn read(section: &Element) -> R<Vec<Panel>> {
         panels.push(Panel {
             template: template.path,
             heading: header,
+            chart_title,
             buckets: rows,
         });
     }
+    if labels::norm(&panels[0].chart_title) != labels::norm(&panels[1].chart_title) {
+        return Err(unavailable(
+            "Goals timing chart headings disagree across panels",
+        ));
+    }
+    let matched_pair = locale.heading_pairs.iter().find(|[first, second]| {
+        let a = labels::norm(&panels[0].heading);
+        let b = labels::norm(&panels[1].heading);
+        let x = labels::norm(first);
+        let y = labels::norm(second);
+        (a == x && b == y) || (a == y && b == x)
+    });
+    let Some([first_heading, second_heading]) = matched_pair else {
+        return Err(unavailable(
+            "Goals timing panels lack distinct matching phase headings",
+        ));
+    };
     let mut order = Vec::new();
-    for heading in ["Scoring", "Conceding"] {
+    for heading in [first_heading, second_heading] {
+        let want = labels::norm(heading);
         let index = panels
             .iter()
-            .position(|p| p.heading == heading)
+            .position(|p| labels::norm(&p.heading) == want)
             .ok_or_else(|| {
-                unavailable("Goals timing panels lack distinct Scoring and Conceding headings")
+                unavailable("Goals timing panels lack distinct matching phase headings")
             })?;
         order.push(panels.remove(index));
     }
@@ -264,10 +383,13 @@ pub(super) fn read_if_active(
     ids: &[&str],
     tab: &team_analysis::ActiveTab,
 ) -> R<Option<Value>> {
-    if tab.title != "Goal Analysis" {
+    // Legacy Goal Analysis views without the captured active control still fall
+    // through to the existing explicit-section / Assist. paths.
+    if !named(root, &[BUTTON])?.iter().any(active) {
         return Ok(None);
     }
-    let Some(current) = selection(root)? else {
+    let (locale, other) = select_locale(&tab.title)?;
+    let Some(current) = selection(root, locale)? else {
         return Ok(None);
     };
     let confirm = || {
@@ -275,7 +397,7 @@ pub(super) fn read_if_active(
         if now.path == root.path
             && now.name == root.name
             && team_analysis::active_tab(&now, GOAL)?.as_ref() == Some(tab)
-            && selection(&now)?.as_ref() == Some(&current)
+            && selection(&now, locale)?.as_ref() == Some(&current)
         {
             Ok(())
         } else {
@@ -284,11 +406,11 @@ pub(super) fn read_if_active(
             ))
         }
     };
-    let first = read(&current.section)?;
+    let first = read(&current.section, locale, other)?;
     confirm()?;
     ui::pause();
     confirm()?;
-    let second = read(&current.section)?;
+    let second = read(&current.section, locale, other)?;
     confirm()?;
     if first != second {
         return Err(unavailable(
@@ -308,7 +430,7 @@ pub(super) fn read_if_active(
         .collect();
     Ok(Some(json!({
         "analysis_tab":tab.title,
-        "analysis_subtab":"Goals",
+        "analysis_subtab":current.subtab,
         "analysis_goal_timing_panels":panels,
         "sections":{},
         "not_rendered":SECTIONS.iter().map(|(key, _)| *key).collect::<Vec<_>>(),

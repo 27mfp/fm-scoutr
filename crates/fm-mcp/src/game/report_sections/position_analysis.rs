@@ -1,9 +1,10 @@
-//! Already-selected EN Goal Analysis → Positions. The diagram slots are
+//! Already-selected EN/PT Goal Analysis → Positions. The diagram slots are
 //! literal displayed data, not a way to infer goal totals, XI or directions.
 use super::{
     Element, GOAL, GOAL_BODY, R, SECTIONS, Value, inside_report_body, json, named, panel,
     team_analysis, texts, ui, unavailable, unique, visible,
 };
+use crate::game::labels;
 
 const SECTION: &str = "PositionSection";
 const BUTTON: &str = "PositionsButton";
@@ -11,6 +12,92 @@ const ITEM: &str = "PositionsTemplate_Item";
 const SLOTS: [&str; 14] = [
     "ST", "AML", "AMC", "AMR", "ML", "MC", "MR", "WBL", "DM", "WBR", "DL", "DC", "DR", "GK",
 ];
+
+#[derive(Clone, Copy)]
+struct Locale {
+    tab_titles: &'static [&'static str],
+    subtab_labels: &'static [&'static str],
+    subtab_forbidden: &'static [&'static str],
+    heading_pairs: &'static [[&'static str; 2]],
+    slot_labels: &'static [(&'static str, &'static [&'static str]); 14],
+}
+
+const EN_SLOT_LABELS: [(&str, &[&str]); 14] = [
+    ("ST", &["ST"]),
+    ("AML", &["AML"]),
+    ("AMC", &["AMC"]),
+    ("AMR", &["AMR"]),
+    ("ML", &["ML"]),
+    ("MC", &["MC"]),
+    ("MR", &["MR"]),
+    ("WBL", &["WBL"]),
+    ("DM", &["DM"]),
+    ("WBR", &["WBR"]),
+    ("DL", &["DL"]),
+    ("DC", &["DC"]),
+    ("DR", &["DR"]),
+    ("GK", &["GK"]),
+];
+
+const PT_SLOT_LABELS: [(&str, &[&str]); 14] = [
+    ("ST", &["PL", "PLC", "PL (C)"]),
+    ("AML", &["MOE", "MO (E)"]),
+    ("AMC", &["MOC", "MO (C)"]),
+    ("AMR", &["MOD", "MO (D)"]),
+    ("ML", &["ME", "M (E)"]),
+    ("MC", &["MC", "M (C)"]),
+    ("MR", &["MD", "M (D)"]),
+    ("WBL", &["DAE", "DA (E)", "AE", "A (E)"]),
+    ("DM", &["MD", "MDC", "MDF", "MD (C)"]),
+    ("WBR", &["DAD", "DA (D)", "AD", "A (D)"]),
+    ("DL", &["DE", "D (E)"]),
+    ("DC", &["DC", "D (C)"]),
+    ("DR", &["DD", "D (D)"]),
+    ("GK", &["GR"]),
+];
+
+const EN: Locale = Locale {
+    tab_titles: &["Goal Analysis"],
+    subtab_labels: &["Positions"],
+    subtab_forbidden: &["Posições"],
+    heading_pairs: &[["Scoring", "Conceding"]],
+    slot_labels: &EN_SLOT_LABELS,
+};
+
+const PT: Locale = Locale {
+    tab_titles: &["Análise dos Golos", "Análise de Golos"],
+    subtab_labels: &["Posições", "Positions"],
+    subtab_forbidden: &["Positions"],
+    heading_pairs: &[
+        ["Finalização", "Concedidos"],
+        ["Marcados", "Sofridos"],
+        ["Golos Marcados", "Golos Sofridos"],
+    ],
+    slot_labels: &PT_SLOT_LABELS,
+};
+
+fn is_literal(text: &str, literals: &[&str]) -> bool {
+    let normalized = labels::norm(text);
+    literals
+        .iter()
+        .any(|candidate| labels::norm(candidate) == normalized)
+}
+
+fn matches_locale_label(text: &str, allowed: &[&str], forbidden_literals: &[&str]) -> bool {
+    !is_literal(text, forbidden_literals) && labels::is_label(text, allowed)
+}
+
+fn select_locale(tab_title: &str) -> R<&'static Locale> {
+    if matches_locale_label(tab_title, EN.tab_titles, PT.tab_titles) {
+        Ok(&EN)
+    } else if matches_locale_label(tab_title, PT.tab_titles, EN.tab_titles) {
+        Ok(&PT)
+    } else {
+        Err(unavailable(
+            "Positions requires a selected EN or PT Goal Analysis tab",
+        ))
+    }
+}
 
 fn marked(n: &Element) -> bool {
     n.classes.iter().any(|c| c == "buttongroup__button--active") || n.is_active_segment()
@@ -29,9 +116,10 @@ struct Selection {
     outer: team_analysis::ActiveTab,
     pane: String,
     section: Element,
+    subtab: String,
 }
 
-fn selection(root: &Element) -> R<Option<Selection>> {
+fn selection(root: &Element) -> R<Option<(Selection, &'static Locale)>> {
     if root.name.as_deref() != Some("TeamReportSite") {
         return Ok(None);
     }
@@ -43,8 +131,8 @@ fn selection(root: &Element) -> R<Option<Selection>> {
         return Ok(None);
     }
     let outer = team_analysis::active_tab(root, GOAL)?
-        .filter(|t| t.title == "Goal Analysis")
-        .ok_or_else(|| unavailable("Positions requires the selected English Goal Analysis tab"))?;
+        .ok_or_else(|| unavailable("Positions requires a selected EN or PT Goal Analysis tab"))?;
+    let locale = select_locale(&outer.title)?;
     let pane = unique(named(root, &[GOAL_BODY])?, "Goal Analysis content")?;
     let section = unique(sections, "PositionSection")?;
     let button = unique(controls, BUTTON)?;
@@ -87,20 +175,26 @@ fn selection(root: &Element) -> R<Option<Selection>> {
         ));
     }
     let caption = unique(texts(&button)?, "Positions caption")?;
+    let subtab = ui::plain(&caption)
+        .ok_or_else(|| unavailable("unrecognized selected Positions caption"))?;
     if caption.path != format!("{}/0", button.path)
         || !prefix(
             &caption,
             &[BUTTON, "SIStyleSetter_LastTab", "TabButtons", GOAL],
         )
-        || ui::plain(&caption).as_deref() != Some("Positions")
+        || !matches_locale_label(&subtab, locale.subtab_labels, locale.subtab_forbidden)
     {
         return Err(unavailable("unrecognized selected Positions caption"));
     }
-    Ok(Some(Selection {
-        outer,
-        pane: pane.path,
-        section,
-    }))
+    Ok(Some((
+        Selection {
+            outer,
+            pane: pane.path,
+            section,
+            subtab,
+        },
+        locale,
+    )))
 }
 
 #[derive(PartialEq)]
@@ -110,7 +204,7 @@ struct Diagram {
     rows: Vec<(String, String, Value)>,
 }
 
-fn read(section: &Element) -> R<Vec<Diagram>> {
+fn read(section: &Element, locale: &Locale) -> R<Vec<Diagram>> {
     let items = named(section, &[ITEM])?;
     let ns = texts(section)?;
     if items.len() != 2 * SLOTS.len()
@@ -129,8 +223,8 @@ fn read(section: &Element) -> R<Vec<Diagram>> {
             "expected two complete independent Positions diagrams",
         ));
     }
-    let mut panels = Vec::new();
-    for (index, title) in ["Scoring", "Conceding"].into_iter().enumerate() {
+    let mut headers = Vec::with_capacity(2);
+    for index in 0..2 {
         let frame = format!("{}/{index}/0/0", section.path);
         let header = unique(
             ns.iter()
@@ -138,19 +232,33 @@ fn read(section: &Element) -> R<Vec<Diagram>> {
                 .collect(),
             "Positions heading",
         )?;
+        let title =
+            ui::plain(header).ok_or_else(|| unavailable("unrecognized Positions panel heading"))?;
         if header.name.as_deref() != Some("text")
             || !prefix(header, &["Frame", "Frame", SECTION, "TabsContent", GOAL])
-            || header.text.as_deref() != Some(title)
         {
             return Err(unavailable("unrecognized Positions panel heading"));
         }
+        headers.push(title);
+    }
+    let valid_headings = locale.heading_pairs.iter().any(|[first, second]| {
+        labels::norm(&headers[0]) == labels::norm(first)
+            && labels::norm(&headers[1]) == labels::norm(second)
+    });
+    if !valid_headings {
+        return Err(unavailable("unrecognized Positions panel heading"));
+    }
+
+    let mut panels = Vec::new();
+    for (index, title) in headers.into_iter().enumerate() {
+        let frame = format!("{}/{index}/0/0", section.path);
         let diagram = format!("{frame}/1/");
         let mut rows = Vec::new();
-        for slot in SLOTS {
+        for (slot, allowed_labels) in locale.slot_labels {
             // The first diagram has an additional named PositionsTemplate.
             // Named ancestors omit unnamed nodes, so resolve the actual item
             // paths instead of turning ancestor indices into path offsets.
-            let mut chain = vec![slot];
+            let mut chain = vec![*slot];
             if index == 0 {
                 chain.push("PositionsTemplate");
             }
@@ -179,8 +287,11 @@ fn read(section: &Element) -> R<Vec<Diagram>> {
                 .path
                 .strip_suffix("/0")
                 .ok_or_else(|| unavailable("position label is not in its captured cell"))?;
+            let label_text = ui::plain(label).ok_or_else(|| {
+                unavailable("position label and value do not share the expected slot")
+            })?;
             if !prefix(label, &chain)
-                || label.text.as_deref() != Some(slot)
+                || !allowed_labels.contains(&label_text.as_str())
                 || value.path != format!("{pair}/1/0")
             {
                 return Err(unavailable(
@@ -191,34 +302,42 @@ fn read(section: &Element) -> R<Vec<Diagram>> {
             if !prefix(value, &chain) {
                 return Err(unavailable("position count has a different owner"));
             }
-            let count = value
-                .text
-                .as_deref()
+            let count = ui::plain(value)
                 .and_then(|s| s.parse::<u32>().ok().filter(|v| v.to_string() == s))
                 .ok_or_else(|| unavailable("expected a displayed non-negative position count"))?;
             rows.push((
                 item.path.clone(),
                 label.path.clone(),
-                json!({"label":slot,"count":count}),
+                json!({"label":label_text,"count":count}),
             ));
         }
         panels.push(Diagram {
-            heading: title.into(),
+            heading: title,
             rows,
         });
+    }
+    if panels[0]
+        .rows
+        .iter()
+        .zip(&panels[1].rows)
+        .any(|((_, _, a), (_, _, b))| a["label"] != b["label"])
+    {
+        return Err(unavailable(
+            "Positions diagram labels disagree across panels",
+        ));
     }
     Ok(panels)
 }
 
 pub(super) fn read_if_active(root: &Element, ids: &[&str]) -> R<Option<Value>> {
-    let Some(current) = selection(root)? else {
+    let Some((current, locale)) = selection(root)? else {
         return Ok(None);
     };
     let confirm = || {
         let now = panel(ids)?;
         if now.path != root.path
             || now.name != root.name
-            || selection(&now)?.as_ref() != Some(&current)
+            || selection(&now)?.map(|(s, _)| s).as_ref() != Some(&current)
         {
             return Err(unavailable(
                 "Positions report, selection or pane changed while reading",
@@ -226,11 +345,11 @@ pub(super) fn read_if_active(root: &Element, ids: &[&str]) -> R<Option<Value>> {
         }
         Ok(())
     };
-    let first = read(&current.section)?;
+    let first = read(&current.section, locale)?;
     confirm()?;
     ui::pause();
     confirm()?;
-    let second = read(&current.section)?;
+    let second = read(&current.section, locale)?;
     confirm()?;
     if first != second {
         return Err(unavailable(
@@ -245,7 +364,7 @@ pub(super) fn read_if_active(root: &Element, ids: &[&str]) -> R<Option<Value>> {
         })
         .collect();
     Ok(Some(json!({
-        "analysis_tab":current.outer.title,"analysis_subtab":"Positions",
+        "analysis_tab":current.outer.title,"analysis_subtab":current.subtab,
         "scope":"visible_goal_position_panels","analysis_position_panels":panels,
         "sections":{},"not_rendered":SECTIONS.iter().map(|(key,_)|*key).collect::<Vec<_>>(),
     })))

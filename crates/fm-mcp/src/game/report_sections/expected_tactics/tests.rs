@@ -18,6 +18,19 @@ const CONTROL: &str = "0/2/0/0/1";
 const PANE_PATH: &str = "0/2/0/1/1";
 const PITCH: &str = "0/2/0/1/1/0/0/0/0/0/0/0/0";
 const NOTE: &str = "0/2/0/1/1/0/0/0/0/0/1/0";
+const PT_4231_SLOTS: [(&str, &str); 11] = [
+    ("GK", "GR"),
+    ("DR", "D (D)"),
+    ("DCR", "D (C)"),
+    ("DCL", "D (C)"),
+    ("DL", "D (E)"),
+    ("DMR", "MD"),
+    ("DML", "MD"),
+    ("AMR", "MO (D)"),
+    ("AMC", "MO (C)"),
+    ("AML", "MO (E)"),
+    ("ST", "PL (C)"),
+];
 const PLAYERS: [&str; 11] = [
     "Gunn",
     "Mosquera",
@@ -47,7 +60,7 @@ fn marked(node: &mut Value) {
 }
 fn fixture() -> Vec<Value> {
     let mut nodes = report();
-    for (((slot, pos), person), idx) in PT_SLOTS.into_iter().zip(PLAYERS).zip(INDEXES) {
+    for (((slot, pos), person), idx) in PT_4231_SLOTS.into_iter().zip(PLAYERS).zip(INDEXES) {
         add_slot(&mut nodes, idx, slot, pos, person);
     }
     nodes
@@ -156,6 +169,34 @@ fn field_path(idx: usize, column: usize) -> String {
     format!("{PITCH}/{idx}/0/0/0/0/{column}/0")
 }
 
+fn formation_fixture(
+    english: bool,
+    formation: &str,
+    note: &str,
+    xi: &[(usize, &str, &str, &str)],
+) -> Vec<Value> {
+    let mut nodes = report();
+    if english {
+        element(&mut nodes, "0/1/0/0")["text"] = json!("Formation Analysis");
+        element(&mut nodes, "0/2/0/0/1/0")["text"] = json!("Tactical Data");
+        let strengths = element(&mut nodes, &format!("{NOTE}/2/0/0/1"));
+        strengths["path"] = json!(format!("{NOTE}/2/0/0/1/0/0/1"));
+        strengths["text"] = json!("Strengths");
+        nodes.push(cell(
+            &format!("{NOTE}/2/0/0/1/2/0/1"),
+            "text",
+            "Weaknesses",
+            &[DESCRIPTION, PANE],
+        ));
+    }
+    element(&mut nodes, &format!("{NOTE}/0"))["text"] = json!(formation);
+    element(&mut nodes, &format!("{NOTE}/1"))["text"] = json!(note);
+    for &(idx, slot, pos, person) in xi {
+        add_slot(&mut nodes, idx, slot, pos, person);
+    }
+    nodes
+}
+
 #[derive(Clone, Copy)]
 enum Second {
     Stable,
@@ -224,7 +265,7 @@ fn captured_pt_expected_tactics_reads_eleven_named_slots_formation_and_note_with
     assert_eq!(result["analysis_subtab"], TAB_TITLE);
     assert_eq!(result["sections"], json!({}));
     let tactic = &result["analysis_expected_tactic"];
-    let expected: Vec<_> = PT_SLOTS
+    let expected: Vec<_> = PT_4231_SLOTS
         .into_iter()
         .zip(PLAYERS)
         .map(|((slot, pos), name)| {
@@ -329,24 +370,7 @@ const EN_XI: [(usize, &str, &str, &str); 11] = [
 const EN_NOTE: &str = "Tends to play with a more cautious mentality when playing away.";
 
 fn english() -> Vec<Value> {
-    let mut nodes = report();
-    element(&mut nodes, "0/1/0/0")["text"] = json!("Formation Analysis");
-    element(&mut nodes, "0/2/0/0/1/0")["text"] = json!("Tactical Data");
-    element(&mut nodes, &format!("{NOTE}/0"))["text"] = json!("5-2-3 DM Wide");
-    element(&mut nodes, &format!("{NOTE}/1"))["text"] = json!(EN_NOTE);
-    let strengths = element(&mut nodes, &format!("{NOTE}/2/0/0/1"));
-    strengths["path"] = json!(format!("{NOTE}/2/0/0/1/0/0/1"));
-    strengths["text"] = json!("Strengths");
-    nodes.push(cell(
-        &format!("{NOTE}/2/0/0/1/2/0/1"),
-        "text",
-        "Weaknesses",
-        &[DESCRIPTION, PANE],
-    ));
-    for (idx, slot, pos, person) in EN_XI {
-        add_slot(&mut nodes, idx, slot, pos, person);
-    }
-    nodes
+    formation_fixture(true, "5-2-3 DM Wide", EN_NOTE, &EN_XI)
 }
 
 #[test]
@@ -372,6 +396,223 @@ fn captured_en_tactical_data_reads_the_displayed_xi_without_navigation_or_inferr
     );
     assert!(result.get("analysis_expected_tactical_style").is_none());
     assert!(result.get("analysis_formation_tables").is_none());
+}
+
+#[test]
+fn expected_tactics_reads_multiple_valid_eleven_player_formations_in_en_and_pt() {
+    const EN_433: [(usize, &str, &str, &str); 11] = [
+        (1, "GK", "GK", "Raya"),
+        (2, "DR", "D (R)", "Timber"),
+        (3, "DCR", "D (C)", "Saliba"),
+        (5, "DCL", "D (C)", "Gabriel"),
+        (6, "DL", "D (L)", "Calafiori"),
+        (9, "DMC", "DM", "Zubimendi"),
+        (13, "MCR", "M (C)", "Ødegaard"),
+        (15, "MCL", "M (C)", "Rice"),
+        (17, "AMR", "AM (R)", "Saka"),
+        (21, "AML", "AM (L)", "Martinelli"),
+        (23, "ST", "ST (C)", "Gyökeres"),
+    ];
+    const PT_433: [(usize, &str, &str, &str); 11] = [
+        (1, "GK", "GR", "Diogo Costa"),
+        (2, "DR", "D (D)", "Martim"),
+        (3, "DCR", "D (C)", "Nehuén"),
+        (5, "DCL", "D (C)", "Djaló"),
+        (6, "DL", "D (E)", "Moura"),
+        (9, "DM", "MD", "Varela"),
+        (13, "MCR", "M (C)", "Eustáquio"),
+        (15, "MCL", "M (C)", "Nico"),
+        (17, "AMR", "MO (D)", "Fábio Vieira"),
+        (21, "AML", "MO (E)", "Galeno"),
+        (23, "ST", "PL (C)", "Samu"),
+    ];
+    const EN_4231: [(usize, &str, &str, &str); 11] = [
+        (1, "GK", "GK", "Vicario"),
+        (2, "DR", "D (R)", "Porro"),
+        (3, "DCR", "D (C)", "Romero"),
+        (5, "DCL", "D (C)", "Van de Ven"),
+        (6, "DL", "D (L)", "Udogie"),
+        (8, "DMR", "DM", "Bentancur"),
+        (10, "DML", "DM", "Bissouma"),
+        (17, "AMR", "AM (R)", "Kulusevski"),
+        (19, "AMC", "AM (C)", "Maddison"),
+        (21, "AML", "AM (L)", "Son"),
+        (23, "ST", "ST (C)", "Solanke"),
+    ];
+    const EN_352: [(usize, &str, &str, &str); 11] = [
+        (1, "GK", "GK", "Sommer"),
+        (3, "DCR", "D (C)", "Pavard"),
+        (4, "DC", "D (C)", "Acerbi"),
+        (5, "DCL", "D (C)", "Bastoni"),
+        (7, "WBR", "WB (R)", "Dumfries"),
+        (11, "WBL", "WB (L)", "Dimarco"),
+        (13, "MCR", "M (C)", "Barella"),
+        (14, "MC", "M (C)", "Çalhanoğlu"),
+        (15, "MCL", "M (C)", "Mkhitaryan"),
+        (22, "STR", "ST (C)", "Lautaro"),
+        (24, "STL", "ST (C)", "Thuram"),
+    ];
+    const PT_352: [(usize, &str, &str, &str); 11] = [
+        (1, "GK", "GR", "Israel"),
+        (3, "DCR", "D (C)", "Debast"),
+        (4, "DC", "D (C)", "Diomande"),
+        (5, "DCL", "D (C)", "Inácio"),
+        (7, "WBR", "DA (D)", "Quenda"),
+        (11, "WBL", "DA (E)", "Nuno Santos"),
+        (13, "MCR", "M (C)", "Hjulmand"),
+        (14, "MC", "M (C)", "Morita"),
+        (15, "MCL", "M (C)", "Bragança"),
+        (22, "STR", "PL (C)", "Trincão"),
+        (24, "STL", "PL (C)", "Harder"),
+    ];
+    const PT_523: [(usize, &str, &str, &str); 11] = [
+        (1, "GK", "GR", "Lucas França"),
+        (3, "DCR", "D (C)", "Óscar Rivas"),
+        (4, "DC", "D (C)", "Henrique"),
+        (5, "DCL", "D (C)", "Emanuel Moreira"),
+        (7, "WBR", "DA (D)", "Ney Silva"),
+        (8, "DMR", "MD", "Djé Tavares"),
+        (10, "DML", "MD", "Pedro Ferreira"),
+        (11, "WBL", "DA (E)", "Pieragnolo"),
+        (17, "AMR", "MO (D)", "Brenner"),
+        (21, "AML", "MO (E)", "Vinicius"),
+        (23, "ST", "PL (C)", "Wendel S."),
+    ];
+    const EN_442: [(usize, &str, &str, &str); 11] = [
+        (1, "GK", "GK", "Oblak"),
+        (2, "DR", "D (R)", "Molina"),
+        (3, "DCR", "D (C)", "Giménez"),
+        (5, "DCL", "D (C)", "Le Normand"),
+        (6, "DL", "D (L)", "Galán"),
+        (12, "MR", "M (R)", "Llorente"),
+        (13, "MCR", "M (C)", "De Paul"),
+        (15, "MCL", "M (C)", "Koke"),
+        (16, "ML", "M (L)", "Lino"),
+        (22, "STR", "ST (C)", "Griezmann"),
+        (24, "STL", "ST (C)", "Álvarez"),
+    ];
+    const EN_41212: [(usize, &str, &str, &str); 11] = [
+        (1, "GK", "GK", "Alisson"),
+        (2, "DR", "D (R)", "Bradley"),
+        (3, "DCR", "D (C)", "Konaté"),
+        (5, "DCL", "D (C)", "Van Dijk"),
+        (6, "DL", "D (L)", "Robertson"),
+        (9, "DMC", "DM", "Gravenberch"),
+        (13, "MCR", "M (C)", "Szoboszlai"),
+        (15, "MCL", "M (C)", "Mac Allister"),
+        (19, "AMC", "AM (C)", "Jones"),
+        (22, "STR", "ST (C)", "Salah"),
+        (24, "STL", "ST (C)", "Núñez"),
+    ];
+
+    for (english_locale, formation, note, xi) in [
+        (true, "4-3-3 DM Wide", EN_NOTE, &EN_433[..]),
+        (false, "4-3-3 MD Aberto", TACTICAL_NOTE, &PT_433[..]),
+        (true, "4-2-3-1 DM AM Wide", EN_NOTE, &EN_4231[..]),
+        (true, "3-5-2", EN_NOTE, &EN_352[..]),
+        (false, "3-5-2", TACTICAL_NOTE, &PT_352[..]),
+        (false, "5-2-3 MD Aberto", TACTICAL_NOTE, &PT_523[..]),
+        (true, "4-4-2", EN_NOTE, &EN_442[..]),
+        (true, "4-1-2-1-2 DM Narrow", EN_NOTE, &EN_41212[..]),
+    ] {
+        let nodes = formation_fixture(english_locale, formation, note, xi);
+        let result = run(nodes, Second::Stable).unwrap();
+        assert_eq!(result["scope"], "visible_expected_tactics");
+        assert_eq!(
+            result["analysis_tab"],
+            if english_locale {
+                "Formation Analysis"
+            } else {
+                "Análise da Formação"
+            }
+        );
+        assert_eq!(
+            result["analysis_subtab"],
+            if english_locale { EN_TITLE } else { TAB_TITLE }
+        );
+        let lineup = result["analysis_expected_tactic"]["lineup"]
+            .as_array()
+            .unwrap();
+        assert_eq!(lineup.len(), 11, "{formation}");
+        assert_eq!(result["analysis_expected_tactic"]["formation"], formation);
+        assert_eq!(result["analysis_expected_tactic"]["tactical_note"], note);
+        for (i, (_, slot, position, name)) in xi.iter().enumerate() {
+            assert_eq!(
+                lineup[i],
+                json!({
+                    "slot": slot,
+                    "displayed_player": name,
+                    "displayed_position": position,
+                }),
+                "{formation} slot {i}"
+            );
+        }
+    }
+}
+
+#[test]
+fn expected_tactics_refuses_non_eleven_lineups_missing_gk_and_duplicate_aliases() {
+    // 10-player partial render (fewer than 11 bound slots).
+    let ten = formation_fixture(true, "5-2-3 DM Wide", EN_NOTE, &EN_XI[..10]);
+    assert_eq!(
+        run(ten, Second::Stable).unwrap_err().code,
+        Code::PreconditionFailed
+    );
+
+    // 12-player render using valid FM.UI.PositionID names (more than 11 bound slots).
+    let mut twelve = english();
+    add_slot(&mut twelve, 14, "MC", "M (C)", "Extra Midfielder");
+    assert_eq!(
+        run(twelve, Second::Stable).unwrap_err().code,
+        Code::PreconditionFailed
+    );
+
+    // 11 outfield slots with no GK.
+    let no_gk_xi: [(usize, &str, &str, &str); 11] = [
+        (2, "DR", "D (R)", "P1"),
+        (3, "DCR", "D (C)", "P2"),
+        (5, "DCL", "D (C)", "P3"),
+        (6, "DL", "D (L)", "P4"),
+        (8, "DMR", "DM", "P5"),
+        (10, "DML", "DM", "P6"),
+        (13, "MCR", "M (C)", "P7"),
+        (17, "AMR", "AM (R)", "P8"),
+        (19, "AMC", "AM (C)", "P9"),
+        (21, "AML", "AM (L)", "P10"),
+        (23, "ST", "ST (C)", "P11"),
+    ];
+    let no_gk = formation_fixture(true, "4-2-3-1", EN_NOTE, &no_gk_xi);
+    assert_eq!(
+        run(no_gk, Second::Stable).unwrap_err().code,
+        Code::PreconditionFailed
+    );
+
+    // Duplicate canonical slot alias ("DM" and "DMC" both on the same pitch).
+    let dup_dm_xi: [(usize, &str, &str, &str); 11] = [
+        (1, "GK", "GK", "P1"),
+        (2, "DR", "D (R)", "P2"),
+        (3, "DCR", "D (C)", "P3"),
+        (5, "DCL", "D (C)", "P4"),
+        (6, "DL", "D (L)", "P5"),
+        (8, "DM", "DM", "P6"),
+        (9, "DMC", "DM", "P7"),
+        (17, "AMR", "AM (R)", "P8"),
+        (19, "AMC", "AM (C)", "P9"),
+        (21, "AML", "AM (L)", "P10"),
+        (23, "ST", "ST (C)", "P11"),
+    ];
+    let dup_dm = formation_fixture(true, "4-2-3-1", EN_NOTE, &dup_dm_xi);
+    assert_eq!(
+        run(dup_dm, Second::Stable).unwrap_err().code,
+        Code::PreconditionFailed
+    );
+
+    // Formation sum != 10 (e.g. "4-4-3").
+    let bad_sum = formation_fixture(true, "4-4-3", EN_NOTE, &EN_XI);
+    assert_eq!(
+        run(bad_sum, Second::Stable).unwrap_err().code,
+        Code::PreconditionFailed
+    );
 }
 
 #[test]
