@@ -56,9 +56,9 @@ export function ToolGroup({
               )}
             </TraceIcon>
             <TraceTitle className="text-xs font-medium">{summaryLabel}</TraceTitle>
-            <TraceDescription className="text-[11px]">
-              {hasRunning ? "running" : `${calls.length}`}
-            </TraceDescription>
+            {hasRunning && (
+              <TraceDescription className="text-[11px]">running</TraceDescription>
+            )}
           </TraceLine>
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent className="space-y-1.5">

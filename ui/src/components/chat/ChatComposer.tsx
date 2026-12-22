@@ -51,7 +51,11 @@ export function ChatComposer({
     const list: ContextPillItem[] = [];
     if (activeSave) {
       list.push({ id: "ctx:save", kind: "save", label: activeSave.fileName });
-      list.push({ id: "ctx:club", kind: "club", label: activeSave.clubName });
+      const fileStem = activeSave.fileName.replace(/\.fm$/i, "").trim().toLowerCase();
+      const clubClean = (activeSave.clubName ?? "").trim();
+      if (clubClean && clubClean.toLowerCase() !== fileStem) {
+        list.push({ id: "ctx:club", kind: "club", label: clubClean });
+      }
     }
     const viewLabel = t(`view.${activeView}` as MessageKey);
     list.push({

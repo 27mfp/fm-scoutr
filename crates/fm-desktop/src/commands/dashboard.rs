@@ -597,8 +597,16 @@ fn dashboard_read_sync(state: &AppState, save_path: &str) -> Result<DashboardDto
     {
         signals.push(DashboardSignalDto {
             severity: "critical".into(),
-            title: "Negative club balance".into(),
-            detail: format!("Latest balance: {}", prefs.signed_money(bal)),
+            title: if is_pt {
+                "Saldo negativo do clube".into()
+            } else {
+                "Negative club balance".into()
+            },
+            detail: if is_pt {
+                format!("Saldo mais recente: {}", prefs.signed_money(bal))
+            } else {
+                format!("Latest balance: {}", prefs.signed_money(bal))
+            },
         });
     }
 

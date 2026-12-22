@@ -214,13 +214,19 @@ export function AttributeRadar({
       config={chartConfig}
       className={cn("mx-auto aspect-square max-h-[240px] w-full", className)}
     >
-      <RadarChart data={data} cx="50%" cy="50%" outerRadius="72%">
+      <RadarChart
+        data={data}
+        cx="50%"
+        cy="50%"
+        outerRadius="60%"
+        margin={{ top: 8, right: 24, bottom: 8, left: 24 }}
+      >
         <PolarGrid stroke="rgba(148, 163, 184, 0.22)" />
         <PolarAngleAxis
           dataKey="axis"
           tick={{
             fill: "var(--muted-foreground)",
-            fontSize: 11,
+            fontSize: 10.5,
             fontWeight: 500,
           }}
         />

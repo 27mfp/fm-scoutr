@@ -703,6 +703,7 @@ fn handle_acp_event(
             } => {
                 g.system_prompt_sent = system_prompt;
                 g.resumed = resumed;
+                g.login_hint = None;
                 g.auth_methods.clear();
                 g.resume_session_id = g
                     .connection
@@ -793,15 +794,16 @@ fn handle_acp_event(
                     emit_event(app, "config_options", json!({ "options": dto_opts }));
                 }
                 if let SessionUpdate::AvailableCommandsUpdate(cmds) = update.as_ref() {
-                    g.agent_commands = cmds
-                        .available_commands
-                        .iter()
-                        .map(|c| crate::dto::ChatCommandDto {
-                            name: c.name.clone(),
-                            description: c.description.clone(),
-                            source: "agent".into(),
-                        })
-                        .collect();
+                    // ADR 0015: only pass through the fixed allowlist of context-only agent commands.
+                    g.agent_commands =
+                        chat_commands::allowed_agent_commands(&cmds.available_commands)
+                            .into_iter()
+                            .map(|c| crate::dto::ChatCommandDto {
+                                name: c.name,
+                                description: c.description,
+                                source: "agent".into(),
+                            })
+                            .collect();
                     let all_cmds = combined_commands(&g.agent_commands);
                     emit_event(app, "commands", json!({ "commands": all_cmds }));
                 }
@@ -1302,7 +1304,9 @@ fn snapshot_dto(g: &Inner) -> ChatStateDto {
             .thread
             .usage
             .map(|(used, size)| ChatUsageDto { used, size }),
-        login_hint: g.login_hint.clone(),
+        login_hint: (g.status == "no_login")
+            .then(|| g.login_hint.clone())
+            .flatten(),
         error: g.error.clone(),
         resumed: g.resumed,
         auth_methods: g.auth_methods.clone(),
@@ -1320,7 +1324,9 @@ fn combined_commands(agent_cmds: &[crate::dto::ChatCommandDto]) -> Vec<crate::dt
         })
         .collect();
     for c in agent_cmds {
-        if !out.iter().any(|existing| existing.name == c.name) {
+        if chat_commands::AGENT_COMMANDS.contains(&c.name.as_str())
+            && !out.iter().any(|existing| existing.name == c.name)
+        {
             out.push(c.clone());
         }
     }
@@ -1352,7 +1358,7 @@ mod chat_bridge_tests {
     use super::*;
 
     #[test]
-    fn combined_commands_merges_and_deduplicates_scoutr_and_agent() {
+    fn combined_commands_filters_to_adr0015_allowlist_and_deduplicates() {
         let agent = vec![
             crate::dto::ChatCommandDto {
                 name: "compact".to_owned(),
@@ -1360,18 +1366,48 @@ mod chat_bridge_tests {
                 source: "agent".to_owned(),
             },
             crate::dto::ChatCommandDto {
-                name: "custom_tool".to_owned(),
-                description: "Agent custom".to_owned(),
+                name: "compact".to_owned(),
+                description: "Duplicate compact".to_owned(),
+                source: "agent".to_owned(),
+            },
+            crate::dto::ChatCommandDto {
+                name: "init".to_owned(),
+                description: "Should be blocked by ADR 0015".to_owned(),
+                source: "agent".to_owned(),
+            },
+            crate::dto::ChatCommandDto {
+                name: "permissions".to_owned(),
+                description: "Should be blocked by ADR 0015".to_owned(),
                 source: "agent".to_owned(),
             },
         ];
         let merged = combined_commands(&agent);
-        assert!(merged.iter().any(|c| c.name == "custom_tool"));
         assert!(merged.iter().any(|c| c.name == "compact"));
+        assert!(!merged.iter().any(|c| c.name == "init"));
+        assert!(!merged.iter().any(|c| c.name == "permissions"));
         let compact_count = merged.iter().filter(|c| c.name == "compact").count();
         assert_eq!(
             compact_count, 1,
             "duplicate slash command should be deduplicated"
+        );
+    }
+
+    #[test]
+    fn snapshot_dto_only_exposes_login_hint_when_no_login() {
+        let mut inner = Inner {
+            login_hint: Some("Run `opencode auth login`".into()),
+            status: "ready".into(),
+            ..Default::default()
+        };
+        assert!(snapshot_dto(&inner).login_hint.is_none());
+
+        inner.status = "starting".into();
+        assert!(snapshot_dto(&inner).login_hint.is_none());
+
+        inner.status = "no_login".into();
+        assert_eq!(
+            snapshot_dto(&inner).login_hint.as_deref(),
+            Some("Run `opencode auth login`")
         );
     }
 }

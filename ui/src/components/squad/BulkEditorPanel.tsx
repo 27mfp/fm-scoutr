@@ -451,7 +451,9 @@ export function BulkEditorPanel({
                       }}
                     >
                       <SelectTrigger className="h-8 text-xs">
-                        <SelectValue />
+                        <SelectValue>
+                          {spec ? `[${spec.group}] ${spec.label}` : rule.field}
+                        </SelectValue>
                       </SelectTrigger>
                       <SelectContent className="max-h-72">
                         {writableFields.map((f) => (
@@ -471,7 +473,13 @@ export function BulkEditorPanel({
                       }}
                     >
                       <SelectTrigger className="h-8 text-xs">
-                        <SelectValue />
+                        <SelectValue>
+                          {rule.op === "set"
+                            ? "= Set"
+                            : rule.op === "at_least"
+                              ? ">= At Least"
+                              : "+/- Add Delta"}
+                        </SelectValue>
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="set">= Set</SelectItem>
