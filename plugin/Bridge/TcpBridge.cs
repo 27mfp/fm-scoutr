@@ -460,7 +460,7 @@ internal static class Ops
             case "whoami":
                 return WhoAmI();
             case "dump_ui":
-                return UiDump.Capture();
+                return UiDump.Capture(request.Raw);
             case "probe_ui":
                 return Probe.Capture();
             case "inbox_list":
@@ -492,6 +492,10 @@ internal static class Ops
                 return Continue.Begin(request.Times);
             case "reference_fields":
                 return ReferenceFields.Capture(request.TypeName);
+            case "bound_reference_fields":
+                return ReferenceFields.CaptureBound(request.Raw);
+            case "list_subtabs":
+                return SubtabsDiscovery.Capture(request.Raw);
             case "board_requests":
                 return Inbox.BeginBoard();
             case "staff_adverts_list":

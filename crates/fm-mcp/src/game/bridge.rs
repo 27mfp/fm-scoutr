@@ -113,7 +113,8 @@ fn exchange(addr: &str, op: &str, request: &str) -> Result<Value, ToolError> {
 }
 
 /// The ops that only read: repeating one after a timeout cannot change the game.
-const READ_ONLY_OPS: [&str; 14] = [
+const READ_ONLY_OPS: [&str; 16] = [
+    "bound_reference_fields",
     "club_values",
     "ping",
     "game_state",
@@ -121,6 +122,7 @@ const READ_ONLY_OPS: [&str; 14] = [
     "inbox_list",
     "inbox_options",
     "inbox_fields",
+    "list_subtabs",
     "reference_fields",
     "board_requests",
     "lineup_read",
@@ -235,7 +237,29 @@ pub fn game_state() -> Result<Value, ToolError> {
 
 /// Dump the game's UI as a JSON tree of windows, panels and controls.
 pub fn dump_ui() -> Result<Value, ToolError> {
-    request("dump_ui", Map::new())
+    dump_ui_with(None, None, None)
+}
+
+/// Dump the game's UI as a JSON tree, optionally scoped below `under` (an element path such as
+/// `"0/1/2"` or a panel/element name or prefix) and budgeted by `max_depth` (clamped `1..=32`)
+/// and `max_nodes` (clamped `100..=10000`). Omitting all three sends an empty request for
+/// backwards compatibility with older plugins (#404).
+pub fn dump_ui_with(
+    under: Option<&str>,
+    max_depth: Option<i64>,
+    max_nodes: Option<i64>,
+) -> Result<Value, ToolError> {
+    let mut fields = Map::new();
+    if let Some(under) = under.map(str::trim).filter(|value| !value.is_empty()) {
+        fields.insert("under".into(), json!(under));
+    }
+    if let Some(max_depth) = max_depth {
+        fields.insert("max_depth".into(), json!(max_depth.clamp(1, 32)));
+    }
+    if let Some(max_nodes) = max_nodes {
+        fields.insert("max_nodes".into(), json!(max_nodes.clamp(100, 10000)));
+    }
+    request("dump_ui", fields)
 }
 
 /// What the plugin answers when the game did not hand its inbox over in time: the list channel
@@ -372,6 +396,72 @@ pub fn reference_fields(reference_type: &str) -> Result<Value, ToolError> {
     let mut fields = Map::new();
     fields.insert("type".into(), json!(reference_type));
     request("reference_fields", fields)
+}
+
+/// Read-only `bound_reference_fields` discovery op (#404): inspect live bound
+/// `FM.UI.*Reference` instances on the open screen and return each type's `GetProperties()` and
+/// `GetContexts()` without opening property channels. Returns `Ok(None)` on an older bridge that
+/// predates `bound_reference_fields`.
+pub fn bound_reference_fields(
+    reference_type: Option<&str>,
+    under: Option<&str>,
+    limit: Option<i64>,
+) -> Result<Option<Value>, ToolError> {
+    let mut fields = Map::new();
+    if let Some(reference_type) = reference_type
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        fields.insert("type".into(), json!(reference_type));
+    }
+    if let Some(under) = under.map(str::trim).filter(|value| !value.is_empty()) {
+        fields.insert("under".into(), json!(under));
+    }
+    if let Some(limit) = limit {
+        fields.insert("limit".into(), json!(limit.clamp(1, 2000)));
+    }
+    match request("bound_reference_fields", fields) {
+        Ok(reply) => Ok(Some(reply)),
+        Err(error)
+            if error.code == Code::BackendError
+                && error.message
+                    == "NotSupportedException: unknown op 'bound_reference_fields'" =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Read-only `list_subtabs` discovery op (#404): enumerate loaded primary/secondary tabs,
+/// addressable GUIDs, entity subtab maps, and bookmarks from FM27 runtime state without loading
+/// addressables or dispatching events. Returns `Ok(None)` on an older bridge that predates
+/// `list_subtabs`.
+pub fn list_subtabs(
+    scope: Option<&str>,
+    filter: Option<&str>,
+    limit: Option<i64>,
+) -> Result<Option<Value>, ToolError> {
+    let mut fields = Map::new();
+    if let Some(scope) = scope.map(str::trim).filter(|value| !value.is_empty()) {
+        fields.insert("scope".into(), json!(scope));
+    }
+    if let Some(filter) = filter.map(str::trim).filter(|value| !value.is_empty()) {
+        fields.insert("filter".into(), json!(filter));
+    }
+    if let Some(limit) = limit {
+        fields.insert("limit".into(), json!(limit.clamp(1, 2000)));
+    }
+    match request("list_subtabs", fields) {
+        Ok(reply) => Ok(Some(reply)),
+        Err(error)
+            if error.code == Code::BackendError
+                && error.message == "NotSupportedException: unknown op 'list_subtabs'" =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Read the board requests the managed club currently carries, through the club chain.
@@ -1045,6 +1135,116 @@ pub(crate) mod tests {
             write.message
         );
     }
+    #[test]
+    fn discovery_read_ops_are_retryable_on_timeout() {
+        for op in ["dump_ui", "list_subtabs", "bound_reference_fields"] {
+            let read = timed_out(DEFAULT_ADDR, op);
+            assert!(read.retryable, "{op} should be retryable");
+        }
+    }
+
+    #[test]
+    fn dump_ui_with_forwards_and_clamps_optional_fields() {
+        let server = ScriptedServer::start(|line| {
+            format!(
+                r#"{{"id":{},"ok":true,"result":{{"documents":[],"nodes":0,"truncated":false}}}}"#,
+                id_of(line)
+            )
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        dump_ui().expect("default dump_ui");
+        dump_ui_with(Some("  TacticsPanel "), Some(99), Some(50)).expect("clamped dump_ui");
+        dump_ui_with(Some("  "), Some(0), Some(99999)).expect("blank under + other clamps");
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[0]["op"], "dump_ui");
+        assert!(requests[0].get("under").is_none());
+        assert!(requests[0].get("max_depth").is_none());
+        assert!(requests[0].get("max_nodes").is_none());
+
+        assert_eq!(requests[1]["op"], "dump_ui");
+        assert_eq!(requests[1]["under"], "TacticsPanel");
+        assert_eq!(requests[1]["max_depth"], 32);
+        assert_eq!(requests[1]["max_nodes"], 100);
+
+        assert_eq!(requests[2]["op"], "dump_ui");
+        assert!(requests[2].get("under").is_none());
+        assert_eq!(requests[2]["max_depth"], 1);
+        assert_eq!(requests[2]["max_nodes"], 10000);
+    }
+
+    #[test]
+    fn list_subtabs_forwards_options_and_detects_older_plugin() {
+        {
+            let server = TestServer::start(|line| {
+                format!(
+                    r#"{{"id":{},"ok":true,"result":{{"scope":"main_tabs","main_tabs":[]}}}}"#,
+                    id_of(line)
+                )
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let reply = list_subtabs(Some(" main_tabs "), Some(" tactics "), Some(5000))
+                .unwrap()
+                .expect("list_subtabs reply");
+            assert_eq!(reply["scope"], "main_tabs");
+            let request: Value = serde_json::from_str(&server.request()).unwrap();
+            assert_eq!(request["op"], "list_subtabs");
+            assert_eq!(request["scope"], "main_tabs");
+            assert_eq!(request["filter"], "tactics");
+            assert_eq!(request["limit"], 2000);
+        }
+
+        {
+            let old = TestServer::start(|line| {
+                json!({
+                    "id": id_of(line),
+                    "ok": false,
+                    "error": "NotSupportedException: unknown op 'list_subtabs'",
+                })
+                .to_string()
+            });
+            let _env = BridgeEnv::set(old.addr());
+            assert!(list_subtabs(None, None, None).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn bound_reference_fields_forwards_options_and_detects_older_plugin() {
+        {
+            let server = TestServer::start(|line| {
+                format!(
+                    r#"{{"id":{},"ok":true,"result":{{"types":[],"type_count":0}}}}"#,
+                    id_of(line)
+                )
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let reply = bound_reference_fields(Some(" Tactic "), Some(" 0/1/2 "), Some(0))
+                .unwrap()
+                .expect("bound_reference_fields reply");
+            assert_eq!(reply["type_count"], 0);
+            let request: Value = serde_json::from_str(&server.request()).unwrap();
+            assert_eq!(request["op"], "bound_reference_fields");
+            assert_eq!(request["type"], "Tactic");
+            assert_eq!(request["under"], "0/1/2");
+            assert_eq!(request["limit"], 1);
+        }
+
+        {
+            let old = TestServer::start(|line| {
+                json!({
+                    "id": id_of(line),
+                    "ok": false,
+                    "error": "NotSupportedException: unknown op 'bound_reference_fields'",
+                })
+                .to_string()
+            });
+            let _env = BridgeEnv::set(old.addr());
+            assert!(bound_reference_fields(None, None, None).unwrap().is_none());
+        }
+    }
+
     #[test]
     fn a_successful_round_trip_returns_the_result() {
         let server = TestServer::start(|line| {

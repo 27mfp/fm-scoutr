@@ -1297,8 +1297,28 @@ pub fn list() -> Vec<Value> {
         tool(
             "game_ui_tree",
             "Dump the running game's UI as a JSON tree of windows, panels and controls, as the \
-             in-process bridge sees it. Read-only.",
-            json!({}),
+             in-process bridge sees it. Optional under, max_depth and max_nodes narrow or expand \
+             the dump while preserving backwards-compatible defaults when omitted. Read-only.",
+            json!({
+                "under": {
+                    "type": "string",
+                    "description": "Optional element path from game_ui_find (e.g. \"0/1/2\") or element/panel name (or prefix) to dump only that subtree."
+                },
+                "max_depth": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 32,
+                    "default": 16,
+                    "description": "Maximum tree depth from each dumped root (clamped to 1..=32; default 16)."
+                },
+                "max_nodes": {
+                    "type": "integer",
+                    "minimum": 100,
+                    "maximum": 10000,
+                    "default": 2500,
+                    "description": "Maximum total UI nodes returned (clamped to 100..=10000; default 2500)."
+                }
+            }),
         ),
         tool(
             "game_ui_find",
@@ -1306,7 +1326,7 @@ pub fn list() -> Vec<Value> {
              text contains text (ignoring case), whose name or type equals name or type, below \
              the under path. Each match has the path game_ui_press and game_ui_set_value take \
              (good until the screen changes), its type, text, value, enabled and shown state \
-             and the names of up to 12 ancestors, nearest first. complete is false when the \
+             and the names of up to 32 ancestors, nearest first. complete is false when the \
              search stopped at limit. Read-only.",
             json!({
                 "text": {"type": "string", "description": "Text the element shows (or a text field holds), contained, ignoring case."},
@@ -1382,18 +1402,35 @@ pub fn list() -> Vec<Value> {
             }),
             json!(["path", "value"]),
         ),
-        tool_requiring(
+        tool(
             "game_debug_reference_fields",
-            "List the property names one FM.UI reference type exposes in the running game — the \
-             discovery instrument for everything the named tools do not cover yet. Read-only: \
-             names only, no values, no channels opened.",
+            "List the property names one FM.UI reference type exposes in the running game — or, \
+             with bound: true (and automatically as fallback for instance-shaped references), \
+             inspect live bound FM.UI.*Reference instances on the open screen for their \
+             GetProperties() and GetContexts(). Read-only: names/metadata only, no values, no \
+             channels opened.",
             json!({
                 "type": {
                     "type": "string",
-                    "description": "The FM.UI reference type's name, for example BoardRequestReference; the FM.UI. prefix is optional."
+                    "description": "The FM.UI reference type's name (or substring filter when bound is true), for example BoardRequestReference; the FM.UI. prefix is optional. Required unless bound is true."
+                },
+                "bound": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "When true, inspect live bound FM.UI.*Reference instances on the open screen via bound_reference_fields instead of static GetInstance()."
+                },
+                "under": {
+                    "type": "string",
+                    "description": "Optional UI element path (e.g. \"0/1/2\"), panel name, or binding path substring to scope bound_reference_fields inspection (implies bound: true)."
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2000,
+                    "default": 500,
+                    "description": "Maximum properties returned per bound reference type (clamped to 1..=2000; default 500; implies bound: true)."
                 }
             }),
-            json!(["type"]),
         ),
         tool_requiring(
             "game_event_log",

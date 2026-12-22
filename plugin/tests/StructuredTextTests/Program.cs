@@ -132,6 +132,61 @@ Check("inbox collection runs at deadline and expires after it",
 Check("inbox result assembly completes after the deadline",
     !InboxWatchdog.Expired(true, deadline + 1, deadline));
 
+// DiscoveryOptions: option parsing, clamping and filter matching for Wave A bridge ops (#404).
+var dumpDefault = DiscoveryOptions.DumpUi.Parse(null);
+Check("dump_ui defaults are backwards-compatible",
+    dumpDefault.Under == null
+    && dumpDefault.MaxDepth == 16
+    && dumpDefault.MaxNodes == 2500);
+var dumpEmpty = DiscoveryOptions.DumpUi.Parse("{}");
+Check("dump_ui empty object uses defaults",
+    dumpEmpty.Under == null && dumpEmpty.MaxDepth == 16 && dumpEmpty.MaxNodes == 2500);
+var dumpClampedLow = DiscoveryOptions.DumpUi.Parse("{\"under\": \"  TacticsPanel  \", \"max_depth\": 0, \"max_nodes\": 10}");
+Check("dump_ui clamps low bounds and trims under",
+    dumpClampedLow.Under == "TacticsPanel" && dumpClampedLow.MaxDepth == 1 && dumpClampedLow.MaxNodes == 100);
+var dumpClampedHigh = DiscoveryOptions.DumpUi.Parse("{\"under\": \"   \", \"max_depth\": 99, \"max_nodes\": 99999}");
+Check("dump_ui clamps high bounds and drops blank under",
+    dumpClampedHigh.Under == null && dumpClampedHigh.MaxDepth == 32 && dumpClampedHigh.MaxNodes == 10000);
+Check("dump_ui IsElementPath accepts valid element paths",
+    DiscoveryOptions.DumpUi.IsElementPath("0")
+    && DiscoveryOptions.DumpUi.IsElementPath("0/1/2")
+    && DiscoveryOptions.DumpUi.IsElementPath("0/h0/2"));
+Check("dump_ui IsElementPath rejects names and malformed paths",
+    !DiscoveryOptions.DumpUi.IsElementPath("TacticsPanel")
+    && !DiscoveryOptions.DumpUi.IsElementPath("0/-1")
+    && !DiscoveryOptions.DumpUi.IsElementPath("0/h")
+    && !DiscoveryOptions.DumpUi.IsElementPath("0/")
+    && !DiscoveryOptions.DumpUi.IsElementPath(""));
+var dumpBadJson = false;
+try { DiscoveryOptions.DumpUi.Parse("[]"); } catch (ArgumentException) { dumpBadJson = true; }
+Check("dump_ui rejects non-object JSON", dumpBadJson);
+
+var subtabsDefault = DiscoveryOptions.Subtabs.Parse(null);
+Check("list_subtabs defaults cover all scopes with limit 1000",
+    subtabsDefault.Scope == "all" && subtabsDefault.Filter == null && subtabsDefault.Limit == 1000
+    && subtabsDefault.Includes("current") && subtabsDefault.Includes("bookmarks"));
+var subtabsScoped = DiscoveryOptions.Subtabs.Parse("{\"scope\": \"Main_Tabs\", \"filter\": \" tactics \", \"limit\": 5000}");
+Check("list_subtabs normalizes scope, trims filter and clamps limit",
+    subtabsScoped.Scope == "main_tabs" && subtabsScoped.Filter == "tactics" && subtabsScoped.Limit == 2000
+    && subtabsScoped.Includes("main_tabs") && !subtabsScoped.Includes("bookmarks"));
+var subtabsBadScope = false;
+try { DiscoveryOptions.Subtabs.Parse("{\"scope\": \"bogus\"}"); } catch (ArgumentException) { subtabsBadScope = true; }
+Check("list_subtabs rejects unknown scope", subtabsBadScope);
+
+var boundDefault = DiscoveryOptions.BoundReferences.Parse(null);
+Check("bound_reference_fields defaults",
+    boundDefault.TypeFilter == null && boundDefault.Under == null && boundDefault.Limit == 500);
+var boundOpts = DiscoveryOptions.BoundReferences.Parse("{\"type\": \"Tactic\", \"under\": \"0/1/2\", \"limit\": 0}");
+Check("bound_reference_fields parses filters and clamps low limit",
+    boundOpts.TypeFilter == "Tactic" && boundOpts.Under == "0/1/2" && boundOpts.Limit == 1);
+Check("bound_reference_fields type/path matchers are case-insensitive substrings",
+    DiscoveryOptions.BoundReferences.MatchesType("FM.UI.TeamTacticReference", "tactic")
+    && !DiscoveryOptions.BoundReferences.MatchesType("FM.UI.ClubReference", "tactic")
+    && DiscoveryOptions.BoundReferences.MatchesBindingPath("TacticsPanel.TeamTactic", "tacticspanel")
+    && !DiscoveryOptions.BoundReferences.MatchesBindingPath("", "tacticspanel")
+    && DiscoveryOptions.MatchesAny("guid-1", null, "prefix-GUID-1-suffix")
+    && !DiscoveryOptions.MatchesAny("missing", "alpha", "beta"));
+
 Console.WriteLine();
 Console.WriteLine(failures == 0 ? "all " + (cases.Count + 1 + helperChecks) + " checks passed" : failures + " check(s) failed");
 return failures == 0 ? 0 : 1;

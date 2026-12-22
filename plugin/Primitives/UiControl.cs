@@ -41,6 +41,7 @@ internal static partial class UiControl
 {
     private const int MaxNodes = 40000;
     private const int MaxDepth = 64;
+    private const int MaxAncestors = 32;
 
     public static object Run(string op, string raw)
     {
@@ -77,7 +78,7 @@ internal static partial class UiControl
         }
     }
 
-    private static List<UIDocument> Documents()
+    internal static List<UIDocument> Documents()
     {
         var documents = new List<UIDocument>();
         var seen = new HashSet<IntPtr>();
@@ -275,7 +276,7 @@ internal static partial class UiControl
     private static Dictionary<string, object> Describe(VisualElement element, string path)
     {
         var ancestors = new List<string>();
-        for (var current = element.hierarchy.parent; current != null && ancestors.Count < 12; current = current.hierarchy.parent)
+        for (var current = element.hierarchy.parent; current != null && ancestors.Count < MaxAncestors; current = current.hierarchy.parent)
         {
             if (!string.IsNullOrEmpty(current.name)) ancestors.Add(current.name);
         }
