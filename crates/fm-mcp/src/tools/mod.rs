@@ -19,6 +19,7 @@ use crate::game::club as game_club;
 use crate::game::competitions;
 use crate::game::dof;
 use crate::game::feedback;
+use crate::game::intermediaries;
 use crate::game::lineup;
 use crate::game::match_day;
 use crate::game::opposition;
@@ -278,6 +279,14 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: dof::dof_target_manage,
+    },
+    Tool {
+        name: "game_intermediary_manage",
+        title: "List or hire intermediaries to sell a squad player",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: intermediaries::intermediary_manage,
     },
     Tool {
         name: "game_transferroom_manage",

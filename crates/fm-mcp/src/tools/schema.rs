@@ -460,6 +460,31 @@ pub fn list() -> Vec<Value> {
                 }
             }),
         ),
+        tool_requiring(
+            "game_intermediary_manage",
+            "List available intermediaries for selling an own squad player (action: \"list\"), preview selecting one (action: \"hire\", apply: false, closing HireAnIntermediaryCard via CancelButton), or hire the selected intermediary (action: \"hire\", apply: true, confirming via ConfirmButton with independent read-back) in English or Portuguese.",
+            json!({
+                "player": {
+                    "type": "string",
+                    "description": "Own squad player name."
+                },
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "hire"],
+                    "description": "Operation to perform (default: \"list\")."
+                },
+                "index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "For hire: 0-based index of the intermediary offer returned by list."
+                },
+                "agent": {
+                    "type": "string",
+                    "description": "For hire: case-insensitive agent name substring alternative to index."
+                }
+            }),
+            json!(["player"]),
+        ),
         tool(
             "game_dof_target_manage",
             "Read Director of Football transfer activity and offered DoF player actions (action: \"read\", read-only), add/remove a player as a DoF transfer target via RecruitmentDofTransferTargetCard (action: \"add\" / \"remove\", with optional transfer_type, playing_time, priority), or delegate an own player's contract renewal to the Director of Football (action: \"delegate_contract\") in English or Portuguese. apply defaults to false (dry-run preview & clean card close); pass apply: true to submit with independent read-back verification.",
@@ -5011,6 +5036,28 @@ pub fn output(name: &str) -> Value {
             "offered_dof_actions": {"type": "array", "items": {"type": "object"}},
             "dof_actions_after": {"type": "array", "items": {"type": "object"}},
             "action_result": {"type": "object"}
+        }),
+        "game_intermediary_manage" => json!({
+            "fog_of_war_safe": {"type": "boolean"},
+            "action": {"type": "string"},
+            "dry_run": {"type": "boolean"},
+            "applied": {"type": "boolean"},
+            "verified": {"type": "boolean"},
+            "dialog_confirmed": {"type": "boolean"},
+            "card_closed": {"type": "boolean"},
+            "can_confirm": {"type": "boolean"},
+            "player": {"type": "string"},
+            "matched_path": {"type": "array", "items": {"type": "string"}},
+            "dialog_title": {"type": ["string", "null"]},
+            "has_valid_offers": {"type": "boolean"},
+            "recruiter_name": {"type": ["string", "null"]},
+            "recruiter_role": {"type": ["string", "null"]},
+            "dof_message": {"type": ["string", "null"]},
+            "no_offers_title": {"type": ["string", "null"]},
+            "count": {"type": "integer"},
+            "offers": {"type": "array", "items": {"type": "object"}},
+            "selected_offer": {"type": "object"},
+            "intermediary_action_still_offered": {"type": "boolean"}
         }),
         "game_transferroom_manage" => json!({
             "action": {"type": "string"},

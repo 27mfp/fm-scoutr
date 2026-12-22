@@ -13,6 +13,7 @@ pub(crate) mod cup_draw;
 pub(crate) mod dof;
 pub(crate) mod feedback;
 pub(crate) mod inbox_flags;
+pub(crate) mod intermediaries;
 pub(crate) mod internationals;
 mod label_ids;
 pub(crate) mod labels;
