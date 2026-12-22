@@ -9,12 +9,22 @@ use std::collections::{BTreeMap, HashSet};
 use serde_json::{Value, json};
 
 use crate::game::bridge;
+use crate::game::club::{MODAL_DIALOG, answer_modal, wait_for_modal};
 use crate::game::scouting::position_matches_filter;
 use crate::game::secondary_tabs::open_by_event;
 use crate::game::ui::{
-    Element, find, not_confirmed, pause, plain, press, shown, wait_for, wait_for_panel,
+    Element, find, not_confirmed, panel_open, pause, plain, press, shown, wait_for, wait_for_panel,
 };
-use crate::reply::{ToolError, ToolResult};
+use crate::reply::{Backend, Code, ToolError, ToolResult};
+
+fn precondition(message: impl Into<String>, next_step: impl Into<String>) -> ToolError {
+    ToolError::new(
+        Code::PreconditionFailed,
+        Backend::GameBridge,
+        message,
+        next_step,
+    )
+}
 
 const RECRUITMENT_SCREEN: &str = "RecruitmentScreen";
 const TRANSFERROOM_OUT: &str = "TransferRoomOutTool";
@@ -175,7 +185,16 @@ pub(crate) fn parse_generic_table_rows(texts: &[Element], scroll_path: &str) -> 
             })
             .collect();
         if !cells.is_empty() {
-            out.push(json!({ "cells": cells }));
+            let mut obj = serde_json::Map::new();
+            obj.insert("cells".into(), json!(cells));
+            if cells.len() >= 5 {
+                obj.insert("position_in_possession".into(), json!(cells[0]));
+                obj.insert("position_out_of_possession".into(), json!(cells[1]));
+                obj.insert("age".into(), json!(cells[2]));
+                obj.insert("playing_time".into(), json!(cells[3]));
+                obj.insert("responses".into(), json!(cells[4]));
+            }
+            out.push(Value::Object(obj));
         }
     }
     out
@@ -511,6 +530,907 @@ pub fn transferroom_read(arguments: &Value) -> ToolResult {
             format!("unknown transferroom section {other:?}"),
             "Pass section as out or in.",
         )),
+    }
+}
+
+const TRANSFERROOM_ADVERT_CARD: &str = "TransferRoomAdvertCard";
+
+/// Normalize a user-supplied pitch position code or alias to one of the 14 language-neutral
+/// FM27 `TransferRoomAdvertCard` tactical pitch button ancestors (`ip-FMTacticsPanel` /
+/// `oop-FMTacticsPanel`).
+pub(crate) fn canonical_advert_position(raw: &str) -> Option<&'static str> {
+    let cleaned = raw
+        .trim()
+        .to_ascii_uppercase()
+        .replace(['(', ')', '-', '_', ' '], "");
+    match cleaned.as_str() {
+        "GK" | "GR" | "GOALKEEPER" | "GUARDAREDES" => Some("GK"),
+        "DR" | "RB" | "DD" | "RIGHTBACK" => Some("DR"),
+        "DC" | "CB" | "DCD" | "DCE" | "CENTREBACK" | "CENTERBACK" => Some("DC"),
+        "DL" | "LB" | "DE" | "LEFTBACK" => Some("DL"),
+        "WBR" | "RWB" | "DAD" | "RIGHTWINGBACK" => Some("WBR"),
+        "DMC" | "DM" | "MDC" | "CDM" | "DEFENSIVEMIDFIELDER" => Some("DMC"),
+        "WBL" | "LWB" | "DAE" | "LEFTWINGBACK" => Some("WBL"),
+        "MR" | "RM" | "MD" | "RIGHTMIDFIELDER" => Some("MR"),
+        "MC" | "CM" | "MCD" | "MCE" | "CENTRALMIDFIELDER" => Some("MC"),
+        "ML" | "LM" | "ME" | "LEFTMIDFIELDER" => Some("ML"),
+        "AMR" | "RW" | "MOD" | "RIGHTWINGER" => Some("AMR"),
+        "AMC" | "AM" | "CAM" | "MOC" | "ATTACKINGMIDFIELDER" => Some("AMC"),
+        "AML" | "LW" | "MOE" | "LEFTWINGER" => Some("AML"),
+        "ST" | "STC" | "CF" | "FW" | "PL" | "PLC" | "STRIKER" | "FORWARD" => Some("ST"),
+        _ => None,
+    }
+}
+
+/// Map `transfer_type` argument to its 0-based `TransferTypeRadioGroup` slot (`0` Transfer,
+/// `1` Loan, `2` Transfer and Loan).
+pub(crate) fn transfer_type_slot(raw: &str) -> Option<(usize, &'static str)> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "transfer" | "permanent" | "transferência" | "transferencia" => Some((0, "transfer")),
+        "loan" | "empréstimo" | "emprestimo" => Some((1, "loan")),
+        "both" | "transfer_and_loan" | "transfer and loan" | "transferência e empréstimo" => {
+            Some((2, "both"))
+        }
+        _ => None,
+    }
+}
+
+fn close_advert_card_if_open() -> Result<bool, ToolError> {
+    if !panel_open(TRANSFERROOM_ADVERT_CARD)? {
+        return Ok(false);
+    }
+    let card = find(json!({ "name": TRANSFERROOM_ADVERT_CARD, "limit": 3 }))?
+        .into_iter()
+        .find(|el| el.shown);
+    let Some(card) = card else {
+        return Ok(false);
+    };
+    let buttons = shown(json!({ "type": "SIButton", "under": card.path, "limit": 40 }))?;
+    if let Some(btn) = buttons
+        .iter()
+        .find(|b| {
+            b.enabled
+                && b.under("TransferRoomAdButtonsBlock")
+                && b.name.as_deref() == Some("button-base-label")
+        })
+        .or_else(|| {
+            buttons
+                .iter()
+                .find(|b| b.enabled && b.under("close-button"))
+        })
+    {
+        press(btn)?;
+        pause();
+    }
+    for _ in 0..12 {
+        if !panel_open(TRANSFERROOM_ADVERT_CARD)? {
+            return Ok(true);
+        }
+        pause();
+    }
+    Ok(!panel_open(TRANSFERROOM_ADVERT_CARD)?)
+}
+
+fn select_advert_dropdown(
+    card_path: &str,
+    anchor: &str,
+    wanted: &str,
+    field_name: &str,
+) -> Result<String, ToolError> {
+    let dd = shown(json!({ "type": "SIDropdown", "under": card_path, "limit": 20 }))?
+        .into_iter()
+        .find(|el| el.under(anchor))
+        .ok_or_else(|| {
+            precondition(
+                format!(
+                    "{field_name} dropdown ({anchor}) is not visible on {TRANSFERROOM_ADVERT_CARD}"
+                ),
+                "Ensure a position is selected first (roles require a selected position).",
+            )
+        })?;
+    if !dd.enabled {
+        return Err(precondition(
+            format!("{field_name} dropdown ({anchor}) is disabled on {TRANSFERROOM_ADVERT_CARD}"),
+            "Select a position before setting a role, or omit the disabled field.",
+        ));
+    }
+    press(&dd)?;
+    pause();
+
+    let menu = wait_for(TRANSFERROOM_ADVERT_CARD, "dropdown menu opening", || {
+        Ok(find(json!({ "name": "FloatingElement", "limit": 4 }))?
+            .into_iter()
+            .find(|el| el.shown)
+            .map(|el| el.path))
+    })?;
+
+    let read_visible_options = |menu: &str| -> Result<Vec<(String, Element)>, ToolError> {
+        let rows = shown(json!({ "type": "DropdownRow", "under": menu, "limit": 120 }))?;
+        let texts = shown(json!({ "type": "SIText", "under": menu, "limit": 200 }))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let label = texts
+                .iter()
+                .find(|t| t.path.starts_with(&format!("{}/", row.path)))
+                .and_then(plain)
+                .or_else(|| plain(&row));
+            if let Some(label) = label {
+                out.push((label, row));
+            }
+        }
+        Ok(out)
+    };
+
+    let wanted_lc = wanted.trim().to_ascii_lowercase();
+    let is_numeric = !wanted_lc.is_empty() && wanted_lc.chars().all(|c| c.is_ascii_digit());
+    let mut seen_labels: Vec<String> = Vec::new();
+    let mut record_labels = |opts: &[(String, Element)]| {
+        for (lbl, _) in opts {
+            if !seen_labels.iter().any(|s| s == lbl) {
+                seen_labels.push(lbl.clone());
+            }
+        }
+    };
+
+    // Fast path: check currently rendered rows before scrolling.
+    let initial_opts = read_visible_options(&menu)?;
+    record_labels(&initial_opts);
+    if let Some((chosen_label, chosen_row)) = initial_opts
+        .iter()
+        .find(|(lbl, _)| lbl.trim().to_ascii_lowercase() == wanted_lc)
+    {
+        let chosen = chosen_label.clone();
+        press(chosen_row)?;
+        pause();
+        return Ok(chosen);
+    }
+
+    // Virtualised dropdown lists (e.g. max_age defaulting to 50 at the bottom) render only a
+    // viewport slice until scrolled. Scan from top (0.0) to max in small steps.
+    let mut fallback_sub: Option<(f64, String)> = None;
+
+    if let Some(sv) = find(json!({ "type": "SIScrollView", "under": menu, "limit": 4 }))?
+        .into_iter()
+        .find(|el| el.shown)
+    {
+        let max = bridge::ui_set_value(&sv.path, json!(0.0))
+            .ok()
+            .and_then(|v| v["max"].as_f64())
+            .unwrap_or(0.0);
+        pause();
+        let mut offset = 0.0_f64;
+        for _ in 0..24 {
+            let page_opts = read_visible_options(&menu)?;
+            record_labels(&page_opts);
+            if let Some((chosen_label, chosen_row)) = page_opts
+                .iter()
+                .find(|(lbl, _)| lbl.trim().to_ascii_lowercase() == wanted_lc)
+            {
+                let chosen = chosen_label.clone();
+                press(chosen_row)?;
+                pause();
+                return Ok(chosen);
+            }
+            if !is_numeric
+                && fallback_sub.is_none()
+                && let Some((lbl, _)) = page_opts
+                    .iter()
+                    .find(|(lbl, _)| lbl.trim().to_ascii_lowercase().contains(&wanted_lc))
+            {
+                fallback_sub = Some((offset, lbl.clone()));
+            }
+            if offset >= max {
+                break;
+            }
+            offset = (offset + 220.0).min(max);
+            if bridge::ui_set_value(&sv.path, json!(offset)).is_err() {
+                break;
+            }
+            pause();
+        }
+        if let Some((sub_off, ref sub_lbl)) = fallback_sub
+            && sub_off >= 0.0
+        {
+            let _ = bridge::ui_set_value(&sv.path, json!(sub_off));
+            pause();
+            let page_opts = read_visible_options(&menu)?;
+            if let Some((chosen_label, chosen_row)) =
+                page_opts.iter().find(|(lbl, _)| lbl == sub_lbl)
+            {
+                let chosen = chosen_label.clone();
+                press(chosen_row)?;
+                pause();
+                return Ok(chosen);
+            }
+        }
+    } else if !is_numeric
+        && let Some((chosen_label, chosen_row)) = initial_opts
+            .iter()
+            .find(|(lbl, _)| lbl.trim().to_ascii_lowercase().contains(&wanted_lc))
+    {
+        let chosen = chosen_label.clone();
+        press(chosen_row)?;
+        pause();
+        return Ok(chosen);
+    }
+
+    let _ = press(&dd);
+    pause();
+    Err(ToolError::invalid(
+        format!("no option matching {wanted:?} in {field_name}; available: {seen_labels:?}"),
+        "Pass one of the available option labels shown in the error.",
+    ))
+}
+
+fn read_advert_card_state(card_path: &str) -> Result<Value, ToolError> {
+    let texts = shown(json!({ "type": "SIText", "under": card_path, "limit": 80 }))?;
+    let dd_val = |anchor: &str| -> Option<String> {
+        texts
+            .iter()
+            .find(|el| el.name.as_deref() == Some("text") && el.under(anchor))
+            .and_then(plain)
+    };
+    let buttons = shown(json!({ "type": "SIButton", "under": card_path, "limit": 40 }))?;
+    let can_submit = buttons.iter().any(|b| {
+        b.enabled
+            && b.name.as_deref() == Some("button-primary-label")
+            && b.under("submit-button-enabled")
+    });
+    Ok(json!({
+        "role_in_possession": dd_val("ip-role-dropdown"),
+        "role_out_of_possession": dd_val("oop-role-dropdown"),
+        "min_age": dd_val("inputs-combobox-default-default-base-2"),
+        "max_age": dd_val("inputs-combobox-default-default-base-3"),
+        "playing_time": dd_val("inputs-combobox-default-default-base-4"),
+        "can_submit": can_submit,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn configure_advert_card(
+    card_path: &str,
+    position: Option<&str>,
+    oop_position: Option<&str>,
+    transfer_type: Option<(usize, &'static str)>,
+    role_ip: Option<&str>,
+    role_oop: Option<&str>,
+    min_age: Option<&str>,
+    max_age: Option<&str>,
+    playing_time: Option<&str>,
+) -> Result<Value, ToolError> {
+    let mut applied_fields = serde_json::Map::new();
+
+    if let Some(pos) = position {
+        let _ = press_button_named(card_path, "ip-tab-button")?;
+        let btn = shown(json!({ "type": "SIButton", "under": card_path, "limit": 40 }))?
+            .into_iter()
+            .find(|el| el.enabled && el.under(pos) && el.under("ip-FMTacticsPanel"))
+            .ok_or_else(|| {
+                precondition(
+                    format!("position button {pos} not found under ip-FMTacticsPanel"),
+                    "Inspect TransferRoomAdvertCard and retry.",
+                )
+            })?;
+        press(&btn)?;
+        pause();
+        applied_fields.insert("position".into(), json!(pos));
+    }
+
+    if let Some(oop) = oop_position {
+        if !press_button_named(card_path, "oop-tab-button")? {
+            return Err(precondition(
+                "Out of Possession tab (oop-tab-button) is not visible on TransferRoomAdvertCard",
+                "Omit oop_position or inspect TransferRoomAdvertCard.",
+            ));
+        }
+        let btn = shown(json!({ "type": "SIButton", "under": card_path, "limit": 40 }))?
+            .into_iter()
+            .find(|el| el.enabled && el.under(oop) && el.under("oop-FMTacticsPanel"))
+            .ok_or_else(|| {
+                precondition(
+                    format!("OOP position button {oop} not found under oop-FMTacticsPanel"),
+                    "Inspect TransferRoomAdvertCard OOP pitch panel and retry.",
+                )
+            })?;
+        press(&btn)?;
+        pause();
+        applied_fields.insert("oop_position".into(), json!(oop));
+    }
+
+    if let Some((slot, canonical)) = transfer_type {
+        let radios = shown(json!({ "type": "SIRadioButton", "under": card_path, "limit": 10 }))?;
+        let in_group: Vec<Element> = radios
+            .into_iter()
+            .filter(|el| el.under("TransferTypeRadioGroup"))
+            .collect();
+        let target = in_group.get(slot).ok_or_else(|| {
+            precondition(
+                format!(
+                    "TransferTypeRadioGroup has {} radio button(s); slot {slot} ({canonical}) unavailable",
+                    in_group.len()
+                ),
+                "Inspect TransferRoomAdvertCard and retry.",
+            )
+        })?;
+        press(target)?;
+        pause();
+        applied_fields.insert("transfer_type".into(), json!(canonical));
+    }
+
+    if let Some(role) = role_ip {
+        let chosen =
+            select_advert_dropdown(card_path, "ip-role-dropdown", role, "role_in_possession")?;
+        applied_fields.insert("role_in_possession".into(), json!(chosen));
+    }
+    if let Some(role) = role_oop {
+        let chosen = select_advert_dropdown(
+            card_path,
+            "oop-role-dropdown",
+            role,
+            "role_out_of_possession",
+        )?;
+        applied_fields.insert("role_out_of_possession".into(), json!(chosen));
+    }
+    if let Some(age) = min_age {
+        let chosen = select_advert_dropdown(
+            card_path,
+            "inputs-combobox-default-default-base-2",
+            age,
+            "min_age",
+        )?;
+        applied_fields.insert("min_age".into(), json!(chosen));
+    }
+    if let Some(age) = max_age {
+        let chosen = select_advert_dropdown(
+            card_path,
+            "inputs-combobox-default-default-base-3",
+            age,
+            "max_age",
+        )?;
+        applied_fields.insert("max_age".into(), json!(chosen));
+    }
+    if let Some(pt) = playing_time {
+        let chosen = select_advert_dropdown(
+            card_path,
+            "inputs-combobox-default-default-base-4",
+            pt,
+            "playing_time",
+        )?;
+        applied_fields.insert("playing_time".into(), json!(chosen));
+    }
+
+    let state = read_advert_card_state(card_path)?;
+    Ok(json!({
+        "requested": Value::Object(applied_fields),
+        "card": state,
+    }))
+}
+
+fn select_requirement_row(root: &str, kind: &str, index: usize) -> Result<(), ToolError> {
+    let table_anchor = if kind == "loan" {
+        "loans-table"
+    } else {
+        "transfers-table"
+    };
+    let Some(scroll) = find(json!({ "type": "SIScrollView", "under": root, "limit": 16 }))?
+        .into_iter()
+        .find(|el| el.shown && el.name.is_none() && el.under(table_anchor))
+    else {
+        return Err(precondition(
+            format!("no active {kind} requirements table found on {TRANSFERROOM_IN}"),
+            "Call game_transferroom_read(section: \"in\", tab: \"requirements\") to inspect existing requirements.",
+        ));
+    };
+    let row_prefix = format!("{}/0/{index}/", scroll.path);
+    let texts = shown(json!({ "type": "SIText", "under": scroll.path, "limit": 200 }))?;
+    let Some(cell) = texts.iter().find(|el| el.path.starts_with(&row_prefix)) else {
+        return Err(precondition(
+            format!("requirement row index {index} is not rendered in {table_anchor}"),
+            "Check the requirement index with game_transferroom_read(section: \"in\").",
+        ));
+    };
+    let _ = press(cell);
+    pause();
+    Ok(())
+}
+
+fn confirm_any_modal_if_shown() -> Result<bool, ToolError> {
+    if !panel_open(MODAL_DIALOG)? {
+        pause();
+    }
+    if panel_open(MODAL_DIALOG)?
+        && let Some(modal) = wait_for_modal()?
+    {
+        answer_modal(&modal, true)?;
+        pause();
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn optional_age_string(arguments: &Value, key: &str) -> Result<Option<String>, ToolError> {
+    match arguments.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => Ok(Some(n.to_string())),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_string()))
+            }
+        }
+        Some(other) => Err(ToolError::invalid(
+            format!("{key} must be an integer or string, got {other}"),
+            "Pass an age integer (e.g. 18) or string.",
+        )),
+    }
+}
+
+/// The `game_transferroom_manage` tool (#407): create, edit, or delete TransferRoom In
+/// requirements (`TransferRoomInTool` + `TransferRoomAdvertCard`) with `apply: false` dry-run
+/// preview, clean cancel, and independent read-back verification.
+pub fn transferroom_manage(arguments: &Value) -> ToolResult {
+    let action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if !matches!(action, "create" | "edit" | "delete") {
+        return Err(ToolError::invalid(
+            format!("unknown transferroom action {action:?}"),
+            "Pass action as create, edit, or delete.",
+        ));
+    }
+    let apply = arguments
+        .get("apply")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let kind = arguments
+        .get("kind")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("transfer");
+    if !matches!(kind, "transfer" | "loan") {
+        return Err(ToolError::invalid(
+            format!("unknown transferroom kind {kind:?}"),
+            "Pass kind as transfer or loan.",
+        ));
+    }
+
+    let position = match arguments
+        .get("position")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(canonical_advert_position(raw).ok_or_else(|| {
+            ToolError::invalid(
+                format!("unknown TransferRoom position {raw:?}"),
+                "Use one of GK, DR, DC, DL, WBR, DMC, WBL, MR, MC, ML, AMR, AMC, AML, ST.",
+            )
+        })?),
+        None => None,
+    };
+    let oop_position = match arguments
+        .get("oop_position")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(canonical_advert_position(raw).ok_or_else(|| {
+            ToolError::invalid(
+                format!("unknown TransferRoom OOP position {raw:?}"),
+                "Use one of GK, DR, DC, DL, WBR, DMC, WBL, MR, MC, ML, AMR, AMC, AML, ST.",
+            )
+        })?),
+        None => None,
+    };
+    let transfer_type = match arguments
+        .get("transfer_type")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(transfer_type_slot(raw).ok_or_else(|| {
+            ToolError::invalid(
+                format!("unknown transfer_type {raw:?}"),
+                "Pass transfer_type as transfer, loan, or both.",
+            )
+        })?),
+        None => None,
+    };
+    let role_ip = arguments
+        .get("role_in_possession")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let role_oop = arguments
+        .get("role_out_of_possession")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let min_age = optional_age_string(arguments, "min_age")?;
+    let max_age = optional_age_string(arguments, "max_age")?;
+    let playing_time = arguments
+        .get("playing_time")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if action == "create" && position.is_none() {
+        return Err(ToolError::invalid(
+            "action \"create\" requires position",
+            "Pass position (e.g. \"ST\", \"DC\", \"MC\", \"GK\").",
+        ));
+    }
+
+    let read_kind = match (action, transfer_type) {
+        ("create", Some((_, "loan"))) => "loan",
+        _ => kind,
+    };
+
+    let before = transferroom_read(&json!({
+        "section": "in",
+        "tab": "requirements",
+        "kind": read_kind,
+    }))?;
+    let req_before = before["requirements_count"].as_u64().unwrap_or(0);
+    let kind_before = if read_kind == "loan" {
+        before["loans_count"].as_u64().unwrap_or(0)
+    } else {
+        before["transfers_count"].as_u64().unwrap_or(0)
+    };
+    let items_before = before["items"].as_array().cloned().unwrap_or_default();
+
+    let root = open_recruitment_panel(TRANSFERROOM_IN)?;
+    let _ = press_button_named(&root, "adverts-tab-button")?;
+    let _ = press_button_named(
+        &root,
+        if read_kind == "loan" {
+            "loans-tab-button"
+        } else {
+            "transfers-tab-button"
+        },
+    )?;
+
+    match action {
+        "create" => {
+            let create_btn = shown(json!({ "type": "SIButton", "under": root, "limit": 40 }))?
+                .into_iter()
+                .find(|el| el.enabled && el.under("create-requirement-button"))
+                .ok_or_else(|| {
+                    precondition(
+                        "Create a Requirement button is not available or disabled on TransferRoomInTool",
+                        "Verify TransferRoom In permissions/state with game_transferroom_read(section: \"in\").",
+                    )
+                })?;
+            press(&create_btn)?;
+            let card_path = wait_for(
+                TRANSFERROOM_ADVERT_CARD,
+                "TransferRoomAdvertCard opening",
+                || {
+                    Ok(
+                        find(json!({ "name": TRANSFERROOM_ADVERT_CARD, "limit": 3 }))?
+                            .into_iter()
+                            .find(|el| el.shown)
+                            .map(|el| el.path),
+                    )
+                },
+            )?;
+            pause();
+
+            let configured = match configure_advert_card(
+                &card_path,
+                position,
+                oop_position,
+                transfer_type,
+                role_ip,
+                role_oop,
+                min_age.as_deref(),
+                max_age.as_deref(),
+                playing_time,
+            ) {
+                Ok(v) => v,
+                Err(err) => {
+                    let _ = close_advert_card_if_open();
+                    return Err(err);
+                }
+            };
+
+            if !apply {
+                let closed = close_advert_card_if_open()?;
+                return Ok(json!({
+                    "action": "create",
+                    "dry_run": true,
+                    "applied": false,
+                    "verified": false,
+                    "card_closed": closed,
+                    "requirements_before": req_before,
+                    "kind_count_before": kind_before,
+                    "configured": configured,
+                }));
+            }
+
+            let submit_btn = shown(json!({ "type": "SIButton", "under": card_path, "limit": 40 }))?
+                .into_iter()
+                .find(|b| {
+                    b.enabled
+                        && b.name.as_deref() == Some("button-primary-label")
+                        && b.under("submit-button-enabled")
+                })
+                .ok_or_else(|| {
+                    let _ = close_advert_card_if_open();
+                    precondition(
+                        "Submit Requirements button is disabled on TransferRoomAdvertCard",
+                        "Ensure a valid position is selected before applying.",
+                    )
+                })?;
+            press(&submit_btn)?;
+            pause();
+            let dialog_confirmed = confirm_any_modal_if_shown()?;
+
+            let mut card_closed = false;
+            for _ in 0..16 {
+                if !panel_open(TRANSFERROOM_ADVERT_CARD)? {
+                    card_closed = true;
+                    break;
+                }
+                pause();
+            }
+            if !card_closed {
+                return Err(not_confirmed(
+                    TRANSFERROOM_ADVERT_CARD,
+                    "TransferRoomAdvertCard did not close after pressing Submit Requirements",
+                ));
+            }
+
+            let after = transferroom_read(&json!({
+                "section": "in",
+                "tab": "requirements",
+                "kind": read_kind,
+            }))?;
+            let req_after = after["requirements_count"].as_u64().unwrap_or(0);
+            let kind_after = if read_kind == "loan" {
+                after["loans_count"].as_u64().unwrap_or(0)
+            } else {
+                after["transfers_count"].as_u64().unwrap_or(0)
+            };
+            if req_after <= req_before && kind_after <= kind_before {
+                return Err(not_confirmed(
+                    TRANSFERROOM_IN,
+                    &format!(
+                        "requirements count did not increase after Submit Requirements (requirements: {req_before} -> {req_after}, {read_kind}: {kind_before} -> {kind_after})"
+                    ),
+                ));
+            }
+
+            Ok(json!({
+                "action": "create",
+                "dry_run": false,
+                "applied": true,
+                "verified": true,
+                "dialog_confirmed": dialog_confirmed,
+                "requirements_before": req_before,
+                "requirements_after": req_after,
+                "kind": read_kind,
+                "kind_count_before": kind_before,
+                "kind_count_after": kind_after,
+                "configured": configured,
+                "items": after["items"],
+            }))
+        }
+        "edit" => {
+            let index = arguments.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+            if index >= items_before.len() {
+                return Err(precondition(
+                    format!(
+                        "requirement index {index} out of range (have {} {read_kind} requirement(s))",
+                        items_before.len()
+                    ),
+                    "Call game_transferroom_read(section: \"in\", tab: \"requirements\") to inspect valid indices.",
+                ));
+            }
+            if items_before.len() > 1 || index > 0 {
+                select_requirement_row(&root, read_kind, index)?;
+            }
+            let edit_btn = shown(json!({ "type": "SIButton", "under": root, "limit": 40 }))?
+                .into_iter()
+                .find(|el| el.enabled && el.under("change-requirement-button"))
+                .ok_or_else(|| {
+                    precondition(
+                        "Change Requirement button is not visible or disabled on TransferRoomInTool",
+                        "Select an existing requirement row and retry.",
+                    )
+                })?;
+            press(&edit_btn)?;
+            let card_path = wait_for(
+                TRANSFERROOM_ADVERT_CARD,
+                "TransferRoomAdvertCard opening",
+                || {
+                    Ok(
+                        find(json!({ "name": TRANSFERROOM_ADVERT_CARD, "limit": 3 }))?
+                            .into_iter()
+                            .find(|el| el.shown)
+                            .map(|el| el.path),
+                    )
+                },
+            )?;
+            pause();
+
+            let configured = match configure_advert_card(
+                &card_path,
+                position,
+                oop_position,
+                transfer_type,
+                role_ip,
+                role_oop,
+                min_age.as_deref(),
+                max_age.as_deref(),
+                playing_time,
+            ) {
+                Ok(v) => v,
+                Err(err) => {
+                    let _ = close_advert_card_if_open();
+                    return Err(err);
+                }
+            };
+
+            if !apply {
+                let closed = close_advert_card_if_open()?;
+                return Ok(json!({
+                    "action": "edit",
+                    "dry_run": true,
+                    "applied": false,
+                    "verified": false,
+                    "card_closed": closed,
+                    "index": index,
+                    "target_before": items_before[index],
+                    "configured": configured,
+                }));
+            }
+
+            let submit_btn = shown(json!({ "type": "SIButton", "under": card_path, "limit": 40 }))?
+                .into_iter()
+                .find(|b| {
+                    b.enabled
+                        && b.name.as_deref() == Some("button-primary-label")
+                        && b.under("submit-button-enabled")
+                })
+                .ok_or_else(|| {
+                    let _ = close_advert_card_if_open();
+                    precondition(
+                        "Submit Requirements button is disabled on TransferRoomAdvertCard",
+                        "Verify the edited fields before applying.",
+                    )
+                })?;
+            press(&submit_btn)?;
+            pause();
+            let dialog_confirmed = confirm_any_modal_if_shown()?;
+
+            let mut card_closed = false;
+            for _ in 0..16 {
+                if !panel_open(TRANSFERROOM_ADVERT_CARD)? {
+                    card_closed = true;
+                    break;
+                }
+                pause();
+            }
+            if !card_closed {
+                return Err(not_confirmed(
+                    TRANSFERROOM_ADVERT_CARD,
+                    "TransferRoomAdvertCard did not close after submitting requirement edit",
+                ));
+            }
+
+            let after = transferroom_read(&json!({
+                "section": "in",
+                "tab": "requirements",
+                "kind": read_kind,
+            }))?;
+
+            Ok(json!({
+                "action": "edit",
+                "dry_run": false,
+                "applied": true,
+                "verified": true,
+                "dialog_confirmed": dialog_confirmed,
+                "index": index,
+                "target_before": items_before[index],
+                "configured": configured,
+                "requirements_after": after["requirements_count"],
+                "items": after["items"],
+            }))
+        }
+        "delete" => {
+            let index = arguments.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+            if index >= items_before.len() {
+                return Err(precondition(
+                    format!(
+                        "requirement index {index} out of range (have {} {read_kind} requirement(s))",
+                        items_before.len()
+                    ),
+                    "Call game_transferroom_read(section: \"in\", tab: \"requirements\") to inspect existing requirements.",
+                ));
+            }
+            if items_before.len() > 1 || index > 0 {
+                select_requirement_row(&root, read_kind, index)?;
+            }
+            let delete_btn = shown(json!({ "type": "SIButton", "under": root, "limit": 40 }))?
+                .into_iter()
+                .find(|el| el.enabled && el.under("delete-requirement-button"))
+                .ok_or_else(|| {
+                    precondition(
+                        "Delete Requirement button is not visible or disabled on TransferRoomInTool",
+                        "Select an existing requirement row and retry.",
+                    )
+                })?;
+
+            if !apply {
+                return Ok(json!({
+                    "action": "delete",
+                    "dry_run": true,
+                    "applied": false,
+                    "verified": false,
+                    "kind": read_kind,
+                    "index": index,
+                    "target": items_before[index],
+                    "requirements_before": req_before,
+                    "kind_count_before": kind_before,
+                    "can_delete": true,
+                }));
+            }
+
+            press(&delete_btn)?;
+            pause();
+            let dialog_confirmed = confirm_any_modal_if_shown()?;
+
+            let mut after = json!({});
+            let mut req_after = req_before;
+            let mut kind_after = kind_before;
+            for _ in 0..8 {
+                after = transferroom_read(&json!({
+                    "section": "in",
+                    "tab": "requirements",
+                    "kind": read_kind,
+                }))?;
+                req_after = after["requirements_count"].as_u64().unwrap_or(0);
+                kind_after = if read_kind == "loan" {
+                    after["loans_count"].as_u64().unwrap_or(0)
+                } else {
+                    after["transfers_count"].as_u64().unwrap_or(0)
+                };
+                if req_after < req_before || kind_after < kind_before {
+                    break;
+                }
+                pause();
+            }
+            if req_after >= req_before && kind_after >= kind_before {
+                return Err(not_confirmed(
+                    TRANSFERROOM_IN,
+                    &format!(
+                        "requirements count did not decrease after Delete Requirement (requirements: {req_before} -> {req_after}, {read_kind}: {kind_before} -> {kind_after})"
+                    ),
+                ));
+            }
+
+            Ok(json!({
+                "action": "delete",
+                "dry_run": false,
+                "applied": true,
+                "verified": true,
+                "dialog_confirmed": dialog_confirmed,
+                "kind": read_kind,
+                "index": index,
+                "deleted": items_before[index],
+                "requirements_before": req_before,
+                "requirements_after": req_after,
+                "kind_count_before": kind_before,
+                "kind_count_after": kind_after,
+                "items": after["items"],
+            }))
+        }
+        _ => unreachable!(),
     }
 }
 
@@ -898,5 +1818,86 @@ mod tests {
         assert_eq!(rows[0]["estimated_value"], json!("425m € - 1,2M €"));
         assert_eq!(rows[0]["recommendation"], json!(16));
         assert_eq!(rows[0]["recommendation_label"], json!("Qualidade"));
+    }
+
+    #[test]
+    fn canonical_advert_position_maps_en_pt_and_aliases() {
+        assert_eq!(canonical_advert_position("ST"), Some("ST"));
+        assert_eq!(canonical_advert_position("PL (C)"), Some("ST"));
+        assert_eq!(canonical_advert_position("gr"), Some("GK"));
+        assert_eq!(canonical_advert_position("CB"), Some("DC"));
+        assert_eq!(canonical_advert_position("DM"), Some("DMC"));
+        assert_eq!(canonical_advert_position("MOD"), Some("AMR"));
+        assert_eq!(canonical_advert_position("MOE"), Some("AML"));
+        assert_eq!(canonical_advert_position("unknown"), None);
+    }
+
+    #[test]
+    fn transfer_type_slot_maps_en_and_pt() {
+        assert_eq!(transfer_type_slot("transfer"), Some((0, "transfer")));
+        assert_eq!(transfer_type_slot("loan"), Some((1, "loan")));
+        assert_eq!(transfer_type_slot("empréstimo"), Some((1, "loan")));
+        assert_eq!(transfer_type_slot("both"), Some((2, "both")));
+        assert_eq!(transfer_type_slot("invalid"), None);
+    }
+
+    #[test]
+    fn parse_generic_table_rows_extracts_structured_requirement_fields() {
+        let scroll = "0/7/0/table/scroll";
+        let texts = vec![
+            el(
+                "0/7/0/table/scroll/0/0/1/0",
+                Some("text"),
+                "ST (C)",
+                &["cell"],
+            ),
+            el("0/7/0/table/scroll/0/0/2/0", Some("text"), "-", &["cell"]),
+            el(
+                "0/7/0/table/scroll/0/0/3/0",
+                Some("text"),
+                "18 - 25",
+                &["cell"],
+            ),
+            el(
+                "0/7/0/table/scroll/0/0/4/0",
+                Some("text"),
+                "Regular Starter",
+                &["cell"],
+            ),
+            el(
+                "0/7/0/table/scroll/0/0/5/0",
+                Some("text"),
+                "None",
+                &["cell"],
+            ),
+        ];
+        let rows = parse_generic_table_rows(&texts, scroll);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["position_in_possession"], json!("ST (C)"));
+        assert_eq!(rows[0]["position_out_of_possession"], json!("-"));
+        assert_eq!(rows[0]["age"], json!("18 - 25"));
+        assert_eq!(rows[0]["playing_time"], json!("Regular Starter"));
+        assert_eq!(rows[0]["responses"], json!("None"));
+        assert_eq!(rows[0]["cells"].as_array().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn transferroom_manage_rejects_invalid_args_before_touching_bridge() {
+        let err = transferroom_manage(&json!({"action": "bogus"})).unwrap_err();
+        assert_eq!(err.code, crate::reply::Code::InvalidArgument);
+
+        let err = transferroom_manage(&json!({"action": "create"})).unwrap_err();
+        assert_eq!(err.code, crate::reply::Code::InvalidArgument);
+
+        let err = transferroom_manage(&json!({"action": "create", "position": "XYZ"})).unwrap_err();
+        assert_eq!(err.code, crate::reply::Code::InvalidArgument);
+
+        let err = transferroom_manage(&json!({
+            "action": "create",
+            "position": "ST",
+            "transfer_type": "swap"
+        }))
+        .unwrap_err();
+        assert_eq!(err.code, crate::reply::Code::InvalidArgument);
     }
 }

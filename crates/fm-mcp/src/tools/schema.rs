@@ -461,6 +461,66 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_transferroom_manage",
+            "Create, edit, or delete TransferRoom In club requirements on TransferRoomInTool / TransferRoomAdvertCard. Defaults to dry-run preview (apply: false), validating and closing the card cleanly without submitting. With apply: true, submits or deletes the requirement and confirms the updated count via independent read-back.",
+            json!({
+                "action": {
+                    "type": "string",
+                    "enum": ["create", "edit", "delete"],
+                    "description": "Requirement operation: create, edit, or delete."
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": ["transfer", "loan"],
+                    "default": "transfer",
+                    "description": "Sub-tab to target for edit/delete (transfer or loan)."
+                },
+                "index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 0,
+                    "description": "0-based requirement row index for edit or delete."
+                },
+                "position": {
+                    "type": "string",
+                    "description": "In-possession pitch position (required for create): GK, DR, DC, DL, WBR, DMC, WBL, MR, MC, ML, AMR, AMC, AML, ST (or EN/PT aliases)."
+                },
+                "oop_position": {
+                    "type": "string",
+                    "description": "Optional out-of-possession pitch position (same 14 codes)."
+                },
+                "transfer_type": {
+                    "type": "string",
+                    "enum": ["transfer", "loan", "both"],
+                    "description": "Optional transfer type radio choice (transfer, loan, or both)."
+                },
+                "role_in_possession": {
+                    "type": "string",
+                    "description": "Optional in-possession role label (from the card's IP role dropdown)."
+                },
+                "role_out_of_possession": {
+                    "type": "string",
+                    "description": "Optional out-of-possession role label (from the card's OOP role dropdown)."
+                },
+                "min_age": {
+                    "type": "integer",
+                    "minimum": 15,
+                    "maximum": 50,
+                    "description": "Optional minimum age dropdown value."
+                },
+                "max_age": {
+                    "type": "integer",
+                    "minimum": 15,
+                    "maximum": 50,
+                    "description": "Optional maximum age dropdown value."
+                },
+                "playing_time": {
+                    "type": "string",
+                    "description": "Optional agreed playing time dropdown label."
+                }
+            }),
+        ),
+        tool(
             "game_scout_reports_read",
             "Open RecruitmentPlayerRecommendationsCard (Relatórios de olheiros / Scout \
              Recommendations), scroll its virtualised recommendations table, and return fog-of-war \
@@ -4852,6 +4912,26 @@ pub fn output(name: &str) -> Value {
             "scanned": {"type": "integer"},
             "count": {"type": "integer"},
             "opportunities": {"type": "array", "items": {"type": "object"}},
+            "items": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_transferroom_manage" => json!({
+            "action": {"type": "string"},
+            "dry_run": {"type": "boolean"},
+            "applied": {"type": "boolean"},
+            "verified": {"type": "boolean"},
+            "card_closed": {"type": "boolean"},
+            "dialog_confirmed": {"type": "boolean"},
+            "kind": {"type": "string"},
+            "index": {"type": "integer"},
+            "requirements_before": {"type": "integer"},
+            "requirements_after": {"type": ["integer", "null"]},
+            "kind_count_before": {"type": "integer"},
+            "kind_count_after": {"type": "integer"},
+            "can_delete": {"type": "boolean"},
+            "configured": {"type": "object"},
+            "target": {"type": "object"},
+            "target_before": {"type": "object"},
+            "deleted": {"type": "object"},
             "items": {"type": "array", "items": {"type": "object"}}
         }),
         "game_scout_reports_read" => json!({

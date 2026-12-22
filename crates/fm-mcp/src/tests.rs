@@ -133,6 +133,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_agent_offers_manage",
             "game_player_search",
             "game_transferroom_read",
+            "game_transferroom_manage",
             "game_scout_reports_read",
             "game_loans_read",
             "game_feedback_read",
