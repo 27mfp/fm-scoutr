@@ -64,6 +64,7 @@ const ACTION_BARS: [&str; 2] = [
 const ACTION_TITLE: &str = "Title";
 const MEETING_OPTIONS: &str = "NewsResponseOptionalButtons";
 const MEETING_SUB_ACTIONS: &str = "SubActions";
+const MEETING_ANSWER_BUTTON: &str = "SpeakToMeetingAnswerActionButton";
 const OPTION_BUTTON: &str = "StandardButton";
 const OPTION_TEXT: &str = "text";
 const GROUP_TITLE: &str = "GroupTitle";
@@ -152,8 +153,23 @@ const SET_PIECE_CONFIRM: [&str; 2] = ["confirmar", "confirm"];
 /// Portuguese "Sug. da Eq. Técnica" and English "Staff Preference" sit under `StaffPreference`
 /// and `SIVisibleStaffPreference`).
 const STAFF_PREFERENCE: &str = "StaffPreference";
-/// The meeting's closing option ("Terminar conversa"), by label: the only anchor seen for it.
-const MEETING_END: [&str; 3] = ["terminar conversa", "end conversation", "end meeting"];
+/// The meeting's closing option ("Terminar conversa", "End Meeting", "End Chat", etc.), by label.
+/// `"end meeting"` also resolves through the game's string table (ADR 0013).
+const MEETING_END: [&str; 7] = [
+    "terminar conversa",
+    "terminar reunião",
+    "concluir reunião",
+    "end conversation",
+    "end meeting",
+    "end chat",
+    "finish meeting",
+];
+/// Leaving a meeting: an early bail-out when dialogue choices remain, or natural dismissal when it
+/// is the sole remaining option after at least one round.
+const MEETING_LEAVE: [&str; 2] = ["sair da reunião", "leave meeting"];
+/// Promise pill text shown beside a promise answer. `"promise"` also resolves through the game's
+/// string table (ADR 0013).
+const PROMISE_BADGE_LABELS: [&str; 2] = ["Promessa", "Promise"];
 
 fn text_arg<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
     arguments
@@ -212,26 +228,9 @@ fn first_named(name: &str) -> Result<Option<Element>, ToolError> {
     Ok(shown_named(name)?.into_iter().next())
 }
 
-/// The meeting card's exit and the label it reads: a meeting's `continue-text` ("Sair da
-/// reunião"), or, on a quick chat, the button under [`QUICK_CHAT_EXIT`] ("Terminar conversa"),
-/// which ends the conversation rather than leaving it half held.
-///
-/// A quick chat is a card over another screen (the player report, the portal) whose own title bar
-/// keeps a shown `continue-text`, so on [`QUICK_CHAT`] only its `ExitButtonsVisible`, looked up
-/// under the card itself, counts as the exit; `continue-text` would leave the chat between rounds
-/// and press the screen behind it.
-fn meeting_exit(panel: &str) -> Result<Option<(String, Element)>, ToolError> {
-    if panel != QUICK_CHAT {
-        return Ok(first_named(MEETING_EXIT)?.map(|exit| ("exit".to_string(), exit)));
-    }
-    let Some(card) = shown(json!({ "name": panel, "limit": 2 }))?
-        .into_iter()
-        .next()
-    else {
-        return Ok(None);
-    };
+fn exit_button_under(root_path: &str) -> Result<Option<(String, Element)>, ToolError> {
     let Some(container) =
-        shown(json!({ "name": QUICK_CHAT_EXIT, "under": card.path, "limit": 2 }))?
+        shown(json!({ "name": QUICK_CHAT_EXIT, "under": root_path, "limit": 2 }))?
             .into_iter()
             .next()
     else {
@@ -246,6 +245,52 @@ fn meeting_exit(panel: &str) -> Result<Option<(String, Element)>, ToolError> {
                 (!label.is_empty()).then_some((label, text))
             }),
     )
+}
+
+/// Classify a `continue-text` exit control: an explicit closing label ("End Meeting", "Terminar
+/// conversa", etc.) keeps its label so it counts as a clean end; generic exit text ("Sair da
+/// reunião", "Leave Meeting", "Continue") is normalised to `"exit"` so completion is decided from
+/// whether options remain and whether the origin inbox item resolved.
+fn classify_continue_exit(exit: Element) -> (String, Element) {
+    let label = exit
+        .text
+        .as_deref()
+        .map(|text| strip_markup(text).trim().to_string())
+        .filter(|label| !label.is_empty() && is_end_label(label))
+        .unwrap_or_else(|| "exit".to_string());
+    (label, exit)
+}
+
+/// The meeting card's exit and the label it reads: a card's [`QUICK_CHAT_EXIT`] closing button
+/// ("Terminar conversa" / "End Chat" / "End Meeting"), or a meeting's `continue-text` ("Sair da
+/// reunião" / "Leave Meeting"), checked inside the card before falling back to the title bar.
+///
+/// A quick chat is a card over another screen (the player report, the portal) whose own title bar
+/// keeps a shown `continue-text`, so on [`QUICK_CHAT`] only its `ExitButtonsVisible`, looked up
+/// under the card itself, counts as the exit; `continue-text` would leave the chat between rounds
+/// and press the screen behind it.
+fn meeting_exit(panel: &str) -> Result<Option<(String, Element)>, ToolError> {
+    let card = shown(json!({ "name": panel, "limit": 2 }))?
+        .into_iter()
+        .next();
+    if panel == QUICK_CHAT {
+        return match card {
+            Some(card) => exit_button_under(&card.path),
+            None => Ok(None),
+        };
+    }
+    if let Some(card) = card {
+        if let Some(exit) = exit_button_under(&card.path)? {
+            return Ok(Some(exit));
+        }
+        if let Some(exit) = shown(json!({ "name": MEETING_EXIT, "under": card.path, "limit": 5 }))?
+            .into_iter()
+            .next()
+        {
+            return Ok(Some(classify_continue_exit(exit)));
+        }
+    }
+    Ok(first_named(MEETING_EXIT)?.map(classify_continue_exit))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2153,8 +2198,12 @@ fn is_end_label(label: &str) -> bool {
     labelled_as(label, &MEETING_END)
 }
 
-/// The path of the nearest `StandardButton` ancestor around `text`, so badge texts inside the
-/// same button (e.g. a `"Promessa"` / `"Promise"` pill next to the option label) share a key.
+fn is_leave_label(label: &str) -> bool {
+    labelled_as(label, &MEETING_LEAVE)
+}
+
+/// Fallback key when the bridge snapshot does not include explicit button elements: estimate the
+/// nearest `StandardButton` path from the named-ancestor list.
 fn option_button_key(text: &Element) -> Option<String> {
     let pos = text.ancestors.iter().position(|a| a == OPTION_BUTTON)?;
     let segs: Vec<&str> = text.path.split('/').collect();
@@ -2162,7 +2211,33 @@ fn option_button_key(text: &Element) -> Option<String> {
     (keep > 0).then(|| segs[..keep].join("/"))
 }
 
-/// Collapse multiple `text` elements inside the same `StandardButton` (such as a `"Promessa"`
+/// Resolve the enclosing option button's path for `text`: prefer actual
+/// `SpeakToMeetingAnswerActionButton` or `StandardButton` nodes from the UI tree (which remain
+/// exact even when unnamed intermediate `VisualElement` wrappers sit between the button and its
+/// `SIText`s), falling back to [`option_button_key`] when only text nodes were returned.
+fn resolve_option_button_key(
+    text: &Element,
+    answer_buttons: &[Element],
+    standard_buttons: &[Element],
+) -> Option<String> {
+    if let Some(btn) = answer_buttons
+        .iter()
+        .filter(|btn| btn.contains(text))
+        .max_by_key(|btn| btn.path.len())
+    {
+        return Some(btn.path.clone());
+    }
+    if let Some(btn) = standard_buttons
+        .iter()
+        .filter(|btn| btn.contains(text))
+        .max_by_key(|btn| btn.path.len())
+    {
+        return Some(btn.path.clone());
+    }
+    option_button_key(text)
+}
+
+/// Collapse multiple `text` elements inside the same option button (such as a `"Promessa"`
 /// badge beside the real choice text) to the single longest label per button, in tree order.
 fn dedup_meeting_options(
     candidates: Vec<(Option<String>, String, String)>,
@@ -2185,25 +2260,88 @@ fn dedup_meeting_options(
         .collect()
 }
 
-/// A badge may have its own StandardButton wrapper. It never acquires an index,
-/// even if its real sibling ("OK") is shorter or lives under a different wrapper.
+fn is_badge_marker(name: &str) -> bool {
+    let marker = name.to_ascii_lowercase();
+    marker == "badge"
+        || marker.starts_with("badge-")
+        || marker.starts_with("badge_")
+        || marker.ends_with("badge")
+        || marker.ends_with("-badge")
+        || marker.ends_with("_badge")
+        || marker.contains("-badge-")
+        || marker.contains("_badge_")
+        || marker.contains("promisebadge")
+        || marker.contains("promise-badge")
+        || marker.contains("promise_badge")
+        || marker == "staffpreference"
+        || marker.ends_with("staffpreference")
+}
+
+/// A badge may share an option button or have its own `StandardButton` wrapper. It never acquires
+/// an option index, even if its real sibling ("OK", "Sim") is shorter or lives under a different
+/// wrapper.
 fn is_meeting_badge(text: &Element, label: &str) -> bool {
-    text.ancestors.iter().chain(&text.classes).any(|name| {
-        let marker = name.to_ascii_lowercase();
-        marker == "badge" || marker.ends_with("badge") || marker.starts_with("badge-")
-    }) || labelled_as(&strip_markup(label), &["Promessa", "Promise"])
+    if text.under(STAFF_PREFERENCE) {
+        return true;
+    }
+    if text
+        .name
+        .iter()
+        .chain(&text.ancestors)
+        .chain(&text.classes)
+        .any(|name| is_badge_marker(name))
+    {
+        return true;
+    }
+    let clean = strip_markup(label);
+    let clean = clean.trim().trim_end_matches(':').trim();
+    labelled_as(clean, &PROMISE_BADGE_LABELS)
+}
+
+fn meeting_containers(panel: &str) -> Result<(Option<String>, Vec<Element>), ToolError> {
+    let card_path = shown(json!({ "name": panel, "limit": 2 }))?
+        .into_iter()
+        .next()
+        .map(|card| card.path);
+    let mut containers = Vec::new();
+    if let Some(ref root) = card_path {
+        containers.extend(shown(json!({
+            "name": MEETING_OPTIONS,
+            "under": root,
+            "limit": FIND_LIMIT,
+        }))?);
+        containers.extend(shown(json!({
+            "name": MEETING_SUB_ACTIONS,
+            "under": root,
+            "limit": FIND_LIMIT,
+        }))?);
+    }
+    if containers.is_empty() {
+        containers = shown_named(MEETING_OPTIONS)?;
+        // Always inspect SubActions as well (used by PlayerAndAgentMeetingDynamicCard,
+        // BoardMeetingDynamicCard, job interviews, and some TeamSpeakToDynamicCard rounds).
+        containers.extend(shown_named(MEETING_SUB_ACTIONS)?);
+    }
+    Ok((card_path, containers))
 }
 
 /// The options on the meeting card now, grouped under their titles.
-fn read_meeting() -> Result<Vec<Group>, ToolError> {
+fn read_meeting(panel: &str) -> Result<Vec<Group>, ToolError> {
     let mut titles = Vec::new();
     let mut raw_options = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut containers = shown_named(MEETING_OPTIONS)?;
-    // Always inspect SubActions as well (used by PlayerAndAgentMeetingDynamicCard,
-    // BoardMeetingDynamicCard, job interviews, and some TeamSpeakToDynamicCard rounds).
-    containers.extend(shown_named(MEETING_SUB_ACTIONS)?);
+    let (card_path, containers) = meeting_containers(panel)?;
     for container in containers {
+        let answer_buttons = shown(json!({
+            "name": MEETING_ANSWER_BUTTON,
+            "under": container.path,
+            "limit": FIND_LIMIT,
+        }))?;
+        let standard_buttons = shown(json!({
+            "name": OPTION_BUTTON,
+            "under": container.path,
+            "limit": FIND_LIMIT,
+        }))?;
         for text in shown(json!({ "type": "SIText", "under": container.path, "limit": 200 }))? {
             let Some(label) = text.text.clone().filter(|label| !label.trim().is_empty()) else {
                 continue;
@@ -2219,14 +2357,26 @@ fn read_meeting() -> Result<Vec<Group>, ToolError> {
                 && !is_meeting_badge(&text, &label)
                 && seen.insert(text.path.clone())
             {
-                raw_options.push((option_button_key(&text), text.path.clone(), label));
+                let key = resolve_option_button_key(&text, &answer_buttons, &standard_buttons);
+                raw_options.push((key, text.path.clone(), label));
             }
         }
     }
     // Fallback for large 13+ player TeamSpeakToDynamicCard / interview cards where container queries
     // miss SpeakToMeetingAnswerActionButton nodes: scan answer buttons directly.
     if raw_options.is_empty() {
-        for btn in shown_named("SpeakToMeetingAnswerActionButton")? {
+        let mut buttons = match card_path.as_deref() {
+            Some(root) => shown(json!({
+                "name": MEETING_ANSWER_BUTTON,
+                "under": root,
+                "limit": FIND_LIMIT,
+            }))?,
+            None => Vec::new(),
+        };
+        if buttons.is_empty() {
+            buttons = shown_named(MEETING_ANSWER_BUTTON)?;
+        }
+        for btn in buttons {
             for text in shown(json!({ "type": "SIText", "under": btn.path, "limit": 20 }))? {
                 let Some(label) = text.text.clone().filter(|label| !label.trim().is_empty()) else {
                     continue;
@@ -2239,7 +2389,7 @@ fn read_meeting() -> Result<Vec<Group>, ToolError> {
                     && text.enabled
                     && !is_meeting_badge(&text, &label)
                 {
-                    raw_options.push((option_button_key(&text), text.path.clone(), label));
+                    raw_options.push((Some(btn.path.clone()), text.path.clone(), label));
                 }
             }
         }
@@ -2309,15 +2459,19 @@ fn read_card(panel: &str) -> Result<Card, ToolError> {
         if !panel_open(panel)? {
             return Ok(Card::Closed);
         }
-        let groups = read_meeting()?;
+        let groups = read_meeting(panel)?;
         if !groups.is_empty() {
             return Ok(Card::Options(groups));
         }
-        if meeting_exit(panel)?.is_some() {
-            // The title-bar exit persists between rounds. Give the next options a
-            // chance to bind before treating the exit as the sole remaining action.
+        if let Some((exit_label, _)) = meeting_exit(panel)? {
+            // An explicit closing button (QuickChat's ExitButtonsVisible or an "End Meeting"
+            // label) is unambiguous. A generic title-bar exit persists between rounds, so give
+            // the next options a chance to bind before treating it as the sole remaining action.
+            if exit_label != "exit" || panel == QUICK_CHAT {
+                return Ok(Card::Exit);
+            }
             exit_only_reads += 1;
-            if (attempt + 1 == OPTION_TRIES && exit_only_reads >= 3) || panel == QUICK_CHAT {
+            if attempt + 1 == OPTION_TRIES && exit_only_reads >= 3 {
                 return Ok(Card::Exit);
             }
         } else {
@@ -2331,18 +2485,31 @@ fn read_card(panel: &str) -> Result<Card, ToolError> {
     ))
 }
 
-/// Close the card: the end option when it is on screen, the exit otherwise.
-fn end_meeting(panel: &str, groups: &[Group]) -> Result<String, ToolError> {
-    let end = flat(groups)
-        .into_iter()
+/// Close the card: the end option when it is on screen, a sole leave option when no dialogue
+/// choices remain after at least one round, or the card's exit otherwise. Returns the closing
+/// label and whether that control itself proves a clean terminal finish.
+fn end_meeting(panel: &str, groups: &[Group], round: usize) -> Result<(String, bool), ToolError> {
+    let options = flat(groups);
+    let end = options
+        .iter()
+        .copied()
         .find(|option| is_end_label(&option.label));
-    let (label, element) = match end {
+    let sole_leave = (end.is_none()
+        && round > 0
+        && !options.is_empty()
+        && options.iter().all(|option| is_leave_label(&option.label)))
+    .then(|| options[0]);
+    let (label, element, terminal) = match end.or(sole_leave) {
         Some(option) => (
             option.label.clone(),
             Element::parse(&json!({ "path": option.path, "shown": true })),
+            true,
         ),
         None => match meeting_exit(panel)? {
-            Some(exit) => exit,
+            Some((label, exit)) => {
+                let terminal = label != "exit";
+                (label, exit, terminal)
+            }
             None => {
                 return Err(not_confirmed(
                     "meeting",
@@ -2354,7 +2521,78 @@ fn end_meeting(panel: &str, groups: &[Group]) -> Result<String, ToolError> {
     press(&element)?;
     pause();
     wait_for_panel_closed("meeting", panel)?;
-    Ok(label)
+    Ok((label, terminal))
+}
+
+/// Pending inbox message(s) snapshotted when the meeting opened over the inbox.
+enum InboxOrigin {
+    None,
+    /// Exactly one pending actionable row: authoritative on whether a generic exit resolved it.
+    Single(String),
+    /// Multiple pending actionable rows: any one flipping to resolved confirms completion.
+    Multiple(Vec<String>),
+}
+
+fn snapshot_inbox_origin(opening_panels: &[String], meeting_panel: &str) -> InboxOrigin {
+    if !opening_panels.iter().any(|panel| panel == INBOX) || meeting_panel == QUICK_CHAT {
+        return InboxOrigin::None;
+    }
+    let Ok(list) = bridge::inbox_list(false, false) else {
+        return InboxOrigin::None;
+    };
+    if list["partial"] == true {
+        return InboxOrigin::None;
+    }
+    let mut ids: Vec<String> = parse_messages(&list)
+        .into_iter()
+        .filter(|m| m.can_respond && !m.responded)
+        .filter_map(|m| m.id)
+        .collect();
+    match ids.len() {
+        0 => InboxOrigin::None,
+        1 => InboxOrigin::Single(ids.remove(0)),
+        _ => InboxOrigin::Multiple(ids),
+    }
+}
+
+fn message_resolved(message: &Value) -> bool {
+    message["responded"].as_bool() == Some(true) || message["can_respond"].as_bool() == Some(false)
+}
+
+fn check_inbox_resolution(origin: &InboxOrigin) -> Option<bool> {
+    match origin {
+        InboxOrigin::None => None,
+        InboxOrigin::Single(id) => {
+            let Ok(list) = bridge::inbox_list(false, false) else {
+                return Some(false);
+            };
+            if list["partial"] == true {
+                return Some(false);
+            }
+            let resolved = list["messages"]
+                .as_array()
+                .and_then(|messages| messages.iter().find(|m| m["id"] == id.as_str()))
+                .is_some_and(message_resolved);
+            Some(resolved)
+        }
+        InboxOrigin::Multiple(ids) => {
+            let Ok(list) = bridge::inbox_list(false, false) else {
+                return None;
+            };
+            if list["partial"] == true {
+                return None;
+            }
+            let any_resolved = list["messages"].as_array().is_some_and(|messages| {
+                ids.iter().any(|id| {
+                    messages
+                        .iter()
+                        .find(|m| m["id"] == id.as_str())
+                        .is_some_and(message_resolved)
+                })
+            });
+            any_resolved.then_some(true)
+        }
+    }
 }
 
 /// The `game_meeting` tool: hold the team or player/agent meeting that is open, round by round.
@@ -2397,22 +2635,9 @@ pub fn meeting(arguments: &Value) -> ToolResult {
         }));
     }
 
-    // Only correlate an unambiguous actionable inbox row, by stable id, never index.
+    // Correlate pending actionable inbox rows by stable id, never index.
     // The same exit button dismisses both an answered meeting and an unfinished one.
-    let origin = if opening_panels.iter().any(|panel| panel == INBOX) && meeting_panel != QUICK_CHAT
-    {
-        bridge::inbox_list(false, false).ok().and_then(|list| {
-            if list["partial"] == true {
-                return None;
-            }
-            let messages = parse_messages(&list);
-            let mut pending = messages.iter().filter(|m| m.can_respond && !m.responded);
-            let id = pending.next()?.id.clone()?;
-            pending.next().is_none().then_some(id)
-        })
-    } else {
-        None
-    };
+    let origin = snapshot_inbox_origin(&opening_panels, &meeting_panel);
     let mut transcript: Vec<Value> = Vec::new();
     let mut round = 0usize;
     let mut left_by_choice = false;
@@ -2420,16 +2645,15 @@ pub fn meeting(arguments: &Value) -> ToolResult {
         let groups = match read_card(&meeting_panel)? {
             Card::Closed => break (None, round > 0 && !left_by_choice),
             Card::Exit => {
-                let end = end_meeting(&meeting_panel, &[])?;
-                let terminal = end != "exit" || (round > 0 && !left_by_choice);
+                let (end, end_terminal) = end_meeting(&meeting_panel, &[], round)?;
+                let terminal = end_terminal || (round > 0 && !left_by_choice);
                 break (Some(end), terminal);
             }
             Card::Options(groups) => groups,
         };
         let explicit_done = choices.as_ref().is_some_and(|given| round >= given.len());
         if explicit_done || round >= MAX_ROUNDS {
-            let end = end_meeting(&meeting_panel, &groups)?;
-            let terminal = end != "exit";
+            let (end, terminal) = end_meeting(&meeting_panel, &groups, round)?;
             break (Some(end), terminal);
         }
         let prompts = read_meeting_prompts(&meeting_panel)?;
@@ -2450,7 +2674,10 @@ pub fn meeting(arguments: &Value) -> ToolResult {
             )
         })?;
         let option = options[picked];
-        left_by_choice = labelled_as(&option.label, &["Leave Meeting", "Sair da reunião"]);
+        let has_dialogue_options = options
+            .iter()
+            .any(|candidate| !is_leave_label(&candidate.label) && !is_end_label(&candidate.label));
+        left_by_choice = is_leave_label(&option.label) && (round == 0 || has_dialogue_options);
         let group = groups.iter().find(|group| {
             group
                 .options
@@ -2479,7 +2706,7 @@ pub fn meeting(arguments: &Value) -> ToolResult {
             if !panel_open(&meeting_panel)? {
                 return Ok(Some(()));
             }
-            let now = read_meeting()?;
+            let now = read_meeting(&meeting_panel)?;
             let after: Vec<(&str, &str)> = flat(&now)
                 .into_iter()
                 .map(|option| (option.path.as_str(), option.label.as_str()))
@@ -2495,13 +2722,9 @@ pub fn meeting(arguments: &Value) -> ToolResult {
     if ended_with.as_deref() == Some("exit")
         && round > 0
         && !left_by_choice
-        && let Some(id) = origin
+        && let Some(resolved) = check_inbox_resolution(&origin)
     {
-        // If a known origin is still pending (or its read-back failed), don't claim success.
-        concluded = message_by_id(&id)
-            .ok()
-            .flatten()
-            .is_some_and(|m| m["responded"] == true);
+        concluded = resolved;
     }
     let ended_with = if concluded && ended_with.as_deref() == Some("exit") {
         Some("completed".into())

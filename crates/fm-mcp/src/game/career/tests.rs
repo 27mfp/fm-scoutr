@@ -3455,3 +3455,709 @@ fn portal_message_event_must_release_the_gate_or_return_a_blocker_not_another_co
         assert_eq!(result["continues"], 1);
     }
 }
+
+#[test]
+fn meeting_badge_detection_covers_structural_markers_and_en_pt_promise_variants() {
+    let plain_el = Element::parse(&json!({
+        "path": "0/4/0/1/0",
+        "name": "text",
+        "ancestors": ["StandardButton", "NewsResponseOptionalButtons"]
+    }));
+    for badge in [
+        "Promessa",
+        "Promise",
+        "<b>Promessa:</b>",
+        "<i>Promise</i>",
+        "PROMISE",
+        "  Promessa!  ",
+    ] {
+        assert!(is_meeting_badge(&plain_el, badge), "{badge}");
+    }
+    for answer in [
+        "OK",
+        "Sim",
+        "How about this? Does that work?",
+        "I'll hold my hands up and admit I promise to improve.",
+        "Uma promessa que posso cumprir",
+        "Promises",
+    ] {
+        assert!(!is_meeting_badge(&plain_el, answer), "{answer}");
+    }
+
+    let named_badge = Element::parse(&json!({
+        "name": "badge-text",
+        "ancestors": ["StandardButton"]
+    }));
+    let class_badge = Element::parse(&json!({
+        "name": "text",
+        "ancestors": ["StandardButton"],
+        "classes": ["promise-badge-pill"]
+    }));
+    let ancestor_badge = Element::parse(&json!({
+        "name": "text",
+        "ancestors": ["SIElementPromiseBadge", "StandardButton"]
+    }));
+    let staff_badge = Element::parse(&json!({
+        "name": "text",
+        "ancestors": ["StaffPreference", "StandardButton"]
+    }));
+    for structural in [named_badge, class_badge, ancestor_badge, staff_badge] {
+        assert!(is_meeting_badge(&structural, "Any localized text"));
+    }
+}
+
+#[test]
+fn resolve_option_button_key_collapses_asymmetric_unnamed_wrappers() {
+    let std_btn = Element::parse(&json!({
+        "path": "0/4/0/1",
+        "name": "StandardButton",
+        "shown": true
+    }));
+    // Badge sits 3 levels below StandardButton via unnamed wrappers; real label sits 2 levels below.
+    let pill = Element::parse(&json!({
+        "path": "0/4/0/1/0/0/0",
+        "name": "text",
+        "text": "New",
+        "shown": true,
+        "ancestors": ["StandardButton", "NewsResponseOptionalButtons"]
+    }));
+    let answer = Element::parse(&json!({
+        "path": "0/4/0/1/1/0",
+        "name": "text",
+        "text": "I'll hold my hands up and admit we can turn this around.",
+        "shown": true,
+        "ancestors": ["StandardButton", "NewsResponseOptionalButtons"]
+    }));
+    // Named-ancestor depth estimation diverges when unnamed wrappers differ in depth.
+    assert_ne!(option_button_key(&pill), option_button_key(&answer));
+    // Live button element resolution collapses both texts onto the same StandardButton key.
+    let k1 = resolve_option_button_key(&pill, &[], std::slice::from_ref(&std_btn));
+    let k2 = resolve_option_button_key(&answer, &[], std::slice::from_ref(&std_btn));
+    assert_eq!(k1.as_deref(), Some("0/4/0/1"));
+    assert_eq!(k2.as_deref(), Some("0/4/0/1"));
+    let deduped = dedup_meeting_options(vec![
+        (k1, pill.path.clone(), pill.text.clone().unwrap()),
+        (k2, answer.path.clone(), answer.text.clone().unwrap()),
+    ]);
+    assert_eq!(
+        deduped,
+        vec![(
+            "0/4/0/1/1/0".to_string(),
+            "I'll hold my hands up and admit we can turn this around.".to_string()
+        )]
+    );
+
+    // SpeakToMeetingAnswerActionButton collapses nested StandardButtons inside one option.
+    let answer_btn = Element::parse(&json!({
+        "path": "0/4/0",
+        "name": "SpeakToMeetingAnswerActionButton",
+        "shown": true
+    }));
+    let badge_btn = Element::parse(&json!({
+        "path": "0/4/0/0",
+        "name": "StandardButton",
+        "shown": true
+    }));
+    let text_btn = Element::parse(&json!({
+        "path": "0/4/0/1",
+        "name": "StandardButton",
+        "shown": true
+    }));
+    let nested_pill = Element::parse(&json!({
+        "path": "0/4/0/0/0",
+        "name": "text",
+        "text": "Tag",
+        "shown": true,
+        "ancestors": ["StandardButton", "SpeakToMeetingAnswerActionButton"]
+    }));
+    let nested_answer = Element::parse(&json!({
+        "path": "0/4/0/1/0",
+        "name": "text",
+        "text": "How about this? Does that work?",
+        "shown": true,
+        "ancestors": ["StandardButton", "SpeakToMeetingAnswerActionButton"]
+    }));
+    let stds = [badge_btn, text_btn];
+    assert_eq!(
+        resolve_option_button_key(&nested_pill, std::slice::from_ref(&answer_btn), &stds)
+            .as_deref(),
+        Some("0/4/0")
+    );
+    assert_eq!(
+        resolve_option_button_key(&nested_answer, std::slice::from_ref(&answer_btn), &stds)
+            .as_deref(),
+        Some("0/4/0")
+    );
+}
+
+#[test]
+fn meeting_cards_in_en_and_pt_strip_promise_badges_and_press_real_answers() {
+    for (panel, container, badge, answer, second) in [
+        (
+            BOARD_MEETING,
+            MEETING_SUB_ACTIONS,
+            "Promise",
+            "I'll hold my hands up and admit I need a month.",
+            "I don't want to make promises.",
+        ),
+        (
+            PLAYER_MEETING,
+            MEETING_SUB_ACTIONS,
+            "Promessa",
+            "E isto? Não funciona?",
+            "Não posso prometer isso.",
+        ),
+        (
+            PLAYER_MEETING,
+            MEETING_SUB_ACTIONS,
+            "Promise",
+            "How about this? Does that work?",
+            "Let's leave it there.",
+        ),
+        (MEETING, MEETING_OPTIONS, "<b>Promessa:</b>", "Sim", "Não"),
+    ] {
+        let mut open = true;
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let elements = vec![
+                el("0", "SIElement", panel, "", &[]),
+                el("0/4", "SIElement", container, "", &[panel]),
+                el("0/4/0", "SIButton", OPTION_BUTTON, "", &[container, panel]),
+                // Asymmetric unnamed wrappers inside the same StandardButton.
+                el(
+                    "0/4/0/0/0/0",
+                    "SIText",
+                    "text",
+                    badge,
+                    &[OPTION_BUTTON, container, panel],
+                ),
+                el(
+                    "0/4/0/1/0",
+                    "SIText",
+                    "text",
+                    answer,
+                    &[OPTION_BUTTON, container, panel],
+                ),
+                // Sibling button with a second real answer.
+                el("0/4/1", "SIButton", OPTION_BUTTON, "", &[container, panel]),
+                el(
+                    "0/4/1/0",
+                    "SIText",
+                    "text",
+                    second,
+                    &[OPTION_BUTTON, container, panel],
+                ),
+                // Unrelated SubActions on a background screen outside the meeting card.
+                el(
+                    "1/2",
+                    "SIElement",
+                    MEETING_SUB_ACTIONS,
+                    "",
+                    &["PortalScreen"],
+                ),
+                el(
+                    "1/2/0/0",
+                    "SIText",
+                    "text",
+                    "Background action",
+                    &[OPTION_BUTTON, MEETING_SUB_ACTIONS, "PortalScreen"],
+                ),
+            ];
+            let out = match req["op"].as_str().unwrap() {
+                "game_state" => {
+                    if open {
+                        game_state(&["PortalScreen", panel])
+                    } else {
+                        game_state(&["PortalScreen"])
+                    }
+                }
+                "ui_find" => find_in(&elements, &req),
+                "ui_press" => {
+                    assert_eq!(
+                        req["path"],
+                        json!("0/4/0/1/0"),
+                        "must press real answer, never badge"
+                    );
+                    open = false;
+                    json!({"pressed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            reply(line, out)
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let listed = meeting(&json!({"list_only": true})).unwrap();
+        assert_eq!(
+            listed["groups"][0]["options"],
+            json!([
+                {"index": 0, "label": answer},
+                {"index": 1, "label": second},
+            ]),
+            "{panel} / {badge}"
+        );
+        let held = meeting(&json!({"choices": [0]})).unwrap();
+        assert_eq!(held["closed"], json!(true));
+        assert_eq!(held["concluded"], json!(true));
+        assert_eq!(held["transcript"][0]["chosen"]["label"], json!(answer));
+        assert_eq!(presses(&server.requests()), ["0/4/0/1/0"]);
+    }
+}
+
+#[test]
+fn meeting_clean_completion_reports_concluded_true_across_en_pt_and_panels() {
+    // 1. BoardMeetingDynamicCard (EN), 1 round, multiple pending inbox messages: the board
+    //    meeting's row flips to responded: true, can_respond: false while another offer stays open.
+    {
+        let (mut round, mut open) = (0usize, true);
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let elements = vec![
+                el("0", "SIElement", BOARD_MEETING, "", &[]),
+                el(
+                    "0/4",
+                    "SIElement",
+                    MEETING_SUB_ACTIONS,
+                    "",
+                    &[BOARD_MEETING],
+                ),
+                el(
+                    "0/4/0/0",
+                    "SIText",
+                    "text",
+                    if round == 0 {
+                        "I need one more month."
+                    } else {
+                        "Thank you for your time."
+                    },
+                    &[OPTION_BUTTON, MEETING_SUB_ACTIONS, BOARD_MEETING],
+                ),
+                el(
+                    "0/9",
+                    "SIText",
+                    MEETING_EXIT,
+                    "Leave Meeting",
+                    &[BOARD_MEETING],
+                ),
+            ];
+            let out = match req["op"].as_str().unwrap() {
+                "game_state" => game_state(if open {
+                    &[INBOX, BOARD_MEETING]
+                } else {
+                    &[INBOX]
+                }),
+                "inbox_list" => {
+                    let resolved = !open;
+                    json!({
+                        "partial": false,
+                        "messages": [
+                            {"index": 0, "id": "offer:1", "can_respond": true, "responded": false},
+                            {"index": 2, "id": "board:42", "can_respond": !resolved, "responded": resolved},
+                        ]
+                    })
+                }
+                "ui_find" => find_in(&elements, &req),
+                "ui_press" => {
+                    if req["path"] == json!("0/9") {
+                        open = false;
+                    } else {
+                        round += 1;
+                    }
+                    json!({"pressed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            reply(line, out)
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let res = meeting(&json!({"choices": [0]})).unwrap();
+        assert_eq!(res["closed"], json!(true));
+        assert_eq!(res["concluded"], json!(true));
+        assert_eq!(res["ended_with"], json!("completed"));
+    }
+
+    // 2. TeamSpeakToDynamicCard in EN and PT where the final round shows ONLY "Leave Meeting" /
+    //    "Sair da reunião" as an option button: both auto-run and explicit choices conclude cleanly.
+    for (leave_label, args) in [
+        ("Leave Meeting", json!({})),
+        ("Sair da reunião", json!({})),
+        ("Leave Meeting", json!({"choices": [0, 0]})),
+        ("Sair da reunião", json!({"choices": [0, 0]})),
+    ] {
+        let (mut round, mut open) = (0usize, true);
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let mut elements = vec![
+                el("0", "SIElement", MEETING, "", &[]),
+                el("0/4", "SIElement", MEETING_OPTIONS, "", &[MEETING]),
+            ];
+            match round {
+                0 => elements.push(el(
+                    "0/4/0/0",
+                    "SIText",
+                    "text",
+                    "Great season everyone.",
+                    &[OPTION_BUTTON, MEETING_OPTIONS, MEETING],
+                )),
+                1 => elements.push(el(
+                    "0/4/0/0",
+                    "SIText",
+                    "text",
+                    "Let's push on next year.",
+                    &[OPTION_BUTTON, MEETING_OPTIONS, MEETING],
+                )),
+                _ => elements.push(el(
+                    "0/4/0/0",
+                    "SIText",
+                    "text",
+                    leave_label,
+                    &[OPTION_BUTTON, MEETING_OPTIONS, MEETING],
+                )),
+            }
+            let out = match req["op"].as_str().unwrap() {
+                "game_state" => game_state(if open { &[MEETING] } else { &[] }),
+                "ui_find" => find_in(&elements, &req),
+                "ui_press" => {
+                    if round >= 2 {
+                        open = false;
+                    } else {
+                        round += 1;
+                    }
+                    json!({"pressed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            reply(line, out)
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let res = meeting(&args).unwrap();
+        assert_eq!(res["closed"], json!(true), "{leave_label} / {args}");
+        assert_eq!(res["concluded"], json!(true), "{leave_label} / {args}");
+    }
+
+    // 3. PlayerAndAgentMeetingDynamicCard with a shown background Continue button behind it,
+    //    closed by its own localized end label ("End Meeting" / "Terminar reunião" / "End Chat").
+    for (end_label, bg_label) in [
+        ("End Meeting", "Continue"),
+        ("Terminar reunião", "Continuar"),
+        ("End Chat", "Continue"),
+    ] {
+        let (mut round, mut open) = (0usize, true);
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let mut elements = vec![
+                el("0", "SIElement", PLAYER_MEETING, "", &[]),
+                el(
+                    "1/0/3",
+                    "SIText",
+                    MEETING_EXIT,
+                    bg_label,
+                    &["TitleBar", "PortalScreen"],
+                ),
+            ];
+            if round == 0 {
+                elements.push(el(
+                    "0/4",
+                    "SIElement",
+                    MEETING_SUB_ACTIONS,
+                    "",
+                    &[PLAYER_MEETING],
+                ));
+                elements.push(el(
+                    "0/4/0/0",
+                    "SIText",
+                    "text",
+                    "You will get more minutes.",
+                    &[OPTION_BUTTON, MEETING_SUB_ACTIONS, PLAYER_MEETING],
+                ));
+            } else {
+                elements.push(el(
+                    "0/8",
+                    "SIText",
+                    MEETING_EXIT,
+                    end_label,
+                    &[PLAYER_MEETING],
+                ));
+            }
+            let out = match req["op"].as_str().unwrap() {
+                "game_state" => game_state(if open {
+                    &["PortalScreen", PLAYER_MEETING]
+                } else {
+                    &["PortalScreen"]
+                }),
+                "ui_find" => find_in(&elements, &req),
+                "ui_press" => {
+                    assert_ne!(
+                        req["path"],
+                        json!("1/0/3"),
+                        "must not press background Continue"
+                    );
+                    if req["path"] == json!("0/8") {
+                        open = false;
+                    } else {
+                        round += 1;
+                    }
+                    json!({"pressed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            reply(line, out)
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let res = meeting(&json!({"choices": [0]})).unwrap();
+        assert_eq!(res["closed"], json!(true), "{end_label}");
+        assert_eq!(res["concluded"], json!(true), "{end_label}");
+        assert_eq!(res["ended_with"], json!(end_label));
+        assert_eq!(presses(&server.requests()), ["0/4/0/0", "0/8"]);
+    }
+
+    // 4. Single inbox origin flipping can_respond: false (even with responded: false) confirms completion.
+    {
+        let (mut round, mut open) = (0usize, true);
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let mut elements = vec![el("0/9", "SIText", MEETING_EXIT, "Leave Meeting", &[])];
+            if round == 0 {
+                elements.push(el("0/4", "SIElement", MEETING_OPTIONS, "", &[]));
+                elements.push(el(
+                    "0/4/0/0",
+                    "SIText",
+                    "text",
+                    "Agreed.",
+                    &[OPTION_BUTTON, MEETING_OPTIONS],
+                ));
+            }
+            let out = match req["op"].as_str().unwrap() {
+                "game_state" => game_state(if open { &[INBOX, MEETING] } else { &[INBOX] }),
+                "inbox_list" => json!({
+                    "partial": false,
+                    "messages": [{"index": 0, "id": "m:9", "can_respond": open, "responded": false}]
+                }),
+                "ui_find" => find_in(&elements, &req),
+                "ui_press" => {
+                    if req["path"] == json!("0/9") {
+                        open = false;
+                    } else {
+                        round += 1;
+                    }
+                    json!({"pressed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            reply(line, out)
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let res = meeting(&json!({"choices": [0]})).unwrap();
+        assert_eq!(res["concluded"], json!(true));
+        assert_eq!(res["ended_with"], json!("completed"));
+    }
+}
+
+#[test]
+fn early_leave_or_unresolved_exit_never_reports_concluded_true() {
+    // 1. Choosing "Leave Meeting" / "Sair da reunião" while dialogue options remain -> concluded: false.
+    for leave_label in ["Leave Meeting", "Sair da reunião"] {
+        let mut open = true;
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let elements = vec![
+                el("0/4", "SIElement", MEETING_SUB_ACTIONS, "", &[]),
+                el(
+                    "0/4/0/0",
+                    "SIText",
+                    "text",
+                    "Let's discuss your playing time.",
+                    &[OPTION_BUTTON, MEETING_SUB_ACTIONS],
+                ),
+                el(
+                    "0/4/1/0",
+                    "SIText",
+                    "text",
+                    leave_label,
+                    &[OPTION_BUTTON, MEETING_SUB_ACTIONS],
+                ),
+            ];
+            let out = match req["op"].as_str().unwrap() {
+                "game_state" => game_state(if open { &[PLAYER_MEETING] } else { &[] }),
+                "ui_find" => find_in(&elements, &req),
+                "ui_press" => {
+                    open = false;
+                    json!({"pressed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            reply(line, out)
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let res = meeting(&json!({"choices": [leave_label]})).unwrap();
+        assert_eq!(res["closed"], json!(true), "{leave_label}");
+        assert_eq!(res["concluded"], json!(false), "{leave_label}");
+    }
+
+    // 2. Round-0 sole "Leave Meeting" option (zero answers given) -> concluded: false.
+    {
+        let mut open = true;
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let elements = vec![
+                el("0/4", "SIElement", MEETING_OPTIONS, "", &[]),
+                el(
+                    "0/4/0/0",
+                    "SIText",
+                    "text",
+                    "Leave Meeting",
+                    &[OPTION_BUTTON, MEETING_OPTIONS],
+                ),
+            ];
+            let out = match req["op"].as_str().unwrap() {
+                "game_state" => game_state(if open { &[MEETING] } else { &[] }),
+                "ui_find" => find_in(&elements, &req),
+                "ui_press" => {
+                    open = false;
+                    json!({"pressed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            reply(line, out)
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let res = meeting(&json!({})).unwrap();
+        assert_eq!(res["closed"], json!(true));
+        assert_eq!(res["concluded"], json!(false));
+    }
+
+    // 3. choices: [] immediately exits while options remain -> concluded: false.
+    {
+        let server = meeting_server(true);
+        let _env = BridgeEnv::set(server.addr());
+        let res = meeting(&json!({"choices": []})).unwrap();
+        assert_eq!(res["closed"], json!(true));
+        assert_eq!(res["concluded"], json!(false));
+        assert_eq!(res["ended_with"], json!("exit"));
+        assert_eq!(res["rounds"], json!(0));
+    }
+
+    // 4. Multiple pending inbox messages, early exit while round 2 options remain and neither
+    //    inbox item resolves -> concluded: false.
+    {
+        let (mut round, mut open) = (0usize, true);
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let elements = vec![
+                el("0/4", "SIElement", MEETING_OPTIONS, "", &[]),
+                el(
+                    "0/4/0/0",
+                    "SIText",
+                    "text",
+                    if round == 0 {
+                        "Round 1 answer"
+                    } else {
+                        "Round 2 answer"
+                    },
+                    &[OPTION_BUTTON, MEETING_OPTIONS],
+                ),
+                el("0/9", "SIText", MEETING_EXIT, "Leave Meeting", &[]),
+            ];
+            let out = match req["op"].as_str().unwrap() {
+                "game_state" => game_state(if open {
+                    &[INBOX, BOARD_MEETING]
+                } else {
+                    &[INBOX]
+                }),
+                "inbox_list" => json!({
+                    "partial": false,
+                    "messages": [
+                        {"index": 0, "id": "offer:1", "can_respond": true, "responded": false},
+                        {"index": 1, "id": "board:42", "can_respond": true, "responded": false},
+                    ]
+                }),
+                "ui_find" => find_in(&elements, &req),
+                "ui_press" => {
+                    if req["path"] == json!("0/9") {
+                        open = false;
+                    } else {
+                        round += 1;
+                    }
+                    json!({"pressed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            reply(line, out)
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let res = meeting(&json!({"choices": [0]})).unwrap();
+        assert_eq!(res["closed"], json!(true));
+        assert_eq!(res["concluded"], json!(false));
+        assert_eq!(res["ended_with"], json!("exit"));
+    }
+
+    // 5. Partial inbox read-back on a single origin must not claim completion.
+    {
+        let (mut round, mut open, mut reads) = (0usize, true, 0usize);
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let mut elements = vec![el("0/9", "SIText", MEETING_EXIT, "Leave Meeting", &[])];
+            if round == 0 {
+                elements.push(el("0/4", "SIElement", MEETING_OPTIONS, "", &[]));
+                elements.push(el(
+                    "0/4/0/0",
+                    "SIText",
+                    "text",
+                    "Answer",
+                    &[OPTION_BUTTON, MEETING_OPTIONS],
+                ));
+            }
+            let out = match req["op"].as_str().unwrap() {
+                "game_state" => game_state(if open { &[INBOX, MEETING] } else { &[INBOX] }),
+                "inbox_list" => {
+                    reads += 1;
+                    if reads == 1 {
+                        json!({"partial": false, "messages": [{"index": 0, "id": "m:1", "can_respond": true, "responded": false}]})
+                    } else {
+                        json!({"partial": true, "messages": []})
+                    }
+                }
+                "ui_find" => find_in(&elements, &req),
+                "ui_press" => {
+                    if req["path"] == json!("0/9") {
+                        open = false;
+                    } else {
+                        round += 1;
+                    }
+                    json!({"pressed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            reply(line, out)
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let res = meeting(&json!({"choices": [0]})).unwrap();
+        assert_eq!(res["closed"], json!(true));
+        assert_eq!(res["concluded"], json!(false));
+        assert_eq!(res["ended_with"], json!("exit"));
+    }
+
+    // 6. Card opens directly on generic exit with 0 rounds played -> concluded: false.
+    {
+        let mut open = true;
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let elements = vec![el("0/9", "SIText", MEETING_EXIT, "Sair da reunião", &[])];
+            let out = match req["op"].as_str().unwrap() {
+                "game_state" => game_state(if open { &[MEETING] } else { &[] }),
+                "ui_find" => find_in(&elements, &req),
+                "ui_press" => {
+                    open = false;
+                    json!({"pressed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            reply(line, out)
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let res = meeting(&json!({})).unwrap();
+        assert_eq!(res["closed"], json!(true));
+        assert_eq!(res["concluded"], json!(false));
+        assert_eq!(res["ended_with"], json!("exit"));
+        assert_eq!(res["rounds"], json!(0));
+    }
+}
