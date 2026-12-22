@@ -322,10 +322,30 @@ fn options_after(before: &[String]) -> Result<Option<Element>, ToolError> {
 }
 fn close_readback_if_possible(root: &Element) -> Result<bool, ToolError> {
     // Only the fresh inspection card; never confirm a second time to dismiss it.
-    if let Some(cancel) = named("CancelButton", Some(&root.path))?
-        && cancel.enabled
+    // Unedited FM27 Preferences cards disable CancelButton and close via close-button or BackButton.
+    for btn_name in ["CancelButton", "close-button", "BackButton"] {
+        if let Some(el) = named(btn_name, Some(&root.path))? {
+            if el.enabled {
+                press_expected(&el, btn_name)?;
+                wait_for_panel_closed(CARD, CARD)?;
+                return Ok(true);
+            }
+            if let Some(inner) = shown(json!({"under": el.path, "type": "SIButton", "limit": 5}))?
+                .into_iter()
+                .find(|b| b.enabled)
+            {
+                bridge::ui_press(&inner.path, inner.name.as_deref(), false)?;
+                wait_for_panel_closed(CARD, CARD)?;
+                return Ok(true);
+            }
+        }
+    }
+    // Fallback: top-level close-button on the card's header outside the named subtree if any.
+    if let Some(el) = shown(json!({"name": "close-button", "limit": 5}))?
+        .into_iter()
+        .find(|b| b.enabled && (root.contains(b) || b.under(CARD)))
     {
-        press_expected(&cancel, "CancelButton")?;
+        press_expected(&el, "close-button")?;
         wait_for_panel_closed(CARD, CARD)?;
         return Ok(true);
     }
@@ -411,50 +431,180 @@ fn reopen_after_confirmation() -> Result<Element, ToolError> {
     }
     Err(not_confirmed(CARD, message).next("Inspect the language before retrying."))
 }
-pub fn preferences_set(args: &Value) -> ToolResult {
-    let want = args["language"]
+/// Language-neutral FM27 `FormatsPreferencesBlock` container names (#405, ADR 0012).
+/// Each block owns a single enabled `SelectionField` (`SIDropdown`).
+const FORMAT_BLOCKS: [(&str, &str); 12] = [
+    ("currency", "CurrencyPreferencesBlock"),
+    ("wages", "WagesPreferencesBlock"),
+    ("temperature", "TemperaturePreferencesBlock"),
+    ("height", "HeightPreferencesBlock"),
+    ("short_distance", "ShortDistancePreferencesBlock"),
+    ("long_distance", "LongDistancePreferencesBlock"),
+    ("date_format", "FormatPreferencesBlock"),
+    ("date_separator", "SeparatorPreferencesBlock"),
+    ("decimal_symbol", "DecimalSymbolPreferencesBlock"),
+    (
+        "digit_grouping_symbol",
+        "DigitGroupingSymbolPreferencesBlock",
+    ),
+    ("positive_finance", "PositivePreferencesBlock"),
+    ("negative_finance", "NegativePreferencesBlock"),
+];
+
+fn block_name_for(setting: &str) -> Option<&'static str> {
+    FORMAT_BLOCKS
+        .iter()
+        .find(|(key, _)| *key == setting)
+        .map(|(_, block)| *block)
+}
+
+fn format_block_field(root: &Element, block_name: &str) -> Result<Option<Element>, ToolError> {
+    let mut fields = Vec::new();
+    for block in crate::game::ui::find(json!({"under": root.path, "name": block_name}))? {
+        fields.extend(
+            shown(json!({"under": block.path, "name": "SelectionField"}))?
+                .into_iter()
+                .filter(|f| f.enabled),
+        );
+    }
+    one(fields, block_name)
+}
+
+fn read_field_labeled(f: &Element, setting: &str) -> Result<String, ToolError> {
+    let mut values: Vec<String> = shown(json!({"under": f.path, "type": "SIText", "limit": 16}))?
+        .iter()
+        .filter_map(visible_text)
+        .collect();
+    if let Some(s) = visible_text(f) {
+        values.push(s);
+    }
+    values.sort();
+    values.dedup();
+    if values.len() == 1 {
+        Ok(values.remove(0))
+    } else {
+        Err(not_confirmed(
+            CARD,
+            format!("the {setting} SelectionField has no unique visible value"),
+        ))
+    }
+}
+
+fn same_setting(setting: &str, actual: &str, want: &str) -> bool {
+    if setting == "language" {
+        same(actual, want)
+    } else {
+        labels::norm(actual) == labels::norm(want)
+    }
+}
+
+fn setting_option(
+    setting: &str,
+    els: Vec<Element>,
+    want: &str,
+) -> Result<Option<Element>, ToolError> {
+    if setting == "language" {
+        return option(els, want);
+    }
+    one(
+        els.into_iter()
+            .filter(|e| {
+                e.enabled && visible_text(e).is_some_and(|s| same_setting(setting, &s, want))
+            })
+            .collect(),
+        setting,
+    )
+}
+
+fn setting_field(root: &Element, setting: &str) -> Result<Element, ToolError> {
+    if setting == "language" {
+        return field(root);
+    }
+    // Ensure Detailed -> Formats is active before looking up the named block.
+    let _ = field(root)?;
+    let block_name = block_name_for(setting).ok_or_else(|| {
+        ToolError::invalid(
+            format!("unknown preference {setting:?}"),
+            "Pass language or a supported Formats preference.",
+        )
+    })?;
+    wait_for(CARD, block_name, || format_block_field(root, block_name))
+}
+
+/// Read the client's current Preferences -> Detailed -> Formats settings without mutating anything
+/// (#405). Closes the card via CancelButton if this call opened it.
+pub fn preferences_read(_args: &Value) -> ToolResult {
+    let already_open = panel_open(CARD)?;
+    let card = if already_open {
+        named_wait(CARD, None)?
+    } else {
+        open()?
+    };
+    let lang_el = field(&card)?;
+    let language = read_field(&lang_el)?;
+    let mut formats = serde_json::Map::new();
+    formats.insert("language".into(), json!(language));
+    for (key, block_name) in FORMAT_BLOCKS {
+        if let Some(el) = format_block_field(&card, block_name)? {
+            if let Ok(val) = read_field_labeled(&el, key) {
+                formats.insert(key.into(), json!(val));
+            }
+        }
+    }
+    let closed = if already_open {
+        false
+    } else {
+        close_readback_if_possible(&card)?
+    };
+    Ok(json!({
+        "language": language,
+        "formats": Value::Object(formats),
+        "preferences_left_open": if already_open { true } else { !closed },
+    }))
+}
+
+fn requested_settings(args: &Value) -> Result<Vec<(&'static str, String)>, ToolError> {
+    let mut wanted = Vec::new();
+    if let Some(lang) = args["language"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            ToolError::invalid(
-                "language is required",
-                "Pass the displayed language or its English name, e.g. Português or Portuguese.",
-            )
-        })?;
-    // The common guard normally returns the preview without even requesting game_state.
-    if args["apply"].as_bool() != Some(true) {
-        return Ok(json!({"applied":false,"dry_run":true,"planned":{"language":want}}));
+    {
+        wanted.push(("language", lang.to_owned()));
     }
-    if panel_open(CARD)? {
-        return Err(not_confirmed(
-            CARD,
-            "Preferences is already open; finish or cancel any unsaved edits before calling apply",
+    for (key, _) in FORMAT_BLOCKS {
+        if let Some(val) = args[key].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            wanted.push((key, val.to_owned()));
+        }
+    }
+    if wanted.is_empty() {
+        return Err(ToolError::invalid(
+            "at least one preference setting is required",
+            "Pass language, currency, wages, temperature, height, short_distance, long_distance, date_format, date_separator, decimal_symbol, digit_grouping_symbol, positive_finance, or negative_finance.",
         ));
     }
-    let card = open()?;
-    let current = field(&card)?;
-    let previous = read_field(&current)?;
-    if same(&previous, want) {
-        let closed = close_readback_if_possible(&card)?;
-        return Ok(
-            json!({"applied":false,"changed":false,"verified":true,"previous":previous,"language":previous,"preferences_left_open":!closed}),
-        );
-    }
+    Ok(wanted)
+}
+
+fn stage_setting(card: &Element, setting: &str, want: &str) -> Result<(), ToolError> {
+    let current = setting_field(card, setting)?;
     let before: Vec<_> = shown(json!({"name":"FloatingElement","limit":20}))?
         .into_iter()
         .filter(|e| e.children > 0)
         .map(|e| e.path)
         .collect();
     press_expected(&current, "SelectionField")?;
-    let menu = wait_for(CARD, "the language field opening its menu", || {
-        options_after(&before)
-    })?;
+    let menu = wait_for(
+        CARD,
+        &format!("the {setting} field opening its menu"),
+        || options_after(&before),
+    )?;
     let entry = wait_for(
         CARD,
-        "the requested exact language in the selection menu",
+        &format!("the requested exact {setting} option in the selection menu"),
         || {
-            option(
+            setting_option(
+                setting,
                 shown(json!({"under":menu.path,"type":"SIText","limit":200}))?,
                 want,
             )
@@ -463,13 +613,67 @@ pub fn preferences_set(args: &Value) -> ToolResult {
     let expect = visible_text(&entry)
         .ok_or_else(|| not_confirmed(CARD, "selected option lost its label"))?;
     press_expected(&entry, &expect)?;
-    // Reacquire the field: the dropdown press can rebuild it. Never confirm a
-    // partially matched language or a form that did not actually take the selection.
-    let f = field(&card)?;
-    wait_for(CARD, "the requested language staged in its field", || {
-        let observed = read_field(&f)?;
-        Ok(same(&observed, want).then_some(()))
-    })?;
+    // Reacquire the field: the dropdown press can rebuild it.
+    let f = setting_field(card, setting)?;
+    wait_for(
+        CARD,
+        &format!("the requested {setting} staged in its field"),
+        || {
+            let observed = read_field_labeled(&f, setting)?;
+            Ok(same_setting(setting, &observed, want).then_some(()))
+        },
+    )?;
+    Ok(())
+}
+
+pub fn preferences_set(args: &Value) -> ToolResult {
+    let wanted = requested_settings(args)?;
+    let mut planned = serde_json::Map::new();
+    for (k, v) in &wanted {
+        planned.insert((*k).into(), json!(v));
+    }
+    // The common guard normally returns the preview without even requesting game_state.
+    if args["apply"].as_bool() != Some(true) {
+        return Ok(json!({"applied":false,"dry_run":true,"planned":Value::Object(planned)}));
+    }
+    if panel_open(CARD)? {
+        return Err(not_confirmed(
+            CARD,
+            "Preferences is already open; finish or cancel any unsaved edits before calling apply",
+        ));
+    }
+    let card = open()?;
+    let mut previous_values = Vec::new();
+    let mut to_change = Vec::new();
+    for (setting, want) in &wanted {
+        let current = setting_field(&card, setting)?;
+        let prev = read_field_labeled(&current, setting)?;
+        if !same_setting(setting, &prev, want) {
+            to_change.push((*setting, want.clone(), prev.clone()));
+        }
+        previous_values.push((*setting, prev));
+    }
+    if to_change.is_empty() {
+        let closed = close_readback_if_possible(&card)?;
+        let mut updated = serde_json::Map::new();
+        for (setting, prev) in &previous_values {
+            updated.insert((*setting).into(), json!({"previous": prev, "value": prev}));
+        }
+        let mut reply = serde_json::Map::new();
+        reply.insert("applied".into(), json!(false));
+        reply.insert("changed".into(), json!(false));
+        reply.insert("verified".into(), json!(true));
+        reply.insert("updated".into(), Value::Object(updated));
+        reply.insert("preferences_left_open".into(), json!(!closed));
+        if let Some((_, prev_lang)) = previous_values.iter().find(|(k, _)| *k == "language") {
+            reply.insert("previous".into(), json!(prev_lang));
+            reply.insert("language".into(), json!(prev_lang));
+        }
+        return Ok(Value::Object(reply));
+    }
+    for (setting, want, _) in &to_change {
+        stage_setting(&card, setting, want)?;
+    }
     let confirm = named_wait("ConfirmButton", Some(&card.path))?;
     if !confirm.enabled {
         return Err(not_confirmed(
@@ -479,17 +683,46 @@ pub fn preferences_set(args: &Value) -> ToolResult {
     }
     press_expected(&confirm, "ConfirmButton")?;
     let fresh = reopen_after_confirmation()?;
-    let actual = read_field(&field(&fresh)?)?;
-    if !same(&actual, want) {
-        return Err(not_confirmed(
-            CARD,
-            format!("requested {want:?}; the reopened Preferences shows {actual:?}"),
-        ));
+    let mut updated = serde_json::Map::new();
+    let mut actual_lang: Option<String> = None;
+    for (setting, want) in &wanted {
+        let actual = read_field_labeled(&setting_field(&fresh, setting)?, setting)?;
+        if !same_setting(setting, &actual, want) {
+            return Err(not_confirmed(
+                CARD,
+                format!("requested {setting}={want:?}; the reopened Preferences shows {actual:?}"),
+            ));
+        }
+        let prev = previous_values
+            .iter()
+            .find(|(k, _)| k == setting)
+            .map(|(_, p)| p.clone())
+            .unwrap_or_default();
+        if *setting == "language" {
+            actual_lang = Some(actual.clone());
+        }
+        updated.insert(
+            (*setting).into(),
+            json!({"previous": prev, "value": actual}),
+        );
     }
     let closed = close_readback_if_possible(&fresh)?;
-    Ok(
-        json!({"applied":true,"changed":true,"verified":true,"previous":previous,"language":actual,"preferences_left_open":!closed}),
-    )
+    let mut reply = serde_json::Map::new();
+    reply.insert("applied".into(), json!(true));
+    reply.insert("changed".into(), json!(true));
+    reply.insert("verified".into(), json!(true));
+    reply.insert("updated".into(), Value::Object(updated));
+    reply.insert("preferences_left_open".into(), json!(!closed));
+    if let Some(actual) = actual_lang {
+        let prev_lang = previous_values
+            .iter()
+            .find(|(k, _)| *k == "language")
+            .map(|(_, p)| p.clone())
+            .unwrap_or_default();
+        reply.insert("previous".into(), json!(prev_lang));
+        reply.insert("language".into(), json!(actual));
+    }
+    Ok(Value::Object(reply))
 }
 #[cfg(test)]
 mod tests {
@@ -1116,5 +1349,137 @@ mod tests {
                 2
             );
         }
+    }
+
+    #[test]
+    fn preferences_read_and_set_cover_formats_blocks_dry_run_and_readback() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer};
+        use crate::game::ui::fake;
+
+        // Dry run accepts non-language settings and rejects empty input.
+        assert!(preferences_set(&json!({"apply": false})).is_err());
+        let dry =
+            preferences_set(&json!({"currency": "Euro", "wages": "Per Year", "apply": false}))
+                .unwrap();
+        assert_eq!(dry["dry_run"], json!(true));
+        assert_eq!(dry["planned"]["currency"], json!("Euro"));
+        assert_eq!(dry["planned"]["wages"], json!("Per Year"));
+
+        let mut menu = false;
+        let mut card = false;
+        let mut dropdown: Option<&str> = None;
+        let mut saved_wages = "Per Week";
+        let mut staged_wages = saved_wages;
+        let server = ScriptedServer::start(move |line| {
+            let r: Value = serde_json::from_str(line).unwrap();
+            let result = match r["op"].as_str().unwrap() {
+                "game_state" => json!({"open_panels": if card { vec![CARD] } else { vec![] }}),
+                "ui_find" => {
+                    let mut tree = vec![fake::element(
+                        "0/0",
+                        Some("Dropdown"),
+                        "SIDropdown",
+                        None,
+                        &[MENU],
+                    )];
+                    if menu {
+                        tree.push(fake::element("0/1", Some(ROW), "Box", None, &[]));
+                        tree.push(fake::element(
+                            "0/1/0",
+                            None,
+                            "SIText",
+                            Some("Preferences"),
+                            &[ROW],
+                        ));
+                    }
+                    if card {
+                        for (path, name) in [
+                            ("0/2", CARD),
+                            ("0/2/3", "ConfirmButton"),
+                            ("0/2/4", "CancelButton"),
+                        ] {
+                            tree.push(fake::element(path, Some(name), "Box", None, &[]));
+                        }
+                        tree.extend(formats_rows("Game Language", "English"));
+                        // Add CurrencyPreferencesBlock & WagesPreferencesBlock
+                        for (idx, block, val) in [
+                            (10, "CurrencyPreferencesBlock", "Euro"),
+                            (11, "WagesPreferencesBlock", staged_wages),
+                        ] {
+                            let bp = format!("0/2/2/1/0/{idx}");
+                            let fp = format!("{bp}/0");
+                            tree.push(fake::element(&bp, Some(block), "Box", None, &[CARD]));
+                            tree.push(fake::element(
+                                &fp,
+                                Some("SelectionField"),
+                                "SIDropdown",
+                                None,
+                                &[block],
+                            ));
+                            tree.push(fake::element(
+                                &format!("{fp}/0"),
+                                Some("text"),
+                                "SIText",
+                                Some(val),
+                                &["SelectionField", block],
+                            ));
+                        }
+                        if dropdown == Some("wages") {
+                            let mut f =
+                                fake::element("0/5", Some("FloatingElement"), "Box", None, &[]);
+                            f["children"] = json!(1);
+                            tree.push(f);
+                            tree.push(fake::element(
+                                "0/5/0",
+                                None,
+                                "SIText",
+                                Some("Per Year"),
+                                &["FloatingElement"],
+                            ));
+                        }
+                    }
+                    fake::find(&tree, &r)
+                }
+                "ui_press" => {
+                    match r["path"].as_str().unwrap() {
+                        "0/0" => menu = true,
+                        "0/1/0" => {
+                            menu = false;
+                            card = true;
+                            staged_wages = saved_wages;
+                        }
+                        "0/2/2/1/0/11/0" => dropdown = Some("wages"),
+                        "0/5/0" => {
+                            staged_wages = "Per Year";
+                            dropdown = None;
+                        }
+                        "0/2/3" => {
+                            saved_wages = staged_wages;
+                            card = false;
+                        }
+                        "0/2/4" => card = false,
+                        p => panic!("unexpected press {p}"),
+                    }
+                    json!({})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            json!({"id": r["id"], "ok": true, "result": result}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        let read = preferences_read(&json!({})).unwrap();
+        assert_eq!(read["language"], json!("English"));
+        assert_eq!(read["formats"]["currency"], json!("Euro"));
+        assert_eq!(read["formats"]["wages"], json!("Per Week"));
+        assert_eq!(read["preferences_left_open"], json!(false));
+
+        let set = preferences_set(&json!({"wages": "Per Year", "apply": true})).unwrap();
+        assert_eq!(set["applied"], json!(true));
+        assert_eq!(set["changed"], json!(true));
+        assert_eq!(set["verified"], json!(true));
+        assert_eq!(set["updated"]["wages"]["previous"], json!("Per Week"));
+        assert_eq!(set["updated"]["wages"]["value"], json!("Per Year"));
+        assert_eq!(set["preferences_left_open"], json!(false));
     }
 }

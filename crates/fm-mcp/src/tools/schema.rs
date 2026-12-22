@@ -2672,13 +2672,29 @@ pub fn list() -> Vec<Value> {
                 "scroll_offset":{"type":"integer","minimum":0,"description":"Optional scroll position in the rendered search results (0 = top)."}
             }),
         ),
-        tool_requiring(
+        tool(
+            "game_preferences_read",
+            "Read the client's current Preferences -> Detailed -> Formats settings (language, currency, wage period, temperature, height, distances, date format/separator, numeric/finance formats) without mutating anything. Read-only.",
+            json!({}),
+        ),
+        tool(
             "game_preferences_set",
-            "Change the client display language only. Default previews without opening any panel. Apply uses a fresh Preferences card and verifies the value in a newly reopened card; refuses pre-existing unsaved edits.",
+            "Change client display preferences (language, currency, wages, temperature, height, short_distance, long_distance, date_format, date_separator, decimal_symbol, digit_grouping_symbol, positive_finance, negative_finance). Pass at least one field. Default (apply: false) previews without opening any panel. Apply uses a fresh Preferences card and verifies every updated value in a newly reopened card; refuses pre-existing unsaved edits.",
             json!({
-                "language":{"type":"string","minLength":1,"description":"Exact language option as displayed in the game (e.g. English)."}
+                "language":{"type":"string","minLength":1,"description":"Exact language option as displayed in the game (e.g. English, Português)."},
+                "currency":{"type":"string","minLength":1,"description":"Exact currency option as displayed in Formats -> Currency."},
+                "wages":{"type":"string","minLength":1,"description":"Exact wage display period option as displayed in Formats -> Wages (e.g. Per Week, Per Year, Semanal, Anual)."},
+                "temperature":{"type":"string","minLength":1,"description":"Exact temperature unit option as displayed in Formats -> Temperature."},
+                "height":{"type":"string","minLength":1,"description":"Exact height unit option as displayed in Formats -> Height."},
+                "short_distance":{"type":"string","minLength":1,"description":"Exact short distance unit option as displayed in Formats -> Short Distance."},
+                "long_distance":{"type":"string","minLength":1,"description":"Exact long distance unit option as displayed in Formats -> Long Distance."},
+                "date_format":{"type":"string","minLength":1,"description":"Exact date format option as displayed in Formats -> Dates -> Format."},
+                "date_separator":{"type":"string","minLength":1,"description":"Exact date separator option as displayed in Formats -> Dates -> Separator."},
+                "decimal_symbol":{"type":"string","minLength":1,"description":"Exact decimal symbol option as displayed in Formats -> Numerics -> Decimal Symbol."},
+                "digit_grouping_symbol":{"type":"string","minLength":1,"description":"Exact digit grouping symbol option as displayed in Formats -> Numerics -> Digit Grouping Symbol."},
+                "positive_finance":{"type":"string","minLength":1,"description":"Exact positive financial format option as displayed in Formats -> Finances -> Positive."},
+                "negative_finance":{"type":"string","minLength":1,"description":"Exact negative financial format option as displayed in Formats -> Finances -> Negative."}
             }),
-            json!(["language"]),
         ),
         tool(
             "game_youth_candidates_read",
@@ -4431,9 +4447,17 @@ pub fn output(name: &str) -> Value {
             "scope":{"type":"string"},"observed_name_cells":{"type":"integer"},
             "scroll_offset":{"type":["number","null"]},"scroll_max":{"type":["number","null"]},"note":{"type":"string"}
         }),
+        "game_preferences_read" => json!({
+            "language":{"type":["string","null"]},
+            "formats":{"type":"object"},
+            "preferences_left_open":{"type":"boolean"}
+        }),
         "game_preferences_set" => json!({
             "applied":{"type":"boolean"},"changed":{"type":"boolean"},"verified":{"type":"boolean"},
-            "previous":{"type":"string"},"language":{"type":"string"},"preferences_left_open":{"type":"boolean"}
+            "dry_run":{"type":"boolean"},"planned":{"type":"object"},
+            "previous":{"type":"string"},"language":{"type":"string"},
+            "updated":{"type":"object"},
+            "preferences_left_open":{"type":"boolean"}
         }),
         "game_youth_candidates_read" => json!({
             "stage": {"type": "string", "description": "preview before the intake day, candidates from it, unknown otherwise."},
