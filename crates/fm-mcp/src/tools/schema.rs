@@ -2555,9 +2555,9 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "game_expiring_contracts_read",
-            "Screen only rendered Player Search rows for another club in a named league within an inclusive calendar-month window. Does not change recruitment filters or query hidden contracts.",
-            json!({"league": {"type": "string", "description": "Exact displayed competition name.", "minLength": 1}, "managed_club": {"type": "string", "description": "Exact displayed name of your managed club; its players are excluded.", "minLength": 1}, "as_of": {"type": "string", "description": "Displayed in-game date in YYYY-MM-DD, not the computer clock.", "minLength": 10, "maxLength": 10}, "months": {"type": "integer", "minimum": 1, "maximum": 24, "default": 6, "description": "Inclusive calendar-month horizon, clipped to month end."}, "date_order": {"type": "string", "description": "Order used in FM for numeric dates with slashes; omit to accept ISO dates only.", "enum": ["dmy", "mdy"]}}),
-            json!(["league", "managed_club", "as_of"]),
+            "Screen rendered Player Search rows for other clubs within an inclusive calendar-month window (optionally filtered by exact displayed league when a Division column is rendered). Automatically switches ViewDropdown to the Contract/Contrato view when the active view lacks contract expiry dates. Does not change search filters or query hidden contracts.",
+            json!({"league": {"type": "string", "description": "Optional exact displayed competition name (requires a Division column in the rendered view; omit to screen all rendered clubs in the Contract view).", "minLength": 1}, "managed_club": {"type": "string", "description": "Exact displayed name of your managed club; its players are excluded.", "minLength": 1}, "as_of": {"type": "string", "description": "Displayed in-game date in YYYY-MM-DD, not the computer clock.", "minLength": 10, "maxLength": 10}, "months": {"type": "integer", "minimum": 1, "maximum": 24, "default": 6, "description": "Inclusive calendar-month horizon, clipped to month end."}, "date_order": {"type": "string", "description": "Order used in FM for numeric dates with slashes; omit to accept ISO dates only.", "enum": ["dmy", "mdy"]}}),
+            json!(["managed_club", "as_of"]),
         ),
         tool_requiring(
             "game_shortlists_list",
@@ -4386,7 +4386,7 @@ pub fn output(name: &str) -> Value {
             json!({"player":{"type":"string","description":"Name as displayed in the open report heading."},"requested_player":{"type":"string"},"name_match":{"type":"string","enum":["exact_title","compatible_abbreviation"]},"fields":{"type":"object"},"not_rendered":{"type":"array","items":{"type":"string"}},"scope":{"type":"string"}})
         }
         "game_expiring_contracts_read" => {
-            json!({"league":{"type":"string"},"excluded_club":{"type":"string"},"observed":{"type":"integer"},"unclassified":{"type":"integer"},"players":{"type":"array","items":{"type":"object"}},"from":{"type":"string"},"through":{"type":"string"},"scope":{"type":"string"}})
+            json!({"league":{"type":["string","null"]},"excluded_club":{"type":"string"},"observed":{"type":"integer"},"unclassified":{"type":"integer"},"players":{"type":"array","items":{"type":"object"}},"from":{"type":"string"},"through":{"type":"string"},"scope":{"type":"string"},"view_switched":{"type":"boolean"}})
         }
         "game_shortlists_list" | "game_shortlist_select" => {
             json!({"active":{"type":"string"},"previous":{"type":"string"},"selectable":{"type":"array","items":{"type":"string"}},"changed":{"type":"boolean"},"verified":{"type":"boolean"},"scope":{"type":"string"}})
