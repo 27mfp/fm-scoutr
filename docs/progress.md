@@ -27,6 +27,8 @@ and many flows have live evidence in both Portuguese and English.
   `game_advice_apply`) enforce count-agreement via `planned_count` / `expect`. Proven live in
   Portuguese and English on 2026-12-05 (`game_state.is_live_match`, default dry-run, `expect`
   count-mismatch refusal, and `apply: true` write + read-back). See the [MCP guide](mcp.md#preview-and-apply) for the current tool contract.
+- **Language convention change (2026-12-23):** from here on, a row's `done` needs live proof in **English only**; the Portuguese pass is no longer required and existing PT-only or PT+EN evidence stands as it is. The client-language tooling (string-table resolution, PT/EN label fallbacks) stays unchanged — only the proof bar moves. The trials row now needs just its EN run.
+
 - **Arsenal playthrough ([#163](https://github.com/27mfp/fm-scoutr/issues/163), 2026-12-09)**: a 534-day career run only through the tools,
   in Portuguese until 1 June 2027 and then in English. In the English phase 52 distinct tools
   returned successful calls; 34 of 1,710 calls returned a tool error (2.0%). All 17 core reads
