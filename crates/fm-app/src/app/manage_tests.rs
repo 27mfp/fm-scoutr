@@ -849,6 +849,56 @@ fn command_palette_opens_with_ctrl_k_and_closes_with_escape(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn command_palette_enter_opens_tabs_and_settings_and_clears_query(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("command-palette-enter");
+    let (view, cx) = open(cx, catalog.clone());
+    drain_workers(&view, cx, |this| !this.scanning);
+
+    cx.simulate_keystrokes("ctrl-k");
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        view.update(app, |this, cx| {
+            this.palette_input.update(cx, |input, cx| {
+                input.set_value(String::from("settings"), window, cx);
+            });
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        view.update(app, |this, cx| this.palette_enter(window, cx));
+    });
+    cx.run_until_parked();
+    assert!(!cx.update(|_, app| view.read(app).palette_open));
+    assert!(cx.update(|_, app| view.read(app).show_settings));
+
+    // Reopening starts with an empty query rather than the previous one.
+    cx.simulate_keystrokes("ctrl-k");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| view.read(app).palette_input.read(app).value().to_string()),
+        ""
+    );
+    cx.update(|window, app| {
+        view.update(app, |this, cx| {
+            this.palette_input.update(cx, |input, cx| {
+                input.set_value(String::from("fixtures"), window, cx);
+            });
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        view.update(app, |this, cx| this.palette_enter(window, cx));
+    });
+    cx.run_until_parked();
+    assert!(!cx.update(|_, app| view.read(app).palette_open));
+    assert_eq!(cx.update(|_, app| view.read(app).view), View::Fixtures);
+
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
 fn manage_structured_forms_2d_pitch_all_new_boards_autopoll_and_pending(cx: &mut TestAppContext) {
     let catalog = scratch_catalog("manage-wave2-boards");
     let display_path = catalog.with_extension("display.json");

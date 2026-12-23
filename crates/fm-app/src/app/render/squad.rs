@@ -247,8 +247,10 @@ impl FmScoutr {
             return panel.child(ui::muted_xs(m, cx)).into_any_element();
         }
         let t = cx.theme();
-        let mut pitch = ui::card(cx).id("best-xi-pitch-scroll").max_h(px(240.));
-        pitch = pitch.overflow_y_scroll().gap_1p5().p_2().bg(t.background);
+        // All five lines (GK through ATK) must be visible at once: the old 240 px cap
+        // pushed the goalkeeper row below the fold.
+        let mut pitch = ui::card(cx).id("best-xi-pitch-scroll");
+        pitch = pitch.gap_1p5().p_2().bg(t.background);
         for (ri, lbl) in [(4u8, "ATK"), (3, "AM"), (2, "MID"), (1, "DEF"), (0, "GK")] {
             let f = |s: &&tactical_ai::AssignedSlot| s.slot.pitch_row == ri;
             let mut slots: Vec<_> = r.starters.iter().filter(f).collect();

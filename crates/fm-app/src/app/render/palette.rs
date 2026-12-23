@@ -241,6 +241,10 @@ impl FmScoutr {
                 }
             };
             input.update(cx, |s, cx| {
+                // A fresh opening starts empty; the previous query would otherwise stick.
+                if !s.value().is_empty() {
+                    s.set_value(String::new(), w, cx);
+                }
                 s.set_placeholder(hint, w, cx);
                 focus_input(s, w, cx);
             });
@@ -383,7 +387,9 @@ impl FmScoutr {
             .into_any_element()
     }
 
-    /// Enter opens an unambiguous tool, or the top ranked item in explicit tool mode.
+    /// Enter activates the top row of the first result section that holds a match,
+    /// in the order the list renders them: tabs, Settings, actions, players, clubs,
+    /// staff. Tools still open only when unambiguous (or in explicit `>` mode).
     /// Never submit form arguments or enable Apply as a side effect of pressing Enter here.
     pub(crate) fn palette_enter(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.palette_open {
@@ -403,10 +409,53 @@ impl FmScoutr {
             return;
         }
         let hits = matching_tools(&self.manage.catalog, q);
-        if let Some(first) = hits.first()
-            && (scoped.is_some() || hits.len() == 1 || first.name.eq_ignore_ascii_case(q))
-        {
-            self.open_palette_tool(first.name, w, cx);
+        if scoped.is_some() {
+            if let Some(first) = hits.first() {
+                self.open_palette_tool(first.name, w, cx);
+            }
+            return;
+        }
+        let ql = raw.to_lowercase();
+        for v in View::ALL {
+            let (lbl, hint) = (self.tr(v.label()), v.shortcut_hint());
+            if [v.label(), lbl, v.slug(), hint].iter().any(|s| mq(s, &ql)) {
+                self.pal_go(v, cx);
+                return;
+            }
+        }
+        let sl = self.tr("Settings");
+        if mq("Settings", &ql) || mq(sl, &ql) {
+            self.pal_close(true, cx);
+            return;
+        }
+        if !hits.is_empty() {
+            if let Some(first) = hits.first()
+                && (hits.len() == 1 || first.name.eq_ignore_ascii_case(&raw))
+            {
+                self.open_palette_tool(first.name, w, cx);
+            }
+            return;
+        }
+        let (p, c) = (self.players.clone(), self.clubs_catalog.rows.clone());
+        let s = self.staff_catalog.rows.clone();
+        let (ps, cs, ss) = {
+            let (p, c, s) = self.palette_cache.query(&ql, &p, &c, &s);
+            (p.to_vec(), c.to_vec(), s.to_vec())
+        };
+        if let Some((ord, row)) = ps.first() {
+            self.pal_go(View::Players, cx);
+            self.open_player_profile(*ord, row.clone(), cx);
+            return;
+        }
+        if let Some(row) = cs.first() {
+            self.pal_go(View::Catalog(CatalogView::Clubs), cx);
+            self.open_club_profile(row.clone(), cx);
+            return;
+        }
+        if let Some(row) = ss.first() {
+            self.pal_go(View::Catalog(CatalogView::Staff), cx);
+            self.open_staff_profile(row.clone(), cx);
+            return;
         }
     }
 
