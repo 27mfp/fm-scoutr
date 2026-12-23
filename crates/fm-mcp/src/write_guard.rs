@@ -172,6 +172,7 @@ pub fn is_read_only_call(name: &str, arguments: &Value) -> bool {
                 && !bool_true(arguments, "auto")
         }
         "game_agent_interact" => matches!(str_arg(arguments, "action"), None | Some("list")),
+        "game_dof_target_manage" => matches!(str_arg(arguments, "action"), None | Some("read")),
         "game_player_action" => !has_non_null(arguments, "path"),
         "game_captains_manage" => {
             !has_any_non_null(arguments, &["captain", "vice_captain"])
@@ -240,6 +241,7 @@ fn native_flag(name: &str, arguments: &Value) -> NativeFlag {
             }
         }
         "game_agent_offers_manage" => NativeFlag::ConfirmDryRun,
+        "game_dof_target_manage" => NativeFlag::ApplyDryRun,
         "game_transferroom_manage" => NativeFlag::ApplyDryRun,
         "game_agent_interact" => NativeFlag::ApplyDryRun,
         "game_match_sub"
