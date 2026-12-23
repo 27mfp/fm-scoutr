@@ -1235,7 +1235,9 @@ pub(crate) fn offer_to_clubs_listed(player: &str) -> Result<bool, ToolError> {
     Ok(true)
 }
 
-pub(crate) const TRIAL_FOLDER: [&str; 2] = ["Período de Experiência", "Trial Period"];
+/// The transfer folder's trial submenu. The English client names it "Offer Trial" (live 2026-12-23,
+/// `Aurelio Nunes - Houston Dynamo`, FM27 `27314995`: the folder lists `1 Week` .. `4 Weeks`).
+pub(crate) const TRIAL_FOLDER: [&str; 2] = ["Período de Experiência", "Offer Trial"];
 /// The entry that withdraws a trial offer already sent (`Transferência → Retirar Oferta de Teste`,
 /// listed live on 2026-12-09 but never pressed). It shares the transfer-offer withdrawal ActionID.
 pub(crate) const TRIAL_WITHDRAW_ENTRY: [&str; 2] =
@@ -1995,7 +1997,7 @@ mod tests {
         assert_eq!(offer.len(), 3);
         assert!(offer[0].iter().any(|l| l == "Transferência"));
         assert!(offer[1].iter().any(|l| l == "Período de Experiência"));
-        assert!(offer[1].iter().any(|l| l == "Trial Period"));
+        assert!(offer[1].iter().any(|l| l == "Offer Trial"));
         assert!(offer[2].iter().any(|l| l == "2 Semanas"));
         assert!(offer[2].iter().any(|l| l == "2 Weeks"));
         let end = Trial::End.steps().unwrap();
