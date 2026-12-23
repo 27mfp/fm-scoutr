@@ -31,7 +31,7 @@ env:
 
 jobs:
   # One job, one dependency build. Two jobs compiled the shared dependencies twice, kept two caches,
-  # and linted the headless crates twice; the window's X11 headers are a few seconds of apt.
+  # and linted the headless crates twice; the windows' headers are a few seconds of apt.
   ci:
     name: fmt, test, build, clippy
     # Drafts wait: `ready_for_review` above starts the run when the author says it is worth one.
@@ -54,14 +54,34 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
 
-      - name: X11 and input headers
+      # Two windows, two sets of headers: gpui links X11 and xkbcommon, and fm-desktop's Tauri v2
+      # window links GTK 3 and WebKitGTK 4.1 (which brings libsoup 3 and JavaScriptCore). librsvg2
+      # is the rest of Tauri's documented Linux prerequisite list.
+      - name: X11, input and WebKit headers
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxcb-randr0-dev libxcb-shm0-dev libxcb-xkb-dev \
             libxkbcommon-dev libxkbcommon-x11-dev \
-            libxau-dev libxdmcp-dev libx11-xcb-dev
+            libxau-dev libxdmcp-dev libx11-xcb-dev \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev librsvg2-dev
+
+      # fm-desktop embeds `ui/dist` at compile time and the directory is not in the repository, so
+      # the frontend is built before anything that compiles the window — including its tests.
+      # Bun is pinned the way Rust is: an unpinned release could change what `bun test` runs.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+
+      - name: UI
+        working-directory: ui
+        run: |
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun test
+          bun run build
 
       # Caches the dependencies, not this workspace's crates: a fresh checkout gives every source
       # file a new mtime, so those rebuild regardless. What it saves is the few hundred crates
@@ -83,12 +103,14 @@ jobs:
         run: cargo test --locked --workspace
 
       # The binaries a user runs, as opposed to the test harnesses. The workspace-wide test step
-      # unifies features across all five crates; building `fm` and `fm-mcp` on their own proves
-      # they do not lean on a feature only the window turns on.
+      # unifies features across all seven crates; building `fm` and `fm-mcp` on their own proves
+      # they do not lean on a feature only a window turns on. `fm-scoutr-next` is built on its own
+      # so the embedded frontend and its default `custom-protocol` feature are proven too.
       - name: Build the binaries
         run: |
           cargo build --locked --bins -p fm-cli -p fm-mcp
           cargo build --locked -p fm-app
+          cargo build --locked -p fm-desktop
 
       # Clippy's deny-level lints only. The warnings are not errors, deliberately: a style gate
       # nobody has cleaned up is a gate that is red from its first run.

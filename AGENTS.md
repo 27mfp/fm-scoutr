@@ -1,12 +1,14 @@
 # AGENTS.md
 
-Scoutr reads and writes Football Manager saves: a Rust workspace of five crates, plus a C# plugin
+Scoutr reads and writes Football Manager saves: a Rust workspace of seven crates, plus a C# plugin
 that runs inside the game.
 
 ## Layout
 
 `fm-core` save reader and writer · `fm-store` SQLite catalog · `fm-cli` (the `fm` binary) ·
-`fm-app` (the GPUI window, `fm-scoutr`) · `fm-mcp` MCP server. Beside them: `plugin/` the C#
+`fm-app` (the GPUI window, `fm-scoutr`) · `fm-desktop` (the Tauri v2 window, `fm-scoutr-next`, with
+its React frontend in `ui/`) · `fm-chat` (the agent chat runtime both windows share) · `fm-mcp` MCP
+server. Beside them: `plugin/` the C#
 plugin · `desktop/` the desktop fallback driver · `tools/` harnesses and generators · `vendor/xattr` a
 patched dependency. The component diagram and the boundary rules for
 choosing a backend are in `docs/architecture.md`; `docs/README.md` maps every doc.

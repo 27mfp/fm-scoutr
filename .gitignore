@@ -2,6 +2,10 @@
 tools/**/__pycache__
 
 /dist
+/ui/node_modules
+/ui/dist
+/ui/.vite
+/crates/fm-desktop/gen/
 desktop/vptr
 desktop/vptr-protocol.c
 desktop/vptr-protocol.h

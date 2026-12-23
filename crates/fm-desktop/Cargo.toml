@@ -1,0 +1,41 @@
+[package]
+name = "fm-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Ultra-fast, low-RAM Tauri v2 desktop backend for Scoutr."
+
+[lib]
+name = "fm_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fm-scoutr-next"
+path = "src/main.rs"
+
+[features]
+# Embed ../../ui/dist into the binary by default so `cargo build --release` works standalone.
+# For Vite HMR dev mode, pass `--no-default-features` (loads `devUrl` http://localhost:5173).
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+fm-chat = { path = "../fm-chat" }
+fm-core = { path = "../fm-core" }
+fm-mcp = { path = "../fm-mcp" }
+fm-store = { path = "../fm-store" }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+chrono = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+roxmltree = "0.20"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+trash = "5.4.0"
+unicode-normalization = "0.1"
+walkdir = "2"
+agent-client-protocol-schema = { version = "=1.23.1", default-features = false }

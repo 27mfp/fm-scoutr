@@ -19,14 +19,18 @@ for any MCP client, so the open choice is who runs the model and who pays for it
 - **API keys or an OpenAI-compatible endpoint.** Stable and provider-neutral, but the user pays per
   token and Scoutr still owns the agent loop.
 - **The agent the user already has.** The Agent Client Protocol (ACP, JSON-RPC over stdio, by Zed
-  and JetBrains) has adapters for Claude Code and Codex, and Google's Antigravity CLI (`agy acp`) speaks it itself. `session/new` takes the MCP
+  and JetBrains) is spoken natively by OpenCode (`opencode acp`) and Google's Antigravity CLI
+  (`agy acp`), and has official adapters for Claude Code and Codex. `session/new` takes the MCP
   servers the agent should use, permission requests come back to the client, and login stays with
-  each CLI, so a ChatGPT, Claude or Gemini subscription is used the way its vendor supports.
+  each CLI, so an OpenCode, ChatGPT, Claude or Gemini subscription is used the way its vendor
+  supports.
 
 ## Decision
 
-The first Chat is an ACP client. The window starts a chat agent (presets for Claude, Codex and
-Gemini through `agy`; the command is the user's to change) in an empty folder the Chat owns, and gives it one MCP
+The first Chat is an ACP client (extracted into the pure-Rust `fm-chat` crate so any desktop
+shell can host it). The window starts a chat agent (presets for OpenCode first, then Claude,
+Codex, Gemini through `agy`, and Pi; the command is the user's to change) in an empty folder the
+Chat owns, and gives it one MCP
 server: the same `fm-scoutr` executable run as `fm-scoutr mcp [--read-only] [--proposals] [--fog on|off]`, under an `fm_mcp::Policy`:
 
 - the fog of war is pinned to the window's preference; per-call `fog_of_war` and
@@ -46,8 +50,22 @@ The agent is kept to that server's tools in two layers:
   blocked. What it already read cannot be taken back, so this backs the preset fences up rather
   than replacing them. For `agy`, which reports a call running before its hook decides on it, the
   client waits for the call to finish, so a hook refusal is not cut short by a cancelled turn.
-- **Each preset switches off what its adapter lets a client switch off.** Claude
-  (`claude-agent-acp`) gets `_meta.claudeCode.options.tools: []`, which removes its built-in tools,
+- **Each preset switches off what its adapter lets a client switch off.** OpenCode
+  (`opencode acp`, `Fence::OpenCode`) runs a private in-process server that loads
+  `<cwd>/opencode.json` as its highest-priority project config document. Before starting OpenCode,
+  Scoutr writes `<cwd>/opencode.json` with three cooperating controls verified against OpenCode
+  v2.6.6: (1) hard binary `policies` denying `mcp.use`, `skill.use`, `plugin.use`, `websearch.use`,
+  and `tool.use` for `*`, with allow exceptions only for `scoutr-chat` and `scoutr-chat_*` (so
+  personal MCP servers, skills, plugins, web search, and custom primary agents cannot widen access
+  even if an agent carries a wildcard permission); (2) ordered `permissions` denying `*` (which
+  hides built-in shell/file/web tools from the model), asking on `scoutr-chat_*` writes, and
+  allowing only registered read-only `scoutr-chat_<tool>` calls plus `scoutr-chat_chat_propose`;
+  and (3) explicit `disabled: true` stubs under `mcp.servers` for every personal MCP server name
+  listed by `opencode --standalone debug config` (reading server names only, never commands,
+  headers, or secrets). The session also pins `mode` to `"build"` via `session/set_config_option`
+  and holds it against drift, while `guard::Seen::tool_on("scoutr-chat")` accepts OpenCode's
+  normalized `scoutr-chat_<tool>` naming only for registered Scoutr tools (and never `execute`
+  calls). Claude (`claude-agent-acp`) gets `_meta.claudeCode.options.tools: []`, which removes its built-in tools,
   `strictMcpConfig`, which hides the MCP servers the user added to Claude, and `allowedTools` for Scoutr's read-only tools only, and switches to the `default` mode, so a
   write still asks the user even when their settings start Claude in `auto`. Codex
   (`codex-acp`) starts in its `read-only` mode with `CODEX_CONFIG` switching off its shell, web
@@ -84,8 +102,8 @@ every prompt carries a context block (save, managed club, date, view, selection)
   cannot ask the user through it and the fence that was proven stays as it is. This departs from
   the approved design, which had Codex ask through `elicitation/create` and the permission card
   answer it. The card answers `session/request_permission` only.
-- **The mode is held.** For Claude (`default`) and Codex (`read-only`) the client sets the mode
-  after `session/new`. If a `current_mode_update` or a `mode` config update later says the agent
+- **The mode is held.** For OpenCode (`build`), Claude (`default`) and Codex (`read-only`) the
+  client sets the mode after `session/new`. If a `current_mode_update` or a `mode` config update later says the agent
   left it (a slash command, its own plan mode, a setting), the client re-imposes it once. A second
   drift in the same turn, or a re-impose that fails, ends the turn with an error.
 - **`session/load` resumes a conversation.** The load resends what `session/new` sent: the

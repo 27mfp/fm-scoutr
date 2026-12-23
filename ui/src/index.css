@@ -1,0 +1,389 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
+@custom-variant data-horizontal (&:where([data-orientation="horizontal"], [data-horizontal]));
+@custom-variant data-vertical (&:where([data-orientation="vertical"], [data-vertical]));
+@custom-variant data-active (&:where([data-active], [data-active="true"], [data-state="active"]));
+@custom-variant data-checked (&:where([data-checked], [data-checked="true"], [data-state="checked"]));
+@custom-variant data-unchecked (&:where([data-unchecked], [data-state="unchecked"]));
+@custom-variant data-open (&:where([data-open], [data-state="open"]));
+@custom-variant data-closed (&:where([data-closed], [data-state="closed"]));
+@custom-variant data-disabled (&:where([data-disabled], [data-disabled="true"]));
+@custom-variant data-selected (&:where([data-selected], [data-selected="true"]));
+@custom-variant data-highlighted (&:where([data-highlighted], [data-highlighted="true"]));
+@custom-variant data-starting-style (&:where([data-starting-style]));
+@custom-variant data-ending-style (&:where([data-ending-style]));
+@custom-variant data-inset (&:where([data-inset]));
+@custom-variant data-popup-open (&:where([data-popup-open]));
+
+/* ==========================================================================
+   Scoutr Tactical Slate — Design System Tokens
+   Dark theme is default (:root & .dark); crisp Light theme under .light
+   ========================================================================== */
+
+:root,
+.dark {
+  color-scheme: dark;
+
+  /* 3 Layered Dark Surfaces */
+  --bg-canvas: #090b0f;
+  --bg-surface: #0f131a;
+  --bg-elevated: #161c26;
+
+  /* Text Hierarchy */
+  --text-primary: #eef2f7;
+  --text-secondary: #9aa7b8;
+  --text-muted: #647285;
+
+  /* Subtle Hairlines */
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+
+  /* Tactical Accent & Semantic Palette */
+  --accent-emerald: #10b981;
+  --accent-emerald-bright: #34d399;
+  --accent-sky: #38bdf8;
+  --accent-amber: #f59e0b;
+  --accent-rose: #fb7185;
+
+  /* shadcn/ui Base UI semantic variable bridge */
+  --background: #090b0f;
+  --foreground: #eef2f7;
+  --card: #0f131a;
+  --card-foreground: #eef2f7;
+  --popover: #161c26;
+  --popover-foreground: #eef2f7;
+  --primary: #10b981;
+  --primary-foreground: #04130d;
+  --secondary: #161c26;
+  --secondary-foreground: #dbe4ef;
+  --muted: #131923;
+  --muted-foreground: #8c9ab0;
+  --accent: #1a2330;
+  --accent-foreground: #eef2f7;
+  --destructive: #ef4444;
+  --destructive-foreground: #fef2f2;
+  --input: rgba(255, 255, 255, 0.12);
+  --ring: rgba(16, 185, 129, 0.55);
+
+  /* Sidebar Tokens */
+  --sidebar: #0c1016;
+  --sidebar-foreground: #dbe4ef;
+  --sidebar-primary: #10b981;
+  --sidebar-primary-foreground: #04130d;
+  --sidebar-accent: #161e2a;
+  --sidebar-accent-foreground: #eef2f7;
+  --sidebar-border: rgba(255, 255, 255, 0.08);
+  --sidebar-ring: rgba(16, 185, 129, 0.5);
+
+  /* Chart Palette */
+  --chart-1: #10b981;
+  --chart-2: #38bdf8;
+  --chart-3: #f59e0b;
+  --chart-4: #a78bfa;
+  --chart-5: #fb7185;
+
+  --radius: 0.5rem;
+}
+
+.light {
+  color-scheme: light;
+
+  --bg-canvas: #f5f7fa;
+  --bg-surface: #ffffff;
+  --bg-elevated: #eef2f6;
+
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+
+  --border: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.16);
+
+  --accent-emerald: #059669;
+  --accent-emerald-bright: #10b981;
+  --accent-sky: #0284c7;
+  --accent-amber: #d97706;
+  --accent-rose: #e11d48;
+
+  --background: #f5f7fa;
+  --foreground: #0f172a;
+  --card: #ffffff;
+  --card-foreground: #0f172a;
+  --popover: #ffffff;
+  --popover-foreground: #0f172a;
+  --primary: #059669;
+  --primary-foreground: #f8fafc;
+  --secondary: #eef2f6;
+  --secondary-foreground: #1e293b;
+  --muted: #eef2f6;
+  --muted-foreground: #64748b;
+  --accent: #e6edf5;
+  --accent-foreground: #0f172a;
+  --destructive: #dc2626;
+  --destructive-foreground: #fef2f2;
+  --input: rgba(15, 23, 42, 0.14);
+  --ring: rgba(5, 150, 105, 0.45);
+
+  --sidebar: #f0f3f8;
+  --sidebar-foreground: #1e293b;
+  --sidebar-primary: #059669;
+  --sidebar-primary-foreground: #f8fafc;
+  --sidebar-accent: #e4ebf4;
+  --sidebar-accent-foreground: #0f172a;
+  --sidebar-border: rgba(15, 23, 42, 0.08);
+  --sidebar-ring: rgba(5, 150, 105, 0.45);
+
+  --chart-1: #059669;
+  --chart-2: #0284c7;
+  --chart-3: #d97706;
+  --chart-4: #7c3aed;
+  --chart-5: #e11d48;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-elevated: var(--bg-elevated);
+
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+/* ==========================================================================
+   Performance & Scrollbar Discipline (WebKitGTK / NVIDIA friendly)
+   - No heavy backdrop-blur over scrolling lists
+   - content-visibility: auto for dense lists and tables
+   - GPU-only transform / opacity transitions
+   ========================================================================== */
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 44px;
+}
+
+.scrollbar-thin {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.24) transparent;
+}
+
+.scrollbar-thin::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.scrollbar-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.scrollbar-thin::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.24);
+  border-radius: 9999px;
+}
+
+.scrollbar-thin::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(148, 163, 184, 0.42);
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Subtle bottom scroll fade mask used by MessageScrollerViewport */
+.scroll-fade-b {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 14px), transparent 100%);
+}
+
+/* Trace running shimmer animation (GPU-only background-position / opacity) */
+@keyframes scoutr-shimmer {
+  0% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.55;
+  }
+}
+
+.shimmer {
+  animation: scoutr-shimmer 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Compact Markdown styling inside Chat Messages */
+.scoutr-prose {
+  font-size: 0.84rem;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+
+.scoutr-prose > *:first-child {
+  margin-top: 0;
+}
+
+.scoutr-prose > *:last-child {
+  margin-bottom: 0;
+}
+
+.scoutr-prose p {
+  margin: 0.45rem 0;
+}
+
+.scoutr-prose h1,
+.scoutr-prose h2,
+.scoutr-prose h3,
+.scoutr-prose h4 {
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 0.75rem 0 0.35rem;
+  letter-spacing: -0.01em;
+}
+
+.scoutr-prose h3 {
+  font-size: 0.92rem;
+}
+
+.scoutr-prose ul,
+.scoutr-prose ol {
+  margin: 0.4rem 0;
+  padding-left: 1.2rem;
+}
+
+.scoutr-prose ul {
+  list-style-type: disc;
+}
+
+.scoutr-prose ol {
+  list-style-type: decimal;
+}
+
+.scoutr-prose li {
+  margin: 0.15rem 0;
+}
+
+.scoutr-prose code:not(pre code) {
+  font-family: var(--font-mono);
+  font-size: 0.78em;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  padding: 0.1rem 0.32rem;
+  border-radius: 0.3rem;
+}
+
+.scoutr-prose pre {
+  margin: 0.55rem 0;
+  padding: 0.65rem 0.8rem;
+  border-radius: 0.5rem;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  line-height: 1.45;
+}
+
+.scoutr-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.55rem 0;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.scoutr-prose th,
+.scoutr-prose td {
+  padding: 0.32rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+
+.scoutr-prose th {
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+}
+
+.scoutr-prose blockquote {
+  border-left: 2px solid var(--accent-emerald);
+  padding-left: 0.75rem;
+  color: var(--text-secondary);
+  margin: 0.5rem 0;
+}

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/fm-core", "crates/fm-cli", "crates/fm-store", "crates/fm-app", "crates/fm-mcp"]
+members = ["crates/fm-core", "crates/fm-cli", "crates/fm-store", "crates/fm-chat", "crates/fm-app", "crates/fm-desktop", "crates/fm-mcp"]
 
 [workspace.package]
 version = "0.1.0"

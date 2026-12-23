@@ -1,0 +1,19 @@
+[package]
+name = "fm-chat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure-Rust ACP chat client, two-layer agent fencing, and runtime for Scoutr."
+
+[dependencies]
+fm-mcp = { path = "../fm-mcp" }
+fm-store = { path = "../fm-store" }
+agent-client-protocol-schema = { version = "=1.23.1", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+sha2 = "0.10"
+
+[target.'cfg(unix)'.dependencies]
+# Ends a chat agent's whole process group, which `npx` would otherwise leave behind.
+libc = "0.2"
