@@ -205,6 +205,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_budget_adjust",
             "game_work_permit_read",
             "game_trial_read",
+            "game_trial_manage",
             "game_expiring_contracts_read",
             "game_shortlists_list",
             "game_shortlist_select",

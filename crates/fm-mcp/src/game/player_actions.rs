@@ -1235,6 +1235,319 @@ pub(crate) fn offer_to_clubs_listed(player: &str) -> Result<bool, ToolError> {
     Ok(true)
 }
 
+pub(crate) const TRIAL_FOLDER: [&str; 2] = ["Período de Experiência", "Trial Period"];
+/// The entry that withdraws a trial offer already sent (`Transferência → Retirar Oferta de Teste`,
+/// listed live on 2026-12-09 but never pressed). It shares the transfer-offer withdrawal ActionID.
+pub(crate) const TRIAL_WITHDRAW_ENTRY: [&str; 2] =
+    ["Retirar Oferta de Teste", "Withdraw Trial Offer"];
+/// The entry that ends an active trial (`Contrato → Terminar Teste`, live 2026-12-09 in PT).
+pub(crate) const TRIAL_TERMINATE_ENTRY: [&str; 2] = ["Terminar Teste", "Terminate Trial"];
+const TRIAL_TERMINATE_ACTION_ID: &str = "PersonTerminateTrial";
+const TRIAL_STEP: &str = "trial";
+
+/// The duration entries FM lists under the trial folder, one to four weeks, in both languages the
+/// live rows recorded (`1 Semana` live in Portuguese, the plural spelled out).
+fn trial_weeks_entry(weeks: u8) -> Option<[String; 2]> {
+    if !(1..=4).contains(&weeks) {
+        return None;
+    }
+    let (pt, en) = match weeks {
+        1 => ("1 Semana".to_string(), "1 Week".to_string()),
+        n => (format!("{n} Semanas"), format!("{n} Weeks")),
+    };
+    Some([pt, en])
+}
+
+/// What `game_trial_manage` does to a player's trial.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Trial {
+    /// Offer a trial of `weeks` weeks from the transfer folder's trial submenu.
+    Offer { weeks: u8 },
+    /// End a trial the player is already on, from his contract folder.
+    End,
+    /// Withdraw a trial offer already sent, from his transfer folder.
+    Withdraw,
+}
+
+impl Trial {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Offer { .. } => "offer",
+            Self::End => "end",
+            Self::Withdraw => "withdraw",
+        }
+    }
+
+    /// The menu path below the actions menu: each step matches any of its labels. The trial offer
+    /// is the only one three levels deep (`Transferência → Período de Experiência → 1 Semana`).
+    fn steps(self) -> Result<Vec<Vec<String>>, ToolError> {
+        let transfer: Vec<String> = TRANSFER_FOLDER.iter().map(|s| s.to_string()).collect();
+        match self {
+            Self::Offer { weeks } => {
+                let Some(duration) = trial_weeks_entry(weeks) else {
+                    return Err(ToolError::invalid(
+                        "weeks must be 1, 2, 3 or 4",
+                        "Pass weeks between 1 and 4: the game offers only those trial lengths.",
+                    ));
+                };
+                Ok(vec![
+                    transfer,
+                    TRIAL_FOLDER.iter().map(|s| s.to_string()).collect(),
+                    duration.to_vec(),
+                ])
+            }
+            Self::End => Ok(vec![
+                CONTRACT_FOLDER.iter().map(|s| s.to_string()).collect(),
+                resolve_action_labels(TRIAL_TERMINATE_ACTION_ID, &TRIAL_TERMINATE_ENTRY)?,
+            ]),
+            // The withdraw ActionID is shared with the transfer-offer withdrawal, whose live
+            // label resolves first; matching by label only keeps the trial entry from being
+            // confused with the transfer offer one when the folder lists both.
+            Self::Withdraw => Ok(vec![
+                transfer,
+                TRIAL_WITHDRAW_ENTRY.iter().map(|s| s.to_string()).collect(),
+            ]),
+        }
+    }
+}
+
+/// Walk `steps` from `top`, returning the leaf entry and the labels walked. A missing step is a
+/// refusal naming what the level offered instead.
+fn walk_steps(
+    top: &Level,
+    player: &str,
+    steps: &[Vec<String>],
+) -> Result<Result<(String, Element, Vec<String>), (Vec<String>, Vec<String>)>, ToolError> {
+    let mut current = Level {
+        entries: top.entries.clone(),
+    };
+    let mut walked: Vec<String> = Vec::new();
+    for (depth, wanted) in steps.iter().enumerate() {
+        let Some((label, entry)) = entry_named(&current, wanted).cloned() else {
+            return Ok(Err((walked, current.labels())));
+        };
+        walked.push(label.clone());
+        let last = depth + 1 == steps.len();
+        if last {
+            return Ok(Ok((label, entry, walked)));
+        }
+        match open_folder(depth, &entry, player)? {
+            Some(next) => current = next,
+            None => return Ok(Err((walked, current.labels()))),
+        }
+    }
+    Ok(Err((walked, current.labels())))
+}
+
+/// Whether `name`'s menu still lists the entry `trial` names, read afresh up to
+/// [`READ_BACK_TRIES`] times while the answer is not `want`. The menu is closed after each read.
+fn trial_entry_listed(name: &str, trial: Trial, want: bool) -> Result<Option<bool>, ToolError> {
+    let steps = trial.steps()?;
+    let mut read = None;
+    for _ in 0..READ_BACK_TRIES {
+        if menu()?.is_some() {
+            close_menu()?;
+        }
+        let shown_name = open_player(name)?;
+        let top = open_actions(&shown_name)?;
+        let listed = match walk_steps(&top, &shown_name, &steps)? {
+            Ok(_) => true,
+            Err((walked, _)) if walked.is_empty() => {
+                close_menu()?;
+                return Ok(None);
+            }
+            Err(_) => false,
+        };
+        close_menu()?;
+        read = Some(listed);
+        if listed == want {
+            break;
+        }
+    }
+    Ok(read)
+}
+
+/// The `game_trial_manage` tool: offer a trial of one to four weeks, end an active trial, or
+/// withdraw a trial offer already sent, through the same player menu `game_player_action` walks
+/// (#164). `apply: false` (the default) only checks the entry is offered and enabled; `apply: true`
+/// presses it, acknowledges any dialog the game answers with, and reads the menu back until the
+/// entry is gone.
+pub fn trial_manage(arguments: &Value) -> ToolResult {
+    let name = arguments
+        .get("player")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "player is required",
+                "Pass the player's name, for example from save_squad_list or game_player_search.",
+            )
+        })?;
+    let action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_lowercase();
+    let trial = match action.as_str() {
+        "offer" => {
+            let weeks = arguments.get("weeks").and_then(Value::as_u64).unwrap_or(0);
+            let weeks = u8::try_from(weeks).unwrap_or(0);
+            if trial_weeks_entry(weeks).is_none() {
+                return Err(ToolError::invalid(
+                    "action offer needs weeks from 1 to 4",
+                    "Pass weeks: 1, 2, 3 or 4; the game offers only those trial lengths.",
+                ));
+            }
+            Trial::Offer { weeks }
+        }
+        "end" => Trial::End,
+        "withdraw" => Trial::Withdraw,
+        other => {
+            return Err(ToolError::invalid(
+                format!("unknown trial action {other:?}"),
+                "Pass action: offer (with weeks 1-4), end (an active trial) or withdraw (a trial offer already sent).",
+            ));
+        }
+    };
+    let apply = arguments
+        .get("apply")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    if menu()?.is_some() {
+        close_menu()?;
+    }
+    if open_panels()?.iter().any(|panel| panel == MODAL_DIALOG) {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "a game dialog is already open",
+            "Answer it first (game_ui_find under GenericModalDialog, then game_ui_press); nothing was pressed.",
+        ));
+    }
+    let shown_name = open_player(name)?;
+    let steps = trial.steps()?;
+    let top = open_actions(&shown_name)?;
+    let (label, entry, walked) = match walk_steps(&top, &shown_name, &steps)? {
+        Ok(found) => found,
+        Err((walked, offered)) => {
+            close_menu()?;
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                format!(
+                    "the actions menu of {shown_name} offers no {} entry this tool recognises",
+                    trial.key()
+                ),
+                "He may not be a free agent or a player the game allows a trial for now; read the menu with game_player_action to see what it offers.",
+            )
+            .with_details(json!({ "walked": walked, "offered": offered })));
+        }
+    };
+    if !entry.enabled {
+        close_menu()?;
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("{label:?} is listed for {shown_name} but disabled"),
+            "The game does not let this trial step run now.",
+        )
+        .with_details(json!({ "walked": walked })));
+    }
+    if !apply {
+        close_menu()?;
+        return Ok(json!({
+            "player": shown_name,
+            "action": trial.key(),
+            "path": walked,
+            "entry": label,
+            "applied": false,
+            "next_step": "Nothing was pressed. Call again with apply: true to run it.",
+        }));
+    }
+    let via = press(&entry)?["via"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    if via != RUN_VIA {
+        close_menu()?;
+        return Err(not_confirmed(
+            TRIAL_STEP,
+            format!("pressing {label:?} went through {via:?}, which does not run an action"),
+        ));
+    }
+    // From here the entry was pressed: every failure says so, with what the game showed.
+    let pressed = |message: String, dialog: Value| {
+        ToolError::new(
+            Code::NotConfirmed,
+            Backend::GameBridge,
+            message,
+            "The entry was pressed. Read the player's report (game_trial_read, game_player_action) and the screen (game_state) before trying again.",
+        )
+        .with_details(json!({ "step": TRIAL_STEP, "pressed": label, "dialog": dialog }))
+    };
+    // The game answers a trial step with a question and a notice: offering raises
+    // "Período de Experiência?" then "Teste Proposto … [Ok]", and ending an active trial leaves
+    // an `[Ok]` notice behind (#182). The chain answers both and reports any question it left.
+    let (title, message, closed, followup) = answer_action_dialog().map_err(|error| {
+        pressed(
+            format!("answering the game's dialog failed: {}", error.message),
+            Value::Null,
+        )
+    })?;
+    let dialog = if title.is_none() && message.is_none() && followup.is_none() {
+        Value::Null
+    } else {
+        json!({
+            "title": title,
+            "message": message,
+            "closed": closed,
+            "followup": followup,
+        })
+    };
+    if title.is_some() && !closed {
+        return Err(pressed(
+            "the game's dialog did not close after it was answered".into(),
+            dialog,
+        ));
+    }
+    // The caller's name, not the abbreviated heading: ending a trial can send the player away,
+    // and the read-back opens him afresh by name.
+    let listed = trial_entry_listed(name, trial, false).map_err(|error| {
+        pressed(
+            format!("reading the menu back failed: {}", error.message),
+            dialog.clone(),
+        )
+    })?;
+    // The folder going with him (a trialist whose trial ended) is the entry being gone too.
+    let verified = listed != Some(true);
+    if !verified {
+        return Err(pressed(
+            format!(
+                "after the dialog was answered, the actions menu of {shown_name} still lists {label:?}"
+            ),
+            dialog,
+        ));
+    }
+    Ok(json!({
+        "player": shown_name,
+        "action": trial.key(),
+        "path": walked,
+        "entry": label,
+        "dialog": dialog,
+        "applied": true,
+        "entry_listed": listed,
+        "verified": verified,
+        "next_step": match trial {
+            Trial::Offer { .. } => "The offer is out; the player answers in the inbox, and game_trial_read shows the trial once he joins.",
+            Trial::End => "The trial was ended; game_trial_read shows it once the game updates his report.",
+            Trial::Withdraw => "The trial offer was withdrawn; game_trial_read shows the trial state.",
+        },
+    }))
+}
+
 /// A clause the club can act on from a player's actions menu.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Clause {
@@ -1608,6 +1921,85 @@ mod tests {
             entry_named(&english, Release::Mutual.entry()).map(|(found, _)| found.as_str()),
             Some("Mutual Termination")
         );
+    }
+
+    #[test]
+    fn a_trial_is_offered_for_one_to_four_weeks_only() {
+        assert_eq!(
+            trial_weeks_entry(1).unwrap(),
+            ["1 Semana".to_string(), "1 Week".to_string()]
+        );
+        assert_eq!(trial_weeks_entry(2).unwrap()[0], "2 Semanas");
+        assert_eq!(trial_weeks_entry(4).unwrap()[1], "4 Weeks");
+        assert!(trial_weeks_entry(0).is_none());
+        assert!(trial_weeks_entry(5).is_none());
+    }
+
+    #[test]
+    fn a_trial_checks_its_arguments_before_the_game() {
+        let no_player = trial_manage(&json!({ "action": "offer", "weeks": 1 })).unwrap_err();
+        assert_eq!(no_player.code, Code::InvalidArgument);
+        let bad_action =
+            trial_manage(&json!({ "player": "Zé Lucas", "action": "loan" })).unwrap_err();
+        assert_eq!(bad_action.code, Code::InvalidArgument);
+        let no_weeks =
+            trial_manage(&json!({ "player": "Zé Lucas", "action": "offer" })).unwrap_err();
+        assert_eq!(no_weeks.code, Code::InvalidArgument);
+        let five_weeks =
+            trial_manage(&json!({ "player": "Zé Lucas", "action": "offer", "weeks": 5 }))
+                .unwrap_err();
+        assert_eq!(five_weeks.code, Code::InvalidArgument);
+    }
+
+    #[test]
+    fn a_trial_entry_is_found_by_its_label_in_either_language() {
+        for label in ["Terminar Teste", "Terminate Trial"] {
+            let folder = Level {
+                entries: vec![entry("Oferecer Novo Contrato"), entry(label)],
+            };
+            assert_eq!(
+                entry_named(&folder, &TRIAL_TERMINATE_ENTRY).map(|(found, _)| found.as_str()),
+                Some(label)
+            );
+        }
+        let folder = Level {
+            entries: vec![entry("Empréstimo"), entry("Retirar Oferta de Teste")],
+        };
+        assert_eq!(
+            entry_named(&folder, &TRIAL_WITHDRAW_ENTRY).map(|(found, _)| found.as_str()),
+            Some("Retirar Oferta de Teste")
+        );
+        // A neighbouring entry that only shares words is never matched.
+        let folder = Level {
+            entries: vec![entry("Terminar Empréstimo")],
+        };
+        assert!(entry_named(&folder, &TRIAL_TERMINATE_ENTRY).is_none());
+    }
+
+    #[test]
+    fn trial_paths_fall_back_to_the_labels_each_action_records() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+        let server = ScriptedServer::start(|line| {
+            json!({ "id": id_of(line), "ok": true, "result": { "items": [], "subtabs": [] } })
+                .to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let offer = Trial::Offer { weeks: 2 }.steps().unwrap();
+        assert_eq!(offer.len(), 3);
+        assert!(offer[0].iter().any(|l| l == "Transferência"));
+        assert!(offer[1].iter().any(|l| l == "Período de Experiência"));
+        assert!(offer[1].iter().any(|l| l == "Trial Period"));
+        assert!(offer[2].iter().any(|l| l == "2 Semanas"));
+        assert!(offer[2].iter().any(|l| l == "2 Weeks"));
+        let end = Trial::End.steps().unwrap();
+        assert_eq!(end.len(), 2);
+        assert!(end[0].iter().any(|l| l == "Contrato"));
+        assert!(end[1].iter().any(|l| l == "Terminar Teste"));
+        let withdraw = Trial::Withdraw.steps().unwrap();
+        assert_eq!(withdraw.len(), 2);
+        assert!(withdraw[0].iter().any(|l| l == "Transferência"));
+        assert!(withdraw[1].iter().any(|l| l == "Retirar Oferta de Teste"));
     }
 
     #[test]

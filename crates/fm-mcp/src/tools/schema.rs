@@ -2707,6 +2707,12 @@ pub fn list() -> Vec<Value> {
             json!(["player"]),
         ),
         tool_requiring(
+            "game_trial_manage",
+            "Offer a trial of one to four weeks, end an active trial, or withdraw a trial offer already sent, from the player's actions menu (Transferência → Período de Experiência → <N> Semana, Contrato → Terminar Teste, Transferência → Retirar Oferta de Teste). Writes are previewed unless apply is true; a write presses the entry, answers the game's dialog and reads the menu back until the entry is gone.",
+            json!({"player": {"type": "string", "description": "Name expected on the open PlayerReport, as game_player_action takes it.", "minLength": 1, "maxLength": 200}, "action": {"type": "string", "description": "One operation only.", "enum": ["offer", "end", "withdraw"]}, "weeks": {"type": "integer", "description": "Trial length for action offer: the game offers 1 to 4 weeks only.", "minimum": 1, "maximum": 4}, "apply": {"type": "boolean", "description": "false (default) only checks the entry is offered and enabled; true runs it.", "default": false}}),
+            json!(["player", "action"]),
+        ),
+        tool_requiring(
             "game_expiring_contracts_read",
             "Screen rendered Player Search rows for other clubs within an inclusive calendar-month window (optionally filtered by exact displayed league when a Division column is rendered). Automatically switches ViewDropdown to the Contract/Contrato view when the active view lacks contract expiry dates. Does not change search filters or query hidden contracts.",
             json!({"league": {"type": "string", "description": "Optional exact displayed competition name (requires a Division column in the rendered view; omit to screen all rendered clubs in the Contract view).", "minLength": 1}, "managed_club": {"type": "string", "description": "Exact displayed name of your managed club; its players are excluded.", "minLength": 1}, "as_of": {"type": "string", "description": "Displayed in-game date in YYYY-MM-DD, not the computer clock.", "minLength": 10, "maxLength": 10}, "months": {"type": "integer", "minimum": 1, "maximum": 24, "default": 6, "description": "Inclusive calendar-month horizon, clipped to month end."}, "date_order": {"type": "string", "description": "Order used in FM for numeric dates with slashes; omit to accept ISO dates only.", "enum": ["dmy", "mdy"]}}),
@@ -4685,6 +4691,9 @@ pub fn output(name: &str) -> Value {
         }
         "game_trial_read" => {
             json!({"player":{"type":"string","description":"Name as displayed in the open report heading."},"requested_player":{"type":"string"},"name_match":{"type":"string","enum":["exact_title","compatible_abbreviation"]},"fields":{"type":"object"},"not_rendered":{"type":"array","items":{"type":"string"}},"scope":{"type":"string"}})
+        }
+        "game_trial_manage" => {
+            json!({"player":{"type":"string"},"action":{"type":"string","enum":["offer","end","withdraw"]},"path":{"type":"array","items":{"type":"string"}},"entry":{"type":"string"},"dialog":{"type":["object","null"],"properties":{"title":{"type":["string","null"]},"message":{"type":["string","null"]},"closed":{"type":"boolean"},"followup":{"type":["object","null"]}}},"applied":{"type":"boolean"},"entry_listed":{"type":["boolean","null"]},"verified":{"type":"boolean"},"next_step":{"type":"string"}})
         }
         "game_expiring_contracts_read" => {
             json!({"league":{"type":["string","null"]},"excluded_club":{"type":"string"},"observed":{"type":"integer"},"unclassified":{"type":"integer"},"players":{"type":"array","items":{"type":"object"}},"from":{"type":"string"},"through":{"type":"string"},"scope":{"type":"string"},"view_switched":{"type":"boolean"}})
