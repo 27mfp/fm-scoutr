@@ -849,6 +849,14 @@ pub const TOOLS: &[Tool] = &[
         run: crate::game::recruitment_evidence::trial,
     },
     Tool {
+        name: "game_trial_manage",
+        title: "Offer, end or withdraw a player's trial",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: crate::game::player_actions::trial_manage,
+    },
+    Tool {
         name: "game_expiring_contracts_read",
         title: "Find visible expiring contracts by league",
         backend: Backend::GameBridge,
