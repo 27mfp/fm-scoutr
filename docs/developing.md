@@ -65,6 +65,13 @@ GPUI is built with its Wayland and X11 backends. The MCP and CLI binaries can be
 on their own without the app's X11 headers. The stdio integration tests run the actual
 MCP binary against both protocol revisions without launching the game.
 
+The Tauri v2 window (`fm-desktop`) needs its own headers — GTK 3, WebKitGTK 4.1, libsoup 3 and
+JavaScriptCore — and embeds `ui/dist` at compile time, a directory the repository does not carry.
+The frontend in `ui/` is built with Bun and has to be built before anything that compiles that
+crate, its tests included; the commands and the UI's own checks are the ones in
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml). `cargo build --no-default-features
+-p fm-desktop` skips the embedded assets and points the window at Vite's dev server instead.
+
 ## The differential harnesses
 
 These need the `fmsave` virtualenv and the real saves:
