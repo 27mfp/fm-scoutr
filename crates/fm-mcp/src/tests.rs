@@ -231,6 +231,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_staff_hire",
             "game_squad_dynamics_read",
             "game_player_talk",
+            "game_agent_interact",
             "game_player_action",
             "game_youth_candidates_read",
             "game_reserve_teams_list",

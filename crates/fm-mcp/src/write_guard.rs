@@ -171,6 +171,7 @@ pub fn is_read_only_call(name: &str, arguments: &Value) -> bool {
             !has_any_non_null(arguments, &["topic", "subtopic", "choices"])
                 && !bool_true(arguments, "auto")
         }
+        "game_agent_interact" => matches!(str_arg(arguments, "action"), None | Some("list")),
         "game_player_action" => !has_non_null(arguments, "path"),
         "game_captains_manage" => {
             !has_any_non_null(arguments, &["captain", "vice_captain"])
@@ -240,6 +241,7 @@ fn native_flag(name: &str, arguments: &Value) -> NativeFlag {
         }
         "game_agent_offers_manage" => NativeFlag::ConfirmDryRun,
         "game_transferroom_manage" => NativeFlag::ApplyDryRun,
+        "game_agent_interact" => NativeFlag::ApplyDryRun,
         "game_match_sub"
         | "game_match_tactics"
         | "game_scouting_manage"
@@ -757,8 +759,71 @@ mod tests {
             "game_save",
             "game_budget_adjust",
             "game_inbox_respond",
+            "game_agent_interact",
         ] {
             assert!(!is_live_match_exempt(name), "{name} must not be exempt");
         }
+    }
+
+    #[test]
+    fn game_agent_interact_is_guarded_with_read_only_list_and_native_dry_run() {
+        let tool = find("game_agent_interact").unwrap();
+        assert!(!tool.read_only);
+        assert!(!is_live_match_exempt("game_agent_interact"));
+
+        // Default (omitted action) and action: "list" are read-only and bypass write guard.
+        assert!(is_read_only_call(
+            "game_agent_interact",
+            &json!({"player": "Haaland"})
+        ));
+        assert!(is_read_only_call(
+            "game_agent_interact",
+            &json!({"player": "Haaland", "action": "list"})
+        ));
+        assert!(matches!(
+            enforce_and_prepare(tool, &json!({"player": "Haaland"})).unwrap(),
+            GuardDecision::Run(_)
+        ));
+        assert!(matches!(
+            enforce_and_prepare(tool, &json!({"player": "Haaland", "action": "list"})).unwrap(),
+            GuardDecision::Run(_)
+        ));
+
+        // Interactive actions are NOT read-only; without apply: true they pass through to the
+        // handler's native ApplyDryRun preview without hitting the live-match gate.
+        let dry_args = json!({"player": "Haaland", "action": "availability"});
+        assert!(!is_read_only_call("game_agent_interact", &dry_args));
+        assert_eq!(
+            enforce_and_prepare(tool, &dry_args).unwrap(),
+            GuardDecision::Run(dry_args.clone())
+        );
+
+        let explicit_false =
+            json!({"player": "Haaland", "action": "discuss_contract", "apply": false});
+        assert!(!is_read_only_call("game_agent_interact", &explicit_false));
+        assert_eq!(
+            enforce_and_prepare(tool, &explicit_false).unwrap(),
+            GuardDecision::Run(explicit_false)
+        );
+
+        // Live match refuses apply: true for game_agent_interact (fail closed).
+        let live_err = validate_live_match_state(
+            "game_agent_interact",
+            Ok(json!({"phase": "in_match", "is_live_match": true})),
+        )
+        .unwrap_err();
+        assert_eq!(live_err.code, Code::PreconditionFailed);
+
+        // Schema stamping adds apply: false and does not expose legacy confirm/submit flags.
+        let mut schema = json!({
+            "type": "object",
+            "properties": {"player": {"type": "string"}},
+            "required": ["player"]
+        });
+        stamp_schema(tool, &mut schema);
+        assert_eq!(schema["properties"]["apply"]["type"], json!("boolean"));
+        assert_eq!(schema["properties"]["apply"]["default"], json!(false));
+        assert!(schema["properties"].get("confirm").is_none());
+        assert!(schema["properties"].get("submit").is_none());
     }
 }

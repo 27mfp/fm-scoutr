@@ -2594,6 +2594,31 @@ pub fn list() -> Vec<Value> {
             json!(["player"]),
         ),
         tool_requiring(
+            "game_agent_interact",
+            "List or run agent pre-negotiation interactions on a player's report (availability & wage/fee demands for external players, market interest or new contract discussions for own players, or salvaging failed contract talks) in English or Portuguese. Defaults to action: \"list\" (read-only). For interactive actions, apply defaults to false (dry-run verifying the menu entry without opening the chat); pass apply: true to open QuickChatDynamicCard and optionally step through choices (0-based index or label substring) while returning structured agent metadata, prompts, options, and demand lines.",
+            json!({
+                "player": {
+                    "type": "string",
+                    "description": "Player name (external or own squad)."
+                },
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "availability", "market_interest", "discuss_contract", "salvage_talks"],
+                    "description": "Agent interaction to list or run (default: \"list\")."
+                },
+                "choices": {
+                    "type": "array",
+                    "items": { "type": ["integer", "string"] },
+                    "description": "Optional ordered list of dialogue choices (0-based option index or option label substring) to speak once QuickChatDynamicCard opens. Omit to inspect options and agent info."
+                },
+                "close": {
+                    "type": "boolean",
+                    "description": "When apply is true, close QuickChatDynamicCard cleanly after reading or speaking choices (default: false)."
+                }
+            }),
+            json!(["player"]),
+        ),
+        tool_requiring(
             "game_player_action",
             "Open a player's report and its \"Acções\" menu: every action the game offers on \
              that player (squad moves, transfer status, loans, offering him to clubs, trades, \
@@ -4561,6 +4586,32 @@ pub fn output(name: &str) -> Value {
             "dialog_message": {"type": ["string", "null"]},
             "dialog_confirmed": {"type": "boolean"},
             "note": {"type": "string"}
+        }),
+        "game_agent_interact" => json!({
+            "fog_of_war_safe": {"type": "boolean"},
+            "player": {"type": "string"},
+            "action": {"type": "string"},
+            "dry_run": {"type": "boolean"},
+            "applied": {"type": "boolean"},
+            "count": {"type": "integer"},
+            "agent_actions": {"type": "array", "items": {"type": "object"}},
+            "offered_agent_actions": {"type": "array", "items": {"type": "object"}},
+            "matched_path": {"type": "array", "items": {"type": "string"}},
+            "enabled": {"type": "boolean"},
+            "opened_chat": {"type": "boolean"},
+            "continued_open_chat": {"type": "boolean"},
+            "open": {"type": "boolean"},
+            "closed": {"type": "boolean"},
+            "concluded": {"type": "boolean"},
+            "panel": {"type": ["string", "null"]},
+            "rounds": {"type": "integer"},
+            "ended_with": {"type": ["string", "null"]},
+            "agent_summary": {"type": "object"},
+            "prompts": {"type": "array", "items": {"type": "string"}},
+            "groups": {"type": "array", "items": {"type": "object"}},
+            "transcript": {"type": "array", "items": {"type": "object"}},
+            "action_result": {"type": "object"},
+            "next_step": {"type": "string"}
         }),
         "game_player_action" => json!({
             "player": {"type": "string"},

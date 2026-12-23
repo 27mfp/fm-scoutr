@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::WireProtocol;
 use crate::fog::{self, FogOfWar};
 use crate::game::advice;
+use crate::game::agent;
 use crate::game::career;
 use crate::game::club as game_club;
 use crate::game::competitions;
@@ -1052,6 +1053,14 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: game_club::player_talk,
+    },
+    Tool {
+        name: "game_agent_interact",
+        title: "Interact with a player's agent (availability, market interest, contract talks)",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: agent::agent_interact,
     },
     Tool {
         name: "game_player_action",
