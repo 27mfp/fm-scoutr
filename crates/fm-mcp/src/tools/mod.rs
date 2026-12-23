@@ -833,6 +833,22 @@ pub const TOOLS: &[Tool] = &[
         run: game_club::budget_adjust,
     },
     Tool {
+        name: "game_mls_read",
+        title: "Read MLS league rules and draft or waiver data",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: crate::game::mls::read,
+    },
+    Tool {
+        name: "game_mls_salary_cap_adjust",
+        title: "Buy down an MLS player's salary cap impact",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: crate::game::mls::salary_cap_adjust,
+    },
+    Tool {
         name: "game_work_permit_read",
         title: "Read visible work permit details",
         backend: Backend::GameBridge,

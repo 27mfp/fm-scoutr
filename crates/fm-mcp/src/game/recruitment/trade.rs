@@ -16,7 +16,10 @@
 //! players to the other MLS teams (the report's "Pedir para trocar para outras equipas da MLS"):
 //! the given side holds the player and the minimum value, and the one action, "Fomentar o
 //! negócio", shops the player to the league (`action: shop`). Mapped live on 2026-12-08 on
-//! Houston's Duncan McGuire.
+//! Houston's Duncan McGuire, and the minimum value was written and sent live in English on
+//! 2026-12-23 (`minimum_value: {player, term, euros}`). The clubs' replies are dynamic-card news
+//! messages (`NewsItemAction=71`, `DynamicCardId=424`) with a read-only Trade Details attachment;
+//! they still have no inbox actions to open a `TradeOfferTool` from (#414).
 
 use serde_json::{Value, json};
 
@@ -1125,7 +1128,7 @@ fn shop(arguments: &Value) -> ToolResult {
         "request": before,
         "closed": closed,
         "next_step": if closed {
-            "The player is shopped to the other MLS clubs; interested clubs answer within days with \"propose trade\" inbox messages (game_advance, then game_inbox_list). Those messages showed no action, even after the game finished processing (live 2026-12-08), so game_trade_offer cannot open them."
+            "The player is shopped to the other MLS clubs; interested clubs answer within days with \"propose trade\" inbox messages (game_advance, then game_inbox_list). On FM27 these replies are dynamic-card news messages (action 71, DynamicCardId 424) whose Trade Details attachment shows the offer and player, but their inbox actions and options are empty; they are read with game_inbox_view and answering them is still tracked in #414."
         } else {
             "The request was pressed but the card is still open: read it with game_trade_offer before pressing again."
         },

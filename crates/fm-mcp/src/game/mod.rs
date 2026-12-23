@@ -19,6 +19,7 @@ mod label_ids;
 pub(crate) mod labels;
 pub(crate) mod lineup;
 pub(crate) mod match_day;
+pub(crate) mod mls;
 pub(crate) mod national;
 pub(crate) mod opposition;
 pub(crate) mod player_actions;

@@ -203,6 +203,8 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_club_facilities_read",
             "game_board_request_make",
             "game_budget_adjust",
+            "game_mls_read",
+            "game_mls_salary_cap_adjust",
             "game_work_permit_read",
             "game_trial_read",
             "game_trial_manage",

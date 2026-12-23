@@ -242,6 +242,7 @@ fn native_flag(name: &str, arguments: &Value) -> NativeFlag {
             }
         }
         "game_trial_manage" => NativeFlag::ApplyDryRun,
+        "game_mls_salary_cap_adjust" => NativeFlag::ApplyDryRun,
         "game_agent_offers_manage" => NativeFlag::ConfirmDryRun,
         "game_dof_target_manage" => NativeFlag::ApplyDryRun,
         "game_intermediary_manage" => NativeFlag::ApplyDryRun,

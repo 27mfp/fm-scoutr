@@ -2518,6 +2518,47 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_mls_read",
+            "Read MLS league-specific rules from the game's own panels. view: \"league_specific\" \
+             (default) reads salary cap, transfer budget with General/Targeted Allocation Money \
+             and player slots; \"draft_allocations\" reads SuperDraft picks by year and round; \
+             \"trade_values\" reads estimated draft-pick trade values; \"waiver_list\" reads the \
+             players found and waiver pick order. Read-only.",
+            json!({
+                "view": {
+                    "type": "string",
+                    "enum": ["league_specific", "draft_allocations", "trade_values", "waiver_list"],
+                    "default": "league_specific",
+                    "description": "Which MLS panel to read."
+                }
+            }),
+        ),
+        tool_requiring(
+            "game_mls_salary_cap_adjust",
+            "Open an MLS player's Contract -> Adjust Salary Cap Impact dialog, preview a GAM \
+             buy-down by target cap_impact_pw (euros per week) or slider step, and with apply: true \
+             confirm it and read the new cap impact and GAM balance back from a reopened dialog. \
+             Without apply the slider is previewed and the dialog cancelled.",
+            json!({
+                "player": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The player's name as the game shows it, for example \"Duncan McGuire\"."
+                },
+                "cap_impact_pw": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Target weekly salary-cap impact in euros; the tool picks the slider step whose preview shows it."
+                },
+                "step": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Raw slider step from 0 to the maximum step the dialog reports."
+                }
+            }),
+            json!(["player"]),
+        ),
+        tool(
             "game_staff_responsibilities_read",
             "Open the Staff Responsibilities menu on ClubScreen (Responsabilidades) and read \
              every responsibility group, item, current assignee and whether it can be delegated \
@@ -4613,6 +4654,31 @@ pub fn output(name: &str) -> Value {
             "closed_with": {"type": "string"},
             "before": {"type": "object"},
             "after": {"type": "object"}
+        }),
+        "game_mls_read" => json!({
+            "view": {"type": "string"},
+            "tabs": {"type": "array"},
+            "salary_cap": {"type": ["object", "null"]},
+            "transfer_budget": {"type": ["object", "null"]},
+            "player_slots": {"type": ["object", "null"]},
+            "allocations": {"type": "array"},
+            "values": {"type": "array"},
+            "players_found": {"type": ["integer", "null"]},
+            "pick_order": {"type": "array"},
+            "players": {"type": "array"}
+        }),
+        "game_mls_salary_cap_adjust" => json!({
+            "player": {"type": "string"},
+            "applied": {"type": "boolean"},
+            "changed": {"type": "boolean"},
+            "verified": {"type": "boolean"},
+            "restored": {"type": "boolean"},
+            "dialog_closed": {"type": "boolean"},
+            "before": {"type": "object"},
+            "preview": {"type": "object"},
+            "after": {"type": "object"},
+            "steps": {"type": "array"},
+            "note": {"type": "string"}
         }),
         "game_staff_responsibilities_read" => json!({
             "count": {"type": "integer"},
