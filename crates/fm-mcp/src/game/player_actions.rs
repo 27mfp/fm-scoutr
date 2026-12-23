@@ -1521,8 +1521,14 @@ pub fn trial_manage(arguments: &Value) -> ToolResult {
             dialog.clone(),
         )
     })?;
-    // The folder going with him (a trialist whose trial ended) is the entry being gone too.
-    let verified = listed != Some(true);
+    // Ending a trial only dispatches his departure ("deixará o clube em breve", live 2026-12-23),
+    // so the entry may legitimately stay until the game processes it; there the game's own
+    // confirm chain is the proof, as with a mutual termination. The folder going with him (a
+    // trialist whose trial ended) is the entry being gone too.
+    let verified = match trial {
+        Trial::End => title.is_some() && closed,
+        _ => listed != Some(true),
+    };
     if !verified {
         return Err(pressed(
             format!(
@@ -1542,7 +1548,7 @@ pub fn trial_manage(arguments: &Value) -> ToolResult {
         "verified": verified,
         "next_step": match trial {
             Trial::Offer { .. } => "The offer is out; the player answers in the inbox, and game_trial_read shows the trial once he joins.",
-            Trial::End => "The trial was ended; game_trial_read shows it once the game updates his report.",
+            Trial::End => "The trial was ended: the game said he leaves soon, so the entry may stay listed until it processes his departure.",
             Trial::Withdraw => "The trial offer was withdrawn; game_trial_read shows the trial state.",
         },
     }))
