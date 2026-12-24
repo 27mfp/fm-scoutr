@@ -174,6 +174,7 @@ pub fn is_read_only_call(name: &str, arguments: &Value) -> bool {
         "game_agent_interact" => matches!(str_arg(arguments, "action"), None | Some("list")),
         "game_dof_target_manage" => matches!(str_arg(arguments, "action"), None | Some("read")),
         "game_trial_manage" => !bool_true(arguments, "apply"),
+        "game_mls_draft" => matches!(str_arg(arguments, "action"), None | Some("read")),
         "game_player_action" => !has_non_null(arguments, "path"),
         "game_captains_manage" => {
             !has_any_non_null(arguments, &["captain", "vice_captain"])
@@ -242,7 +243,10 @@ fn native_flag(name: &str, arguments: &Value) -> NativeFlag {
             }
         }
         "game_trial_manage" => NativeFlag::ApplyDryRun,
-        "game_mls_salary_cap_adjust" | "game_mls_waiver_claim" => NativeFlag::ApplyDryRun,
+        "game_mls_salary_cap_adjust"
+        | "game_mls_contract_budget"
+        | "game_mls_draft"
+        | "game_mls_waiver_claim" => NativeFlag::ApplyDryRun,
         "game_agent_offers_manage" => NativeFlag::ConfirmDryRun,
         "game_dof_target_manage" => NativeFlag::ApplyDryRun,
         "game_intermediary_manage" => NativeFlag::ApplyDryRun,
@@ -285,8 +289,9 @@ fn native_flag(name: &str, arguments: &Value) -> NativeFlag {
         "game_trade_offer" => {
             if str_arg(arguments, "action").is_some_and(|a| a.eq_ignore_ascii_case("counter")) {
                 NativeFlag::SubmitDryRun
-            } else if str_arg(arguments, "action").is_some_and(|a| a.eq_ignore_ascii_case("accept"))
-            {
+            } else if str_arg(arguments, "action").is_some_and(|a| {
+                a.eq_ignore_ascii_case("accept") || a.eq_ignore_ascii_case("reject")
+            }) {
                 NativeFlag::ApplyDryRun
             } else {
                 NativeFlag::GuardOnly
@@ -739,10 +744,10 @@ mod tests {
             enforce_and_prepare(trade, &json!({"action": "accept", "index": 0})).unwrap(),
             GuardDecision::Run(json!({"action": "accept", "index": 0}))
         );
-        assert!(matches!(
+        assert_eq!(
             enforce_and_prepare(trade, &json!({"action": "reject", "index": 0})).unwrap(),
-            GuardDecision::DryRun(_)
-        ));
+            GuardDecision::Run(json!({"action": "reject", "index": 0}))
+        );
     }
 
     #[test]
@@ -831,5 +836,25 @@ mod tests {
         assert_eq!(schema["properties"]["apply"]["default"], json!(false));
         assert!(schema["properties"].get("confirm").is_none());
         assert!(schema["properties"].get("submit").is_none());
+    }
+
+    #[test]
+    fn game_mls_draft_reads_bypass_guard_and_actions_use_native_dry_run() {
+        let tool = find("game_mls_draft").unwrap();
+        assert!(!tool.read_only);
+        for args in [json!({}), json!({"action": "read"})] {
+            assert!(is_read_only_call("game_mls_draft", &args));
+            assert_eq_run(enforce_and_prepare(tool, &args).unwrap(), args);
+        }
+        let dry_args = json!({"action": "see_next_pick"});
+        assert!(!is_read_only_call("game_mls_draft", &dry_args));
+        assert_eq!(
+            enforce_and_prepare(tool, &dry_args).unwrap(),
+            GuardDecision::Run(dry_args)
+        );
+    }
+
+    fn assert_eq_run(decision: GuardDecision, arguments: Value) {
+        assert_eq!(decision, GuardDecision::Run(arguments));
     }
 }

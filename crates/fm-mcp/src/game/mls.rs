@@ -30,6 +30,20 @@ const CAP_ACTION_LABELS: [&str; 2] = [
     "Adjust Salary Cap Impact",
     "Ajustar impacto do tecto salarial",
 ];
+const CONTRACT_NEGOTIATION: &str = "ContractNegotiationTool";
+const CONTRACT_EDIT_SESSION: &str = "FM.UI.ContractEditSessionReference";
+const EVENT_USE_GAM: u32 = 316;
+const EVENT_USE_TAM: u32 = 606_275;
+const EVENT_MLS_GAM_INCREMENT: u32 = 1_765_953_593;
+const EVENT_MLS_TAM_INCREMENT: u32 = 1_364_018_228;
+const EVENT_MLS_GAM_VALIDATE: u32 = 1_165_185_568;
+const EVENT_MLS_TAM_VALIDATE: u32 = 1_463_891_810;
+const EVENT_SET_MLS_CONTRACT_BUDGET_ADJUSTMENT: u32 = 8_934;
+const EVENT_MLS_CONTRACT_BUDGET_ADJUSTMENT_CANCEL: u32 = 1_850_757_704;
+
+const DRAFT_ROOM: &str = "CompetitionTransfersDraftTool";
+const DRAFT_ROOM_GUID: &str = "cadbd6bf239a8fe44904a88a002e107b";
+
 const TAB_TITLE: &str = "navigation-tab-title-text";
 const SLIDER: &str = "SISlider";
 const CONFIRM_BUTTON: &str = "button-primary-leading-icon-label";
@@ -898,6 +912,421 @@ fn close_cap_dialog(root: &str) -> Result<bool, ToolError> {
     Ok(!panel_open(CAP_DIALOG)?)
 }
 
+fn contract_budget_event_plan(allocation: &str, euros: i64) -> Vec<(u32, Value)> {
+    let (use_event, increment_event, validate_event) = if allocation == "tam" {
+        (
+            EVENT_USE_TAM,
+            EVENT_MLS_TAM_INCREMENT,
+            EVENT_MLS_TAM_VALIDATE,
+        )
+    } else {
+        (
+            EVENT_USE_GAM,
+            EVENT_MLS_GAM_INCREMENT,
+            EVENT_MLS_GAM_VALIDATE,
+        )
+    };
+    vec![
+        (use_event, Value::Null),
+        (increment_event, Value::Null),
+        (validate_event, json!({ "int": euros })),
+        (EVENT_SET_MLS_CONTRACT_BUDGET_ADJUSTMENT, Value::Null),
+    ]
+}
+
+fn salary_cap_warning_active(root: &str) -> Result<bool, ToolError> {
+    Ok(
+        find(json!({ "type": "SIButton", "under": root, "limit": 200 }))?
+            .into_iter()
+            .any(|element| {
+                element.shown
+                    && element.enabled
+                    && element
+                        .ancestors
+                        .iter()
+                        .any(|ancestor| ancestor == "salary-cap-warning-visible")
+            }),
+    )
+}
+
+/// The `game_mls_contract_budget` tool: apply an MLS GAM/TAM contract-budget adjustment to the
+/// open contract negotiation when its salary-cap warning asks for one. Dry-run by default; with
+/// `apply: true` it sends the game's own allocation events to the bound
+/// `FM.UI.ContractEditSessionReference` and reads back that the salary-cap warning cleared.
+pub fn contract_budget_adjust(arguments: &Value) -> ToolResult {
+    let allocation = arguments
+        .get("allocation")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("gam")
+        .to_ascii_lowercase();
+    if allocation != "gam" && allocation != "tam" {
+        return Err(ToolError::invalid(
+            format!("unknown allocation {allocation:?}"),
+            "Pass allocation as \"gam\" or \"tam\".",
+        ));
+    }
+    let euros = arguments.get("euros").and_then(Value::as_i64);
+    if euros.is_some_and(|value| value < 0 || value > i64::from(i32::MAX)) {
+        return Err(ToolError::invalid(
+            "euros must be a non-negative 32-bit integer",
+            "Pass the allocation amount in euros, for example 100000.",
+        ));
+    }
+    let apply = arguments
+        .get("apply")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if apply && euros.is_none() {
+        return Err(ToolError::invalid(
+            "apply: true needs euros",
+            "Pass the allocation amount in euros to validate with the game.",
+        ));
+    }
+    if !panel_open(CONTRACT_NEGOTIATION)? {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "no contract negotiation is open",
+            "Open an MLS contract negotiation with game_contract_negotiate first.",
+        ));
+    }
+    let root = find(json!({ "name": CONTRACT_NEGOTIATION, "limit": 3 }))?
+        .into_iter()
+        .find(|element| element.shown)
+        .map(|element| element.path)
+        .ok_or_else(|| {
+            not_confirmed(
+                "MLS contract budget adjustment",
+                "ContractNegotiationTool is open but not showing",
+            )
+        })?;
+    let warning_before = salary_cap_warning_active(&root)?;
+    if !warning_before {
+        if apply {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                "no salary-cap warning is shown in the open contract negotiation",
+                "No MLS contract-budget adjustment is needed for the current terms.",
+            ));
+        }
+        return Ok(json!({
+            "allocation": allocation,
+            "euros": euros,
+            "dry_run": true,
+            "warning": false,
+            "needs_adjustment": false,
+            "applied": false,
+            "note": "No salary-cap warning is shown in the open contract negotiation; no budget adjustment is needed.",
+        }));
+    }
+    let planned: Vec<Value> = contract_budget_event_plan(&allocation, euros.unwrap_or_default())
+        .into_iter()
+        .map(|(id, _)| json!(id))
+        .collect();
+    if !apply {
+        return Ok(json!({
+            "allocation": allocation,
+            "euros": euros,
+            "dry_run": true,
+            "warning": true,
+            "needs_adjustment": true,
+            "applied": false,
+            "planned_events": planned,
+            "target": CONTRACT_EDIT_SESSION,
+            "note": "Dry run: the open contract negotiation shows a salary-cap warning and nothing was sent. Call again with euros and apply: true to apply the GAM/TAM adjustment.",
+        }));
+    }
+    let amount = euros.unwrap();
+    let plan = contract_budget_event_plan(&allocation, amount);
+    let mut sent: Vec<u32> = Vec::new();
+    for (event_id, value) in &plan {
+        if let Err(error) = bridge::send_event(*event_id, CONTRACT_EDIT_SESSION, value.clone()) {
+            let _ = bridge::send_event(
+                EVENT_MLS_CONTRACT_BUDGET_ADJUSTMENT_CANCEL,
+                CONTRACT_EDIT_SESSION,
+                Value::Null,
+            );
+            return Err(error);
+        }
+        sent.push(*event_id);
+        pause();
+    }
+    let mut cleared = false;
+    for _ in 0..crate::game::ui::READ_BACK_TRIES {
+        pause();
+        if !salary_cap_warning_active(&root)? {
+            cleared = true;
+            break;
+        }
+    }
+    if !cleared {
+        let _ = bridge::send_event(
+            EVENT_MLS_CONTRACT_BUDGET_ADJUSTMENT_CANCEL,
+            CONTRACT_EDIT_SESSION,
+            Value::Null,
+        );
+        return Err(not_confirmed(
+            "MLS contract budget adjustment",
+            format!(
+                "the {allocation} allocation events were sent but the salary-cap warning is still shown"
+            ),
+        )
+        .with_details(json!({
+            "allocation": allocation,
+            "euros": amount,
+            "events": sent,
+            "target": CONTRACT_EDIT_SESSION,
+        })));
+    }
+    Ok(json!({
+        "allocation": allocation,
+        "euros": amount,
+        "dry_run": false,
+        "warning": false,
+        "needs_adjustment": true,
+        "applied": true,
+        "verified": true,
+        "events": sent,
+        "target": CONTRACT_EDIT_SESSION,
+        "note": "The contract-budget adjustment was applied and the salary-cap warning cleared; finalise the contract with game_contract_negotiate to commit the terms.",
+    }))
+}
+
+const DRAFT_ACTIONS: &str = "NewsResponseOptionalButtons";
+
+/// The action slots inside `NewsResponseOptionalButtons`, in the order the draft room renders
+/// them (slot 2 is `Draft`, which needs a selected player and is not driven here).
+fn draft_action_slot(action: &str) -> Option<i64> {
+    match action {
+        "see_next_pick" => Some(0),
+        "skip_to_next_pick" => Some(1),
+        "pass" => Some(3),
+        "complete_draft" => Some(4),
+        _ => None,
+    }
+}
+
+fn open_draft_room() -> Result<String, ToolError> {
+    if !panel_open(DRAFT_ROOM)? {
+        let subtabs = bridge::list_subtabs(Some("main_tabs"), None, None)?.ok_or_else(|| {
+            ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                "the installed FmAgent.dll has no list_subtabs op",
+                "Build and install the current FmAgent.dll plugin, restart the game, and retry.",
+            )
+        })?;
+        let entries = crate::game::competitions::extract_competitions(&subtabs);
+        let target = crate::game::competitions::match_competition(&entries, None, Some("MLS"))?;
+        let overview = bridge::open_secondary_tab_for_object(
+            Some("CompetitionSite"),
+            crate::game::competitions::COMP_OVERVIEW_GUID,
+            target.object_id,
+        )?
+        .ok_or_else(|| {
+            ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                format!(
+                    "could not open CompetitionSite for {} (id={})",
+                    target.name, target.object_id
+                ),
+                "Open the MLS competition screen first and retry.",
+            )
+        })?;
+        wait_for("MLS draft", "CompetitionSite showing", || {
+            Ok(panel_open(&overview)?.then_some(()))
+        })?;
+        pause();
+        let dispatched = bridge::open_secondary_tab_for_object(
+            Some(DRAFT_ROOM),
+            DRAFT_ROOM_GUID,
+            target.object_id,
+        )?
+        .ok_or_else(|| {
+            ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                format!(
+                    "could not open {DRAFT_ROOM} for {} (id={})",
+                    target.name, target.object_id
+                ),
+                "Check that the MLS draft room is available on this date.",
+            )
+        })?;
+        wait_for("MLS draft", &format!("{dispatched} showing"), || {
+            Ok(panel_open(&dispatched)?.then_some(()))
+        })?;
+        pause();
+    }
+    wait_for("MLS draft", &format!("{DRAFT_ROOM} showing"), || {
+        Ok(find(json!({ "name": DRAFT_ROOM, "limit": 3 }))?
+            .into_iter()
+            .find(|element| element.shown)
+            .map(|element| element.path))
+    })
+}
+
+/// Locate a draft action by its slot inside `NewsResponseOptionalButtons`: the buttons carry no
+/// name or bound event id that tells them apart, so ADR 0012 allows their container index.
+fn draft_action_button(root: &str, slot: i64) -> Result<Option<(Element, bool)>, ToolError> {
+    let buttons = find(json!({ "type": "SIButton", "under": root, "limit": 200 }))?;
+    for button in buttons.into_iter().filter(|b| {
+        b.shown
+            && b.name.as_deref() == Some("StandardButton")
+            && b.ancestors.iter().any(|ancestor| ancestor == DRAFT_ACTIONS)
+    }) {
+        let path_slot = button
+            .path
+            .split('/')
+            .rev()
+            .nth(5)
+            .and_then(|segment| segment.parse::<i64>().ok());
+        if path_slot == Some(slot) {
+            let enabled = button.enabled;
+            return Ok(Some((button, enabled)));
+        }
+    }
+    Ok(None)
+}
+
+fn draft_button_label(button: &Element) -> Result<Option<String>, ToolError> {
+    let texts = find(json!({ "type": "SIText", "under": button.path, "limit": 8 }))?;
+    Ok(texts.into_iter().find_map(|text| plain(&text)))
+}
+
+fn draft_room_state(root: &str) -> Result<Value, ToolError> {
+    let texts = shown(json!({ "type": "SIText", "under": root, "limit": 200 }))?;
+    let values: Vec<String> = texts.iter().filter_map(plain).collect();
+    let round = values
+        .iter()
+        .find(|text| text.to_ascii_lowercase().starts_with("draft round "))
+        .cloned();
+    let next_club = values
+        .iter()
+        .find(|text| {
+            text.to_ascii_lowercase()
+                .starts_with("next club to pick is ")
+        })
+        .map(|text| text["Next club to pick is ".len()..].to_string());
+    let mut actions = Vec::new();
+    for action in [
+        "see_next_pick",
+        "skip_to_next_pick",
+        "pass",
+        "complete_draft",
+    ] {
+        let slot = draft_action_slot(action).unwrap_or_default();
+        if let Some((button, enabled)) = draft_action_button(root, slot)? {
+            let label = draft_button_label(&button)?.unwrap_or_else(|| action.replace('_', " "));
+            actions.push(json!({ "action": action, "label": label, "enabled": enabled }));
+        }
+    }
+    Ok(json!({
+        "panel": DRAFT_ROOM,
+        "round": round,
+        "next_club": next_club,
+        "actions": actions,
+    }))
+}
+
+/// The `game_mls_draft` tool: read the MLS draft room and run its own action buttons
+/// (`see_next_pick`, `skip_to_next_pick`, `complete_draft`, `pass`) with a dry-run preview by
+/// default and a read-back after applying.
+pub fn draft_manage(arguments: &Value) -> ToolResult {
+    let action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("read")
+        .to_ascii_lowercase();
+    if action != "read" && draft_action_slot(&action).is_none() {
+        return Err(ToolError::invalid(
+            format!("unknown draft action {action:?}"),
+            "Pass action as read, see_next_pick, skip_to_next_pick, complete_draft or pass.",
+        ));
+    }
+    let apply = arguments
+        .get("apply")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let root = open_draft_room()?;
+    let before = draft_room_state(&root)?;
+    if action == "read" {
+        return Ok(before);
+    }
+    let slot = draft_action_slot(&action).unwrap_or_default();
+    let Some((button, enabled)) = draft_action_button(&root, slot)? else {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("the draft room does not offer the {action:?} action"),
+            "Call game_mls_draft action read to see the actions this draft room offers.",
+        )
+        .with_details(before));
+    };
+    let label = draft_button_label(&button)?.unwrap_or_else(|| action.replace('_', " "));
+    if !apply {
+        return Ok(json!({
+            "action": action,
+            "label": label,
+            "offered": true,
+            "enabled": enabled,
+            "dry_run": true,
+            "applied": false,
+            "before": before,
+            "note": "Dry run: nothing was pressed. Call again with apply: true to run the draft action.",
+        }));
+    }
+    if !enabled {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("the draft action {label:?} is disabled"),
+            "Read the draft room state and wait until this action is enabled.",
+        )
+        .with_details(before));
+    }
+    press(&button)?;
+    pause();
+    let closed = !panel_open(DRAFT_ROOM)?;
+    let after = if closed {
+        Value::Null
+    } else {
+        let root = find(json!({ "name": DRAFT_ROOM, "limit": 3 }))?
+            .into_iter()
+            .find(|element| element.shown)
+            .map(|element| element.path)
+            .ok_or_else(|| not_confirmed("MLS draft", "the draft room is open but not showing"))?;
+        draft_room_state(&root)?
+    };
+    let verified = closed || after != before;
+    if !verified {
+        return Err(not_confirmed(
+            "MLS draft",
+            format!("pressed {label:?} but the draft room state did not change"),
+        )
+        .with_details(json!({ "before": before, "after": after, "panel_closed": closed })));
+    }
+    Ok(json!({
+        "action": action,
+        "label": label,
+        "offered": true,
+        "enabled": true,
+        "dry_run": false,
+        "applied": true,
+        "verified": true,
+        "panel_closed": closed,
+        "before": before,
+        "after": after,
+        "note": "The draft action was pressed and the draft room state was read back.",
+    }))
+}
+
 /// The `game_mls_salary_cap_adjust` tool: read or buy down a player's MLS salary-cap impact with
 /// GAM. Dry-run by default (the slider is previewed and the dialog cancelled); `apply: true`
 /// confirms the dialog and reopens it to verify the new cap impact and GAM balance.
@@ -1684,5 +2113,295 @@ mod tests {
             waiver_claim(&json!({})).unwrap_err().code,
             Code::InvalidArgument
         );
+        assert_eq!(
+            contract_budget_adjust(&json!({"allocation": "other"}))
+                .unwrap_err()
+                .code,
+            Code::InvalidArgument
+        );
+        assert_eq!(
+            contract_budget_adjust(&json!({"euros": -1}))
+                .unwrap_err()
+                .code,
+            Code::InvalidArgument
+        );
+        assert_eq!(
+            contract_budget_adjust(&json!({"apply": true}))
+                .unwrap_err()
+                .code,
+            Code::InvalidArgument
+        );
+        assert_eq!(
+            draft_manage(&json!({"action": "bogus"})).unwrap_err().code,
+            Code::InvalidArgument
+        );
+        assert_eq!(
+            draft_manage(&json!({"action": "draft"})).unwrap_err().code,
+            Code::InvalidArgument
+        );
+    }
+
+    #[test]
+    fn draft_action_slots_cover_the_room_actions() {
+        assert_eq!(draft_action_slot("see_next_pick"), Some(0));
+        assert_eq!(draft_action_slot("skip_to_next_pick"), Some(1));
+        assert_eq!(draft_action_slot("pass"), Some(3));
+        assert_eq!(draft_action_slot("complete_draft"), Some(4));
+        assert_eq!(draft_action_slot("draft"), None);
+    }
+
+    #[test]
+    fn contract_budget_adjust_dry_run_and_apply_via_mock_bridge() {
+        use std::sync::{Arc, Mutex};
+
+        use serde_json::Value;
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+        #[derive(Default)]
+        struct State {
+            warning: bool,
+            events: Vec<u32>,
+        }
+
+        let state = Arc::new(Mutex::new(State {
+            warning: true,
+            events: Vec::new(),
+        }));
+        let srv_state = state.clone();
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let op = req["op"].as_str().unwrap();
+            let mut st = srv_state.lock().unwrap();
+            let result = match op {
+                "game_state" => json!({ "open_panels": [CONTRACT_NEGOTIATION] }),
+                "ui_find" => {
+                    let name = req.get("name").and_then(Value::as_str);
+                    let kind = req.get("type").and_then(Value::as_str);
+                    let mut matches = Vec::new();
+                    if name == Some(CONTRACT_NEGOTIATION) {
+                        matches.push(json!({
+                            "path": "0/neg",
+                            "name": CONTRACT_NEGOTIATION,
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if kind == Some("SIButton") {
+                        matches.push(json!({
+                            "path": "0/neg/warn",
+                            "name": "cell-button",
+                            "shown": st.warning,
+                            "enabled": st.warning,
+                            "ancestors": ["salary-cap-warning-visible"],
+                        }));
+                    }
+                    json!({ "matches": matches })
+                }
+                "send_event" => {
+                    let id = req["event_id"].as_u64().unwrap() as u32;
+                    st.events.push(id);
+                    if id == EVENT_SET_MLS_CONTRACT_BUDGET_ADJUSTMENT {
+                        st.warning = false;
+                    }
+                    json!({ "dispatched": true, "event_id": id })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        let preview = contract_budget_adjust(&json!({ "euros": 100000 })).unwrap();
+        assert_eq!(preview["dry_run"], json!(true));
+        assert_eq!(preview["warning"], json!(true));
+        assert_eq!(preview["needs_adjustment"], json!(true));
+        assert_eq!(preview["applied"], json!(false));
+        assert!(state.lock().unwrap().events.is_empty());
+
+        let applied = contract_budget_adjust(&json!({
+            "allocation": "gam",
+            "euros": 100000,
+            "apply": true
+        }))
+        .unwrap();
+        assert_eq!(applied["applied"], json!(true));
+        assert_eq!(applied["verified"], json!(true));
+        assert_eq!(applied["warning"], json!(false));
+        assert_eq!(
+            state.lock().unwrap().events,
+            vec![
+                EVENT_USE_GAM,
+                EVENT_MLS_GAM_INCREMENT,
+                EVENT_MLS_GAM_VALIDATE,
+                EVENT_SET_MLS_CONTRACT_BUDGET_ADJUSTMENT
+            ]
+        );
+        let err = contract_budget_adjust(&json!({
+            "allocation": "tam",
+            "euros": 50000,
+            "apply": true
+        }))
+        .unwrap_err();
+        assert_eq!(err.code, Code::PreconditionFailed);
+    }
+
+    #[test]
+    fn contract_budget_event_plan_selects_gam_or_tam_events() {
+        let gam = contract_budget_event_plan("gam", 100_000);
+        assert_eq!(
+            gam.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![
+                EVENT_USE_GAM,
+                EVENT_MLS_GAM_INCREMENT,
+                EVENT_MLS_GAM_VALIDATE,
+                EVENT_SET_MLS_CONTRACT_BUDGET_ADJUSTMENT
+            ]
+        );
+        assert_eq!(gam[2].1, json!({"int": 100000}));
+        let tam = contract_budget_event_plan("tam", 50_000);
+        assert_eq!(
+            tam.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![
+                EVENT_USE_TAM,
+                EVENT_MLS_TAM_INCREMENT,
+                EVENT_MLS_TAM_VALIDATE,
+                EVENT_SET_MLS_CONTRACT_BUDGET_ADJUSTMENT
+            ]
+        );
+        assert_eq!(tam[2].1, json!({"int": 50000}));
+    }
+
+    #[test]
+    fn draft_manage_reads_previews_and_applies_room_actions_via_mock_bridge() {
+        use std::sync::{Arc, Mutex};
+
+        use serde_json::Value;
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+        #[derive(Default)]
+        struct State {
+            next_club: String,
+            presses: Vec<String>,
+        }
+
+        let state = Arc::new(Mutex::new(State {
+            next_club: "San Diego FC".into(),
+            presses: Vec::new(),
+        }));
+        let srv_state = state.clone();
+        let buttons = [
+            (0_i64, "See Next Pick", true),
+            (1, "Skip to your next pick", false),
+            (3, "Pass / Finish", false),
+            (4, "Complete Draft", false),
+        ];
+        let button_path = |slot: i64| format!("0/0/0/0/0/{slot}/0/0/0/0/0");
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let op = req["op"].as_str().unwrap();
+            let mut st = srv_state.lock().unwrap();
+            let result = match op {
+                "game_state" => json!({ "open_panels": [DRAFT_ROOM] }),
+                "ui_find" => {
+                    let name = req.get("name").and_then(Value::as_str);
+                    let kind = req.get("type").and_then(Value::as_str);
+                    let under = req.get("under").and_then(Value::as_str);
+                    let mut matches = Vec::new();
+                    if name == Some(DRAFT_ROOM) {
+                        matches.push(json!({
+                            "path": "0/draft",
+                            "name": DRAFT_ROOM,
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if kind == Some("SIButton") && under == Some("0/draft") {
+                        for (slot, _, enabled) in buttons {
+                            matches.push(json!({
+                                "path": button_path(slot),
+                                "name": "StandardButton",
+                                "shown": true,
+                                "enabled": enabled,
+                                "ancestors": [DRAFT_ACTIONS, "OptionalButtonsFrame"],
+                            }));
+                        }
+                    } else if kind == Some("SIText") {
+                        if under == Some("0/draft") {
+                            matches.push(json!({
+                                "path": "0/draft/round",
+                                "name": "text",
+                                "shown": true,
+                                "text": "Draft round 1",
+                            }));
+                            matches.push(json!({
+                                "path": "0/draft/club",
+                                "name": "text",
+                                "shown": true,
+                                "text": format!("Next club to pick is {}", st.next_club),
+                            }));
+                        } else if let Some(path) = under
+                            && let Some(slot) = path
+                                .split('/')
+                                .rev()
+                                .nth(5)
+                                .and_then(|value| value.parse::<i64>().ok())
+                            && let Some((_, label, _)) =
+                                buttons.iter().find(|(candidate, _, _)| *candidate == slot)
+                        {
+                            matches.push(json!({
+                                "path": format!("{path}/label"),
+                                "name": "text",
+                                "shown": true,
+                                "text": label,
+                            }));
+                        }
+                    }
+                    json!({ "matches": matches })
+                }
+                "ui_press" => {
+                    let path = req["path"].as_str().unwrap().to_string();
+                    st.presses.push(path.clone());
+                    if path == button_path(0) {
+                        st.next_club = "Austin FC".into();
+                    }
+                    json!({ "dispatched": true })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        let read = draft_manage(&json!({})).unwrap();
+        assert_eq!(read["panel"], json!(DRAFT_ROOM));
+        assert_eq!(read["round"], json!("Draft round 1"));
+        assert_eq!(read["next_club"], json!("San Diego FC"));
+        assert_eq!(
+            read["actions"],
+            json!([
+                { "action": "see_next_pick", "label": "See Next Pick", "enabled": true },
+                { "action": "skip_to_next_pick", "label": "Skip to your next pick", "enabled": false },
+                { "action": "pass", "label": "Pass / Finish", "enabled": false },
+                { "action": "complete_draft", "label": "Complete Draft", "enabled": false },
+            ])
+        );
+
+        let preview = draft_manage(&json!({ "action": "see_next_pick" })).unwrap();
+        assert_eq!(preview["dry_run"], json!(true));
+        assert_eq!(preview["applied"], json!(false));
+        assert_eq!(preview["enabled"], json!(true));
+        assert!(state.lock().unwrap().presses.is_empty());
+
+        let applied = draft_manage(&json!({ "action": "see_next_pick", "apply": true })).unwrap();
+        assert_eq!(applied["applied"], json!(true));
+        assert_eq!(applied["verified"], json!(true));
+        assert_eq!(applied["panel_closed"], json!(false));
+        assert_eq!(applied["after"]["next_club"], json!("Austin FC"));
+        assert_eq!(state.lock().unwrap().presses, vec![button_path(0)]);
+
+        let err =
+            draft_manage(&json!({ "action": "skip_to_next_pick", "apply": true })).unwrap_err();
+        assert_eq!(err.code, Code::PreconditionFailed);
+        assert_eq!(state.lock().unwrap().presses, vec![button_path(0)]);
     }
 }

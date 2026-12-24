@@ -849,6 +849,22 @@ pub const TOOLS: &[Tool] = &[
         run: crate::game::mls::salary_cap_adjust,
     },
     Tool {
+        name: "game_mls_draft",
+        title: "Read and run MLS draft room actions",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: crate::game::mls::draft_manage,
+    },
+    Tool {
+        name: "game_mls_contract_budget",
+        title: "Apply an MLS GAM or TAM contract budget adjustment",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: crate::game::mls::contract_budget_adjust,
+    },
+    Tool {
         name: "game_mls_waiver_claim",
         title: "Claim an MLS player from the waiver list",
         backend: Backend::GameBridge,

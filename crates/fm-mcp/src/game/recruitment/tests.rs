@@ -782,7 +782,12 @@ fn a_dynamic_card_trade_reply_reads_clubs_offer_and_player() {
     );
     assert_eq!(reply["complete"], json!(true));
     assert!(reply["body"].as_str().unwrap().contains("€275K"));
-    assert!(reply["next_step"].as_str().unwrap().contains("read-only"));
+    assert!(
+        reply["next_step"]
+            .as_str()
+            .unwrap()
+            .contains("inbox options")
+    );
     assert!(trade::has_trade_details(&texts));
     assert!(!trade::has_trade_details(&[text(
         "t/0",
@@ -790,6 +795,197 @@ fn a_dynamic_card_trade_reply_reads_clubs_offer_and_player() {
         "Duncan McGuire",
         &["ItemsTradedOut", "Row2"],
     )]));
+}
+
+#[test]
+fn trade_reply_inbox_options_identify_accept_and_reject() {
+    let reply = json!({
+        "index": 2,
+        "can_respond": true,
+        "responded": false,
+        "note": null,
+        "options": [
+            {"index": 0, "label": "View Offer", "action_id": 44, "disabled": false, "dispatchable": false, "simple": true, "needs_navigation": true, "needs_popup": false, "response_id": 0, "response_value": null},
+            {"index": 1, "label": "Reject", "action_id": -1, "disabled": false, "dispatchable": true, "simple": true, "needs_navigation": false, "needs_popup": false, "response_id": 0, "response_value": 5},
+            {"index": 2, "label": "Accept", "action_id": -1, "disabled": false, "dispatchable": true, "simple": true, "needs_navigation": false, "needs_popup": false, "response_id": 0, "response_value": 0}
+        ]
+    });
+    let context = json!({"kind": "trade_reply"});
+    let (index, label, _) = trade::inbox_reply_option_from(&reply, 2, "accept", &context).unwrap();
+    assert_eq!((index, label.as_str()), (2, "Accept"));
+    let (index, label, _) = trade::inbox_reply_option_from(&reply, 2, "reject", &context).unwrap();
+    assert_eq!((index, label.as_str()), (1, "Reject"));
+    assert!(trade::is_inbox_reject_option(&json!({
+        "label": "Rejeitar", "action_id": -1, "response_value": 5
+    })));
+    assert!(trade::is_inbox_reject_option(&json!({
+        "label": "", "action_id": -1, "response_value": 5
+    })));
+    assert!(!trade::is_inbox_reject_option(&json!({
+        "label": "Accept", "action_id": -1, "response_value": 0
+    })));
+    let mut disabled = reply.clone();
+    disabled["options"][1]["disabled"] = json!(true);
+    assert_eq!(
+        trade::inbox_reply_option_from(&disabled, 2, "reject", &context)
+            .unwrap_err()
+            .code,
+        Code::PreconditionFailed
+    );
+    let mut responded = reply.clone();
+    responded["responded"] = json!(true);
+    assert_eq!(
+        trade::inbox_reply_option_from(&responded, 2, "accept", &context)
+            .unwrap_err()
+            .code,
+        Code::PreconditionFailed
+    );
+}
+
+#[test]
+fn trade_reply_with_options_marks_answerable_and_answered_replies() {
+    let message = json!({"can_respond": true, "responded": false});
+    let reply = trade::parse_trade_reply("title", Some("id"), None, &[], true);
+    let options = vec![
+        json!({"index": 0, "label": "View Offer", "action_id": 44, "disabled": false, "dispatchable": false, "simple": true, "needs_navigation": true, "needs_popup": false, "response_id": 0, "response_value": null}),
+        json!({"index": 1, "label": "Reject", "action_id": -1, "disabled": false, "dispatchable": true, "simple": true, "needs_navigation": false, "needs_popup": false, "response_id": 0, "response_value": 5}),
+        json!({"index": 2, "label": "Accept", "action_id": -1, "disabled": false, "dispatchable": true, "simple": true, "needs_navigation": false, "needs_popup": false, "response_id": 0, "response_value": 0}),
+    ];
+    let enriched = trade::trade_reply_with_options(reply.clone(), &message, options);
+    assert_eq!(enriched["read_only"], json!(false));
+    assert_eq!(enriched["options"].as_array().unwrap().len(), 3);
+    assert!(
+        enriched["next_step"]
+            .as_str()
+            .unwrap()
+            .contains("action accept or reject")
+    );
+
+    let answered = json!({"can_respond": true, "responded": true});
+    let done = trade::trade_reply_with_options(reply.clone(), &answered, vec![]);
+    assert_eq!(done["read_only"], json!(true));
+    assert!(
+        done["next_step"]
+            .as_str()
+            .unwrap()
+            .contains("already been answered")
+    );
+
+    let no_options = trade::trade_reply_with_options(reply, &message, vec![]);
+    assert_eq!(no_options["read_only"], json!(true));
+    assert!(
+        no_options["next_step"]
+            .as_str()
+            .unwrap()
+            .contains("no accept or reject")
+    );
+}
+
+#[test]
+fn verify_pending_offer_message_uses_a_present_message_in_a_partial_inbox() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+    let present = Arc::new(AtomicBool::new(true));
+    let srv_present = present.clone();
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(request["op"], json!("inbox_list"));
+        let message = if srv_present.load(Ordering::SeqCst) {
+            json!({"index": 0, "id": "m:1", "title": "Toronto FC keen to trade with Houston", "body": "", "can_respond": true, "responded": false})
+        } else {
+            json!({"index": 5, "id": "m:2", "title": "Other", "body": "", "can_respond": true, "responded": false})
+        };
+        json!({
+            "id": id_of(line),
+            "ok": true,
+            "result": {"partial": true, "messages": [message]},
+        })
+        .to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+
+    let (id, _) = trade::verify_pending_offer_message(0, Some("m:1")).unwrap();
+    assert_eq!(id, "m:1");
+    present.store(false, Ordering::SeqCst);
+    assert_eq!(
+        trade::verify_pending_offer_message(0, Some("m:1"))
+            .unwrap_err()
+            .code,
+        Code::PreconditionFailed
+    );
+}
+
+#[test]
+fn trade_reply_answer_previews_without_responding_and_applies_via_inbox_option() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+    let responded = Arc::new(AtomicBool::new(false));
+    let responds = Arc::new(AtomicU32::new(0));
+    let srv_responded = responded.clone();
+    let srv_responds = responds.clone();
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "inbox_list" => json!({
+                "partial": true,
+                "messages": [{
+                    "index": 2,
+                    "id": "m:2",
+                    "title": "Toronto FC keen to trade with Houston",
+                    "body": "Toronto FC are interested in a trade with Houston involving Felipe Andrade.",
+                    "can_respond": true,
+                    "responded": srv_responded.load(Ordering::SeqCst),
+                }]
+            }),
+            "inbox_options" => json!({
+                "index": 2,
+                "can_respond": true,
+                "responded": false,
+                "note": null,
+                "options": [
+                    {"index": 0, "label": "View Offer", "action_id": 44, "disabled": false, "dispatchable": false, "simple": true, "needs_navigation": true, "needs_popup": false, "response_id": 0, "response_value": null},
+                    {"index": 1, "label": "Reject", "action_id": -1, "disabled": false, "dispatchable": true, "simple": true, "needs_navigation": false, "needs_popup": false, "response_id": 0, "response_value": 5},
+                    {"index": 2, "label": "Accept", "action_id": -1, "disabled": false, "dispatchable": true, "simple": true, "needs_navigation": false, "needs_popup": false, "response_id": 0, "response_value": 0}
+                ]
+            }),
+            "inbox_respond" => {
+                assert_eq!(request["index"], json!(2));
+                assert_eq!(request["option_index"], json!(1));
+                assert_eq!(request["confirm"], json!(true));
+                assert_eq!(request["accept_confirmation"], json!(true));
+                srv_responds.fetch_add(1, Ordering::SeqCst);
+                srv_responded.store(true, Ordering::SeqCst);
+                json!({"dispatched": true, "responded": true, "verified": true})
+            }
+            other => panic!("unexpected op {other}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+
+    let reply = json!({"kind": "trade_reply", "message_id": "m:2"});
+    let preview = trade::answer_trade_reply(2, Some("m:2"), "reject", &reply, false).unwrap();
+    assert_eq!(preview["dry_run"], json!(true));
+    assert_eq!(preview["applied"], json!(false));
+    assert_eq!(preview["option_label"], json!("Reject"));
+    assert_eq!(preview["pressed"], Value::Null);
+    assert_eq!(responds.load(Ordering::SeqCst), 0);
+    crate::tools::assert_reply_declared("game_trade_offer", &preview);
+
+    let applied = trade::answer_trade_reply(2, Some("m:2"), "reject", &reply, true).unwrap();
+    assert_eq!(applied["applied"], json!(true));
+    assert_eq!(applied["closed"], json!(true));
+    assert_eq!(applied["action"], json!("reject"));
+    assert_eq!(applied["option_label"], json!("Reject"));
+    assert_eq!(applied["message"]["responded"], json!(true));
+    assert_eq!(responds.load(Ordering::SeqCst), 1);
+    crate::tools::assert_reply_declared("game_trade_offer", &applied);
 }
 
 #[test]
@@ -2286,8 +2482,12 @@ fn trade_offer_with_index_reuses_matching_open_card_for_read_and_reject() {
     assert_eq!(read["player"], json!("Lawrence Ennali"));
     assert!(open.load(Ordering::SeqCst));
 
-    let rejected = trade::trade_offer(&json!({"index": 0, "action": "reject"})).unwrap();
+    let rejected =
+        trade::trade_offer(&json!({"index": 0, "action": "reject", "apply": true})).unwrap();
     assert_eq!(rejected["pressed"], json!("Rejeitar Proposta"));
+    assert_eq!(rejected["applied"], json!(true));
+    assert_eq!(rejected["via"], json!("card"));
+    assert_eq!(rejected["action"], json!("reject"));
     assert_eq!(rejected["closed"], json!(true));
     assert!(!open.load(Ordering::SeqCst));
 }
@@ -4557,6 +4757,17 @@ fn trade_offer_card_level_accept_respects_apply_flag() {
         json!({"id": id_of(line), "ok": true, "result": result}).to_string()
     });
     let _env = BridgeEnv::set(server.addr());
+
+    let reject_preview = trade::trade_offer(&json!({"action": "reject", "apply": false})).unwrap();
+    assert_eq!(reject_preview["applied"], json!(false));
+    assert_eq!(reject_preview["dry_run"], json!(true));
+    assert_eq!(reject_preview["via"], json!("card"));
+    assert_eq!(reject_preview["action"], json!("reject"));
+    assert_eq!(reject_preview["action_label"], json!("Reject Offer"));
+    assert_eq!(reject_preview["pressed"], Value::Null);
+    assert_eq!(presses.load(Ordering::SeqCst), 0);
+    assert!(open.load(Ordering::SeqCst));
+    crate::tools::assert_reply_declared("game_trade_offer", &reject_preview);
 
     let preview = trade::trade_offer(&json!({"action": "accept", "apply": false})).unwrap();
     assert_eq!(preview["applied"], json!(false));

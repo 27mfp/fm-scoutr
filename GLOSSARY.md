@@ -860,6 +860,30 @@ troca com o Houston" messages. `game_trade_offer` with `action: shop`.
 _Avoid_: trade offer (that is another club's **incoming offer**), listing
 _(`crates/fm-mcp/src/game/recruitment/trade.rs`)_
 
+**Trade reply**:
+Another MLS club's answer to our **trade request**, arriving as a "… propose trade with
+Houston" or "… keen to trade with Houston" inbox message with a Trade Details attachment.
+`game_trade_offer` reads it with its inbox options (`View Offer`, `Reject`, `Accept`), answers it
+by dispatching the verified inbox option, and `View Offer` opens `TradeOfferTool` for a manual
+counteroffer.
+_Avoid_: dynamic-card reply, trade response, counter-proposal
+_(`crates/fm-mcp/src/game/recruitment/trade.rs`)_
+
+**Draft room**:
+The MLS draft panel `CompetitionTransfersDraftTool` (CompetitionSite → Ins And Outs → Draft),
+showing the round, the next club to pick and the actions `See Next Pick`, `Skip to your next
+pick`, `Draft`, `Pass / Finish` and `Complete Draft`. `game_mls_draft` opens it, reads the state
+and presses the supported actions.
+_Avoid_: draft board, draft screen, SuperDraft room
+_(`crates/fm-mcp/src/game/mls.rs`)_
+
+**Contract-budget adjustment**:
+The MLS contract negotiation step that spends GAM or TAM to clear the salary-cap warning before
+the contract is finalised. `game_mls_contract_budget` previews or applies it through the contract
+edit session's GAM/TAM events and verifies the warning disappeared.
+_Avoid_: budget adjust, allocation edit
+_(`crates/fm-mcp/src/game/mls.rs`)_
+
 **Job market**:
 The vacancies the manager can go for, on `JobMarketReport` ("26 Available Jobs"): one row per job
 with the club, its competition, reputation, nation, league position and status ("Available",

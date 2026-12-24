@@ -18,9 +18,10 @@
 //! negócio", shops the player to the league (`action: shop`). Mapped live on 2026-12-08 on
 //! Houston's Duncan McGuire, and the minimum value was written and sent live in English on
 //! 2026-12-23 (`minimum_value: {player, term, euros}`). The clubs' replies are dynamic-card news
-//! messages (`NewsItemAction=71`, `DynamicCardId=424`) with a read-only Trade Details attachment;
-//! `game_trade_offer` reads one as `kind: "trade_reply"`, but they still have no inbox actions to
-//! open or answer a `TradeOfferTool` from (#414).
+//! messages (`NewsItemAction=71`, `DynamicCardId=424`) with a Trade Details attachment; live on
+//! 2026-12-24 the inbox options offer `View Offer` (opens `TradeOfferTool`), `Reject` and
+//! `Accept`, so `game_trade_offer` reads one as `kind: "trade_reply"` and answers it through its
+//! inbox option (preview unless `apply: true`, then read-back `responded: true`).
 
 use serde_json::{Value, json};
 
@@ -59,6 +60,8 @@ const INBOX_ACCEPT: &[&str] = &["Aceitar", "Accept", "Aceitar Proposta", "Accept
 /// Known non-accept inbox `action_id`s ("View Offer" and "Interact with Board", ADR 0012).
 const VIEW_OFFER_ACTION_ID: i64 = 6;
 const INTERACT_WITH_BOARD_ACTION_ID: i64 = 19;
+/// The inbox response value FM27 uses for a dynamic-card trade reply's Reject option (#414).
+const RESPONSE_TRADE_REPLY_REJECT: i64 = 5;
 const ADVICE: &[&str] = &["Pedir opinião", "Ask For Advice"];
 const ANSWERS: [(&str, i64, &[&str]); 3] = [
     ("accept", RESPONSE_ACCEPT, ACCEPT),
@@ -313,17 +316,12 @@ fn open_trade(
     Ok((card, root, message.id))
 }
 
-/// A read-only dynamic-card trade reply (`NewsItemAction=71`): the inbox message shows a Trade
-/// Details attachment with the offering club, what it offers and the player it wants, but no
-/// inbox action opens a `TradeOfferTool` (#414). Returns `None` for any other message.
+/// A dynamic-card trade reply (`NewsItemAction=71`): the inbox message shows a Trade Details
+/// attachment with the offering club, what it offers and the player it wants, and its inbox
+/// options may offer `View Offer` (opens `TradeOfferTool`), `Reject` and `Accept` (#414).
+/// Returns `None` for any other message.
 fn read_trade_reply(index: i64, expected_id: Option<&str>) -> Result<Option<Value>, ToolError> {
     let list = bridge::inbox_list(true, false)?;
-    if list["partial"].as_bool() == Some(true) {
-        return Err(not_confirmed(
-            "trade reply",
-            "the inbox list was incomplete; retry so the reply can be read safely",
-        ));
-    }
     let Some(messages) = list["messages"].as_array() else {
         return Ok(None);
     };
@@ -331,6 +329,12 @@ fn read_trade_reply(index: i64, expected_id: Option<&str>) -> Result<Option<Valu
         .iter()
         .filter(|message| message["index"] == json!(index));
     let Some(message) = matches.next() else {
+        if list["partial"].as_bool() == Some(true) {
+            return Err(not_confirmed(
+                "trade reply",
+                "the inbox list was incomplete and did not include this message; refresh the inbox and retry",
+            ));
+        }
         return Ok(None);
     };
     if matches.next().is_some() {
@@ -360,7 +364,41 @@ fn read_trade_reply(index: i64, expected_id: Option<&str>) -> Result<Option<Valu
     if !has_items("offered") && !has_items("traded_out") {
         return Ok(None);
     }
-    Ok(Some(reply))
+    let options_reply = bridge::inbox_options(index, true)?;
+    let options = options_reply["options"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    Ok(Some(trade_reply_with_options(reply, message, options)))
+}
+
+/// Attach the inbox options and their answerability to a parsed trade reply.
+pub(super) fn trade_reply_with_options(
+    mut reply: Value,
+    message: &Value,
+    options: Vec<Value>,
+) -> Value {
+    let can_answer = options.iter().any(|option| {
+        inbox_option_dispatchable(option)
+            && (is_inbox_accept_option(option) || is_inbox_reject_option(option))
+    });
+    if let Some(object) = reply.as_object_mut() {
+        object.insert("read_only".into(), json!(!can_answer));
+        object.insert("can_respond".into(), message["can_respond"].clone());
+        object.insert("responded".into(), message["responded"].clone());
+        object.insert("options".into(), json!(options));
+        object.insert(
+            "next_step".into(),
+            json!(if can_answer {
+                "Call game_trade_offer again with action accept or reject (apply: false previews the inbox option; apply: true dispatches it and reads responded: true), or open View Offer with game_inbox_open_action to edit a counteroffer in TradeOfferTool."
+            } else if message["responded"] == json!(true) {
+                "This trade reply has already been answered."
+            } else {
+                "This trade reply offers no accept or reject inbox option; read it with game_trade_offer action read (or game_inbox_view)."
+            }),
+        );
+    }
+    reply
 }
 
 /// Whether the opened message carries the dynamic card's `Trade Details` attachment, not just
@@ -401,7 +439,13 @@ pub(crate) fn parse_trade_reply(
                     && !text.under("title_filter")
             })
             .filter_map(plain)
-            .map(|text| trade_reply_item(&text))
+            .flat_map(|text| {
+                text.lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(trade_reply_item)
+                    .collect::<Vec<_>>()
+            })
             .collect()
     };
     json!({
@@ -415,7 +459,7 @@ pub(crate) fn parse_trade_reply(
         "offered": items("ItemsOffered"),
         "traded_out": items("ItemsTradedOut"),
         "complete": complete,
-        "next_step": "This is a read-only dynamic-card trade reply (FM27 news action 71): it shows the other club's offer and the player requested, but the message has no accept, reject or counter action; game_trade_offer and game_inbox_options cannot answer it (#414).",
+        "next_step": "Read the reply's inbox options with game_inbox_options; accept or reject through the unique dispatchable inbox option, or open View Offer to build a counteroffer.",
     })
 }
 
@@ -436,8 +480,8 @@ fn read_only_reply_error(reply: Value) -> ToolError {
     let mut error = ToolError::new(
         Code::PreconditionFailed,
         Backend::GameBridge,
-        "this MLS trade reply is a read-only dynamic-card news message",
-        "Read it with game_trade_offer action read (or game_inbox_view); FM27 shows no accept, reject or counter action on this reply.",
+        "this MLS trade reply offers no dispatchable accept or reject inbox option",
+        "Read it with game_trade_offer action read (or game_inbox_view); inspect game_inbox_options and use action accept or reject when the reply offers them.",
     );
     error.details = Some(Box::new(json!({ "reply": reply })));
     error
@@ -546,10 +590,30 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
     if let Some(index) = index
         && let Some(reply) = read_trade_reply(index, expected_id)?
     {
-        if answer.is_some() {
-            return Err(read_only_reply_error(reply));
-        }
-        return Ok(reply);
+        return match action {
+            "read" => Ok(reply),
+            "accept" | "reject" => answer_trade_reply(
+                index,
+                expected_id,
+                action,
+                &reply,
+                arguments
+                    .get("apply")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            ),
+            "advice" => {
+                let mut error = ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "this trade reply offers no advice option",
+                    "Answer it with action accept or reject, or open View Offer with game_inbox_open_action to edit a counteroffer.",
+                );
+                error.details = Some(Box::new(json!({ "reply": reply })));
+                Err(error)
+            }
+            _ => Err(read_only_reply_error(reply)),
+        };
     }
     let (card, root, resolved_id) = match index {
         Some(index) => resolve_trade_for_index(index, expected_id)?,
@@ -622,17 +686,21 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
         return Err(error);
     };
     let pressed = plain(button);
-    if action == "accept" && !apply {
+    if (action == "accept" || action == "reject") && !apply {
         return Ok(json!({
             "applied": false,
             "dry_run": true,
             "via": "card",
+            "action": action,
             "action_label": pressed,
             "pressed": Value::Null,
             "dialog": Value::Null,
             "offer": before,
             "closed": false,
-            "next_step": "Dry run: nothing was sent. Call game_trade_offer again with action accept and apply: true to accept the offer.",
+            "next_step": format!(
+                "Dry run: nothing was sent. Call game_trade_offer again with action {action} and apply: true to {} the offer.",
+                if action == "accept" { "accept" } else { "reject" }
+            ),
         }));
     }
     press(button)?;
@@ -662,9 +730,10 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
         "offer": before,
         "closed": closed,
     });
-    if action == "accept" {
+    if action == "accept" || action == "reject" {
         reply["applied"] = json!(true);
         reply["via"] = json!("card");
+        reply["action"] = json!(action);
     }
     if closed {
         reply["next_step"] = json!(
@@ -711,6 +780,264 @@ pub(super) fn is_inbox_accept_option(option: &Value) -> bool {
     option["label"]
         .as_str()
         .is_some_and(|label| crate::game::labels::is_label(label, INBOX_ACCEPT))
+}
+
+/// Whether one `inbox_options` record represents a Reject action: never Accept, View Offer or
+/// Interact with Board, and matched by the localized Reject label.
+pub(super) fn is_inbox_reject_option(option: &Value) -> bool {
+    if matches!(
+        option["action_id"].as_i64(),
+        Some(VIEW_OFFER_ACTION_ID | INTERACT_WITH_BOARD_ACTION_ID)
+    ) {
+        return false;
+    }
+    if option["response_value"].as_i64() == Some(RESPONSE_ACCEPT) {
+        return false;
+    }
+    if option["response_value"].as_i64() == Some(RESPONSE_TRADE_REPLY_REJECT) {
+        return true;
+    }
+    option["label"]
+        .as_str()
+        .is_some_and(|label| crate::game::labels::is_label(label, REJECT))
+}
+
+/// Whether an inbox option is safe to dispatch silently: enabled, simple, dispatchable and
+/// without a navigation, popup or invalid response binding.
+fn inbox_option_dispatchable(option: &Value) -> bool {
+    option["disabled"] == json!(false)
+        && option["dispatchable"] == json!(true)
+        && option["simple"] == json!(true)
+        && option["needs_navigation"] == json!(false)
+        && option["needs_popup"] == json!(false)
+        && option["response_id"]
+            .as_i64()
+            .is_some_and(|value| value >= 0)
+        && option["response_value"]
+            .as_i64()
+            .is_some_and(|value| value >= 0)
+}
+
+/// Extract the unique, enabled, safely dispatchable Accept or Reject option from an
+/// `inbox_options` reply for a trade reply message.
+pub(super) fn inbox_reply_option_from(
+    reply: &Value,
+    expected_index: i64,
+    action: &str,
+    context: &Value,
+) -> Result<(i64, String, Value), ToolError> {
+    if reply["index"] != json!(expected_index)
+        || reply["can_respond"] != json!(true)
+        || reply["responded"] != json!(false)
+        || !reply["note"].is_null()
+    {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the trade reply message is not respondable or its options could not be verified",
+            "Refresh the inbox (game_inbox_list) and verify the trade reply is still pending.",
+        )
+        .with_details(json!({ "reply": context, "inbox_options_reply": reply })));
+    }
+    let options = reply["options"].as_array().ok_or_else(|| {
+        ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the trade reply message returned no options list",
+            "Refresh the inbox (game_inbox_list) and inspect the message with game_inbox_options.",
+        )
+    })?;
+    let matches: Vec<(usize, &Value)> = options
+        .iter()
+        .enumerate()
+        .filter(|(_, option)| match action {
+            "accept" => is_inbox_accept_option(option),
+            "reject" => is_inbox_reject_option(option),
+            _ => false,
+        })
+        .collect();
+    match matches.as_slice() {
+        [] => {
+            let mut error = ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                format!("the trade reply offers no dispatchable {action:?} inbox option"),
+                "Inspect the message with game_inbox_options; open View Offer with game_inbox_open_action to edit a counteroffer.",
+            );
+            error.details = Some(Box::new(json!({
+                "reply": context,
+                "inbox_options": options,
+            })));
+            Err(error)
+        }
+        [_, _, ..] => {
+            let mut error = ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                format!(
+                    "the trade reply exposes more than one {action:?} option; refusing ambiguous answer"
+                ),
+                "Inspect the message options with game_inbox_options and choose explicitly.",
+            );
+            error.details = Some(Box::new(json!({
+                "reply": context,
+                "inbox_options": options,
+            })));
+            Err(error)
+        }
+        [(position, option)] => {
+            let opt_idx = option["index"].as_i64().ok_or_else(|| {
+                ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "the trade reply inbox option has no valid index",
+                    "Refresh the inbox and inspect with game_inbox_options.",
+                )
+            })?;
+            let label = option["label"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ToolError::new(
+                        Code::PreconditionFailed,
+                        Backend::GameBridge,
+                        "the trade reply inbox option has no label",
+                        "Refresh the inbox and inspect with game_inbox_options.",
+                    )
+                })?;
+            if usize::try_from(opt_idx).ok() != Some(*position)
+                || options
+                    .iter()
+                    .filter(|o| o["index"] == json!(opt_idx))
+                    .count()
+                    != 1
+                || !inbox_option_dispatchable(option)
+            {
+                let mut error = ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "the trade reply inbox option is disabled or not safely dispatchable",
+                    "Inspect the trade reply and its inbox options with game_inbox_options before acting.",
+                );
+                error.details = Some(Box::new(json!({
+                    "reply": context,
+                    "option": option,
+                })));
+                return Err(error);
+            }
+            Ok((opt_idx, label.to_string(), (*option).clone()))
+        }
+    }
+}
+
+/// Answer a trade reply through its inbox option: preview unless `apply`, otherwise dispatch the
+/// verified option and confirm `responded: true` by an independent inbox read.
+pub(super) fn answer_trade_reply(
+    index: i64,
+    expected_id: Option<&str>,
+    action: &str,
+    reply: &Value,
+    apply: bool,
+) -> ToolResult {
+    let (stable_id, _) = verify_pending_offer_message(index, expected_id)?;
+    let options_reply = bridge::inbox_options(index, true)?;
+    let (opt_idx, opt_label, opt_value) =
+        inbox_reply_option_from(&options_reply, index, action, reply)?;
+    if !apply {
+        return Ok(json!({
+            "applied": false,
+            "dry_run": true,
+            "via": "inbox_option",
+            "action": action,
+            "option_index": opt_idx,
+            "option_label": opt_label,
+            "pressed": Value::Null,
+            "index": index,
+            "message_id": stable_id,
+            "dialog": Value::Null,
+            "reply": reply,
+            "closed": false,
+            "next_step": format!(
+                "Dry run: nothing was sent. Call game_trade_offer again with action {action}, the same message_id or index, and apply: true to dispatch the inbox option."
+            ),
+        }));
+    }
+    let (checked_id, _) = verify_pending_offer_message(index, Some(&stable_id))?;
+    let checked_reply = bridge::inbox_options(index, true)?;
+    let (checked_idx, checked_label, checked_opt) =
+        inbox_reply_option_from(&checked_reply, index, action, reply)?;
+    if checked_id != stable_id
+        || checked_idx != opt_idx
+        || checked_label != opt_label
+        || checked_opt != opt_value
+    {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the trade reply message or its inbox option changed before dispatch; nothing was sent",
+            "Refresh the inbox (game_inbox_list) and retry with the current message_id.",
+        )
+        .with_details(json!({
+            "index": index,
+            "message_id": stable_id,
+            "option_index": opt_idx,
+            "option_label": opt_label,
+        })));
+    }
+    let response = bridge::inbox_respond(index, opt_idx, true, true)?;
+    let mut message = None;
+    let responded = wait_tries(
+        "trade",
+        "the trade reply's inbox message reading as responded",
+        MESSAGE_READS,
+        || {
+            message = crate::game::career::message_by_id(&stable_id)?;
+            Ok(message
+                .as_ref()
+                .is_some_and(|m| m["responded"] == json!(true))
+                .then_some(()))
+        },
+    );
+    if let Err(error) = responded {
+        return Err(not_confirmed(
+            "trade",
+            format!(
+                "inbox {action} option {opt_label:?} was dispatched but {}",
+                error.message.trim_start_matches("trade: ")
+            ),
+        )
+        .with_details(json!({
+            "via": "inbox_option",
+            "action": action,
+            "index": index,
+            "message_id": stable_id,
+            "option_index": opt_idx,
+            "option_label": opt_label,
+            "response": response,
+            "message": message,
+        })));
+    }
+    Ok(json!({
+        "applied": true,
+        "via": "inbox_option",
+        "action": action,
+        "pressed": opt_label,
+        "option_index": opt_idx,
+        "option_label": opt_label,
+        "index": index,
+        "message_id": stable_id,
+        "dialog": Value::Null,
+        "reply": reply,
+        "closed": true,
+        "response": response,
+        "message": message,
+        "next_step": if action == "accept" {
+            "The trade reply was accepted via its inbox option and confirmed responded: the trade and any follow-up arrive in the inbox (game_advance, then game_inbox_list)."
+        } else {
+            "The trade reply was rejected via its inbox option and confirmed responded."
+        },
+    }))
 }
 
 /// Extract the unique, enabled, safely dispatchable Accept option from an `inbox_options` reply.
@@ -820,19 +1147,13 @@ pub(super) fn inbox_accept_option_from(
 }
 
 /// Verify that `index` in `inbox_list` uniquely names the expected pending offer message.
-fn verify_pending_offer_message(
+/// A partial list is accepted when it still contains that message: FM27 returns 58 of 75 rows
+/// in the December fixture, while the target row's index and stable id are present and unique.
+pub(super) fn verify_pending_offer_message(
     index: i64,
     expected_id: Option<&str>,
 ) -> Result<(String, Value), ToolError> {
     let list = bridge::inbox_list(false, false)?;
-    if list.get("partial") == Some(&json!(true)) {
-        return Err(ToolError::new(
-            Code::PreconditionFailed,
-            Backend::GameBridge,
-            "the inbox list was incomplete; refusing to accept offer by index",
-            "Refresh the inbox (game_inbox_list) and retry.",
-        ));
-    }
     let messages = list["messages"].as_array().ok_or_else(|| {
         ToolError::new(
             Code::PreconditionFailed,
@@ -1269,7 +1590,7 @@ fn shop(arguments: &Value) -> ToolResult {
         "request": before,
         "closed": closed,
         "next_step": if closed {
-            "The player is shopped to the other MLS clubs; interested clubs answer within days with \"propose trade\" inbox messages (game_advance, then game_inbox_list). On FM27 these replies are dynamic-card news messages (action 71, DynamicCardId 424) whose Trade Details attachment shows the offer and player, but their inbox actions and options are empty; read one with game_trade_offer message_id (or game_inbox_view) as a read-only trade_reply, and answering them is still tracked in #414."
+            "The player is shopped to the other MLS clubs; interested clubs answer within days with \"propose trade\" inbox messages (game_advance, then game_inbox_list). On FM27 these replies are dynamic-card news messages (action 71, DynamicCardId 424) whose Trade Details attachment shows the offer and player; read one with game_trade_offer message_id (or game_inbox_view) and answer it with action accept or reject, or open View Offer to edit a counteroffer in TradeOfferTool."
         } else {
             "The request was pressed but the card is still open: read it with game_trade_offer before pressing again."
         },
@@ -1442,7 +1763,14 @@ fn counter(arguments: &Value) -> ToolResult {
     let request = counter_request(arguments)?;
     let expected_id = arguments["message_id"].as_str();
     if let Some(reply) = read_trade_reply(request.index, expected_id)? {
-        return Err(read_only_reply_error(reply));
+        let mut error = ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "a trade reply is not countered through game_trade_offer",
+            "Answer it with action accept or reject, or open View Offer with game_inbox_open_action to edit a counteroffer in TradeOfferTool.",
+        );
+        error.details = Some(Box::new(json!({ "reply": reply })));
+        return Err(error);
     }
     let (card, root, id) = resolve_trade_for_index(request.index, expected_id)?;
     if card == Card::Trade {

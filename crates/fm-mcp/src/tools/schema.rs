@@ -1003,8 +1003,10 @@ pub fn list() -> Vec<Value> {
              equipas da MLS\" opens from a player's report, game_player_action), presses its one \
              action (\"Fomentar o negócio\") with apply: true and checks the card closed; interested \
              clubs answer within days by inbox message. It cannot be taken back. Reading an FM27 \
-             dynamic-card trade reply (news action 71) returns kind \"trade_reply\" with read_only \
-             true and refuses accept/reject/advice/counter because the reply has no inbox action.",
+             dynamic-card trade reply (news action 71) returns kind \"trade_reply\" with its inbox \
+             options; action accept or reject previews (apply: false) or dispatches the unique \
+             dispatchable inbox option (apply: true) and verifies responded: true. Open View \
+             Offer with game_inbox_open_action to edit a counteroffer in TradeOfferTool.",
             json!({
                 "index": {"type": "integer", "minimum": 0, "description": "The inbox message holding the offer (game_inbox_list); omit when the offer is already open. Counter requires index or message_id."},
                 "message_id": {"type": "string", "minLength": 1, "description": "Stable ID from game_advance's blocker or the inbox. Resolves the current message even if its index moved. Takes precedence over index."},
@@ -2560,6 +2562,45 @@ pub fn list() -> Vec<Value> {
             }),
             json!(["player"]),
         ),
+        tool(
+            "game_mls_draft",
+            "Open the MLS draft room (CompetitionTransfersDraftTool) and read its round, next \
+             club and available actions, or run one of its action buttons: see_next_pick, \
+             skip_to_next_pick, complete_draft or pass. With apply: false (default) an action \
+             is previewed without pressing; with apply: true it is pressed and the draft room \
+             state is read back. Drafting a player row is not implemented yet.",
+            json!({
+                "action": {
+                    "type": "string",
+                    "enum": ["read", "see_next_pick", "skip_to_next_pick", "complete_draft", "pass"],
+                    "default": "read",
+                    "description": "read (default), see_next_pick, skip_to_next_pick, complete_draft or pass."
+                }
+            }),
+        ),
+        tool(
+            "game_mls_contract_budget",
+            "Apply an MLS GAM or TAM contract-budget adjustment to the open contract \
+             negotiation when its salary-cap warning asks for one. With apply: false (default) \
+             it only checks the open ContractNegotiationTool for the warning and reports the \
+             planned allocation events; with apply: true it sends the game's own UseGam/UseTam, \
+             increment, validate and set events to the bound ContractEditSessionReference and \
+             verifies the salary-cap warning cleared. Finalise the contract with \
+             game_contract_negotiate afterwards to commit the terms.",
+            json!({
+                "allocation": {
+                    "type": "string",
+                    "enum": ["gam", "tam"],
+                    "default": "gam",
+                    "description": "Which MLS allocation money to apply: gam (General Allocation Money) or tam (Targeted Allocation Money)."
+                },
+                "euros": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Allocation amount in euros to validate with the game; required with apply: true."
+                }
+            }),
+        ),
         tool_requiring(
             "game_mls_waiver_claim",
             "Open a player currently on CompetitionWaiverListTool, run Transfer -> Claim Player \
@@ -4060,13 +4101,16 @@ pub fn output(name: &str) -> Value {
             let mut props = serde_json::Map::new();
             for part in [
                 json!({
-                    "kind": {"type": "string", "enum": ["trade", "transfer", "loan", "trade_reply"], "description": "trade (TradeOfferTool), a cash or loan offer (transfer, TransferOfferTool), or a read-only dynamic-card MLS trade reply (trade_reply); counter replies transfer or loan, after the card's terms."},
+                    "kind": {"type": "string", "enum": ["trade", "transfer", "loan", "trade_reply"], "description": "trade (TradeOfferTool), a cash or loan offer (transfer, TransferOfferTool), or a dynamic-card MLS trade reply (trade_reply) with its inbox options; counter replies transfer or loan, after the card's terms, and a trade reply accepts or rejects through its inbox option."},
                     "title": {"type": ["string", "null"]},
                     "speaker": {"type": ["string", "null"]},
                     "role": {"type": ["string", "null"]},
                     "advice": {"type": "array", "items": {"type": "string"}},
                     "actions": {"type": "array", "items": {"type": "string"}},
-                    "read_only": {"type": "boolean", "description": "trade_reply: true; the message has no accept, reject or counter action."},
+                    "read_only": {"type": "boolean", "description": "trade_reply: true when the message offers no dispatchable accept or reject inbox option."},
+                    "can_respond": {"type": "boolean", "description": "trade_reply: whether the inbox message is still respondable."},
+                    "responded": {"type": "boolean", "description": "trade_reply: whether the inbox message was already answered."},
+                    "options": {"type": "array", "items": {"type": "object"}, "description": "trade_reply: the inbox options, each with index, label, dispatchable and needs_navigation."},
                     "from_club": {"type": ["string", "null"], "description": "trade_reply: the club offering items."},
                     "to_club": {"type": ["string", "null"], "description": "trade_reply: the club receiving the offer."},
                     "traded_out": {"type": "array", "items": {"type": "object"}, "description": "trade_reply: items the offering club wants, {value, kind}."},
@@ -4082,8 +4126,10 @@ pub fn output(name: &str) -> Value {
                     "notes": {"type": "array", "items": {"type": "string"}, "description": "A cash offer: the Director of Football's notes (deadline, sell-on, solidarity)."}
                 }),
                 json!({
-                    "applied": {"type": "boolean", "description": "accept: false on dry-run preview, true once applied."},
-                    "dry_run": {"type": "boolean", "description": "accept preview: true when apply is false."},
+                    "applied": {"type": "boolean", "description": "accept/reject: false on dry-run preview, true once applied."},
+                    "dry_run": {"type": "boolean", "description": "accept/reject preview: true when apply is false."},
+                    "action": {"type": "string", "description": "accept/reject: the answer requested."},
+                    "reply": {"type": "object", "description": "trade_reply: the reply as it was read before answering."},
                     "via": {"type": "string", "enum": ["card", "inbox_option"], "description": "accept: whether the offer was accepted via the card button or via the inbox message's Accept option fallback."},
                     "action_label": {"type": ["string", "null"], "description": "accept preview on card: the matched card action label."},
                     "option_index": {"type": "integer", "description": "accept via inbox_option: the matched inbox option index."},
@@ -4700,6 +4746,36 @@ pub fn output(name: &str) -> Value {
             "preview": {"type": "object"},
             "after": {"type": "object"},
             "steps": {"type": "array"},
+            "note": {"type": "string"}
+        }),
+        "game_mls_draft" => json!({
+            "panel": {"type": "string"},
+            "round": {"type": ["string", "null"]},
+            "next_club": {"type": ["string", "null"]},
+            "actions": {"type": "array", "items": {"type": "object"}},
+            "action": {"type": "string"},
+            "label": {"type": "string"},
+            "offered": {"type": "boolean"},
+            "enabled": {"type": "boolean"},
+            "dry_run": {"type": "boolean"},
+            "applied": {"type": "boolean"},
+            "verified": {"type": "boolean"},
+            "panel_closed": {"type": "boolean"},
+            "before": {"type": ["object", "null"]},
+            "after": {"type": ["object", "null"]},
+            "note": {"type": "string"}
+        }),
+        "game_mls_contract_budget" => json!({
+            "allocation": {"type": "string"},
+            "euros": {"type": ["integer", "null"]},
+            "dry_run": {"type": "boolean"},
+            "warning": {"type": "boolean"},
+            "needs_adjustment": {"type": "boolean"},
+            "applied": {"type": "boolean"},
+            "verified": {"type": "boolean"},
+            "planned_events": {"type": "array", "items": {"type": "integer"}},
+            "events": {"type": "array", "items": {"type": "integer"}},
+            "target": {"type": "string"},
             "note": {"type": "string"}
         }),
         "game_mls_waiver_claim" => json!({
