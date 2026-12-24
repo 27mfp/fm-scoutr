@@ -1376,7 +1376,7 @@ pub(crate) fn set_value(row: &Row, value: &TermValue) -> Result<Row, ToolError> 
                 ));
             };
             press(entry)?;
-            wait_tries(
+            let read = wait_tries(
                 STEP,
                 "the chosen option showing on the row",
                 READ_BACK_TRIES,
@@ -1386,7 +1386,14 @@ pub(crate) fn set_value(row: &Row, value: &TermValue) -> Result<Row, ToolError> 
                             .is_some_and(|chosen| same_label(&chosen, &label))
                     }))
                 },
-            )
+            );
+            // The game leaves the choice menu open after a pick; close it so the next read can
+            // open the dropdown again (live 2026-12-24: the read after set_terms failed with
+            // "the dropdown opening did not happen").
+            if menu_open()? {
+                close_dropdown(STEP, &dropdown)?;
+            }
+            read
         }
     }
 }

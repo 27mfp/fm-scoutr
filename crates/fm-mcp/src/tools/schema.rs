@@ -992,27 +992,43 @@ pub fn list() -> Vec<Value> {
              Accept option (apply: false previews without mutating; apply: true dispatches and \
              verifies responded: true via inbox_list). advice, on a trade only, \
              asks the Director of Football first and keeps the offer open. counter, on a cash or \
-             loan offer only, edits its terms (the kind is the card's: a loan's loan_terms, \
+             loan offer, edits its terms (the kind is the card's: a loan's loan_terms, \
              clauses and loan_options, a transfer's fee, fees and clauses; or the Director of \
-             Football's suggestion), reads them back, and with apply: true sends them with \
-             \"Negociar Proposta\", then checks the card closed and the message reads responded. Edits \
-             that leave the terms as the offer has them are undone and refused. \
-             apply: false undoes every edit and keeps the card open with its original actions; \
-             an edit that fails is undone the same way. A counteroffer cannot be taken back. \
-             shop, on your own MLS trade request (the card \"Pedir para trocar para outras \
-             equipas da MLS\" opens from a player's report, game_player_action), presses its one \
-             action (\"Fomentar o negócio\") with apply: true and checks the card closed; interested \
-             clubs answer within days by inbox message. It cannot be taken back. Reading an FM27 \
-             dynamic-card trade reply (news action 71) returns kind \"trade_reply\" with its inbox \
-             options; action accept or reject previews (apply: false) or dispatches the unique \
-             dispatchable inbox option (apply: true) and verifies responded: true. Open View \
-             Offer with game_inbox_open_action to edit a counteroffer in TradeOfferTool.",
+             Football's suggestion); on an FM27 dynamic-card MLS trade reply it opens View \
+             Offer's TradeOfferTool builder and edits its give/receive items (players, player \
+             rights, draft allocations, international slots and General Allocation Money). It \
+             reads them back, and with apply: true sends them (\"Negociar Proposta\" on a \
+             transfer/loan, \"Make Offer\" on the trade builder), then checks the card closed \
+             and the message reads responded. Edits that leave the terms as the offer has them \
+             are undone and refused. apply: false undoes every edit and keeps the card open with \
+             its original actions; an edit that fails is undone the same way. A counteroffer \
+             cannot be taken back. shop, on your own MLS trade request (the card \"Pedir para \
+             trocar para outras equipas da MLS\" opens from a player's report, game_player_action), \
+             presses its one action (\"Fomentar o negócio\") with apply: true and checks the card \
+             closed; interested clubs answer within days by inbox message. It cannot be taken \
+             back. Reading an FM27 dynamic-card trade reply (news action 71) returns kind \
+             \"trade_reply\" with its inbox options; action accept or reject previews (apply: \
+             false) or dispatches the unique dispatchable inbox option (apply: true) and verifies \
+             responded: true. View Offer with game_inbox_open_action also opens TradeOfferTool \
+             for a manual counteroffer.",
             json!({
                 "index": {"type": "integer", "minimum": 0, "description": "The inbox message holding the offer (game_inbox_list); omit when the offer is already open. Counter requires index or message_id."},
                 "message_id": {"type": "string", "minLength": 1, "description": "Stable ID from game_advance's blocker or the inbox. Resolves the current message even if its index moved. Takes precedence over index."},
                 "minimum_value": {"type": "object", "additionalProperties": false, "required": ["player", "term", "euros"], "properties": {
                     "player": {"type": "string", "minLength": 1}, "term": {"type": "string", "minLength": 1}, "euros": {"type": "integer", "minimum": 0}
                 }, "description": "shop only, optional: copy the player and minimum-value label from give.items on your outgoing MLS request. With apply: true the exact euro amount must be read back before the request can be sent; a failed check leaves the unsent draft open."},
+                "give": {"type": "array", "items": {"type": "object", "required": ["kind"], "additionalProperties": false, "properties": {
+                    "kind": {"type": "string", "minLength": 1, "description": "Asset kind as the card's Add menu lists it, e.g. Player, Player Rights, Draft Allocation, International Slots or General Allocation Money."},
+                    "value": {"type": "string", "minLength": 1, "description": "Dropdown option label for the asset row, e.g. a player name, pick label or slot duration."},
+                    "euros": {"type": "integer", "minimum": 0, "description": "Euro amount for General Allocation Money."},
+                    "remove": {"type": "boolean", "description": "Drop an existing row of this kind (optionally narrowed by value or euros) instead of adding one."}
+                }}, "description": "counter on a dynamic-card trade reply: items your club gives in the counteroffer, in TradeOfferTool's Items Offered."},
+                "receive": {"type": "array", "items": {"type": "object", "required": ["kind"], "additionalProperties": false, "properties": {
+                    "kind": {"type": "string", "minLength": 1, "description": "Asset kind as the card's Add menu lists it, e.g. Player, Player Rights, Draft Allocation, International Slots or General Allocation Money."},
+                    "value": {"type": "string", "minLength": 1, "description": "Dropdown option label for the asset row, e.g. a player name, pick label or slot duration."},
+                    "euros": {"type": "integer", "minimum": 0, "description": "Euro amount for General Allocation Money."},
+                    "remove": {"type": "boolean", "description": "Drop an existing row of this kind (optionally narrowed by value or euros) instead of adding one."}
+                }}, "description": "counter on a dynamic-card trade reply: items your club asks for in the counteroffer, in TradeOfferTool's Items to be Received."},
                 "action": {"type": "string", "enum": ["read", "accept", "reject", "advice", "counter", "shop"], "description": "read (default), accept or reject the offer, advice to ask the Director of Football, counter to send other terms back, or shop to send your own open MLS trade request to the league."},
                 "use_suggestion": {"type": "boolean", "description": "counter only: take the Director of Football's suggested terms; excludes fee."},
                 "fee": {"type": "integer", "minimum": 0, "description": "counter on a transfer only: the fee in euros, confirmed by the amount shown."},
@@ -2565,16 +2581,29 @@ pub fn list() -> Vec<Value> {
         tool(
             "game_mls_draft",
             "Open the MLS draft room (CompetitionTransfersDraftTool) and read its round, next \
-             club and available actions, or run one of its action buttons: see_next_pick, \
-             skip_to_next_pick, complete_draft or pass. With apply: false (default) an action \
-             is previewed without pressing; with apply: true it is pressed and the draft room \
-             state is read back. Drafting a player row is not implemented yet.",
+             club, available actions and visible prospects, or run one of its action buttons: \
+             see_next_pick, skip_to_next_pick, complete_draft or pass. draft_player selects a \
+             named prospect row (scrolling the virtualised prospect table if needed) and presses \
+             Draft; auto_draft asks the Assistant's Pick menu for a recommendation, selects the \
+             recommended prospect and presses Draft. With apply: false (default) the action is \
+             previewed without drafting; with apply: true it is pressed and the draft room state \
+             is read back.",
             json!({
                 "action": {
                     "type": "string",
-                    "enum": ["read", "see_next_pick", "skip_to_next_pick", "complete_draft", "pass"],
+                    "enum": ["read", "see_next_pick", "skip_to_next_pick", "complete_draft", "pass", "draft_player", "auto_draft"],
                     "default": "read",
-                    "description": "read (default), see_next_pick, skip_to_next_pick, complete_draft or pass."
+                    "description": "read (default), see_next_pick, skip_to_next_pick, complete_draft, pass, draft_player (with player) or auto_draft (with optional pick)."
+                },
+                "player": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "draft_player only: the prospect name as the draft table shows it, for example \"Nguyen Manh Hung\"."
+                },
+                "pick": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "auto_draft only, optional: an entry label from the Assistant's Pick menu (for example a position or list type); omitted, the first enabled entry is chosen."
                 }
             }),
         ),
@@ -4101,7 +4130,7 @@ pub fn output(name: &str) -> Value {
             let mut props = serde_json::Map::new();
             for part in [
                 json!({
-                    "kind": {"type": "string", "enum": ["trade", "transfer", "loan", "trade_reply"], "description": "trade (TradeOfferTool), a cash or loan offer (transfer, TransferOfferTool), or a dynamic-card MLS trade reply (trade_reply) with its inbox options; counter replies transfer or loan, after the card's terms, and a trade reply accepts or rejects through its inbox option."},
+                    "kind": {"type": "string", "enum": ["trade", "transfer", "loan", "trade_reply"], "description": "trade (TradeOfferTool), a cash or loan offer (transfer, TransferOfferTool), or a dynamic-card MLS trade reply (trade_reply) with its inbox options; counter edits a cash or loan offer's terms or a trade reply's TradeOfferTool builder items, while a trade reply accepts or rejects through its inbox option."},
                     "title": {"type": ["string", "null"]},
                     "speaker": {"type": ["string", "null"]},
                     "role": {"type": ["string", "null"]},
@@ -4130,7 +4159,7 @@ pub fn output(name: &str) -> Value {
                     "dry_run": {"type": "boolean", "description": "accept/reject preview: true when apply is false."},
                     "action": {"type": "string", "description": "accept/reject: the answer requested."},
                     "reply": {"type": "object", "description": "trade_reply: the reply as it was read before answering."},
-                    "via": {"type": "string", "enum": ["card", "inbox_option"], "description": "accept: whether the offer was accepted via the card button or via the inbox message's Accept option fallback."},
+                    "via": {"type": "string", "enum": ["card", "inbox_option", "trade_builder"], "description": "accept: whether the offer was accepted via the card button or via the inbox message's Accept option fallback; counter on a trade reply: trade_builder."},
                     "action_label": {"type": ["string", "null"], "description": "accept preview on card: the matched card action label."},
                     "option_index": {"type": "integer", "description": "accept via inbox_option: the matched inbox option index."},
                     "option_label": {"type": "string", "description": "accept via inbox_option: the matched inbox option label."},
@@ -4141,7 +4170,10 @@ pub fn output(name: &str) -> Value {
                 json!({
                     "pressed": {"type": ["string", "null"]},
                     "dialog": {"type": ["object", "null"]},
-                    "offer": {"type": "object", "description": "After an answer: the offer as it was read before it."},
+                    "says": {"type": "array", "items": {"type": "string"}, "description": "counter on a trade reply: the card's bubbles after Make Offer."},
+                    "stage_actions": {"type": ["array", "null"], "items": {"type": "string"}, "description": "counter on a trade reply: actions shown when the card moved to another stage instead of closing."},
+                    "offer": {"type": "object", "description": "After an answer or trade counter: the offer or trade builder card as it was read before it."},
+                    "items_set": {"type": "array", "items": {"type": "object"}, "description": "counter on a trade reply: each requested give/receive item as read back (or removed), with side, kind, removed and item {kind, value, euros}."},
                     "request": {"type": "object", "description": "shop: your trade request as it was read before it was sent."},
                     "closed": {"type": "boolean", "description": "After an answer: whether the card closed."},
                     "offered": {"type": "array", "description": "counter: the offer's terms as the card opened; trade_reply: items offered by the other club, {value, kind}."},
@@ -4753,8 +4785,15 @@ pub fn output(name: &str) -> Value {
             "round": {"type": ["string", "null"]},
             "next_club": {"type": ["string", "null"]},
             "actions": {"type": "array", "items": {"type": "object"}},
+            "draft_enabled": {"type": ["boolean", "null"], "description": "Whether the Draft action (slot 2) is enabled now; true after selecting a draftable prospect."},
+            "prospects": {"type": "array", "items": {"type": "object"}, "description": "Visible prospect rows: {name, status, position, age, nation, contract_status, grade, drafted_club, selectable}."},
             "action": {"type": "string"},
             "label": {"type": "string"},
+            "player": {"type": "string"},
+            "prospect": {"type": "object"},
+            "pick_label": {"type": "string", "description": "auto_draft: the Assistant's Pick menu entry chosen."},
+            "recommended": {"type": "string", "description": "auto_draft: the prospect the assistant recommended."},
+            "bubble": {"type": "string", "description": "auto_draft: the assistant's recommendation text."},
             "offered": {"type": "boolean"},
             "enabled": {"type": "boolean"},
             "dry_run": {"type": "boolean"},

@@ -4793,3 +4793,107 @@ mod bug_history;
 
 mod contract_cards;
 mod issue158;
+
+/// A choice row's dropdown on a contract card, scripted: pressing the row's dropdown toggles the
+/// floating menu, and picking an entry changes the row's value while leaving the menu open (as
+/// the game does live 2026-12-24). `set_value` must close the menu so the next read can open it.
+mod set_choice {
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+    struct Choice {
+        open: bool,
+        value: &'static str,
+    }
+
+    fn el(path: &str, kind: &str, name: Option<&str>, text: Option<&str>) -> Value {
+        json!({
+            "path": path, "type": kind, "name": name, "text": text,
+            "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": [],
+        })
+    }
+
+    fn elements(choice: &Choice) -> Vec<Value> {
+        let mut out = vec![
+            el(
+                "0/row/l",
+                "SIText",
+                Some(TERM_LABEL),
+                Some("Contract Status"),
+            ),
+            el(
+                "0/row/d",
+                "SIDropdown",
+                Some("inputs-combobox-default-default"),
+                None,
+            ),
+            el("0/row/d/value", "SIText", Some("text"), Some(choice.value)),
+        ];
+        if choice.open {
+            out.push(el("0/menu", "VisualElement", Some("FloatingElement"), None));
+            out.push(el("0/menu/0/t", "SIText", Some("text"), Some("Senior")));
+            out.push(el("0/menu/1/t", "SIText", Some("text"), Some("Designated")));
+        }
+        out
+    }
+
+    fn row(choice: &Choice) -> contract_terms::Row {
+        contract_terms::Row {
+            path: "0/row".into(),
+            label: "Contract Status".into(),
+            section: "main",
+            elements: elements(choice).iter().map(Element::parse).collect(),
+        }
+    }
+
+    fn server() -> (ScriptedServer, Arc<Mutex<Choice>>) {
+        let state = Arc::new(Mutex::new(Choice {
+            open: false,
+            value: "Designated",
+        }));
+        let shared = state.clone();
+        let server = ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let mut choice = shared.lock().unwrap();
+            let path = request["path"].as_str().unwrap_or_default().to_string();
+            let result = match request["op"].as_str().unwrap() {
+                "ui_find" => crate::game::ui::fake::find(&elements(&choice), &request),
+                "ui_press" => {
+                    if path == "0/row/d" {
+                        choice.open = !choice.open;
+                    } else if path == "0/menu/0/t" {
+                        choice.value = "Senior";
+                    } else if path == "0/menu/1/t" {
+                        choice.value = "Designated";
+                    }
+                    json!({ "dispatched": true })
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
+        });
+        (server, state)
+    }
+
+    #[test]
+    fn setting_a_choice_closes_the_menu_so_the_next_read_can_open_it() {
+        let (server, state) = server();
+        let _env = BridgeEnv::set(server.addr());
+        let initial = row(&state.lock().unwrap());
+        let updated =
+            contract_terms::set_value(&initial, &contract_terms::TermValue::Option(0)).unwrap();
+        assert_eq!(updated.reading()["value"], json!("Senior"));
+        assert!(
+            !state.lock().unwrap().open,
+            "the choice menu was left open after picking an entry"
+        );
+        let updated =
+            contract_terms::set_value(&updated, &contract_terms::TermValue::Option(1)).unwrap();
+        assert_eq!(updated.reading()["value"], json!("Designated"));
+        assert!(!state.lock().unwrap().open);
+    }
+}

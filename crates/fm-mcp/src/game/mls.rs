@@ -1096,9 +1096,18 @@ pub fn contract_budget_adjust(arguments: &Value) -> ToolResult {
 }
 
 const DRAFT_ACTIONS: &str = "NewsResponseOptionalButtons";
+const DRAFT_DRAFT_SLOT: i64 = 2;
+const DRAFT_ASSISTANT_SLOT: i64 = 5;
+const DRAFT_NAME_CELL: &str = "player-name-button-template";
+const DRAFT_BUBBLE: &str = "NPCBubbleFrame";
+const DRAFT_MENU: &str = "FloatingElement";
+const DRAFT_SELECTION_CELL: &str = "SelectionCell";
+const DRAFT_SCROLL: &str = "SIScrollView";
+const DRAFT_SCROLL_STEP: f64 = 300.0;
 
 /// The action slots inside `NewsResponseOptionalButtons`, in the order the draft room renders
-/// them (slot 2 is `Draft`, which needs a selected player and is not driven here).
+/// them (slot 2 `Draft` and slot 5 `Assistant's Pick` are driven by `draft_player` and
+/// `auto_draft`).
 fn draft_action_slot(action: &str) -> Option<i64> {
     match action {
         "see_next_pick" => Some(0),
@@ -1198,6 +1207,415 @@ fn draft_button_label(button: &Element) -> Result<Option<String>, ToolError> {
     Ok(texts.into_iter().find_map(|text| plain(&text)))
 }
 
+fn draft_actions_root(root: &str) -> Result<Option<String>, ToolError> {
+    Ok(
+        shown(json!({ "name": DRAFT_ACTIONS, "under": root, "limit": 5 }))?
+            .into_iter()
+            .find(|element| element.name.as_deref() == Some(DRAFT_ACTIONS))
+            .map(|element| element.path),
+    )
+}
+
+/// An action control in `NewsResponseOptionalButtons` by its slot: the path segment four deep
+/// from the container (`.../0/0/0/<slot>/...`) tells the buttons apart (ADR 0012).
+fn draft_slot_element(
+    root: &str,
+    element_type: &str,
+    name: &str,
+    slot: i64,
+) -> Result<Option<Element>, ToolError> {
+    let Some(actions) = draft_actions_root(root)? else {
+        return Ok(None);
+    };
+    let prefix = format!("{actions}/");
+    Ok(
+        shown(json!({ "type": element_type, "under": actions, "limit": 200 }))?
+            .into_iter()
+            .filter(|element| element.name.as_deref() == Some(name))
+            .find(|element| {
+                element
+                    .path
+                    .strip_prefix(&prefix)
+                    .and_then(|rest| rest.split('/').nth(3))
+                    .and_then(|segment| segment.parse::<i64>().ok())
+                    == Some(slot)
+            }),
+    )
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct DraftProspect {
+    name: String,
+    name_path: String,
+    row_root: String,
+    status: Option<String>,
+    position: Option<String>,
+    age: Option<i64>,
+    nation: Option<String>,
+    contract_status: Option<String>,
+    grade: Option<String>,
+    drafted_club: Option<String>,
+}
+
+impl DraftProspect {
+    fn selectable(&self) -> bool {
+        self.drafted_club.is_none()
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "name": self.name,
+            "status": self.status,
+            "position": self.position,
+            "age": self.age,
+            "nation": self.nation,
+            "contract_status": self.contract_status,
+            "grade": self.grade,
+            "drafted_club": self.drafted_club,
+            "selectable": self.selectable(),
+        })
+    }
+}
+
+/// The row container of a prospect name text: the row's `player-name-button-template` sits nine
+/// path segments below the row root (the template's own fixed nesting).
+fn draft_row_root(path: &str) -> Option<String> {
+    let segments: Vec<&str> = path.split('/').collect();
+    (segments.len() > 9).then(|| segments[..segments.len() - 9].join("/"))
+}
+
+fn draft_prospect_rows(root: &str) -> Result<Vec<DraftProspect>, ToolError> {
+    let texts = shown(json!({ "type": "SIText", "under": root, "limit": 200 }))?;
+    let mut rows = Vec::new();
+    for name_el in texts.iter().filter(|text| {
+        text.name.as_deref() == Some("primary-text")
+            && text.under(DRAFT_NAME_CELL)
+            && plain(text).is_some()
+    }) {
+        let Some(name) = plain(name_el) else {
+            continue;
+        };
+        let Some(row_root) = draft_row_root(&name_el.path) else {
+            continue;
+        };
+        let prefix = format!("{row_root}/");
+        let row_texts: Vec<&Element> = texts
+            .iter()
+            .filter(|text| text.path.starts_with(&prefix))
+            .collect();
+        let cell_text = |cell: usize| -> Option<String> {
+            row_texts
+                .iter()
+                .filter(|text| {
+                    text.path
+                        .strip_prefix(&prefix)
+                        .and_then(|rest| rest.split('/').next())
+                        .and_then(|segment| segment.parse::<usize>().ok())
+                        == Some(cell)
+                })
+                .find_map(|text| plain(text))
+        };
+        let status = row_texts
+            .iter()
+            .filter(|text| text.under("pc-status-button"))
+            .find_map(|text| plain(text))
+            .or_else(|| cell_text(1));
+        let grade = row_texts
+            .iter()
+            .filter(|text| text.name.as_deref() == Some("grade-text"))
+            .find_map(|text| plain(text))
+            .or_else(|| cell_text(7));
+        rows.push(DraftProspect {
+            name,
+            name_path: name_el.path.clone(),
+            row_root,
+            status,
+            position: cell_text(3),
+            age: cell_text(4).and_then(|text| text.trim().parse::<i64>().ok()),
+            nation: cell_text(5),
+            contract_status: cell_text(6),
+            grade,
+            drafted_club: cell_text(8),
+        });
+    }
+    Ok(rows)
+}
+
+fn draft_bubbles(root: &str) -> Result<Vec<String>, ToolError> {
+    Ok(
+        shown(json!({ "type": "SIText", "under": root, "limit": 200 }))?
+            .into_iter()
+            .filter(|text| text.under(DRAFT_BUBBLE))
+            .filter_map(|text| plain(&text))
+            .collect(),
+    )
+}
+
+fn draft_table_scroll(root: &str) -> Result<Option<Element>, ToolError> {
+    let scrolls: Vec<Element> = shown(json!({ "type": DRAFT_SCROLL, "under": root, "limit": 50 }))?;
+    let rows = draft_prospect_rows(root)?;
+    if let Some(first) = rows.first() {
+        let prefix = format!("{}/", first.name_path);
+        if let Some(scroll) = scrolls
+            .iter()
+            .filter(|scroll| prefix.starts_with(&format!("{}/", scroll.path)))
+            .max_by_key(|scroll| scroll.path.len())
+        {
+            return Ok(Some(scroll.clone()));
+        }
+    }
+    Ok(scrolls.into_iter().next())
+}
+
+/// Find a visible prospect matching `wanted`, scrolling the virtualised prospect table when the
+/// row is below the fold. Returns the row and the names it passed through when not found.
+fn draft_find_prospect(
+    root: &str,
+    wanted: &dyn Fn(&DraftProspect) -> bool,
+) -> Result<Option<DraftProspect>, ToolError> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut check = |rows: Vec<DraftProspect>| -> Option<DraftProspect> {
+        for row in rows {
+            if !seen.contains(&row.name) {
+                seen.push(row.name.clone());
+            }
+            if wanted(&row) {
+                return Some(row);
+            }
+        }
+        None
+    };
+    if let Some(row) = check(draft_prospect_rows(root)?) {
+        return Ok(Some(row));
+    }
+    let Some(scroll) = draft_table_scroll(root)? else {
+        return Ok(None);
+    };
+    let max = bridge::ui_set_value(&scroll.path, json!(0))?["max"]
+        .as_f64()
+        .unwrap_or(0.0)
+        .max(0.0);
+    pause();
+    let mut offset = 0.0;
+    loop {
+        if let Some(row) = check(draft_prospect_rows(root)?) {
+            return Ok(Some(row));
+        }
+        if offset >= max {
+            break;
+        }
+        offset = (offset + DRAFT_SCROLL_STEP).min(max);
+        bridge::ui_set_value(&scroll.path, json!(offset))?;
+        pause();
+    }
+    Ok(None)
+}
+
+fn draft_select_prospect(root: &str, row: &DraftProspect) -> Result<Element, ToolError> {
+    if let Some(club) = &row.drafted_club {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("{} is already drafted by {club}", row.name),
+            "Pick a prospect with no drafted club; read game_mls_draft to list the visible prospects.",
+        )
+        .with_details(row.json()));
+    }
+    let cell = find(json!({
+        "type": DRAFT_SELECTION_CELL,
+        "under": row.row_root,
+        "limit": 5
+    }))?
+    .into_iter()
+    .find(|cell| cell.shown)
+    .ok_or_else(|| {
+        not_confirmed(
+            "MLS draft",
+            format!("the prospect row for {} shows no SelectionCell", row.name),
+        )
+    })?;
+    press(&cell)?;
+    let draft = crate::game::ui::wait_for(
+        "MLS draft",
+        "the Draft action enabling after selecting the prospect",
+        || {
+            Ok(draft_action_button(root, DRAFT_DRAFT_SLOT)?
+                .and_then(|(button, enabled)| enabled.then_some(button)))
+        },
+    );
+    match draft {
+        Ok(button) => Ok(button),
+        Err(error) => Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!(
+                "selecting {} did not enable the Draft action: the game does not allow drafting this prospect now",
+                row.name
+            ),
+            "Check that the draft room is on your pick and the prospect has no drafted club.",
+        )
+        .with_details(json!({ "prospect": row.json(), "cause": error.message }))),
+    }
+}
+
+fn draft_press_and_read_back(
+    action: &str,
+    label: &str,
+    button: &Element,
+    before: &Value,
+) -> Result<Value, ToolError> {
+    press(button)?;
+    pause();
+    let closed = !panel_open(DRAFT_ROOM)?;
+    let after = if closed {
+        Value::Null
+    } else {
+        let root = find(json!({ "name": DRAFT_ROOM, "limit": 3 }))?
+            .into_iter()
+            .find(|element| element.shown)
+            .map(|element| element.path)
+            .ok_or_else(|| not_confirmed("MLS draft", "the draft room is open but not showing"))?;
+        draft_room_state(&root)?
+    };
+    let verified = closed || &after != before;
+    if !verified {
+        return Err(not_confirmed(
+            "MLS draft",
+            format!("pressed {label:?} but the draft room state did not change"),
+        )
+        .with_details(json!({ "before": before, "after": after, "panel_closed": closed })));
+    }
+    Ok(json!({
+        "action": action,
+        "label": label,
+        "offered": true,
+        "enabled": true,
+        "dry_run": false,
+        "applied": true,
+        "verified": true,
+        "panel_closed": closed,
+        "before": before,
+        "after": after,
+    }))
+}
+
+fn draft_menu_open() -> Result<bool, ToolError> {
+    Ok(find(json!({ "name": DRAFT_MENU, "limit": 5 }))?
+        .into_iter()
+        .any(|menu| menu.shown && menu.children > 0))
+}
+
+fn draft_close_menu(dropdown: &Element) -> Result<(), ToolError> {
+    if draft_menu_open()? {
+        press(dropdown)?;
+        let _ = wait_for("MLS draft", "the assistant pick menu closing", || {
+            Ok((!draft_menu_open()?).then_some(()))
+        });
+    }
+    Ok(())
+}
+
+fn draft_assistant_recommendation(
+    root: &str,
+    pick: Option<&str>,
+) -> Result<(String, String, DraftProspect), ToolError> {
+    let before_bubbles = draft_bubbles(root)?;
+    let dropdown = draft_slot_element(root, "SIDropdown", "GenericDropdown", DRAFT_ASSISTANT_SLOT)?
+        .ok_or_else(|| {
+            ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                "the draft room shows no Assistant's Pick menu",
+                "Read the draft room state; the menu appears while the draft is running.",
+            )
+        })?;
+    press(&dropdown)?;
+    let menu = wait_for("MLS draft", "the assistant pick menu opening", || {
+        Ok(find(json!({ "name": DRAFT_MENU, "limit": 5 }))?
+            .into_iter()
+            .find(|menu| menu.shown && menu.children > 0))
+    })?;
+    let entries = wait_for("MLS draft", "the assistant pick menu entries", || {
+        let entries: Vec<Element> = shown(json!({
+            "type": "SIText",
+            "under": menu.path,
+            "limit": 100
+        }))?
+        .into_iter()
+        .filter(|text| text.name.as_deref() == Some("text") && plain(text).is_some())
+        .collect();
+        Ok((!entries.is_empty()).then_some(entries))
+    })?;
+    let labels: Vec<String> = entries.iter().filter_map(plain).collect();
+    let chosen = match pick {
+        Some(want) => {
+            let Some(index) = labels
+                .iter()
+                .position(|label| label.trim().eq_ignore_ascii_case(want.trim()))
+            else {
+                draft_close_menu(&dropdown)?;
+                return Err(crate::game::ui::invalid_choice(
+                    "assistant pick",
+                    want,
+                    &labels,
+                ));
+            };
+            if !entries[index].enabled {
+                draft_close_menu(&dropdown)?;
+                return Err(ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    format!("the assistant pick option {want:?} is disabled"),
+                    "Pick an enabled option from the menu.",
+                )
+                .with_details(json!({ "options": labels })));
+            }
+            entries[index].clone()
+        }
+        None => {
+            let Some(entry) = entries.iter().find(|entry| entry.enabled).cloned() else {
+                draft_close_menu(&dropdown)?;
+                return Err(ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "the assistant pick menu has no enabled option",
+                    "Read the draft room state and try another pick type.",
+                )
+                .with_details(json!({ "options": labels })));
+            };
+            entry
+        }
+    };
+    let pick_label = plain(&chosen).unwrap_or_default();
+    press(&chosen)?;
+    let changed = poll_for(8, || {
+        let now = draft_bubbles(root)?;
+        Ok(now.into_iter().find(|text| !before_bubbles.contains(text)))
+    })?;
+    let bubble = match changed {
+        Some(text) => text,
+        None => draft_bubbles(root)?.into_iter().last().ok_or_else(|| {
+            not_confirmed(
+                "MLS draft",
+                "the assistant recommendation did not show after choosing the pick type",
+            )
+        })?,
+    };
+    let Some(row) = draft_find_prospect(root, &|row| {
+        bubble.to_lowercase().contains(&row.name.to_lowercase())
+    })?
+    else {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("the assistant named a prospect not found in the draft table: {bubble:?}"),
+            "Read game_mls_draft to see the visible prospects, or use action draft_player with a name.",
+        )
+        .with_details(json!({ "bubble": bubble, "pick_label": pick_label })));
+    };
+    Ok((pick_label, bubble, row))
+}
+
 fn draft_room_state(root: &str) -> Result<Value, ToolError> {
     let texts = shown(json!({ "type": "SIText", "under": root, "limit": 200 }))?;
     let values: Vec<String> = texts.iter().filter_map(plain).collect();
@@ -1225,17 +1643,25 @@ fn draft_room_state(root: &str) -> Result<Value, ToolError> {
             actions.push(json!({ "action": action, "label": label, "enabled": enabled }));
         }
     }
+    let draft_button = draft_action_button(root, DRAFT_DRAFT_SLOT)?;
+    let prospects: Vec<Value> = draft_prospect_rows(root)?
+        .iter()
+        .map(DraftProspect::json)
+        .collect();
     Ok(json!({
         "panel": DRAFT_ROOM,
         "round": round,
         "next_club": next_club,
         "actions": actions,
+        "draft_enabled": draft_button.map(|(_, enabled)| enabled),
+        "prospects": prospects,
     }))
 }
 
 /// The `game_mls_draft` tool: read the MLS draft room and run its own action buttons
-/// (`see_next_pick`, `skip_to_next_pick`, `complete_draft`, `pass`) with a dry-run preview by
-/// default and a read-back after applying.
+/// (`see_next_pick`, `skip_to_next_pick`, `complete_draft`, `pass`), draft a named prospect
+/// (`draft_player`), or ask the assistant and draft its recommended prospect (`auto_draft`), with
+/// a dry-run preview by default and a read-back after applying.
 pub fn draft_manage(arguments: &Value) -> ToolResult {
     let action = arguments
         .get("action")
@@ -1244,10 +1670,12 @@ pub fn draft_manage(arguments: &Value) -> ToolResult {
         .filter(|s| !s.is_empty())
         .unwrap_or("read")
         .to_ascii_lowercase();
-    if action != "read" && draft_action_slot(&action).is_none() {
+    let known = matches!(action.as_str(), "read" | "draft_player" | "auto_draft")
+        || draft_action_slot(&action).is_some();
+    if !known {
         return Err(ToolError::invalid(
             format!("unknown draft action {action:?}"),
-            "Pass action as read, see_next_pick, skip_to_next_pick, complete_draft or pass.",
+            "Pass action as read, see_next_pick, skip_to_next_pick, complete_draft, pass, draft_player or auto_draft.",
         ));
     }
     let apply = arguments
@@ -1258,6 +1686,87 @@ pub fn draft_manage(arguments: &Value) -> ToolResult {
     let before = draft_room_state(&root)?;
     if action == "read" {
         return Ok(before);
+    }
+    if action == "draft_player" {
+        let player = arguments
+            .get("player")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    "draft_player needs player",
+                    "Pass player as the prospect name the draft table shows, for example \"Nguyen Manh Hung\".",
+                )
+            })?;
+        let row = draft_find_prospect(&root, &|row| {
+            crate::game::recruitment::same_player(&row.name, player)
+                || row.name.eq_ignore_ascii_case(player)
+        })?
+        .ok_or_else(|| {
+            ToolError::new(
+                Code::NotFound,
+                Backend::GameBridge,
+                format!("no draft prospect matches {player:?}"),
+                "Read game_mls_draft to see the visible prospects, or scroll the list in the game.",
+            )
+        })?;
+        if !apply {
+            let draft_button = draft_action_button(&root, DRAFT_DRAFT_SLOT)?;
+            return Ok(json!({
+                "action": action,
+                "player": row.name,
+                "prospect": row.json(),
+                "offered": true,
+                "enabled": draft_button.map(|(_, enabled)| enabled).unwrap_or(false),
+                "dry_run": true,
+                "applied": false,
+                "before": before,
+                "note": "Dry run: the prospect row was found and nothing was pressed. Call again with apply: true to select the row and press Draft.",
+            }));
+        }
+        let button = draft_select_prospect(&root, &row)?;
+        let label = draft_button_label(&button)?.unwrap_or_else(|| "Draft".to_string());
+        let mut reply = draft_press_and_read_back(&action, &label, &button, &before)?;
+        reply["player"] = json!(row.name);
+        reply["prospect"] = row.json();
+        reply["note"] = json!(
+            "The prospect row was selected, Draft was pressed, and the draft room state was read back."
+        );
+        return Ok(reply);
+    }
+    if action == "auto_draft" {
+        let pick = arguments
+            .get("pick")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let (pick_label, bubble, row) = draft_assistant_recommendation(&root, pick)?;
+        if !apply {
+            return Ok(json!({
+                "action": action,
+                "pick_label": pick_label,
+                "recommended": row.name,
+                "bubble": bubble,
+                "prospect": row.json(),
+                "offered": true,
+                "dry_run": true,
+                "applied": false,
+                "before": before,
+                "note": "Dry run: the assistant recommendation was read and no prospect was drafted. Call again with apply: true to select the recommended prospect and press Draft.",
+            }));
+        }
+        let button = draft_select_prospect(&root, &row)?;
+        let label = draft_button_label(&button)?.unwrap_or_else(|| "Draft".to_string());
+        let mut reply = draft_press_and_read_back(&action, &label, &button, &before)?;
+        reply["pick_label"] = json!(pick_label);
+        reply["recommended"] = json!(row.name);
+        reply["bubble"] = json!(bubble);
+        reply["prospect"] = row.json();
+        reply["note"] = json!(
+            "The assistant's recommended prospect was selected, Draft was pressed, and the draft room state was read back."
+        );
+        return Ok(reply);
     }
     let slot = draft_action_slot(&action).unwrap_or_default();
     let Some((button, enabled)) = draft_action_button(&root, slot)? else {
@@ -1291,40 +1800,9 @@ pub fn draft_manage(arguments: &Value) -> ToolResult {
         )
         .with_details(before));
     }
-    press(&button)?;
-    pause();
-    let closed = !panel_open(DRAFT_ROOM)?;
-    let after = if closed {
-        Value::Null
-    } else {
-        let root = find(json!({ "name": DRAFT_ROOM, "limit": 3 }))?
-            .into_iter()
-            .find(|element| element.shown)
-            .map(|element| element.path)
-            .ok_or_else(|| not_confirmed("MLS draft", "the draft room is open but not showing"))?;
-        draft_room_state(&root)?
-    };
-    let verified = closed || after != before;
-    if !verified {
-        return Err(not_confirmed(
-            "MLS draft",
-            format!("pressed {label:?} but the draft room state did not change"),
-        )
-        .with_details(json!({ "before": before, "after": after, "panel_closed": closed })));
-    }
-    Ok(json!({
-        "action": action,
-        "label": label,
-        "offered": true,
-        "enabled": true,
-        "dry_run": false,
-        "applied": true,
-        "verified": true,
-        "panel_closed": closed,
-        "before": before,
-        "after": after,
-        "note": "The draft action was pressed and the draft room state was read back.",
-    }))
+    let mut reply = draft_press_and_read_back(&action, &label, &button, &before)?;
+    reply["note"] = json!("The draft action was pressed and the draft room state was read back.");
+    Ok(reply)
 }
 
 /// The `game_mls_salary_cap_adjust` tool: read or buy down a player's MLS salary-cap impact with
@@ -2403,5 +2881,343 @@ mod tests {
             draft_manage(&json!({ "action": "skip_to_next_pick", "apply": true })).unwrap_err();
         assert_eq!(err.code, Code::PreconditionFailed);
         assert_eq!(state.lock().unwrap().presses, vec![button_path(0)]);
+    }
+
+    #[test]
+    fn draft_manage_drafts_named_and_assistant_pick_prospects_via_mock_bridge() {
+        use std::sync::{Arc, Mutex};
+
+        use serde_json::Value;
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+        struct State {
+            next_club: String,
+            draft_enabled: bool,
+            selected: Option<usize>,
+            drafted: Vec<Option<String>>,
+            presses: Vec<String>,
+            menu_open: bool,
+            bubble: Option<String>,
+        }
+
+        let prospects = ["Bryan Mbore", "Nguyen Manh Hung", "Stephen Southern"];
+        let state = Arc::new(Mutex::new(State {
+            next_club: "San Diego FC".into(),
+            draft_enabled: false,
+            selected: None,
+            drafted: vec![Some("LA Galaxy".into()), None, None],
+            presses: Vec::new(),
+            menu_open: false,
+            bubble: None,
+        }));
+        let srv_state = state.clone();
+        fn button_path(slot: i64) -> String {
+            format!("0/draft/actions/0/0/0/{slot}/0/0/0/0/0")
+        }
+        const DROPDOWN_PATH: &str = "0/draft/actions/0/0/0/5/0/0/0/1/0/0";
+        fn row_root(index: usize) -> String {
+            format!("0/draft/table/r{index}")
+        }
+        fn name_path(index: usize) -> String {
+            format!("{}/0/0/0/0/0/0/0/0/name", row_root(index))
+        }
+        fn cell_path(index: usize, cell: usize) -> String {
+            format!("{}/{cell}/text", row_root(index))
+        }
+        let buttons = [
+            (0_i64, "See Next Pick"),
+            (1, "Skip to your next pick"),
+            (2, "Draft"),
+            (3, "Pass / Finish"),
+            (4, "Complete Draft"),
+        ];
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let op = req["op"].as_str().unwrap();
+            let mut st = srv_state.lock().unwrap();
+            let result = match op {
+                "game_state" => json!({ "open_panels": [DRAFT_ROOM] }),
+                "ui_find" => {
+                    let name = req.get("name").and_then(Value::as_str);
+                    let kind = req.get("type").and_then(Value::as_str);
+                    let under = req.get("under").and_then(Value::as_str);
+                    let mut matches = Vec::new();
+                    if name == Some(DRAFT_ROOM) {
+                        matches.push(json!({
+                            "path": "0/draft",
+                            "name": DRAFT_ROOM,
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if name == Some(DRAFT_ACTIONS) && under == Some("0/draft") {
+                        matches.push(json!({
+                            "path": "0/draft/actions",
+                            "name": DRAFT_ACTIONS,
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if kind == Some("SIButton")
+                        && (under == Some("0/draft") || under == Some("0/draft/actions"))
+                    {
+                        for (slot, label) in buttons {
+                            let enabled = if slot == DRAFT_DRAFT_SLOT {
+                                st.draft_enabled
+                            } else {
+                                true
+                            };
+                            matches.push(json!({
+                                "path": button_path(slot),
+                                "name": "StandardButton",
+                                "shown": true,
+                                "enabled": enabled,
+                                "ancestors": [DRAFT_ACTIONS, "OptionalButtonsFrame"],
+                            }));
+                            matches.push(json!({
+                                "path": format!("{}/label", button_path(slot)),
+                                "name": "text",
+                                "shown": true,
+                                "enabled": enabled,
+                                "text": label,
+                            }));
+                        }
+                    } else if kind == Some("SIDropdown") && under == Some("0/draft/actions") {
+                        matches.push(json!({
+                            "path": DROPDOWN_PATH,
+                            "name": "GenericDropdown",
+                            "shown": true,
+                            "enabled": true,
+                            "ancestors": [DRAFT_ACTIONS, "OptionalButtonsFrame"],
+                        }));
+                    } else if name == Some(DRAFT_MENU) && st.menu_open {
+                        matches.push(json!({
+                            "path": "0/menu",
+                            "name": DRAFT_MENU,
+                            "shown": true,
+                            "children": 1,
+                        }));
+                    } else if kind == Some("SIText") && under == Some("0/menu") {
+                        for (index, label) in ["Assistant's Pick", "First Team"].iter().enumerate()
+                        {
+                            matches.push(json!({
+                                "path": format!("0/menu/0/{index}/t"),
+                                "name": "text",
+                                "shown": true,
+                                "enabled": true,
+                                "text": label,
+                            }));
+                        }
+                    } else if kind == Some(DRAFT_SELECTION_CELL) {
+                        for index in 0..prospects.len() {
+                            if under == Some(row_root(index).as_str()) {
+                                matches.push(json!({
+                                    "path": format!("{}/0", row_root(index)),
+                                    "name": DRAFT_SELECTION_CELL,
+                                    "shown": true,
+                                    "enabled": true,
+                                }));
+                            }
+                        }
+                    } else if kind == Some("SIText") && under == Some("0/draft") {
+                        matches.push(json!({
+                            "path": "0/draft/round",
+                            "name": "text",
+                            "shown": true,
+                            "text": "Draft round 1",
+                        }));
+                        matches.push(json!({
+                            "path": "0/draft/club",
+                            "name": "text",
+                            "shown": true,
+                            "text": format!("Next club to pick is {}", st.next_club),
+                        }));
+                        if let Some(bubble) = &st.bubble {
+                            matches.push(json!({
+                                "path": "0/draft/bubble",
+                                "name": "text",
+                                "shown": true,
+                                "text": bubble,
+                                "ancestors": [DRAFT_BUBBLE],
+                            }));
+                        }
+                        for (index, name) in prospects.iter().enumerate() {
+                            matches.push(json!({
+                                "path": name_path(index),
+                                "name": "primary-text",
+                                "shown": true,
+                                "text": name,
+                                "ancestors": [DRAFT_NAME_CELL],
+                            }));
+                            let status = if st.drafted[index].is_some() {
+                                "Dft"
+                            } else {
+                                "Sct"
+                            };
+                            matches.push(json!({
+                                "path": cell_path(index, 1),
+                                "name": "text",
+                                "shown": true,
+                                "text": status,
+                            }));
+                            matches.push(json!({
+                                "path": cell_path(index, 3),
+                                "name": "text",
+                                "shown": true,
+                                "text": "DM",
+                            }));
+                            matches.push(json!({
+                                "path": cell_path(index, 4),
+                                "name": "text",
+                                "shown": true,
+                                "text": "21",
+                            }));
+                            matches.push(json!({
+                                "path": cell_path(index, 5),
+                                "name": "text",
+                                "shown": true,
+                                "text": "Vietnam",
+                            }));
+                            matches.push(json!({
+                                "path": cell_path(index, 6),
+                                "name": "text",
+                                "shown": true,
+                                "text": "Amateur",
+                            }));
+                            if let Some(club) = &st.drafted[index] {
+                                matches.push(json!({
+                                    "path": cell_path(index, 8),
+                                    "name": "text",
+                                    "shown": true,
+                                    "text": club,
+                                }));
+                            }
+                        }
+                    } else if kind == Some("SIText")
+                        && let Some(path) = under
+                        && let Some(slot) = path
+                            .strip_prefix("0/draft/actions/0/0/0/")
+                            .and_then(|rest| rest.split('/').next())
+                            .and_then(|segment| segment.parse::<i64>().ok())
+                        && let Some((_, label)) =
+                            buttons.iter().find(|(candidate, _)| *candidate == slot)
+                    {
+                        matches.push(json!({
+                            "path": format!("{path}/label"),
+                            "name": "text",
+                            "shown": true,
+                            "text": label,
+                        }));
+                    }
+                    json!({ "matches": matches })
+                }
+                "ui_press" => {
+                    let path = req["path"].as_str().unwrap().to_string();
+                    st.presses.push(path.clone());
+                    if let Some(index) =
+                        (0..prospects.len()).find(|index| path == format!("{}/0", row_root(*index)))
+                    {
+                        st.selected = Some(index);
+                        st.draft_enabled = st.drafted[index].is_none();
+                    } else if path == DROPDOWN_PATH {
+                        st.menu_open = true;
+                    } else if path.starts_with("0/menu/") {
+                        st.menu_open = false;
+                        let recommended = (0..prospects.len())
+                            .find(|index| st.drafted[*index].is_none())
+                            .unwrap_or(0);
+                        st.bubble = Some(format!(
+                            "Juan Guerra believes 21 year-old centre-back {} would be a good addition to the roster.",
+                            prospects[recommended]
+                        ));
+                    } else if path == button_path(DRAFT_DRAFT_SLOT)
+                        && st.draft_enabled
+                        && let Some(index) = st.selected.take()
+                    {
+                        st.drafted[index] = Some("Houston".into());
+                        st.next_club = if index == 1 {
+                            "Austin FC".into()
+                        } else {
+                            "Colorado".into()
+                        };
+                        st.draft_enabled = false;
+                    }
+                    json!({ "dispatched": true })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        let read = draft_manage(&json!({})).unwrap();
+        assert_eq!(read["prospects"].as_array().unwrap().len(), 3);
+        assert_eq!(read["prospects"][0]["selectable"], json!(false));
+        assert_eq!(read["prospects"][1]["selectable"], json!(true));
+        assert_eq!(read["draft_enabled"], json!(false));
+
+        let err = draft_manage(&json!({
+            "action": "draft_player",
+            "player": "Bryan Mbore",
+            "apply": true
+        }))
+        .unwrap_err();
+        assert_eq!(err.code, Code::PreconditionFailed);
+        assert!(state.lock().unwrap().presses.is_empty());
+
+        let preview = draft_manage(&json!({
+            "action": "draft_player",
+            "player": "Nguyen Manh Hung"
+        }))
+        .unwrap();
+        assert_eq!(preview["dry_run"], json!(true));
+        assert_eq!(preview["applied"], json!(false));
+        assert_eq!(preview["player"], json!("Nguyen Manh Hung"));
+        assert_eq!(preview["prospect"]["selectable"], json!(true));
+        assert!(state.lock().unwrap().presses.is_empty());
+
+        let applied = draft_manage(&json!({
+            "action": "draft_player",
+            "player": "Nguyen Manh Hung",
+            "apply": true
+        }))
+        .unwrap();
+        assert_eq!(applied["applied"], json!(true));
+        assert_eq!(applied["verified"], json!(true));
+        assert_eq!(applied["label"], json!("Draft"));
+        assert_eq!(applied["before"]["next_club"], json!("San Diego FC"));
+        assert_eq!(applied["after"]["next_club"], json!("Austin FC"));
+        assert_eq!(
+            applied["after"]["prospects"][1]["drafted_club"],
+            json!("Houston")
+        );
+        assert_eq!(applied["after"]["prospects"][1]["selectable"], json!(false));
+        assert_eq!(
+            state.lock().unwrap().presses,
+            vec![format!("{}/0", row_root(1)), button_path(DRAFT_DRAFT_SLOT)]
+        );
+
+        let auto_preview = draft_manage(&json!({ "action": "auto_draft" })).unwrap();
+        assert_eq!(auto_preview["dry_run"], json!(true));
+        assert_eq!(auto_preview["applied"], json!(false));
+        assert_eq!(auto_preview["pick_label"], json!("Assistant's Pick"));
+        assert_eq!(auto_preview["recommended"], json!("Stephen Southern"));
+        assert!(
+            auto_preview["bubble"]
+                .as_str()
+                .unwrap()
+                .contains("Stephen Southern")
+        );
+
+        let auto_applied = draft_manage(&json!({ "action": "auto_draft", "apply": true })).unwrap();
+        assert_eq!(auto_applied["applied"], json!(true));
+        assert_eq!(auto_applied["verified"], json!(true));
+        assert_eq!(auto_applied["pick_label"], json!("Assistant's Pick"));
+        assert_eq!(auto_applied["recommended"], json!("Stephen Southern"));
+        assert_eq!(auto_applied["before"]["next_club"], json!("Austin FC"));
+        assert_eq!(auto_applied["after"]["next_club"], json!("Colorado"));
+        assert_eq!(
+            auto_applied["after"]["prospects"][2]["drafted_club"],
+            json!("Houston")
+        );
     }
 }

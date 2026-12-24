@@ -51,6 +51,8 @@ const RESPONSE_NEGOTIATE: i64 = 1_852_272_231; // "ngng"
 const RESPONSE_DOF_SUGGESTION: i64 = 1_849_970_502; // "nDOF"
 /// "Fomentar o negócio" / "Instigate Trade" on our own trade request (live 2026-12-08).
 const RESPONSE_SHOP: i64 = 1_852_272_752; // "ngpp"
+/// "Make Offer" on the TradeOfferTool counteroffer builder (live 2026-12-24).
+const RESPONSE_TRADE_MAKE_OFFER: i64 = 1_852_273_525; // "ngsu"
 
 const ACCEPT: &[&str] = &["Aceitar", "Aceitar Proposta", "Accept", "Accept Offer"];
 const REJECT: &[&str] = &["Rejeitar", "Rejeitar Proposta", "Reject", "Reject Offer"];
@@ -77,6 +79,27 @@ const COUNTER_READS: u32 = 20;
 const MESSAGE_READS: u32 = 10;
 /// Reads after an answer while the card closes or a confirmation opens.
 const ANSWER_READS: u32 = 15;
+
+/// The trade builder's asset rows: each is a `frames-contract-terms` row inside the side's list,
+/// with its kind (`primary-text`), a dropdown (`inputs-combobox-default-default`) or a money
+/// field (`SILongField`), and a remove button. Its Add dropdown is the side's
+/// `dropdown-secondary-leading-icon-trailing-icon-label`; its action buttons are the card's
+/// `TitleFrame`/`StandardButton` actions.
+const TRADE_ROW: &str = "frames-contract-terms";
+const TRADE_ROW_TYPE: &str = "primary-text";
+const TRADE_ROW_DROPDOWN: &str = "inputs-combobox-default-default";
+const TRADE_ADD_DROPDOWN: &str = "dropdown-secondary-leading-icon-trailing-icon-label";
+const TRADE_OFFERED_LIST: &str = "offered-items-list";
+const TRADE_RECEIVED_LIST: &str = "received-items-list";
+const TRADE_OFFERED_FRAME: &str = "offered-items-frame";
+const TRADE_RECEIVED_FRAME: &str = "received-items-frame";
+const TRADE_REMOVE_BUTTON: &str = "buttons-controls-pc-default";
+const TRADE_UNDO_SWITCH: &str = "undo-enabled";
+const TRADE_UNDO_BUTTON: &str = "button-base-leading-icon";
+const TRADE_AMOUNT_PREVIEW: &str = "si-combobox__preview-element";
+/// The card's submit action, by its key into `label_ids.rs` ("Fazer Proposta" / "Make Offer").
+const TRADE_SEND_ACTION: [&str; 1] = ["Fazer Proposta"];
+const TRADE_UNWIND_TRIES: u32 = 40;
 
 /// One side of the offer: the club and its items in screen order.
 #[derive(Default)]
@@ -1757,20 +1780,752 @@ fn shape_counter(
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TradeSide {
+    Give,
+    Receive,
+}
+
+impl TradeSide {
+    fn key(self) -> &'static str {
+        match self {
+            TradeSide::Give => "give",
+            TradeSide::Receive => "receive",
+        }
+    }
+
+    fn frame(self) -> &'static str {
+        match self {
+            TradeSide::Give => TRADE_OFFERED_FRAME,
+            TradeSide::Receive => TRADE_RECEIVED_FRAME,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TradeItemRequest {
+    side: TradeSide,
+    kind: String,
+    value: Option<String>,
+    euros: Option<i64>,
+    remove: bool,
+}
+
+fn trade_same_label(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// Read the trade counter's `give` and `receive` item edits. Every entry names the asset kind as
+/// the card's Add menu shows it; a dropdown asset gives `value` (the row's option label) and a
+/// money asset (General Allocation Money) gives `euros`. `remove: true` drops an existing row of
+/// that kind, optionally narrowed by `value` or `euros`.
+fn parse_trade_items(arguments: &Value) -> Result<Vec<TradeItemRequest>, ToolError> {
+    let mut items = Vec::new();
+    for (key, side) in [("give", TradeSide::Give), ("receive", TradeSide::Receive)] {
+        let Some(list) = arguments.get(key).filter(|value| !value.is_null()) else {
+            continue;
+        };
+        let list = list.as_array().ok_or_else(|| {
+            ToolError::invalid(
+                format!("{key} must be an array"),
+                format!("Pass {key} as [{{\"kind\": …, \"value\": …}}] or [{{\"kind\": …, \"euros\": …}}]."),
+            )
+        })?;
+        for (position, item) in list.iter().enumerate() {
+            let where_ = format!("{key}[{position}]");
+            if !item.is_object() {
+                return Err(ToolError::invalid(
+                    format!("{where_} must be an object"),
+                    "Pass each item as {\"kind\": …, \"value\": …} or {\"kind\": …, \"euros\": …}.",
+                ));
+            }
+            let kind = item
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|kind| !kind.is_empty())
+                .ok_or_else(|| {
+                    ToolError::invalid(
+                        format!("{where_} needs kind"),
+                        "Pass kind as the Add menu's asset label, for example \"Player\" or \"General Allocation Money\".",
+                    )
+                })?
+                .to_string();
+            let remove = match item.get("remove").filter(|value| !value.is_null()) {
+                None => false,
+                Some(value) => value.as_bool().ok_or_else(|| {
+                    ToolError::invalid(
+                        format!("{where_}.remove must be true or false"),
+                        "Pass remove true to drop an existing item.",
+                    )
+                })?,
+            };
+            let value = match item.get("value").filter(|value| !value.is_null()) {
+                None => None,
+                Some(value) => Some(
+                    value
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_string)
+                        .ok_or_else(|| {
+                            ToolError::invalid(
+                                format!("{where_}.value must be a non-empty label"),
+                                "Pass value exactly as the row's dropdown lists it.",
+                            )
+                        })?,
+                ),
+            };
+            let euros = match item.get("euros").filter(|value| !value.is_null()) {
+                None => None,
+                Some(value) => {
+                    Some(value.as_i64().filter(|euros| *euros >= 0).ok_or_else(|| {
+                        ToolError::invalid(
+                            format!("{where_}.euros must be a whole number of euros, not negative"),
+                            "Pass the amount in euros.",
+                        )
+                    })?)
+                }
+            };
+            if value.is_some() && euros.is_some() {
+                return Err(ToolError::invalid(
+                    format!("{where_} sets both value and euros"),
+                    "Pass value for a dropdown asset or euros for General Allocation Money.",
+                ));
+            }
+            if !remove && value.is_none() && euros.is_none() {
+                return Err(ToolError::invalid(
+                    format!("{where_} needs value or euros"),
+                    "Pass value for a dropdown asset, or euros for General Allocation Money.",
+                ));
+            }
+            items.push(TradeItemRequest {
+                side,
+                kind,
+                value,
+                euros,
+                remove,
+            });
+        }
+    }
+    if items.is_empty() {
+        return Err(ToolError::invalid(
+            "a trade counteroffer changes at least one item",
+            "Pass give and/or receive items, for example give: [{\"kind\": \"Player\", \"value\": \"Felipe Andrade\"}].",
+        ));
+    }
+    Ok(items)
+}
+
+/// One asset row in the trade builder, read from its kind label and its dropdown or money field.
+#[derive(Clone, Debug)]
+struct TradeRowInfo {
+    element: Element,
+    side: TradeSide,
+    kind: String,
+    value: Option<String>,
+    euros: Option<i64>,
+    dropdown: Option<Element>,
+    money_field: Option<Element>,
+    remove_button: Option<Element>,
+}
+
+fn trade_rows(root: &str) -> Result<Vec<TradeRowInfo>, ToolError> {
+    let rows = shown(json!({ "name": TRADE_ROW, "under": root, "limit": 200 }))?;
+    let mut out = Vec::new();
+    for element in rows {
+        if !named(&element, TRADE_ROW) {
+            continue;
+        }
+        let side = if element.under(TRADE_OFFERED_LIST) {
+            TradeSide::Give
+        } else if element.under(TRADE_RECEIVED_LIST) {
+            TradeSide::Receive
+        } else {
+            continue;
+        };
+        let texts = texts_under(&element.path)?;
+        let Some(kind) = texts
+            .iter()
+            .filter(|text| named(text, TRADE_ROW_TYPE))
+            .find_map(plain)
+        else {
+            continue;
+        };
+        let dropdown = find(json!({
+            "type": "SIDropdown",
+            "name": TRADE_ROW_DROPDOWN,
+            "under": element.path
+        }))?
+        .into_iter()
+        .find(|dropdown| dropdown.shown && dropdown.enabled);
+        let value = match &dropdown {
+            Some(dropdown) => texts
+                .iter()
+                .filter(|text| text.path.starts_with(&format!("{}/", dropdown.path)))
+                .find_map(plain),
+            None => None,
+        };
+        let money_field = find(json!({
+            "type": MONEY_FIELD,
+            "under": element.path
+        }))?
+        .into_iter()
+        .find(|field| field.enabled);
+        let euros = if money_field.is_some() {
+            texts
+                .iter()
+                .filter(|text| {
+                    text.classes
+                        .iter()
+                        .any(|class| class == TRADE_AMOUNT_PREVIEW)
+                })
+                .find_map(plain)
+                .and_then(|text| parse_money(&text))
+                .or_else(|| {
+                    texts
+                        .iter()
+                        .filter_map(plain)
+                        .find_map(|text| parse_money(&text))
+                })
+        } else {
+            None
+        };
+        let remove_button = find(json!({
+            "type": "SIButton",
+            "name": TRADE_REMOVE_BUTTON,
+            "under": element.path
+        }))?
+        .into_iter()
+        .find(|button| button.shown && button.enabled);
+        out.push(TradeRowInfo {
+            element,
+            side,
+            kind,
+            value,
+            euros,
+            dropdown,
+            money_field,
+            remove_button,
+        });
+    }
+    Ok(out)
+}
+
+fn trade_items_snapshot(root: &str) -> Result<Value, ToolError> {
+    let card = parse_trade_offer(&card_texts(root)?);
+    Ok(json!({ "give": card["give"], "receive": card["receive"] }))
+}
+
+fn trade_menu_open() -> Result<bool, ToolError> {
+    Ok(find(json!({ "name": MENU, "limit": 5 }))?
+        .into_iter()
+        .any(|menu| menu.shown && menu.children > 0))
+}
+
+fn trade_add_dropdown(root: &str, side: TradeSide) -> Result<Element, ToolError> {
+    let frame = side.frame();
+    find(json!({
+        "type": "SIDropdown",
+        "name": TRADE_ADD_DROPDOWN,
+        "under": root,
+        "limit": 20
+    }))?
+    .into_iter()
+    .find(|dropdown| dropdown.shown && dropdown.enabled && dropdown.under(frame))
+    .ok_or_else(|| {
+        ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!(
+                "the trade builder shows no enabled Add menu for {}",
+                side.key()
+            ),
+            "Read the trade builder again; the card may not be editable.",
+        )
+    })
+}
+
+fn trade_undo_button(root: &str) -> Result<Option<Element>, ToolError> {
+    Ok(find(json!({
+        "type": "SIButton",
+        "name": TRADE_UNDO_BUTTON,
+        "under": root,
+        "limit": 100
+    }))?
+    .into_iter()
+    .find(|button| button.shown && button.under(TRADE_UNDO_SWITCH)))
+}
+
+fn trade_restore(root: &str, before: &Value) -> Result<u32, ToolError> {
+    let mut presses = 0;
+    loop {
+        let now = trade_items_snapshot(root)?;
+        if &now == before {
+            return Ok(presses);
+        }
+        let button = trade_undo_button(root)?;
+        if button.as_ref().is_none_or(|button| !button.enabled) || presses >= TRADE_UNWIND_TRIES {
+            return Err(ToolError::new(
+                Code::NotConfirmed,
+                Backend::GameBridge,
+                "the trade builder's edits could not be undone to what they were",
+                "The card still holds edited items; reopen it and check its items before sending.",
+            )
+            .with_details(json!({
+                "before": before,
+                "now": now,
+                "undone": presses,
+            })));
+        }
+        let button = button.expect("checked above");
+        press(&button)?;
+        presses += 1;
+        pause();
+    }
+}
+
+fn undo_trade_counter(root: &str, before: &Value, error: ToolError) -> ToolError {
+    match trade_restore(root, before) {
+        Ok(_) => error,
+        Err(undo) => {
+            let mut details = undo
+                .details
+                .as_deref()
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            details["cause"] = json!(error.message);
+            undo.with_details(details)
+        }
+    }
+}
+
+fn trade_row_at(root: &str, path: &str) -> Result<Option<TradeRowInfo>, ToolError> {
+    Ok(trade_rows(root)?
+        .into_iter()
+        .find(|row| row.element.path == path))
+}
+
+fn set_trade_row_option(root: &str, row: &TradeRowInfo, wanted: &str) -> Result<(), ToolError> {
+    let Some(dropdown) = row.dropdown.as_ref() else {
+        return Err(ToolError::invalid(
+            format!("the trade item {:?} takes no option value", row.kind),
+            "Pass euros for a money item such as General Allocation Money.",
+        ));
+    };
+    press(dropdown)?;
+    let entries = offer_terms::menu_entries("trade counter")?;
+    let labels: Vec<String> = entries.iter().filter_map(plain).collect();
+    let Some(at) = labels
+        .iter()
+        .position(|label| trade_same_label(label, wanted))
+    else {
+        offer_terms::close_dropdown("trade counter", dropdown)?;
+        return Err(crate::game::ui::invalid_choice(
+            &format!("{} item", row.kind),
+            wanted,
+            &labels,
+        ));
+    };
+    if !entries[at].enabled {
+        offer_terms::close_dropdown("trade counter", dropdown)?;
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!(
+                "the trade item {:?} cannot be set to {wanted:?}: that option is disabled",
+                row.kind
+            ),
+            "The game greys out options already used or not available in this deal; pick another.",
+        )
+        .with_details(json!({ "options": labels })));
+    }
+    press(&entries[at])?;
+    wait_for("trade counter", "the row showing the chosen option", || {
+        Ok(trade_row_at(root, &row.element.path)?
+            .filter(|row| {
+                row.value
+                    .as_deref()
+                    .is_some_and(|value| trade_same_label(value, wanted))
+            })
+            .map(|_| ()))
+    })?;
+    Ok(())
+}
+
+fn set_trade_row_amount(root: &str, row: &TradeRowInfo, euros: i64) -> Result<(), ToolError> {
+    let Some(field) = row.money_field.as_ref() else {
+        return Err(ToolError::invalid(
+            format!("the trade item {:?} takes no euro amount", row.kind),
+            "Pass value for a dropdown item such as a player or draft allocation.",
+        ));
+    };
+    let before: Vec<i64> = row.euros.into_iter().collect();
+    bridge::ui_set_value(&field.path, json!(euros))?;
+    wait_for("trade counter", "the amount showing on the row", || {
+        Ok(trade_row_at(root, &row.element.path)?
+            .filter(|row| {
+                row.euros
+                    .is_some_and(|shown| shows_set(shown, euros, &before))
+            })
+            .map(|_| ()))
+    })?;
+    Ok(())
+}
+
+fn add_trade_item(root: &str, request: &TradeItemRequest) -> Result<Value, ToolError> {
+    let before_rows = trade_rows(root)?;
+    let opener = trade_add_dropdown(root, request.side)?;
+    press(&opener)?;
+    let entries = offer_terms::menu_entries("trade counter")?;
+    let labels: Vec<String> = entries.iter().filter_map(plain).collect();
+    let Some(at) = labels
+        .iter()
+        .position(|label| trade_same_label(label, &request.kind))
+    else {
+        offer_terms::close_dropdown("trade counter", &opener)?;
+        return Err(crate::game::ui::invalid_choice(
+            &format!("{} item kind", request.side.key()),
+            &request.kind,
+            &labels,
+        ));
+    };
+    if !entries[at].enabled {
+        offer_terms::close_dropdown("trade counter", &opener)?;
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!(
+                "the {} Add menu greys out {:?}",
+                request.side.key(),
+                request.kind
+            ),
+            "The game does not allow that asset in this trade now; leave it out.",
+        )
+        .with_details(json!({ "kinds": labels })));
+    }
+    let before_paths: Vec<String> = before_rows
+        .iter()
+        .map(|row| row.element.path.clone())
+        .collect();
+    press(&entries[at])?;
+    let row = wait_for("trade counter", "the added trade item row", || {
+        Ok(trade_rows(root)?.into_iter().find(|row| {
+            row.side == request.side
+                && !before_paths.contains(&row.element.path)
+                && trade_same_label(&row.kind, &request.kind)
+        }))
+    })?;
+    if trade_menu_open()? {
+        offer_terms::close_dropdown("trade counter", &opener)?;
+    }
+    if let Some(wanted) = &request.value
+        && !row
+            .value
+            .as_deref()
+            .is_some_and(|value| trade_same_label(value, wanted))
+    {
+        set_trade_row_option(root, &row, wanted)?;
+    }
+    if let Some(euros) = request.euros {
+        set_trade_row_amount(root, &row, euros)?;
+    }
+    let now = trade_row_at(root, &row.element.path)?
+        .ok_or_else(|| not_confirmed("trade counter", "the edited trade item row went away"))?;
+    Ok(json!({
+        "kind": now.kind,
+        "value": now.value,
+        "euros": now.euros,
+    }))
+}
+
+fn remove_trade_item(root: &str, request: &TradeItemRequest) -> Result<Value, ToolError> {
+    let rows: Vec<TradeRowInfo> = trade_rows(root)?
+        .into_iter()
+        .filter(|row| row.side == request.side && trade_same_label(&row.kind, &request.kind))
+        .filter(|row| match &request.value {
+            Some(wanted) => row
+                .value
+                .as_deref()
+                .is_some_and(|value| trade_same_label(value, wanted)),
+            None => true,
+        })
+        .filter(|row| match request.euros {
+            Some(wanted) => row.euros.is_some_and(|shown| shows_set(shown, wanted, &[])),
+            None => true,
+        })
+        .collect();
+    let listed: Vec<Value> = rows
+        .iter()
+        .map(|row| json!({ "kind": row.kind, "value": row.value, "euros": row.euros }))
+        .collect();
+    let row = match rows.as_slice() {
+        [] => {
+            return Err(ToolError::new(
+                Code::NotFound,
+                Backend::GameBridge,
+                format!(
+                    "the {} side holds no {:?} item to remove",
+                    request.side.key(),
+                    request.kind
+                ),
+                "Read the trade builder to see the items it holds.",
+            )
+            .with_details(json!({ "items": listed })));
+        }
+        [row] => row.clone(),
+        _ if request.value.is_none() && request.euros.is_none() => {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                format!(
+                    "the {} side holds {} {:?} items; which to remove is ambiguous",
+                    request.side.key(),
+                    rows.len(),
+                    request.kind
+                ),
+                "Pass value (or euros) to choose the row to remove.",
+            )
+            .with_details(json!({ "items": listed })));
+        }
+        _ => {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                format!(
+                    "more than one {} {:?} item matches the removal",
+                    request.side.key(),
+                    request.kind
+                ),
+                "Pass a more specific value or euros.",
+            )
+            .with_details(json!({ "items": listed })));
+        }
+    };
+    let button = row.remove_button.clone().ok_or_else(|| {
+        ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("the {:?} item shows no enabled remove button", row.kind),
+            "The game does not allow removing this item now.",
+        )
+    })?;
+    press(&button)?;
+    wait_for(
+        "trade counter",
+        "the removed trade item disappearing",
+        || {
+            Ok(trade_row_at(root, &row.element.path)?
+                .is_none()
+                .then_some(()))
+        },
+    )?;
+    Ok(json!({ "kind": row.kind, "value": row.value, "euros": row.euros }))
+}
+
+fn apply_trade_item(root: &str, request: &TradeItemRequest) -> Result<Value, ToolError> {
+    if request.remove {
+        remove_trade_item(root, request)
+    } else {
+        add_trade_item(root, request)
+    }
+}
+
+fn open_reply_builder(index: i64, reply: &Value) -> Result<String, ToolError> {
+    let options = reply["options"].as_array().cloned().unwrap_or_default();
+    let view_label = options
+        .iter()
+        .find_map(|option| {
+            let label = option["label"].as_str()?;
+            let navigates = option["needs_navigation"] == json!(true);
+            (navigates && crate::game::labels::is_label(label, VIEW_ACTION))
+                .then(|| label.to_string())
+        })
+        .or_else(|| {
+            options.iter().find_map(|option| {
+                (option["needs_navigation"] == json!(true) && option["disabled"] != json!(true))
+                    .then(|| option["label"].as_str().map(str::to_string))
+                    .flatten()
+            })
+        })
+        .ok_or_else(|| {
+            ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                "this trade reply offers no View Offer action to open the counteroffer builder",
+                "Read the trade reply's options with game_trade_offer action read.",
+            )
+            .with_details(json!({ "options": options }))
+        })?;
+    if panel_open(TRADE_TOOL)? {
+        leave_card(TRADE_TOOL)?;
+    }
+    let opened = crate::game::career::inbox_open_action(&json!({
+        "index": index,
+        "action": view_label,
+        "dialog_accept": true,
+    }))?;
+    if !panel_open(TRADE_TOOL)? {
+        return Err(not_confirmed(
+            "trade counter",
+            format!("pressing {view_label:?} did not open TradeOfferTool"),
+        )
+        .with_details(opened));
+    }
+    pause();
+    let root = panel_root(TRADE_TOOL)?.ok_or_else(|| {
+        not_confirmed("trade counter", "TradeOfferTool is open but shows no panel")
+    })?;
+    Ok(root)
+}
+
+/// `game_trade_offer` with action counter on a dynamic-card trade reply: open View Offer, edit
+/// the builder's `give`/`receive` items, read them back, undo the edits on a dry run, or press
+/// Make Offer and verify the reply message reads responded.
+fn counter_trade_reply(
+    index: i64,
+    expected_id: Option<&str>,
+    reply: &Value,
+    request: &CounterRequest,
+    arguments: &Value,
+) -> ToolResult {
+    if request.fee.is_some() || request.suggestion {
+        return Err(ToolError::invalid(
+            "fee and use_suggestion apply to cash or loan offers only",
+            "A trade counteroffer changes give/receive items: pass give and/or receive.",
+        ));
+    }
+    let items = parse_trade_items(arguments)?;
+    let apply = request.submit;
+    let (stable_id, _) = verify_pending_offer_message(index, expected_id)?;
+    let root = open_reply_builder(index, reply)?;
+    let before_card = parse_trade_offer(&card_texts(&root)?);
+    let before = json!({ "give": before_card["give"], "receive": before_card["receive"] });
+    let mut items_set = Vec::new();
+    for item in &items {
+        match apply_trade_item(&root, item) {
+            Ok(read) => items_set.push(json!({
+                "side": item.side.key(),
+                "kind": item.kind,
+                "removed": item.remove,
+                "item": read,
+            })),
+            Err(error) => return Err(undo_trade_counter(&root, &before, error)),
+        }
+    }
+    pause();
+    let after_card = parse_trade_offer(&card_texts(&root)?);
+    let after = json!({ "give": after_card["give"], "receive": after_card["receive"] });
+    if after == before {
+        let error = ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the edits leave the trade offer's items as they were, so nothing can be sent",
+            "Change a give/receive item to something else, or answer the reply with accept or reject.",
+        );
+        return Err(undo_trade_counter(&root, &before, error));
+    }
+    let texts = card_texts(&root)?;
+    let action_els = action_texts(&texts);
+    let actions: Vec<String> = action_els.iter().copied().filter_map(plain).collect();
+    let bound_send = crate::game::ui::speak_to_action_label(RESPONSE_TRADE_MAKE_OFFER)?;
+    let send = action_els
+        .iter()
+        .copied()
+        .find(|action| {
+            plain(action).is_some_and(|label| {
+                bound_send
+                    .as_deref()
+                    .is_some_and(|want| label.eq_ignore_ascii_case(want))
+                    || (bound_send.is_none()
+                        && crate::game::labels::is_label(&label, &TRADE_SEND_ACTION))
+            })
+        })
+        .or_else(|| action_els.last().copied())
+        .cloned();
+    let Some(send) = send else {
+        let error = ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the trade builder shows no Make Offer action after the edits",
+            "The edits may not make a valid offer; read the builder's actions and terms.",
+        )
+        .with_details(json!({ "actions": actions }));
+        return Err(undo_trade_counter(&root, &before, error));
+    };
+    let pressed = plain(&send);
+    let mut answer = json!({
+        "kind": "trade",
+        "via": "trade_builder",
+        "club": reply["from_club"],
+        "offer": before_card,
+        "give": after_card["give"],
+        "receive": after_card["receive"],
+        "items_set": items_set,
+        "actions": actions,
+        "submitted": false,
+    });
+    if !apply {
+        let undone = trade_restore(&root, &before)?;
+        let now = parse_trade_offer(&card_texts(&root)?);
+        answer["dry_run"] = json!(true);
+        answer["applied"] = json!(false);
+        answer["undone"] = json!(undone);
+        answer["actions_restored"] = json!(now["actions"]);
+        answer["next_step"] = json!(
+            "Dry run: nothing was sent. The edits were undone to the items the builder held before; call again with apply: true to send the counteroffer."
+        );
+        return Ok(answer);
+    }
+    let before_answer = json!({
+        "says": before_card["advice"],
+        "actions": before_card["actions"],
+    });
+    press(&send)?;
+    let (dialog, says, answered) = await_answer(TRADE_TOOL, &root, &before_answer)?;
+    let (closed, stage_actions) = match answered {
+        Answer::Closed => (true, Value::Null),
+        Answer::Stage(actions) => (false, json!(actions)),
+    };
+    if !closed && stage_actions.is_null() {
+        return Err(not_confirmed(
+            "trade counter",
+            "Make Offer was pressed but the trade builder neither closed nor moved to another stage",
+        )
+        .with_details(json!({
+            "pressed": pressed,
+            "dialog": dialog,
+            "says": says,
+            "card_open": panel_open(TRADE_TOOL).unwrap_or(true),
+        })));
+    }
+    // The card answers "A trade offer has been made to <club>." and closes; on FM27 the original
+    // dynamic-card reply stays in the inbox, so its `responded` flag is read but not required.
+    let message = crate::game::career::message_by_id(&stable_id)?;
+    answer["submitted"] = json!(true);
+    answer["applied"] = json!(true);
+    answer["pressed"] = json!(pressed);
+    answer["dialog"] = json!(dialog);
+    answer["says"] = says;
+    answer["closed"] = json!(closed);
+    answer["stage_actions"] = stage_actions;
+    answer["message"] = json!(message);
+    answer["next_step"] = json!(
+        "The counteroffer is sent: the club's reply arrives in the inbox (game_advance, then game_inbox_list)."
+    );
+    Ok(answer)
+}
+
 /// `game_trade_offer` with action counter: edit the terms of another club's cash or loan offer
 /// and send them back with "Negociar Proposta", or read them back and undo them.
 fn counter(arguments: &Value) -> ToolResult {
     let request = counter_request(arguments)?;
     let expected_id = arguments["message_id"].as_str();
+    if panel_open(TRADE_TOOL)? {
+        leave_card(TRADE_TOOL)?;
+    }
     if let Some(reply) = read_trade_reply(request.index, expected_id)? {
-        let mut error = ToolError::new(
-            Code::PreconditionFailed,
-            Backend::GameBridge,
-            "a trade reply is not countered through game_trade_offer",
-            "Answer it with action accept or reject, or open View Offer with game_inbox_open_action to edit a counteroffer in TradeOfferTool.",
-        );
-        error.details = Some(Box::new(json!({ "reply": reply })));
-        return Err(error);
+        return counter_trade_reply(request.index, expected_id, &reply, &request, arguments);
     }
     let (card, root, id) = resolve_trade_for_index(request.index, expected_id)?;
     if card == Card::Trade {
@@ -1961,4 +2716,379 @@ fn counter(arguments: &Value) -> ToolResult {
         "The counteroffer is sent: game_transfer_activity_read shows the offer as negotiated, and the club's reply arrives in the inbox (game_advance, then game_inbox_list). The reply is a new offer card, answered with this tool."
     );
     Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn trade_counter_items_parse_give_receive_values_amounts_and_removals() {
+        let items = parse_trade_items(&json!({
+            "give": [{"kind": "Player", "value": " Felipe Andrade "}],
+            "receive": [
+                {"kind": "General Allocation Money", "euros": 250_000},
+                {"kind": "Player", "value": "Duncan McGuire", "remove": true},
+                {"kind": "Draft Allocation", "euros": 0, "remove": true},
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            items,
+            vec![
+                TradeItemRequest {
+                    side: TradeSide::Give,
+                    kind: "Player".into(),
+                    value: Some("Felipe Andrade".into()),
+                    euros: None,
+                    remove: false,
+                },
+                TradeItemRequest {
+                    side: TradeSide::Receive,
+                    kind: "General Allocation Money".into(),
+                    value: None,
+                    euros: Some(250_000),
+                    remove: false,
+                },
+                TradeItemRequest {
+                    side: TradeSide::Receive,
+                    kind: "Player".into(),
+                    value: Some("Duncan McGuire".into()),
+                    euros: None,
+                    remove: true,
+                },
+                TradeItemRequest {
+                    side: TradeSide::Receive,
+                    kind: "Draft Allocation".into(),
+                    value: None,
+                    euros: Some(0),
+                    remove: true,
+                },
+            ]
+        );
+        assert_eq!(items[0].side.key(), "give");
+        assert_eq!(items[1].side.frame(), TRADE_RECEIVED_FRAME);
+    }
+
+    #[test]
+    fn trade_counter_items_refuse_bad_shapes_before_touching_the_game() {
+        let refused = |arguments: Value| parse_trade_items(&arguments).is_err();
+        assert!(refused(json!({})));
+        assert!(refused(json!({"give": []})));
+        assert!(refused(json!({"give": "Player"})));
+        assert!(refused(json!({"give": ["Player"]})));
+        assert!(refused(json!({"give": [{"value": "Felipe Andrade"}]})));
+        assert!(refused(
+            json!({"give": [{"kind": "  ", "value": "Felipe Andrade"}]})
+        ));
+        assert!(refused(json!({"give": [{"kind": "Player"}]})));
+        assert!(refused(json!({"give": [{"kind": "Player", "value": " "}]})));
+        assert!(refused(json!({"give": [{"kind": "Player", "value": 3}]})));
+        assert!(refused(
+            json!({"receive": [{"kind": "General Allocation Money", "euros": -1}]})
+        ));
+        assert!(refused(
+            json!({"receive": [{"kind": "General Allocation Money", "euros": "1M"}]})
+        ));
+        assert!(refused(
+            json!({"give": [{"kind": "Player", "value": "A", "euros": 1}]})
+        ));
+        assert!(refused(
+            json!({"give": [{"kind": "Player", "value": "A", "remove": "yes"}]})
+        ));
+    }
+
+    #[test]
+    fn trade_counter_builder_removes_restores_and_sets_amount_via_mock_bridge() {
+        use std::sync::{Arc, Mutex};
+
+        use serde_json::Value;
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+        #[derive(Clone)]
+        struct Row {
+            id: &'static str,
+            side: TradeSide,
+            kind: &'static str,
+            value: Option<&'static str>,
+            euros: Option<i64>,
+        }
+
+        struct State {
+            rows: Vec<Row>,
+            undo: Vec<Vec<Row>>,
+            presses: Vec<String>,
+        }
+
+        fn el(
+            path: &str,
+            kind: &str,
+            name: Option<&str>,
+            text: Option<&str>,
+            ancestors: &[&str],
+            classes: &[&str],
+        ) -> Value {
+            json!({
+                "path": path,
+                "type": kind,
+                "name": name,
+                "text": text,
+                "shown": true,
+                "enabled": true,
+                "children": 0,
+                "ancestors": ancestors,
+                "classes": classes,
+            })
+        }
+
+        fn amount_text(euros: i64) -> String {
+            if euros % 1000 == 0 {
+                format!("€{}K", euros / 1000)
+            } else {
+                format!("€{euros}")
+            }
+        }
+
+        fn row_elements(state: &State, side: TradeSide, out: &mut Vec<Value>) {
+            for row in &state.rows {
+                if row.side != side {
+                    continue;
+                }
+                let path = format!("0/trade/row/{}", row.id);
+                let ancestors: &[&str] = match side {
+                    TradeSide::Give => &[TRADE_OFFERED_LIST, TRADE_OFFERED_FRAME],
+                    TradeSide::Receive => &[TRADE_RECEIVED_LIST, TRADE_RECEIVED_FRAME],
+                };
+                out.push(el(
+                    &path,
+                    "VisualElement",
+                    Some(TRADE_ROW),
+                    None,
+                    ancestors,
+                    &[],
+                ));
+                out.push(el(
+                    &format!("{path}/kind"),
+                    "SIText",
+                    Some(TRADE_ROW_TYPE),
+                    Some(row.kind),
+                    ancestors,
+                    &[],
+                ));
+                if let Some(value) = row.value {
+                    out.push(el(
+                        &format!("{path}/dropdown"),
+                        "SIDropdown",
+                        Some(TRADE_ROW_DROPDOWN),
+                        None,
+                        ancestors,
+                        &[],
+                    ));
+                    out.push(el(
+                        &format!("{path}/dropdown/value"),
+                        "SIText",
+                        Some("text"),
+                        Some(value),
+                        ancestors,
+                        &[],
+                    ));
+                }
+                if let Some(euros) = row.euros {
+                    out.push(el(
+                        &format!("{path}/money"),
+                        MONEY_FIELD,
+                        None,
+                        None,
+                        ancestors,
+                        &[],
+                    ));
+                    out.push(el(
+                        &format!("{path}/money/preview"),
+                        "SIText",
+                        None,
+                        Some(&amount_text(euros)),
+                        ancestors,
+                        &[TRADE_AMOUNT_PREVIEW],
+                    ));
+                }
+                out.push(el(
+                    &format!("{path}/remove"),
+                    "SIButton",
+                    Some(TRADE_REMOVE_BUTTON),
+                    None,
+                    ancestors,
+                    &[],
+                ));
+            }
+        }
+
+        fn elements(state: &State) -> Vec<Value> {
+            let mut out = vec![
+                el("0/trade", "VisualElement", Some(TRADE_TOOL), None, &[], &[]),
+                el(
+                    "0/trade/received-header",
+                    "SIText",
+                    Some(RECEIVED),
+                    Some("Items to be Received"),
+                    &[],
+                    &[],
+                ),
+                el(
+                    "0/trade/received-club",
+                    "SIText",
+                    Some("text"),
+                    Some("Seattle"),
+                    &[],
+                    &[],
+                ),
+            ];
+            row_elements(state, TradeSide::Receive, &mut out);
+            out.push(el(
+                "0/trade/offered-header",
+                "SIText",
+                Some(OFFERED),
+                Some("Items to be Offered"),
+                &[],
+                &[],
+            ));
+            out.push(el(
+                "0/trade/offered-club",
+                "SIText",
+                Some("text"),
+                Some("Houston"),
+                &[],
+                &[],
+            ));
+            row_elements(state, TradeSide::Give, &mut out);
+            out.push(el(
+                "0/trade/undo",
+                "SIButton",
+                Some(TRADE_UNDO_BUTTON),
+                None,
+                &[TRADE_UNDO_SWITCH],
+                &[],
+            ));
+            out
+        }
+
+        let state = Arc::new(Mutex::new(State {
+            rows: vec![
+                Row {
+                    id: "player",
+                    side: TradeSide::Give,
+                    kind: "Player",
+                    value: Some("Felipe Andrade"),
+                    euros: None,
+                },
+                Row {
+                    id: "gam",
+                    side: TradeSide::Receive,
+                    kind: "General Allocation Money",
+                    value: None,
+                    euros: Some(250_000),
+                },
+            ],
+            undo: Vec::new(),
+            presses: Vec::new(),
+        }));
+        let shared = state.clone();
+        let server = ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let mut state = shared.lock().unwrap();
+            let path = request["path"].as_str().unwrap_or_default().to_string();
+            let result = match request["op"].as_str().unwrap() {
+                "game_state" => json!({ "open_panels": [TRADE_TOOL] }),
+                "ui_find" => crate::game::ui::fake::find(&elements(&state), &request),
+                "ui_press" => {
+                    state.presses.push(path.clone());
+                    if path == "0/trade/undo" {
+                        if let Some(rows) = state.undo.pop() {
+                            state.rows = rows;
+                        }
+                    } else if let Some(id) = path
+                        .strip_prefix("0/trade/row/")
+                        .and_then(|rest| rest.strip_suffix("/remove"))
+                    {
+                        let before = state.rows.clone();
+                        state.rows.retain(|row| row.id != id);
+                        state.undo.push(before);
+                    }
+                    json!({ "dispatched": true })
+                }
+                "ui_set_value" => {
+                    let value = request["value"].as_i64().unwrap();
+                    if let Some(id) = path
+                        .strip_prefix("0/trade/row/")
+                        .and_then(|rest| rest.strip_suffix("/money"))
+                    {
+                        if let Some(row) = state.rows.iter_mut().find(|row| row.id == id) {
+                            row.euros = Some(value);
+                        }
+                    }
+                    json!({ "value": value })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        let before = trade_items_snapshot("0/trade").unwrap();
+        assert_eq!(before["give"]["items"][0]["kind"], json!("Player"));
+        assert_eq!(before["give"]["items"][0]["value"], json!("Felipe Andrade"));
+        assert_eq!(
+            before["receive"]["items"][0]["kind"],
+            json!("General Allocation Money")
+        );
+        assert_eq!(before["receive"]["items"][0]["value"], json!("€250K"));
+
+        let removed = remove_trade_item(
+            "0/trade",
+            &TradeItemRequest {
+                side: TradeSide::Give,
+                kind: "Player".into(),
+                value: Some("Felipe Andrade".into()),
+                euros: None,
+                remove: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            removed,
+            json!({ "kind": "Player", "value": "Felipe Andrade", "euros": null })
+        );
+        assert!(
+            trade_rows("0/trade")
+                .unwrap()
+                .iter()
+                .all(|row| row.side != TradeSide::Give)
+        );
+
+        let undone = trade_restore("0/trade", &before).unwrap();
+        assert_eq!(undone, 1);
+        assert_eq!(trade_items_snapshot("0/trade").unwrap(), before);
+        assert_eq!(
+            state.lock().unwrap().presses,
+            vec!["0/trade/row/player/remove", "0/trade/undo"]
+        );
+
+        let row = trade_rows("0/trade")
+            .unwrap()
+            .into_iter()
+            .find(|row| row.side == TradeSide::Receive)
+            .unwrap();
+        set_trade_row_amount("0/trade", &row, 300_000).unwrap();
+        let after = trade_items_snapshot("0/trade").unwrap();
+        assert_eq!(after["receive"]["items"][0]["value"], json!("€300K"));
+        assert_eq!(after["give"], before["give"]);
+    }
+
+    #[test]
+    fn trade_counter_labels_compare_case_insensitively_after_trimming() {
+        assert!(trade_same_label(" Player ", "player"));
+        assert!(!trade_same_label("Player", "Player Rights"));
+    }
 }

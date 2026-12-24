@@ -844,8 +844,10 @@ _(`crates/fm-mcp/src/game/recruitment/trade.rs`)_
 **Counteroffer**:
 Our answer to an **incoming offer** that sends other terms back instead of accepting or
 rejecting it: the terms are edited on the offer's own card and sent with "Negociar Proposta"
-("Negotiate Offer"). The offer is then "Negociada" in the transfer activity, and the club replies
-with a new incoming offer. `game_trade_offer` with `action: counter`.
+("Negotiate Offer"); on an MLS **trade reply** the `TradeOfferTool` builder's `give`/`receive`
+items are edited and sent with "Make Offer". The offer is then "Negociada" in the transfer
+activity, and the club replies with a new incoming offer. `game_trade_offer` with
+`action: counter`.
 _Avoid_: counter-proposal, negotiation (that is the contract's), suggest terms (that is the
 director's own terms, "Sugerir Termos")
 _(`crates/fm-mcp/src/game/recruitment/trade.rs`)_
@@ -864,17 +866,27 @@ _(`crates/fm-mcp/src/game/recruitment/trade.rs`)_
 Another MLS club's answer to our **trade request**, arriving as a "… propose trade with
 Houston" or "… keen to trade with Houston" inbox message with a Trade Details attachment.
 `game_trade_offer` reads it with its inbox options (`View Offer`, `Reject`, `Accept`), answers it
-by dispatching the verified inbox option, and `View Offer` opens `TradeOfferTool` for a manual
-counteroffer.
+by dispatching the verified inbox option, and `action: counter` opens `View Offer`'s
+`TradeOfferTool` builder to edit its items and send a **counteroffer** with "Make Offer".
 _Avoid_: dynamic-card reply, trade response, counter-proposal
 _(`crates/fm-mcp/src/game/recruitment/trade.rs`)_
 
 **Draft room**:
 The MLS draft panel `CompetitionTransfersDraftTool` (CompetitionSite → Ins And Outs → Draft),
-showing the round, the next club to pick and the actions `See Next Pick`, `Skip to your next
-pick`, `Draft`, `Pass / Finish` and `Complete Draft`. `game_mls_draft` opens it, reads the state
-and presses the supported actions.
+showing the round, the next club to pick, the prospect table and the actions `See Next Pick`,
+`Skip to your next pick`, `Draft`, `Pass / Finish` and `Complete Draft`. `game_mls_draft` opens
+it, reads the state and prospects, and presses the supported actions, including `draft_player`
+(select a named prospect row and press `Draft`) and `auto_draft` (choose an **Assistant's Pick**
+entry and draft the recommended prospect).
 _Avoid_: draft board, draft screen, SuperDraft room
+_(`crates/fm-mcp/src/game/mls.rs`)_
+
+**Assistant's Pick**:
+The draft room's slot 5 dropdown listing the assistant's recommendation types (`Assistant's
+Pick`, `First Team`, `Hot Prospect` and position filters); choosing one shows the recommendation
+in an `NPCBubbleFrame` bubble naming the prospect. `game_mls_draft` with `action: auto_draft`
+uses it to draft that prospect.
+_Avoid_: auto-pick (that is the action name `auto_draft`), draft suggestion
 _(`crates/fm-mcp/src/game/mls.rs`)_
 
 **Contract-budget adjustment**:
