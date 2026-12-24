@@ -711,6 +711,114 @@ fn a_trade_item_without_a_value_is_kept() {
 }
 
 #[test]
+fn a_dynamic_card_trade_reply_reads_clubs_offer_and_player() {
+    let texts = [
+        text(
+            "t/0",
+            Some("MessageBodyText"),
+            "Cincinnati are interested in a trade with Houston involving Duncan McGuire.\nThey are offering €275K from their General Allocation money to complete the trade.",
+            &["MessageAttachments"],
+        ),
+        text(
+            "t/1",
+            Some("buyingclubname"),
+            "<color=\"#FFFFFF\"><link=\"0\"><style=\"Norml\">Cincinnati</style></link></color>",
+            &["title_filter", "Team1", "Row1", "Trade Details"],
+        ),
+        text(
+            "t/2",
+            Some("sellingclubname"),
+            "<color=\"#FFFFFF\"><link=\"0\"><style=\"Norml\">Houston</style></link></color>",
+            &["title_filter", "Team2", "Row1", "Trade Details"],
+        ),
+        text(
+            "t/3",
+            Some("MSL"),
+            "Items Offered",
+            &["title_filter", "ItemsOffered", "Row2", "Trade Details"],
+        ),
+        text(
+            "t/4",
+            Some("MSL"),
+            "€275K (General Allocation money)",
+            &["ItemsOffered", "Row2", "Trade Details"],
+        ),
+        text(
+            "t/5",
+            Some("MSL"),
+            "Items Traded Out",
+            &["title_filter", "ItemsTradedOut", "Row2", "Trade Details"],
+        ),
+        text(
+            "t/6",
+            Some("MSL"),
+            "<color=\"#FFFFFF\"><link=\"0\"><style=\"Norml\">Duncan McGuire</style></link></color>",
+            &["ItemsTradedOut", "Row2", "Trade Details"],
+        ),
+    ];
+    let reply = trade::parse_trade_reply(
+        "Cincinnati propose trade with Houston",
+        Some("msg-1"),
+        None,
+        &texts,
+        true,
+    );
+    assert_eq!(reply["kind"], json!("trade_reply"));
+    assert_eq!(reply["read_only"], json!(true));
+    assert_eq!(reply["message_id"], json!("msg-1"));
+    assert_eq!(
+        reply["title"],
+        json!("Cincinnati propose trade with Houston")
+    );
+    assert_eq!(reply["from_club"], json!("Cincinnati"));
+    assert_eq!(reply["to_club"], json!("Houston"));
+    assert_eq!(
+        reply["offered"],
+        json!([{"value": "€275K", "kind": "General Allocation money"}])
+    );
+    assert_eq!(
+        reply["traded_out"],
+        json!([{"value": "Duncan McGuire", "kind": null}])
+    );
+    assert_eq!(reply["complete"], json!(true));
+    assert!(reply["body"].as_str().unwrap().contains("€275K"));
+    assert!(reply["next_step"].as_str().unwrap().contains("read-only"));
+    assert!(trade::has_trade_details(&texts));
+    assert!(!trade::has_trade_details(&[text(
+        "t/0",
+        Some("MSL"),
+        "Duncan McGuire",
+        &["ItemsTradedOut", "Row2"],
+    )]));
+}
+
+#[test]
+fn a_trade_reply_item_keeps_a_parenthesised_name() {
+    let texts = [
+        text(
+            "t/0",
+            Some("MSL"),
+            "John (Jr)",
+            &["ItemsTradedOut", "Row2", "Trade Details"],
+        ),
+        text(
+            "t/1",
+            Some("MSL"),
+            "1st Round Pick (2027)",
+            &["ItemsTradedOut", "Row2", "Trade Details"],
+        ),
+    ];
+    let reply = trade::parse_trade_reply("title", None, None, &texts, true);
+    assert_eq!(
+        reply["traded_out"],
+        json!([
+            {"value": "John (Jr)", "kind": null},
+            {"value": "1st Round Pick (2027)", "kind": null}
+        ])
+    );
+}
+
+#[test]
 fn a_cash_offer_for_our_player_reads_as_an_incoming_transfer() {
     let action = ["TitleFrame", "StandardButton"];
     let texts = [

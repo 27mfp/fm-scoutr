@@ -19,7 +19,8 @@
 //! Houston's Duncan McGuire, and the minimum value was written and sent live in English on
 //! 2026-12-23 (`minimum_value: {player, term, euros}`). The clubs' replies are dynamic-card news
 //! messages (`NewsItemAction=71`, `DynamicCardId=424`) with a read-only Trade Details attachment;
-//! they still have no inbox actions to open a `TradeOfferTool` from (#414).
+//! `game_trade_offer` reads one as `kind: "trade_reply"`, but they still have no inbox actions to
+//! open or answer a `TradeOfferTool` from (#414).
 
 use serde_json::{Value, json};
 
@@ -38,6 +39,8 @@ const ITEM_KIND: &str = "primary-text";
 const SECTION_CONTROL: &str = "label";
 /// The message action that opens the offer ("Ver Prop." / "View Offer").
 const VIEW_ACTION: &[&str] = &["Ver Prop.", "Ver Proposta", "View Offer"];
+/// FM27's dynamic-card news action for a club's reply to an MLS trade request (#414).
+const DYNAMIC_TRADE_REPLY_ACTION: i64 = 71;
 /// The card's answers, by their bound `ActionResponseValue` FourCC on current bridges (#96,
 /// ADR 0012) and by the start of their label as a fallback on older bridges.
 const RESPONSE_ACCEPT: i64 = 1_852_268_912; // "ngap"
@@ -310,6 +313,136 @@ fn open_trade(
     Ok((card, root, message.id))
 }
 
+/// A read-only dynamic-card trade reply (`NewsItemAction=71`): the inbox message shows a Trade
+/// Details attachment with the offering club, what it offers and the player it wants, but no
+/// inbox action opens a `TradeOfferTool` (#414). Returns `None` for any other message.
+fn read_trade_reply(index: i64, expected_id: Option<&str>) -> Result<Option<Value>, ToolError> {
+    let list = bridge::inbox_list(true, false)?;
+    if list["partial"].as_bool() == Some(true) {
+        return Err(not_confirmed(
+            "trade reply",
+            "the inbox list was incomplete; retry so the reply can be read safely",
+        ));
+    }
+    let Some(messages) = list["messages"].as_array() else {
+        return Ok(None);
+    };
+    let mut matches = messages
+        .iter()
+        .filter(|message| message["index"] == json!(index));
+    let Some(message) = matches.next() else {
+        return Ok(None);
+    };
+    if matches.next().is_some() {
+        return Err(not_confirmed(
+            "trade reply",
+            "more than one inbox message has this index; refresh the inbox and retry",
+        ));
+    }
+    if message["action"].as_i64() != Some(DYNAMIC_TRADE_REPLY_ACTION) {
+        return Ok(None);
+    }
+    let (opened, _actions) = open_message(Some(index))?;
+    let id = opened.id.as_deref();
+    check_offer_id(expected_id, id)?;
+    let (_attachments, texts, complete) = crate::game::advice::settled_texts(&opened.title)?;
+    if !has_trade_details(&texts) {
+        return Ok(None);
+    }
+    let reply = parse_trade_reply(
+        &opened.title,
+        id,
+        message["body"].as_str(),
+        &texts,
+        complete,
+    );
+    let has_items = |key: &str| reply[key].as_array().is_some_and(|items| !items.is_empty());
+    if !has_items("offered") && !has_items("traded_out") {
+        return Ok(None);
+    }
+    Ok(Some(reply))
+}
+
+/// Whether the opened message carries the dynamic card's `Trade Details` attachment, not just
+/// some other news item with the same action id.
+pub(crate) fn has_trade_details(texts: &[Element]) -> bool {
+    texts
+        .iter()
+        .any(|text| text.shown && text.under("Trade Details"))
+}
+
+/// The structured reply read from the Trade Details attachment texts (`buyingclubname`,
+/// `sellingclubname`, `MSL` rows under `ItemsOffered` and `ItemsTradedOut`).
+pub(crate) fn parse_trade_reply(
+    title: &str,
+    id: Option<&str>,
+    fallback_body: Option<&str>,
+    texts: &[Element],
+    complete: bool,
+) -> Value {
+    let club = |name: &str| {
+        texts
+            .iter()
+            .find(|text| text.shown && text.name.as_deref() == Some(name))
+            .and_then(plain)
+    };
+    let body = texts
+        .iter()
+        .find(|text| text.shown && text.name.as_deref() == Some("MessageBodyText"))
+        .and_then(plain)
+        .or_else(|| fallback_body.map(str::to_string));
+    let items = |section: &str| -> Vec<Value> {
+        texts
+            .iter()
+            .filter(|text| {
+                text.shown
+                    && text.name.as_deref() == Some("MSL")
+                    && text.under(section)
+                    && !text.under("title_filter")
+            })
+            .filter_map(plain)
+            .map(|text| trade_reply_item(&text))
+            .collect()
+    };
+    json!({
+        "kind": "trade_reply",
+        "read_only": true,
+        "message_id": id,
+        "title": title,
+        "body": body,
+        "from_club": club("buyingclubname"),
+        "to_club": club("sellingclubname"),
+        "offered": items("ItemsOffered"),
+        "traded_out": items("ItemsTradedOut"),
+        "complete": complete,
+        "next_step": "This is a read-only dynamic-card trade reply (FM27 news action 71): it shows the other club's offer and the player requested, but the message has no accept, reject or counter action; game_trade_offer and game_inbox_options cannot answer it (#414).",
+    })
+}
+
+/// One attachment item: `"€275K (General Allocation money)"` keeps its amount and kind; a bare
+/// name such as `"Duncan McGuire"` or `"1st Round Pick (2027)"` stays whole.
+fn trade_reply_item(text: &str) -> Value {
+    let text = text.trim();
+    if let Some((value, kind)) = text.rsplit_once(" (")
+        && let Some(kind) = kind.strip_suffix(')')
+        && value.trim().chars().any(|c| matches!(c, '€' | '£' | '$'))
+    {
+        return json!({ "value": value.trim(), "kind": kind.trim() });
+    }
+    json!({ "value": text, "kind": null })
+}
+
+fn read_only_reply_error(reply: Value) -> ToolError {
+    let mut error = ToolError::new(
+        Code::PreconditionFailed,
+        Backend::GameBridge,
+        "this MLS trade reply is a read-only dynamic-card news message",
+        "Read it with game_trade_offer action read (or game_inbox_view); FM27 shows no accept, reject or counter action on this reply.",
+    );
+    error.details = Some(Box::new(json!({ "reply": reply })));
+    error
+}
+
 /// Ensure the offer card for inbox message `index` is open.
 ///
 /// While an offer card (`TransferOfferTool` or `TradeOfferTool`) is open, the portal behind it
@@ -410,6 +543,14 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
         ),
     };
     let (index, expected_id) = offer_index(arguments)?;
+    if let Some(index) = index
+        && let Some(reply) = read_trade_reply(index, expected_id)?
+    {
+        if answer.is_some() {
+            return Err(read_only_reply_error(reply));
+        }
+        return Ok(reply);
+    }
     let (card, root, resolved_id) = match index {
         Some(index) => resolve_trade_for_index(index, expected_id)?,
         None => match trade_root()? {
@@ -1128,7 +1269,7 @@ fn shop(arguments: &Value) -> ToolResult {
         "request": before,
         "closed": closed,
         "next_step": if closed {
-            "The player is shopped to the other MLS clubs; interested clubs answer within days with \"propose trade\" inbox messages (game_advance, then game_inbox_list). On FM27 these replies are dynamic-card news messages (action 71, DynamicCardId 424) whose Trade Details attachment shows the offer and player, but their inbox actions and options are empty; they are read with game_inbox_view and answering them is still tracked in #414."
+            "The player is shopped to the other MLS clubs; interested clubs answer within days with \"propose trade\" inbox messages (game_advance, then game_inbox_list). On FM27 these replies are dynamic-card news messages (action 71, DynamicCardId 424) whose Trade Details attachment shows the offer and player, but their inbox actions and options are empty; read one with game_trade_offer message_id (or game_inbox_view) as a read-only trade_reply, and answering them is still tracked in #414."
         } else {
             "The request was pressed but the card is still open: read it with game_trade_offer before pressing again."
         },
@@ -1300,6 +1441,9 @@ fn shape_counter(
 fn counter(arguments: &Value) -> ToolResult {
     let request = counter_request(arguments)?;
     let expected_id = arguments["message_id"].as_str();
+    if let Some(reply) = read_trade_reply(request.index, expected_id)? {
+        return Err(read_only_reply_error(reply));
+    }
     let (card, root, id) = resolve_trade_for_index(request.index, expected_id)?;
     if card == Card::Trade {
         return Err(ToolError::new(

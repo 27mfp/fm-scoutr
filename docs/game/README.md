@@ -1057,7 +1057,13 @@ words (with `ui_bindings` resolving subtab `ActionID`s, `ActionResponseValue` Fo
 - the gender rows of the Advanced Setup team choice screen's league dropdown ("Homens" /
   "Mulheres", `profile.rs` `advanced_club`): keys into `label_ids.rs` with no captured id yet, so
   they match in Portuguese and English. The level is found by structure, and in any other
-  language the row is taken by its place (men's first) until a capture gives the labels ids.
+  language the row is taken by its place (men's first) until a capture gives the labels ids;
+- two MLS player-action entries (`mls.rs` `game_mls_salary_cap_adjust` and
+  `game_mls_waiver_claim`): `Adjust Salary Cap Impact` / `Ajustar impacto do tecto salarial` and
+  `Claim Player From Waivers` / `Recrutar Jogadores dos Dispensados`. They are built dynamically
+  in the player context menu (no `ActionID` in the subtab action list, no menu entry binding, and
+  `ShowIDs` reported no tid), so they match by their Portuguese and English literals until a
+  capture gives them a label id or binding identity.
 
 A tool that reports a label as a key uses a fixed English key instead (`opposition_report`'s
 `manager` and `next_match`).

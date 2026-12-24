@@ -26,7 +26,10 @@ const TRADE_VALUES: &str = "CompetitionEstimatedTradeValuesCard";
 const WAIVER_LIST: &str = "CompetitionWaiverListTool";
 const CAP_DIALOG: &str = "ContractDetailsMLSWindow";
 const CAP_ACTION: &str = "Adjust Salary Cap Impact";
-const CAP_ACTION_LABELS: [&str; 1] = ["Adjust Salary Cap Impact"];
+const CAP_ACTION_LABELS: [&str; 2] = [
+    "Adjust Salary Cap Impact",
+    "Ajustar impacto do tecto salarial",
+];
 const TAB_TITLE: &str = "navigation-tab-title-text";
 const SLIDER: &str = "SISlider";
 const CONFIRM_BUTTON: &str = "button-primary-leading-icon-label";
@@ -434,51 +437,76 @@ fn euro_amount(text: &str) -> Option<i64> {
     crate::game::recruitment::parse_money(text)
 }
 
-fn parse_cap_dialog(texts: &[String]) -> Value {
+fn cap_dialog_snapshot(root: &str) -> Result<Value, ToolError> {
+    let elements = shown(json!({ "type": "SIText", "under": root, "limit": 100 }))?;
+    Ok(parse_cap_dialog_elements(&elements))
+}
+
+/// Read the dialog from its elements: the minimum-cap-impact row is the one under
+/// `SliderContent`, while the cap-impact and team rows sit above it, so the parser does not rely
+/// on a label or amount starting the string (Portuguese puts the minimum label first).
+fn parse_cap_dialog_elements(elements: &[Element]) -> Value {
     let mut per_week: Vec<i64> = Vec::new();
     let mut lump: Vec<i64> = Vec::new();
+    let mut minimum = None;
     let mut confirmation = None;
-    for text in texts {
+    for element in elements.iter().filter(|element| element.shown) {
+        let Some(text) = plain(element) else {
+            continue;
+        };
         let trimmed = text.trim();
-        let starts_value = trimmed
-            .chars()
-            .next()
-            .is_some_and(|c| c == '€' || c.is_ascii_digit());
-        if trimmed.contains('€') && starts_value {
-            let Some(amount) = euro_amount(trimmed) else {
-                continue;
-            };
-            let lower = trimmed.to_lowercase();
-            if lower.contains("p/w")
-                || lower.contains("p/s")
-                || lower.contains("per week")
-                || lower.contains("por semana")
-            {
-                per_week.push(amount);
-            } else {
-                lump.push(amount);
+        let euro_count = trimmed.matches('€').count();
+        if euro_count == 0 {
+            continue;
+        }
+        if euro_count > 1 || trimmed.ends_with('.') || trimmed.chars().count() > 80 {
+            if confirmation.is_none() {
+                confirmation = Some(trimmed.to_string());
             }
-        } else if trimmed.contains('€') && confirmation.is_none() {
-            confirmation = Some(trimmed.to_string());
+            continue;
+        }
+        let Some(amount) = euro_amount(trimmed) else {
+            continue;
+        };
+        let lower = trimmed.to_lowercase();
+        let is_per_week = lower.contains("p/w")
+            || lower.contains("p/s")
+            || lower.contains("per week")
+            || lower.contains("por semana");
+        if is_per_week && element.under("SliderContent") {
+            if minimum.is_none() {
+                minimum = Some(amount);
+            }
+        } else if is_per_week {
+            per_week.push(amount);
+        } else {
+            lump.push(amount);
         }
     }
+    let (minimum_cap, team_cap, team_spend, team_space) = if minimum.is_some() {
+        (
+            minimum,
+            per_week.get(1).copied(),
+            per_week.get(2).copied(),
+            per_week.get(3).copied(),
+        )
+    } else {
+        (
+            per_week.get(1).copied(),
+            per_week.get(2).copied(),
+            per_week.get(3).copied(),
+            per_week.get(4).copied(),
+        )
+    };
     json!({
         "cap_impact_pw": per_week.first().copied(),
-        "minimum_cap_impact_pw": per_week.get(1).copied(),
-        "team_cap_pw": per_week.get(2).copied(),
-        "team_spend_pw": per_week.get(3).copied(),
-        "team_space_pw": per_week.get(4).copied(),
+        "minimum_cap_impact_pw": minimum_cap,
+        "team_cap_pw": team_cap,
+        "team_spend_pw": team_spend,
+        "team_space_pw": team_space,
         "gam_available": lump.first().copied(),
         "confirmation": confirmation,
     })
-}
-
-fn cap_dialog_snapshot(root: &str) -> Result<Value, ToolError> {
-    let texts: Vec<String> = panel_texts(root)?
-        .into_iter()
-        .map(|(_, text)| text)
-        .collect();
-    Ok(parse_cap_dialog(&texts))
 }
 
 fn find_action_in_tree(
@@ -513,7 +541,10 @@ fn find_cap_action(player: &str) -> Result<Vec<String>, ToolError> {
 }
 
 const WAIVER_CLAIM_ACTION: &str = "Claim Player From Waivers";
-const WAIVER_CLAIM_LABELS: [&str; 1] = ["Claim Player From Waivers"];
+const WAIVER_CLAIM_LABELS: [&str; 2] = [
+    "Claim Player From Waivers",
+    "Recrutar Jogadores dos Dispensados",
+];
 
 fn run_player_action(player: &str, path: &[String], confirm: bool) -> Result<Value, ToolError> {
     let arguments = json!({ "player": player, "path": path, "confirm": confirm });
@@ -1365,25 +1396,35 @@ mod tests {
         assert_eq!(players[1]["club"], json!("San Jose"));
     }
 
+    fn dialog_elements(items: &[(&str, &[&str])]) -> Vec<Element> {
+        items
+            .iter()
+            .enumerate()
+            .map(|(index, (text, ancestors))| Element {
+                path: format!("t/{index}"),
+                name: None,
+                text: Some((*text).to_string()),
+                value: None,
+                enabled: true,
+                shown: true,
+                children: 0,
+                ancestors: ancestors.iter().map(|name| (*name).to_string()).collect(),
+                classes: Vec::new(),
+            })
+            .collect()
+    }
+
     #[test]
     fn cap_dialog_parser_reads_preview_and_confirmation() {
-        let before = strings(&[
-            "Adjust McGuire's cap impact",
-            "Salary Cap Impact",
-            "€3,400 p/w",
-            "Remaining General Allocation Money",
-            "€1,094,000",
-            "€2,500 p/w minimum cap impact",
-            "Team Salary Cap",
-            "€105,000 p/w",
-            "Team Salary Cap Spend",
-            "€60,000 p/w",
-            "Team salary cap space",
-            "€47,000 p/w",
-            "Cancel",
-            "Confirm",
+        let before = dialog_elements(&[
+            ("€3,400 p/w", &[]),
+            ("€1,094,000", &[]),
+            ("€2,500 p/w minimum cap impact", &["SliderContent"]),
+            ("€105,000 p/w", &[]),
+            ("€60,000 p/w", &[]),
+            ("€47,000 p/w", &[]),
         ]);
-        let parsed = parse_cap_dialog(&before);
+        let parsed = parse_cap_dialog_elements(&before);
         assert_eq!(parsed["cap_impact_pw"], json!(3400));
         assert_eq!(parsed["minimum_cap_impact_pw"], json!(2500));
         assert_eq!(parsed["team_cap_pw"], json!(105000));
@@ -1392,27 +1433,54 @@ mod tests {
         assert_eq!(parsed["gam_available"], json!(1094000));
         assert_eq!(parsed["confirmation"], Value::Null);
 
-        let preview = strings(&[
-            "Adjust McGuire's cap impact",
-            "Salary Cap Impact",
-            "€2,500 p/w*",
-            "Remaining General Allocation Money",
-            "€1,049,000*",
-            "€2,500 p/w minimum cap impact",
-            "Team Salary Cap",
-            "€105,000 p/w",
-            "Team Salary Cap Spend",
-            "€60,000 p/w",
-            "Team salary cap space",
-            "€47,000 p/w",
-            "By confirming, Duncan McGuire's salary cap impact will be reduced to €2,500 for the 2026 season and €45,000 will be deducted from the General Allocation money. Next season his salary cap impact will return to €3,400.",
-            "Cancel",
-            "Confirm",
+        let preview = dialog_elements(&[
+            ("€2,500 p/w*", &[]),
+            ("€1,049,000*", &[]),
+            ("€2,500 p/w minimum cap impact", &["SliderContent"]),
+            ("€105,000 p/w", &[]),
+            ("€60,000 p/w", &[]),
+            ("€47,000 p/w", &[]),
+            (
+                "By confirming, Duncan McGuire's salary cap impact will be reduced to €2,500 for the 2026 season and €45,000 will be deducted from the General Allocation money. Next season his salary cap impact will return to €3,400.",
+                &[],
+            ),
         ]);
-        let parsed = parse_cap_dialog(&preview);
+        let parsed = parse_cap_dialog_elements(&preview);
         assert_eq!(parsed["cap_impact_pw"], json!(2500));
         assert_eq!(parsed["gam_available"], json!(1049000));
         assert!(parsed["confirmation"].as_str().unwrap().contains("€45,000"));
+    }
+
+    #[test]
+    fn cap_dialog_parser_reads_portuguese_amounts_with_nbsp() {
+        let elements = dialog_elements(&[
+            ("3\u{a0}400\u{a0}€ p/s", &[]),
+            ("1\u{a0}094\u{a0}000\u{a0}€", &[]),
+            (
+                "Mínimo de 2\u{a0}500\u{a0}€ p/s de impacto no limite",
+                &["SliderContent"],
+            ),
+            ("105\u{a0}000\u{a0}€ p/s", &[]),
+            ("60\u{a0}000\u{a0}€ p/s", &[]),
+            ("47\u{a0}000\u{a0}€ p/s", &[]),
+            (
+                "Ao confirmar, o impacto no tecto salarial de Duncan McGuire será reduzido para 2\u{a0}500\u{a0}€ p/s para a época de 2026 e 45\u{a0}000\u{a0}€ serão deduzidos dos Fundos de Alocação Geral.",
+                &[],
+            ),
+        ]);
+        let parsed = parse_cap_dialog_elements(&elements);
+        assert_eq!(parsed["cap_impact_pw"], json!(3400));
+        assert_eq!(parsed["minimum_cap_impact_pw"], json!(2500));
+        assert_eq!(parsed["team_cap_pw"], json!(105000));
+        assert_eq!(parsed["team_spend_pw"], json!(60000));
+        assert_eq!(parsed["team_space_pw"], json!(47000));
+        assert_eq!(parsed["gam_available"], json!(1_094_000));
+        assert!(
+            parsed["confirmation"]
+                .as_str()
+                .unwrap()
+                .contains("45\u{a0}000\u{a0}€")
+        );
     }
 
     #[test]

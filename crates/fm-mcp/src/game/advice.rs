@@ -184,7 +184,7 @@ fn inbox_panel() -> Result<Element, ToolError> {
 
 /// The open message's texts once they stop changing: the title shown is the message's, and two
 /// reads in a row agree.
-fn settled_texts(title: &str) -> Result<(Element, Vec<Element>, bool), ToolError> {
+pub(crate) fn settled_texts(title: &str) -> Result<(Element, Vec<Element>, bool), ToolError> {
     let panel = inbox_panel()?;
     wait_tries("message", "the message showing", BIND_TRIES, || {
         Ok(first_under(MESSAGE_TITLE, &panel.path)?

@@ -1002,7 +1002,9 @@ pub fn list() -> Vec<Value> {
              shop, on your own MLS trade request (the card \"Pedir para trocar para outras \
              equipas da MLS\" opens from a player's report, game_player_action), presses its one \
              action (\"Fomentar o negócio\") with apply: true and checks the card closed; interested \
-             clubs answer within days by inbox message. It cannot be taken back.",
+             clubs answer within days by inbox message. It cannot be taken back. Reading an FM27 \
+             dynamic-card trade reply (news action 71) returns kind \"trade_reply\" with read_only \
+             true and refuses accept/reject/advice/counter because the reply has no inbox action.",
             json!({
                 "index": {"type": "integer", "minimum": 0, "description": "The inbox message holding the offer (game_inbox_list); omit when the offer is already open. Counter requires index or message_id."},
                 "message_id": {"type": "string", "minLength": 1, "description": "Stable ID from game_advance's blocker or the inbox. Resolves the current message even if its index moved. Takes precedence over index."},
@@ -4058,12 +4060,18 @@ pub fn output(name: &str) -> Value {
             let mut props = serde_json::Map::new();
             for part in [
                 json!({
-                    "kind": {"type": "string", "enum": ["trade", "transfer", "loan"], "description": "trade (TradeOfferTool) or a cash or loan offer (transfer, TransferOfferTool); counter replies transfer or loan, after the card's terms."},
+                    "kind": {"type": "string", "enum": ["trade", "transfer", "loan", "trade_reply"], "description": "trade (TradeOfferTool), a cash or loan offer (transfer, TransferOfferTool), or a read-only dynamic-card MLS trade reply (trade_reply); counter replies transfer or loan, after the card's terms."},
                     "title": {"type": ["string", "null"]},
                     "speaker": {"type": ["string", "null"]},
                     "role": {"type": ["string", "null"]},
                     "advice": {"type": "array", "items": {"type": "string"}},
                     "actions": {"type": "array", "items": {"type": "string"}},
+                    "read_only": {"type": "boolean", "description": "trade_reply: true; the message has no accept, reject or counter action."},
+                    "from_club": {"type": ["string", "null"], "description": "trade_reply: the club offering items."},
+                    "to_club": {"type": ["string", "null"], "description": "trade_reply: the club receiving the offer."},
+                    "traded_out": {"type": "array", "items": {"type": "object"}, "description": "trade_reply: items the offering club wants, {value, kind}."},
+                    "body": {"type": ["string", "null"], "description": "trade_reply: the message body."},
+                    "complete": {"type": "boolean", "description": "trade_reply: whether the attachment scan was complete."},
                     "receive": {"type": "object", "description": "What the club would receive: {club, items [{kind, value}]}."},
                     "give": {"type": "object", "description": "What the club would give: {club, items [{kind, value}]}."},
                     "club": {"type": ["string", "null"], "description": "A cash offer: the club offering."},
@@ -4081,7 +4089,7 @@ pub fn output(name: &str) -> Value {
                     "option_index": {"type": "integer", "description": "accept via inbox_option: the matched inbox option index."},
                     "option_label": {"type": "string", "description": "accept via inbox_option: the matched inbox option label."},
                     "index": {"type": "integer", "description": "accept via inbox_option: the verified inbox message index."},
-                    "message_id": {"type": "string", "description": "accept via inbox_option: the verified stable inbox message id."},
+                    "message_id": {"type": ["string", "null"], "description": "accept via inbox_option or trade_reply: the verified stable inbox message id."},
                     "response": {"type": "object", "description": "accept via inbox_option: the raw inbox_respond bridge receipt."}
                 }),
                 json!({
@@ -4090,7 +4098,7 @@ pub fn output(name: &str) -> Value {
                     "offer": {"type": "object", "description": "After an answer: the offer as it was read before it."},
                     "request": {"type": "object", "description": "shop: your trade request as it was read before it was sent."},
                     "closed": {"type": "boolean", "description": "After an answer: whether the card closed."},
-                    "offered": {"type": "array", "description": "counter: the offer's terms as the card opened."},
+                    "offered": {"type": "array", "description": "counter: the offer's terms as the card opened; trade_reply: items offered by the other club, {value, kind}."},
                     "used_suggestion": {"type": ["string", "null"], "description": "counter: the suggestion action pressed."},
                     "fee": {"type": ["object", "null"], "description": "counter: the fee set and the amount the card shows."},
                     "terms_set": {"type": "array", "items": {"type": "object"}, "description": "counter: each requested term as read back."},
