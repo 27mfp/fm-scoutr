@@ -1223,9 +1223,12 @@ promoting these rows in the coverage matrix.
   these reads do not file applications, appeal or make/end trial offers.
 - In Player Search, expose the club, division and **contract** expiry columns. For example:
   `game_expiring_contracts_read {"league":"Premier League","managed_club":"Arsenal","as_of":"2027-01-31","months":3,"date_order":"dmy"}`.
-  This checks the visible rows up to and including 30 April. It excludes the given club and
-  reports how many rows could not be classified. It will not reinterpret a loan expiry,
-  guess a date format, change the current search or claim to have searched the whole league.
+  This checks the visible rows up to and including 30 April. When the results table has a
+  virtualised `SIScrollView`, it scrolls through viewports up to `max_pages` (default 20, 1–200)
+  and reports `pages_scanned`, `scroll_max` and `truncated`; it deduplicates rows across pages.
+  It excludes the given club and reports how many rows could not be classified. It will not
+  reinterpret a loan expiry, guess a date format, change the current search or claim to have
+  searched the whole league.
 - Open Shortlists (`RecruitmentShortlistTool`). `game_shortlists_list {}` returns the active
   name and currently bound choices. `game_shortlist_select {"name":"Portugal U21"}` previews a
   switch (add `"apply":true` to apply once and verify the active title). `game_shortlists_manage`

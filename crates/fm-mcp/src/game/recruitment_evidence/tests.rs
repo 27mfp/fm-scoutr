@@ -1615,6 +1615,80 @@ fn work_permit_skips_native_fallback_on_visible_fields_identity_error_or_conflic
 }
 
 #[test]
+fn expiring_contracts_scrolls_virtualised_table_beyond_first_page_and_reports_truncation() {
+    use std::sync::Mutex;
+    let offset = Arc::new(Mutex::new(0.0_f64));
+    let off = offset.clone();
+    let s = ScriptedServer::start(move |line| {
+        let q: Value = serde_json::from_str(line).unwrap();
+        let result = match q["op"].as_str().unwrap() {
+            "game_state" => json!({"is_live_match": false}),
+            "ui_find" => {
+                let off = *off.lock().unwrap();
+                let mut nodes = vec![
+                    el("0", "PlayerSearchReport", None, &[]),
+                    el("0/1", "playertable", None, &[]),
+                    fake::element("0/1/scroll", None, "SIScrollView", None, &["playertable"]),
+                ];
+                let rows: &[(&str, &str, &str)] = if off < 300.0 {
+                    &[("First Page", "Rival", "2027-02-01")]
+                } else {
+                    &[
+                        ("First Page", "Rival", "2027-02-01"),
+                        ("Second Page", "Other", "2027-03-01"),
+                    ]
+                };
+                for (ix, (name, club, expiry)) in rows.iter().enumerate() {
+                    for (col, id, val, anc) in [
+                        (
+                            0,
+                            "primary-text",
+                            *name,
+                            &["player-name-button-template"][..],
+                        ),
+                        (1, "ClubName", *club, &[][..]),
+                        (2, "DivisionName", "Liga", &[][..]),
+                        (3, "ContractEndDate", *expiry, &[][..]),
+                    ] {
+                        nodes.push(el(
+                            &format!("0/1/2/0/0/{ix}/{col}/text"),
+                            id,
+                            Some(val),
+                            anc,
+                        ));
+                    }
+                }
+                fake::find(&nodes, &q)
+            }
+            "ui_set_value" => {
+                assert_eq!(q["path"], "0/1/scroll");
+                *offset.lock().unwrap() = q["value"].as_f64().unwrap();
+                json!({"value": q["value"], "max": 900.0})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _e = BridgeEnv::set(s.addr());
+    let out = engine::execute(
+        "game_expiring_contracts_read",
+        &json!({"league": "Liga", "managed_club": "Arsenal", "as_of": "2027-01-01", "max_pages": 2}),
+    )
+    .unwrap();
+    assert_eq!(out["pages_scanned"], 2);
+    assert_eq!(out["observed"], 3);
+    assert_eq!(out["truncated"], true);
+    assert_eq!(out["scroll_max"], 900.0);
+    let names: Vec<_> = out["players"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["player"].clone())
+        .collect();
+    assert_eq!(names, vec![json!("First Page"), json!("Second Page")]);
+}
+
+#[test]
 fn expiring_contracts_switches_to_fm27_contract_view_and_reads_club_link_and_end_date_text() {
     use std::sync::{Arc, Mutex};
     for (view_label, opt_lang) in [("Contract", "en"), ("Contrato", "pt")] {
