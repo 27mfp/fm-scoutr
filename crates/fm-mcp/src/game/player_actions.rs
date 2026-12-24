@@ -251,8 +251,8 @@ fn read_tree(top: &Level, player: &str) -> Result<Vec<Value>, ToolError> {
 }
 
 /// The `game_player_action` tool: open a player's report and its "Acções" menu, then either read
-/// the menu (no `path`) or walk `path` to an action and run it (`confirm: true`) or only check it
-/// is offered and enabled (`confirm: false`, the default).
+/// the menu (no `path`) or walk `path` to an action and run it (`apply: true`) or only check it
+/// is offered and enabled (`apply: false`, the default).
 pub fn player_action(arguments: &Value) -> ToolResult {
     let player = arguments
         .get("player")
@@ -265,8 +265,29 @@ pub fn player_action(arguments: &Value) -> ToolResult {
                 "Pass the player's name, for example from save_squad_list.",
             )
         })?;
-    let path: Vec<String> = match arguments.get("path") {
-        None | Some(Value::Null) => Vec::new(),
+    let path = parse_action_path(arguments.get("path"))?;
+    let apply = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    if path.is_empty() {
+        let shown_name = open_player(player)?;
+        let top = open_actions(&shown_name)?;
+        let tree = read_tree(&top, &shown_name)?;
+        close_menu()?;
+        return Ok(json!({
+            "player": shown_name,
+            "actions": tree,
+            "note": "Run one with path set to its labels, e.g. [folder, action], and apply: true.",
+        }));
+    }
+    run_player_path(player, &path, apply)
+}
+
+fn parse_action_path(value: Option<&Value>) -> Result<Vec<String>, ToolError> {
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
         Some(Value::Array(items)) => items
             .iter()
             .map(|item| {
@@ -281,32 +302,18 @@ pub fn player_action(arguments: &Value) -> ToolResult {
                         )
                     })
             })
-            .collect::<Result<_, _>>()?,
-        Some(_) => {
-            return Err(ToolError::invalid(
-                "path must be an array of labels",
-                "Pass path as labels from the menu, e.g. [\"Contrato\", \"Dispensar no final do contracto\"].",
-            ));
-        }
-    };
-    let confirm = arguments
-        .get("confirm")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+            .collect::<Result<_, _>>(),
+        Some(_) => Err(ToolError::invalid(
+            "path must be an array of labels",
+            "Pass path as labels from the menu, e.g. [\"Contrato\", \"Dispensar no final do contracto\"].",
+        )),
+    }
+}
 
+/// Open `player`'s report and run (or preview) the menu path `path`.
+fn run_player_path(player: &str, path: &[String], apply: bool) -> ToolResult {
     let shown_name = open_player(player)?;
     let top = open_actions(&shown_name)?;
-
-    if path.is_empty() {
-        let tree = read_tree(&top, &shown_name)?;
-        close_menu()?;
-        return Ok(json!({
-            "player": shown_name,
-            "actions": tree,
-            "note": "Run one with path set to its labels, e.g. [folder, action], and apply: true.",
-        }));
-    }
-
     let mut current = top;
     let mut walked: Vec<String> = Vec::new();
     for (depth, step) in path.iter().enumerate() {
@@ -355,7 +362,7 @@ pub fn player_action(arguments: &Value) -> ToolResult {
             )
             .with_details(json!({ "offered": offered })));
         }
-        if !confirm {
+        if !apply {
             close_menu()?;
             return Ok(json!({
                 "player": shown_name,
@@ -400,6 +407,349 @@ pub fn player_action(arguments: &Value) -> ToolResult {
         }));
     }
     Err(not_confirmed(STEP, "the path ended without an action"))
+}
+
+/// Maximum players in one `game_scout_team` batch.
+const SCOUT_TEAM_MAX: usize = 50;
+
+const SCOUT_SHORT_EN: &str = "Scout Player (Any Scout - For 1 Week)";
+const SCOUT_SHORT_PT: &str = "Observar jogador (qualquer olheiro - Por 1 Semana)";
+const SCOUT_FULL_EN: &str = "Fully Scout (Any Scout - Until Extensive Knowledge)";
+const SCOUT_FULL_PT: &str = "Observar totalmente";
+const SCOUT_REPORT_EN: &str = "Report";
+const SCOUT_REPORT_PT: &str = "Relatório";
+const SCOUT_ASSIGN_EN: &str = "Assign Scout";
+const SCOUT_ASSIGN_PT: &str = "Destacar Olheiro";
+
+fn scout_mode_paths(mode: &str, scout: Option<&str>) -> Vec<Vec<String>> {
+    match mode {
+        "short" => vec![
+            vec![SCOUT_SHORT_EN.to_string()],
+            vec![SCOUT_SHORT_PT.to_string()],
+        ],
+        "full" => vec![
+            vec![SCOUT_FULL_EN.to_string()],
+            vec![SCOUT_FULL_PT.to_string()],
+        ],
+        "assign" => {
+            let scout = scout.unwrap_or_default();
+            vec![
+                vec![
+                    SCOUT_REPORT_EN.to_string(),
+                    SCOUT_ASSIGN_EN.to_string(),
+                    scout.to_string(),
+                ],
+                vec![
+                    SCOUT_REPORT_PT.to_string(),
+                    SCOUT_ASSIGN_PT.to_string(),
+                    scout.to_string(),
+                ],
+            ]
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn parse_scout_team_players(arguments: &Value) -> Result<(Vec<String>, Option<String>), ToolError> {
+    let has_players = arguments.get("players").is_some_and(|v| !v.is_null());
+    let has_club = arguments
+        .get("club")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    if has_players && has_club {
+        return Err(ToolError::invalid(
+            "pass either `players` or `club`, not both",
+            "Use `players` for a live list of names, or `club` to read the squad names from the save.",
+        ));
+    }
+    if has_players {
+        let list = arguments
+            .get("players")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    "players must be an array of player names",
+                    "Pass 1–50 distinct player names in `players`.",
+                )
+            })?;
+        if list.is_empty() {
+            return Err(ToolError::invalid(
+                "players must contain at least one player name",
+                "Pass 1–50 distinct player names in `players`.",
+            ));
+        }
+        if list.len() > SCOUT_TEAM_MAX {
+            return Err(ToolError::invalid(
+                format!(
+                    "players exceeds batch limit ({} > {SCOUT_TEAM_MAX})",
+                    list.len()
+                ),
+                format!("Split the batch into chunks of at most {SCOUT_TEAM_MAX} players."),
+            ));
+        }
+        let mut parsed: Vec<String> = Vec::with_capacity(list.len());
+        for (i, item) in list.iter().enumerate() {
+            let name = item
+                .as_str()
+                .map(str::trim)
+                .filter(|s| {
+                    !s.is_empty() && s.chars().count() <= 200 && !s.chars().any(char::is_control)
+                })
+                .ok_or_else(|| {
+                    ToolError::invalid(
+                        format!("players[{i}] must be a non-empty player name"),
+                        "Pass player names as shown by the game.",
+                    )
+                })?
+                .to_string();
+            if let Some(prev) = parsed.iter().find(|prev| {
+                prev.to_lowercase() == name.to_lowercase()
+                    || super::recruitment::same_player(prev, &name)
+                    || super::recruitment::same_player(&name, prev)
+            }) {
+                return Err(ToolError::invalid(
+                    format!("duplicate or colliding player {name:?} (matches {prev:?}) in players"),
+                    "Remove duplicate or abbreviated-duplicate player names from `players` and retry.",
+                ));
+            }
+            parsed.push(name);
+        }
+        return Ok((parsed, None));
+    }
+    if has_club {
+        let club = arguments["club"].as_str().unwrap_or_default().trim();
+        let path = crate::save::squad::pick_save(arguments.get("save").and_then(Value::as_str))?;
+        let squad = crate::save::squad::read(&path, Some(club))?;
+        let names: Vec<String> = squad.members.iter().map(|m| m.name.clone()).collect();
+        if names.is_empty() {
+            return Err(ToolError::invalid(
+                format!("no players found for club {club:?}"),
+                "Check the club name with save_squad_list, or pass `players` directly.",
+            ));
+        }
+        if names.len() > SCOUT_TEAM_MAX {
+            return Err(ToolError::invalid(
+                format!(
+                    "club {club:?} has {} players, above the batch limit ({SCOUT_TEAM_MAX})",
+                    names.len()
+                ),
+                "Pass `players` with the subset to scout, in chunks of at most 50.",
+            ));
+        }
+        return Ok((names, Some(club.to_string())));
+    }
+    Err(ToolError::invalid(
+        "players or club is required",
+        "Pass `players` (1–50 names) or `club` to read the squad names from the save.",
+    ))
+}
+
+/// The `game_scout_team` tool: run the scout action for a batch of players, using each player's
+/// report actions menu. Dry-run reports the planned count; apply requires `expect`.
+pub fn scout_team(arguments: &Value) -> ToolResult {
+    let (players, club) = parse_scout_team_players(arguments)?;
+    let mode = arguments
+        .get("mode")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("short");
+    if !matches!(mode, "short" | "full" | "assign") {
+        return Err(ToolError::invalid(
+            format!("unknown mode {mode:?}"),
+            "Pass mode as short, full or assign.",
+        ));
+    }
+    let custom_path = match arguments.get("path") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(parse_action_path(arguments.get("path"))?),
+    };
+    let scout = arguments
+        .get("scout")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if mode == "assign" && custom_path.is_none() && scout.is_none() {
+        return Err(ToolError::invalid(
+            "mode assign requires scout",
+            "Pass the scout's full menu label, for example \"Pat Onstad (Director of Football)\", or pass an explicit path.",
+        ));
+    }
+    if mode != "assign" && scout.is_some() && custom_path.is_none() {
+        return Err(ToolError::invalid(
+            "scout is only valid with mode assign",
+            "Use mode short or full for the any-scout actions.",
+        ));
+    }
+    let candidates = match &custom_path {
+        Some(path) if path.is_empty() => {
+            return Err(ToolError::invalid(
+                "path must not be empty",
+                "Omit path to use mode, or pass the full menu path.",
+            ));
+        }
+        Some(path) => vec![path.clone()],
+        None => scout_mode_paths(mode, scout),
+    };
+    let apply = arguments
+        .get("apply")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !apply {
+        let mut preview = json!({
+            "applied": false,
+            "dry_run": true,
+            "tool": "game_scout_team",
+            "batch": true,
+            "mode": mode,
+            "players": players,
+            "planned_count": players.len(),
+            "next_step": format!(
+                "Dry run: nothing was changed. Review the planned players and call game_scout_team again with apply: true and expect: {} to execute it.",
+                players.len()
+            ),
+        });
+        if let Some(club) = club {
+            preview["club"] = json!(club);
+        }
+        if let Some(scout) = scout {
+            preview["scout"] = json!(scout);
+        }
+        if custom_path.is_some() {
+            preview["path"] = json!(candidates[0]);
+        }
+        return Ok(preview);
+    }
+    if arguments.get("expect").and_then(Value::as_u64).is_none() {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "apply requires expect: planned_count as a non-negative integer",
+            "Call game_scout_team with apply: false to read planned_count, then retry with apply: true and expect: planned_count.",
+        ));
+    }
+    crate::write_guard::check_expect(arguments, players.len(), "scout team players")?;
+    // Best-effort budget read before opening reports; the game dialog itself is the authoritative
+    // cost warning, and a failed range read must not block the batch.
+    let budget_remaining = crate::game::scouting::scouting_read(&json!({"section": "range"}))
+        .ok()
+        .and_then(|v| v.get("budget_remaining").cloned())
+        .filter(|v| !v.is_null());
+    let mut results = Vec::with_capacity(players.len());
+    let mut scouted_count = 0usize;
+    let mut used_path: Option<Vec<String>> = None;
+    for (idx, requested) in players.iter().enumerate() {
+        let mut attempt = if let Some(path) = &used_path {
+            let mut order = vec![path.clone()];
+            order.extend(candidates.iter().filter(|c| *c != path).cloned());
+            order
+        } else {
+            candidates.clone()
+        };
+        let mut outcome: Option<(Vec<String>, Value)> = None;
+        let mut last_error: Option<ToolError> = None;
+        while let Some(path) = attempt.first().cloned() {
+            attempt.remove(0);
+            match run_player_path(requested, &path, true) {
+                Ok(item) => {
+                    outcome = Some((path, item));
+                    break;
+                }
+                Err(err) => {
+                    let retry_locale = err.code == Code::NotFound
+                        && err
+                            .details
+                            .as_ref()
+                            .and_then(|details| details.get("offered"))
+                            .is_some();
+                    last_error = Some(err);
+                    if !retry_locale {
+                        break;
+                    }
+                }
+            }
+        }
+        match outcome {
+            Some((path, mut item)) => {
+                if used_path.is_none() {
+                    used_path = Some(path);
+                }
+                if item["ran"].as_bool() == Some(true) {
+                    scouted_count += 1;
+                }
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("requested_player".into(), json!(requested));
+                }
+                results.push(item);
+            }
+            None => {
+                let err = last_error
+                    .unwrap_or_else(|| not_confirmed(STEP, "the scout action did not run"));
+                let mut details = json!({
+                    "batch": true,
+                    "mode": mode,
+                    "failed_index": idx,
+                    "failed_player": requested,
+                    "completed_count": results.len(),
+                    "scouted_count": scouted_count,
+                    "completed": results,
+                    "remaining": &players[idx + 1..],
+                });
+                if let Some(cause) = err.details {
+                    details["cause_details"] = *cause;
+                }
+                let next_step = if results.is_empty() {
+                    err.next_step
+                } else {
+                    format!(
+                        "Batch stopped after {} completed player(s); inspect `details.completed`, then fix `details.failed_player` and retry `details.failed_player` with `details.remaining`. ({})",
+                        results.len(),
+                        err.next_step
+                    )
+                };
+                let mut enriched = ToolError::new(
+                    err.code,
+                    err.backend,
+                    format!(
+                        "batch scout {mode} failed at index {idx} ({requested:?}) after {} completed: {}",
+                        results.len(),
+                        err.message
+                    ),
+                    next_step,
+                )
+                .with_details(details);
+                if !results.is_empty() {
+                    enriched.retryable = false;
+                } else {
+                    enriched.retryable = err.retryable;
+                }
+                return Err(enriched);
+            }
+        }
+    }
+    let mut reply = json!({
+        "applied": true,
+        "dry_run": false,
+        "tool": "game_scout_team",
+        "batch": true,
+        "mode": mode,
+        "requested_count": players.len(),
+        "scouted_count": scouted_count,
+        "results": results,
+    });
+    if let Some(path) = used_path {
+        reply["path"] = json!(path);
+    }
+    if let Some(club) = club {
+        reply["club"] = json!(club);
+    }
+    if let Some(scout) = scout {
+        reply["scout"] = json!(scout);
+    }
+    if let Some(budget) = budget_remaining {
+        reply["scouting_budget_remaining"] = budget;
+    }
+    Ok(reply)
 }
 
 /// An action's dialog as answered: title, message, whether every dialog closed, the follow-up.
@@ -2321,5 +2671,75 @@ mod tests {
             1,
             "the follow-up question was not answered"
         );
+    }
+
+    #[test]
+    fn scout_team_validates_batches_and_previews_without_bridge() {
+        for bad in [
+            json!({}),
+            json!({"players": [], "mode": "short"}),
+            json!({"players": ["   "], "mode": "short"}),
+            json!({"players": ["Alpha"], "club": "Arsenal", "mode": "short"}),
+            json!({"players": ["Alpha", "alpha"], "mode": "short"}),
+            json!({"players": ["Alpha"], "mode": "bogus"}),
+            json!({"players": ["Alpha"], "mode": "assign"}),
+            json!({"players": ["Alpha"], "mode": "short", "scout": "A Scout"}),
+            json!({"players": ["Alpha"], "path": []}),
+            json!({
+                "players": (0..=SCOUT_TEAM_MAX).map(|i| format!("Player {i}")).collect::<Vec<_>>(),
+                "mode": "short"
+            }),
+        ] {
+            let err = crate::engine::execute("game_scout_team", &bad).unwrap_err();
+            assert_eq!(err.code, Code::InvalidArgument, "case: {bad}");
+        }
+        let preview = crate::engine::execute(
+            "game_scout_team",
+            &json!({"players": ["  Alpha One ", "Beta Two"], "mode": "short"}),
+        )
+        .unwrap();
+        crate::tools::assert_reply_declared("game_scout_team", &preview);
+        assert_eq!(preview["dry_run"], true);
+        assert_eq!(preview["applied"], false);
+        assert_eq!(preview["planned_count"], 2);
+        assert_eq!(preview["players"], json!(["Alpha One", "Beta Two"]));
+        assert!(preview["next_step"].as_str().unwrap().contains("expect: 2"));
+
+        let assign = crate::engine::execute(
+            "game_scout_team",
+            &json!({"players": ["Alpha One"], "mode": "assign", "scout": "Pat Onstad (Director of Football)"}),
+        )
+        .unwrap();
+        crate::tools::assert_reply_declared("game_scout_team", &assign);
+        assert_eq!(assign["scout"], "Pat Onstad (Director of Football)");
+        assert_eq!(assign["planned_count"], 1);
+    }
+
+    #[test]
+    fn scout_team_apply_requires_expect() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        let server = ScriptedServer::start(|line| {
+            let q: Value = serde_json::from_str(line).unwrap();
+            let result = match q["op"].as_str().unwrap() {
+                "game_state" => json!({"phase": "in_game", "is_live_match": false}),
+                op => panic!("unexpected op {op}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let err = crate::engine::execute(
+            "game_scout_team",
+            &json!({"players": ["Alpha"], "mode": "short", "apply": true}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, Code::PreconditionFailed);
+        assert!(err.message.contains("expect"));
+        for bad in [Value::Null, json!("1"), json!(-1)] {
+            let err = scout_team(&json!({
+                "players": ["Alpha"], "mode": "short", "apply": true, "expect": bad
+            }))
+            .unwrap_err();
+            assert_eq!(err.code, Code::PreconditionFailed, "expect={bad}");
+        }
     }
 }

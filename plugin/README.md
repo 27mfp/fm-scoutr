@@ -10,7 +10,7 @@ See the [live architecture](../docs/architecture.md).
 | Folder | What is in it |
 |---|---|
 | `Bridge/` | The plugin entry point, the loopback socket and op dispatch (`TcpBridge.cs`), runtime type lookups, structured strings |
-| `Primitives/` | The bridge primitives of ADR 0011: `send_event` and `ui_find` / `ui_press` / `ui_set_value` |
+| `Primitives/` | The bridge primitives of ADR 0011: `send_event`, `ui_find` / `ui_press` / `ui_set_value`, `ui_bindings`, `translations` and `interop_event_ids` |
 | `Ops/` | One file per named bridge op: `continue_game`, `game_state`, `load_last_save`, `open_tab`, `save_game`, `squad_read` |
 | `Discovery/` | Instruments that find what the game exposes: the UI probe and dump, `reference_fields`, the event log |
 | `Inbox/` | The `Inbox` class and its partials: the inbox ops plus `board_requests`, `club_values`, `tactics_set`, `lineup_read` (with its pitch reader, `PitchLineup.cs`) |
@@ -286,7 +286,11 @@ reported as not delivered instead of hanging the read. The names come from
   — never re-parsed here. A `DynamicReference` reports the property names it carries; a dot
   path traverses those carried fields (for example
   `ProjectionBalance.ProjectionEndOfSeasonOne.PropertyValue`) and returns the nested value.
-  Anything else reports its `DataType` rather than being flattened.
+  A `List<TypedValue>` or `SI.Core.Record` is expanded as bounded JSON (`count`, `items` /
+  field names; up to 64 items, 48 record keys, depth 3, shared 256-node budget, strings capped
+  at 512 characters, list `truncated: true` when the item or node budget cuts it) with person
+  references reported by opaque persistent identity. Anything else reports its `DataType`
+  rather than being flattened.
 - A name the club does not accept, or a dot path whose parent is not a nested reference, comes
   back with the reason, not a made-up null. A watchdog abort fails closed.
 
@@ -299,6 +303,13 @@ Captured live (Inter Miami, 2026-11-29; issue #18):
   {"name":"ProjectionTransferBudget","type":"SI.Bindable.DynamicReference","value":null,
    "note":"a DynamicReference carrying: ProjectionEndOfSeasonOne, ProjectionEndOfSeasonThree, ProjectionEndOfSeasonTwo, ProjectionGraphValues, Title"}]}
 ```
+
+### `interop_event_ids` (read-only)
+
+`{"op":"interop_event_ids","names":["EventFmxHumanScoutFixture", …]}` resolves up to 64
+`FM.GamePlugin.InteropEventIDs` enum field names to their numeric ids (or `null` when the
+build does not expose that name). It reads only the enum metadata and dispatches nothing; the
+caller still chooses the event, target and payload.
 
 ### `tactics_set` (write, verified)
 

@@ -69,7 +69,8 @@ A failure replies `{"id":7,"ok":false,"error":"..."}`. `id` and `op` are require
 request is op-specific. The client in `crates/fm-mcp/src/game/bridge.rs` is generic: a new op needs no
 change on the Rust side. Today it exposes `ping` (no MCP tool of its own; `server_status` and
 `game_state` cover it), `dump_ui` (`game_ui_tree`), `reference_fields` (`game_debug_reference_fields`, the property-vocabulary
-discovery instrument), `club_values` (`game_club_values`, named live values of the club), the
+discovery instrument), `interop_event_ids` (read-only `InteropEventIDs` name → numeric id lookup
+used by discovery), `club_values` (`game_club_values`, named live values of the club), the
 inbox reader (`game_inbox_list`, `game_inbox_read`, `game_inbox_options`, `game_inbox_respond`,
 `game_debug_inbox_fields`), `continue_game` (`game_continue`, the game's own Continue button)
 and `board_requests` (`game_board_requests`, the club's live board requests). `tactics_set` (`game_tactics_set`) writes formation and
@@ -1063,7 +1064,13 @@ words (with `ui_bindings` resolving subtab `ActionID`s, `ActionResponseValue` Fo
   `Claim Player From Waivers` / `Recrutar Jogadores dos Dispensados`. They are built dynamically
   in the player context menu (no `ActionID` in the subtab action list, no menu entry binding, and
   `ShowIDs` reported no tid), so they match by their Portuguese and English literals until a
-  capture gives them a label id or binding identity.
+  capture gives them a label id or binding identity;
+- the scouting entries used by `game_scout_team` (`Scout Player (Any Scout - For 1 Week)` /
+  `Observar jogador (qualquer olheiro - Por 1 Semana)`, `Fully Scout (Any Scout - Until
+  Extensive Knowledge)` / `Observar totalmente`, and `Report` → `Assign Scout` / `Relatório` →
+  `Destacar Olheiro`), also built dynamically in the player context menu without subtab
+  `ActionID` or menu-entry bindings, so they fall back to PT/EN literals (and accept an
+  explicit `path` override) until a capture provides ids.
 
 A tool that reports a label as a key uses a fixed English key instead (`opposition_report`'s
 `manager` and `next_match`).
@@ -1229,6 +1236,14 @@ promoting these rows in the coverage matrix.
   It excludes the given club and reports how many rows could not be classified. It will not
   reinterpret a loan expiry, guess a date format, change the current search or claim to have
   searched the whole league.
+- Scout a whole team or a batch with `game_scout_team`. Pass `players` (1–50 names) or
+  `club` (with optional `save`) to read the squad names from the newest save, then choose
+  `mode`: `short` runs `Scout Player (Any Scout - For 1 Week)`, `full` runs `Fully Scout
+  (Any Scout - Until Extensive Knowledge)`, and `assign` uses `Report` → `Assign Scout` →
+  `scout`; `path` overrides the mode with explicit menu labels. A dry run (the default)
+  returns `planned_count`; applying requires `expect: planned_count`, answers each player's
+  scouting dialog, includes `scouting_budget_remaining` when the range card is readable on
+  apply, and stops on the first failure with completed/remaining details.
 - Open Shortlists (`RecruitmentShortlistTool`). `game_shortlists_list {}` returns the active
   name and currently bound choices. `game_shortlist_select {"name":"Portugal U21"}` previews a
   switch (add `"apply":true` to apply once and verify the active title). `game_shortlists_manage`

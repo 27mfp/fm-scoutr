@@ -1621,7 +1621,8 @@ pub fn list() -> Vec<Value> {
              game_debug_reference_fields; at most eight per call, and a name the club does not \
              accept is reported with the reason rather than answered with a made-up null. A dot \
              path traverses a DynamicReference's carried fields, for example \
-             ProjectionBalance.ProjectionEndOfSeasonOne.PropertyValue.",
+             ProjectionBalance.ProjectionEndOfSeasonOne.PropertyValue. Bounded List and Record \
+             values are returned as structured JSON (with person references by identity).",
             json!({
                 "properties": {
                     "type": "array", "maxItems": 8,
@@ -2822,6 +2823,37 @@ pub fn list() -> Vec<Value> {
                 }
             }),
             json!(["player"]),
+        ),
+        tool(
+            "game_scout_team",
+            "Scout a whole team or a batch of players through each player's report actions menu.              Pass either `players` (1-50 names) or `club` (with optional `save`) to read the squad              names from the save. mode short runs Scout Player (Any Scout - For 1 Week), full runs              Fully Scout (Any Scout - Until Extensive Knowledge), and assign uses Report -> Assign              Scout -> the named `scout`. Dry-run (apply: false, default) returns planned_count;              apply: true requires expect: planned_count, reports each player's dialog and stops              with completed/remaining details on the first failure. `path` overrides mode with an              explicit menu path.",
+            json!({
+                "players": {
+                    "type": "array", "minItems": 1, "maxItems": 50,
+                    "items": {"type": "string", "minLength": 1, "maxLength": 200},
+                    "description": "1-50 distinct player names as the game shows them. Pass either players or club, not both."
+                },
+                "club": {
+                    "type": "string", "minLength": 1,
+                    "description": "Club name or uid to read squad names from the save. Pass either players or club, not both."
+                },
+                "save": {
+                    "type": "string",
+                    "description": "Optional save path used with club; the newest save when omitted."
+                },
+                "mode": {
+                    "type": "string", "enum": ["short", "full", "assign"], "default": "short",
+                    "description": "short: Scout Player (Any Scout - For 1 Week); full: Fully Scout (Any Scout - Until Extensive Knowledge); assign: Report -> Assign Scout -> scout."
+                },
+                "scout": {
+                    "type": "string", "minLength": 1,
+                    "description": "Exact scout menu label for mode assign, for example \"Pat Onstad (Director of Football)\"."
+                },
+                "path": {
+                    "type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1,
+                    "description": "Optional explicit action menu path overriding mode and scout."
+                }
+            }),
         ),
         tool_requiring(
             "game_work_permit_read",
@@ -4904,6 +4936,23 @@ pub fn output(name: &str) -> Value {
             "dialog_confirmed": {"type": "boolean", "description": "Whether every dialog the action showed closed, including an informational follow-up."},
             "followup_dialog": {"type": ["object", "null"], "description": "The dialog that replaced the first once answered ({title, message, closed}); an informational one is acknowledged with its only button, a question is left open."},
             "opened_panels": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_scout_team" => json!({
+            "applied": {"type": "boolean"},
+            "dry_run": {"type": "boolean"},
+            "tool": {"type": "string"},
+            "batch": {"type": "boolean"},
+            "mode": {"type": "string"},
+            "players": {"type": "array", "items": {"type": "string"}},
+            "club": {"type": "string"},
+            "scout": {"type": "string"},
+            "path": {"type": "array", "items": {"type": "string"}},
+            "planned_count": {"type": "integer"},
+            "requested_count": {"type": "integer"},
+            "scouted_count": {"type": "integer"},
+            "scouting_budget_remaining": {},
+            "results": {"type": "array", "items": {"type": "object"}},
+            "next_step": {"type": "string"}
         }),
 
         "game_work_permit_read" => {

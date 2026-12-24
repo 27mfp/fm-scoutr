@@ -34,6 +34,7 @@ pub const BATCH_COUNT_TOOLS: &[&str] = &[
     "game_career_manage",
     "game_advice_apply",
     "game_shortlist_manage",
+    "game_scout_team",
 ];
 
 /// Stamp the unified write-guard properties onto a tool's input schema.
@@ -248,7 +249,7 @@ fn native_flag(name: &str, arguments: &Value) -> NativeFlag {
         | "game_mls_draft"
         | "game_mls_waiver_claim" => NativeFlag::ApplyDryRun,
         "game_agent_offers_manage" => NativeFlag::ConfirmDryRun,
-        "game_dof_target_manage" => NativeFlag::ApplyDryRun,
+        "game_dof_target_manage" | "game_scout_team" => NativeFlag::ApplyDryRun,
         "game_intermediary_manage" => NativeFlag::ApplyDryRun,
         "game_transferroom_manage" => NativeFlag::ApplyDryRun,
         "game_agent_interact" => NativeFlag::ApplyDryRun,

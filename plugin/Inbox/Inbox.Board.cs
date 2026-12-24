@@ -388,9 +388,15 @@ internal static partial class Inbox
             ["note"] = reason,
         };
 
+    private const int ValuesMaxDepth = 3;
+    private const int ValuesMaxItems = 64;
+    private const int ValuesMaxRecordKeys = 48;
+    private const int ValuesMaxBudget = 256;
+
     /// <summary>
     /// Renders one delivered value honestly: booleans, numbers, dates and text as the game's
-    /// own string form; anything else reports its type instead of being flattened into text.
+    /// own string form; bounded lists and records as structured values; anything else reports
+    /// its type instead of being flattened into text.
     /// </summary>
     private static object RenderValue(string name, TypedValue value)
     {
@@ -422,6 +428,36 @@ internal static partial class Inbox
             ["type"] = dataType,
             ["note"] = null,
         };
+
+        // The club's live numbers ride in wrappers, not scalars. A DynamicNumber is a struct:
+        // the value reported is the game's own string form of it (AsString), never re-parsed
+        // here.
+        if (dataType == "SI.Core.DynamicNumber")
+        {
+            row["value"] = text;
+            row["note"] = text == null ? "the number gave no text" : "the game's own string form";
+            return row;
+        }
+
+        if (dataType.StartsWith("System.Collections.Generic.List`1", StringComparison.Ordinal))
+        {
+            var budget = ValuesMaxBudget;
+            if (TryRenderList(value, 0, ref budget, out var items))
+            {
+                row["value"] = items;
+                row["note"] = "expanded list";
+                return row;
+            }
+        }
+
+        if (RecordOf(value) is { } record)
+        {
+            var budget = ValuesMaxBudget;
+            row["value"] = RenderRecord(record, 0, ref budget);
+            row["note"] = "expanded record";
+            return row;
+        }
+
         if (text != null && (dataType.StartsWith("System.", StringComparison.Ordinal) ||
                              dataType == "FM.GamePlugin.GameDate"))
         {
@@ -429,16 +465,6 @@ internal static partial class Inbox
             return row;
         }
 
-        // The club's live numbers ride in wrappers, not scalars. A DynamicNumber is a struct:
-        // the value reported is the game's own string form of it (AsString), never re-parsed
-        // here. A DynamicReference reports the vocabulary it carries instead of being
-        // flattened, because its value needs another resolved-value channel.
-        if (dataType == "SI.Core.DynamicNumber")
-        {
-            row["value"] = text;
-            row["note"] = text == null ? "the number gave no text" : "the game's own string form";
-            return row;
-        }
         try
         {
             var dynamic = Raw(value)?.TryCast<SI.Bindable.DynamicReference>();
@@ -462,6 +488,111 @@ internal static partial class Inbox
         row["value"] = null;
         row["note"] = "a " + dataType + " needs its own named reader";
         return row;
+    }
+
+    private static bool TryRenderList(TypedValue value, int depth, ref int budget, out object rendered)
+    {
+        rendered = null;
+        var raw = Raw(value);
+        var list = raw?.TryCast<Il2CppSystem.Collections.Generic.List<TypedValue>>();
+        if (list == null) return false;
+        var count = list.Count;
+        var items = new List<object>();
+        var limit = Math.Min(count, ValuesMaxItems);
+        var exhausted = false;
+        for (var i = 0; i < limit; i++)
+        {
+            if (budget <= 0)
+            {
+                exhausted = true;
+                break;
+            }
+            budget--;
+            TypedValue item;
+            try { item = list[i]; } catch { item = null; }
+            items.Add(RenderNested(item, depth + 1, ref budget));
+        }
+        rendered = new Dictionary<string, object>
+        {
+            ["count"] = count,
+            ["items"] = items,
+            ["truncated"] = count > limit || exhausted,
+        };
+        return true;
+    }
+
+    private static object RenderRecord(SI.Core.Record record, int depth, ref int budget)
+    {
+        var fields = new Dictionary<string, object>();
+        if (record == null) return fields;
+        try
+        {
+            var keys = record.Keys.GetEnumerator();
+            for (var i = 0; keys.MoveNext() && i < ValuesMaxRecordKeys && budget > 0; i++)
+            {
+                budget--;
+                var key = keys.Current;
+                if (!record.TryGetValue(key, out var cell)) continue;
+                fields[PropertyName(key)] = RenderNested(cell, depth + 1, ref budget);
+            }
+        }
+        catch { }
+        return fields;
+    }
+
+    private static object RenderNested(TypedValue value, int depth, ref int budget)
+    {
+        if (value == null || value.IsNull) return null;
+        if (depth > ValuesMaxDepth || budget <= 0) return null;
+        var dataType = value.DataType?.FullName ?? "?";
+        if (dataType == "SI.Core.DynamicNumber")
+        {
+            try { return value.AsString(); } catch { return null; }
+        }
+        if (dataType.StartsWith("System.Collections.Generic.List`1", StringComparison.Ordinal))
+        {
+            if (TryRenderList(value, depth, ref budget, out var items)) return items;
+        }
+        if (RecordOf(value) is { } record)
+        {
+            return RenderRecord(record, depth, ref budget);
+        }
+        if (dataType == "System.String")
+        {
+            try
+            {
+                var text = StructuredText.Unpack(value.AsString());
+                if (text == null) return null;
+                return text.Length <= 512 ? text : text[..512];
+            }
+            catch { return null; }
+        }
+        if (dataType.StartsWith("System.", StringComparison.Ordinal) ||
+            dataType == "FM.GamePlugin.GameDate")
+        {
+            try
+            {
+                var text = value.AsString();
+                if (text == null) return null;
+                return text.Length <= 512 ? text : text[..512];
+            }
+            catch { return null; }
+        }
+        try
+        {
+            var reference = Raw(value)?.TryCast<InteropReference>();
+            if (reference != null)
+            {
+                var identity = reference.GetPersistentIdentity();
+                return new Dictionary<string, object>
+                {
+                    ["type"] = dataType,
+                    ["identity"] = identity,
+                };
+            }
+        }
+        catch { }
+        return new Dictionary<string, object> { ["type"] = dataType };
     }
 
     private static bool ValuesFail(Job job, string where, string reason)

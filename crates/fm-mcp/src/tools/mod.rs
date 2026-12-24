@@ -1137,6 +1137,14 @@ pub const TOOLS: &[Tool] = &[
         run: player_actions::player_action,
     },
     Tool {
+        name: "game_scout_team",
+        title: "Scout a team or batch of players",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: player_actions::scout_team,
+    },
+    Tool {
         name: "game_youth_candidates_read",
         title: "Read the youth intake",
         backend: Backend::GameBridge,

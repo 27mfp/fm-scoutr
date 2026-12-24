@@ -552,6 +552,8 @@ internal static class Ops
                 return EventLog.Read();
             case "event_log_stop":
                 return EventLog.Stop();
+            case "interop_event_ids":
+                return InteropEventIds.Run(request.Raw);
             case "translations":
                 return Translations.Run(request.Raw);
             case "echo":
