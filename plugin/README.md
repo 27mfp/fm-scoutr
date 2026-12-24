@@ -10,7 +10,7 @@ See the [live architecture](../docs/architecture.md).
 | Folder | What is in it |
 |---|---|
 | `Bridge/` | The plugin entry point, the loopback socket and op dispatch (`TcpBridge.cs`), runtime type lookups, structured strings |
-| `Primitives/` | The bridge primitives of ADR 0011: `send_event`, `ui_find` / `ui_press` / `ui_set_value`, `ui_bindings`, `translations` and `interop_event_ids` |
+| `Primitives/` | The bridge primitives of ADR 0011: `send_event`, `ui_find` / `ui_press` / `ui_set_value`, `ui_bindings`, `binding_value`, `translations` and `interop_event_ids` |
 | `Ops/` | One file per named bridge op: `continue_game`, `game_state`, `load_last_save`, `open_tab`, `save_game`, `squad_read` |
 | `Discovery/` | Instruments that find what the game exposes: the UI probe and dump, `reference_fields`, the event log |
 | `Inbox/` | The `Inbox` class and its partials: the inbox ops plus `board_requests`, `club_values`, `tactics_set`, `lineup_read` (with its pitch reader, `PitchLineup.cs`) |
@@ -304,6 +304,15 @@ Captured live (Inter Miami, 2026-11-29; issue #18):
    "note":"a DynamicReference carrying: ProjectionEndOfSeasonOne, ProjectionEndOfSeasonThree, ProjectionEndOfSeasonTwo, ProjectionGraphValues, Title"}]}
 ```
 
+### `binding_value` (read-only)
+
+`{"op":"binding_value","path":["Human","Team","NextFixture"]}` resolves a path of binding node
+names in the live bindings tree and returns `found`, `type`, `kind`
+(`reference`/`value`/`none`/`ambiguous`) and `candidates`, without exposing a person identity or
+dispatching anything. Candidates are deduplicated by reference id hash, object pointer or scalar
+text; none or more than one distinct candidate is reported as `none`/`ambiguous` and fails closed
+in callers that require one value.
+
 ### `interop_event_ids` (read-only)
 
 `{"op":"interop_event_ids","names":["EventFmxHumanScoutFixture", …]}` resolves up to 64
@@ -469,9 +478,11 @@ selection with the tactic, the pitch and the bench, which binds what `quick_pick
 `{"op":"send_event","event_id":N,"target":{"bound":"<reference type>"},"value":V}` dispatches one
 game event and decides nothing else (ADR 0011). The target is the one value of the named type in
 the bindings tree whose id pairs are set (`m_idHash` ≠ 0); the op refuses when the tree holds none,
-or more than one distinct one. That rule comes from the team tactic: `TacticReference.GetInstance()`
-carries `Tactic:<id-1>`, and `TeamTacticReference.GetInstance()` names the right `TeamTactic:<id>`
-with empty id pairs, and the game accepts an event with either and changes nothing.
+or more than one distinct one. `target` may instead be `{"path":["Human", …]}` to resolve one
+unique bound reference by binding node path (see `binding_value`). That rule comes from the team
+tactic: `TacticReference.GetInstance()` carries `Tactic:<id-1>`, and
+`TeamTacticReference.GetInstance()` names the right `TeamTactic:<id>` with empty id pairs, and the
+game accepts an event with either and changes nothing.
 
 `value` is built inside the call, so no game object outlives it:
 
@@ -481,6 +492,7 @@ with empty id pairs, and the game accepts an event with either and changes nothi
 | `{"int": n}` | a number |
 | `{"record": {"<uint key>": V, …}}` | a `DynamicReference` over a `Record`; keys are decimal, FourCC is the caller's |
 | `{"person": "id:value,…"}` | an `FM.UI.PersonReference`, checked to report the same identity back |
+| `{"node": ["Human","Team","NextFixture"]}` | the unique bound value at that binding node path |
 
 The reply is the dispatch. The team selection writes are composed on it in
 `crates/fm-mcp/src/game/lineup.rs`, which reads every write back through `squad_read`:

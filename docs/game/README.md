@@ -1244,6 +1244,11 @@ promoting these rows in the coverage matrix.
   returns `planned_count`; applying requires `expect: planned_count`, answers each player's
   scouting dialog, includes `scouting_budget_remaining` when the range card is readable on
   apply, and stops on the first failure with completed/remaining details.
+- `game_scout_fixture {}` previews the manager's bound next fixture: it resolves the unique
+  `Human` `PersonReference` and `Human.Team.NextFixture` `FixtureReference` without dispatching.
+  With `apply: true` it dispatches `EventFmxHumanScoutFixture` and compares
+  `MainTeam.ScoutedTeamReports` before and after, reporting `verified: true` only when the list
+  changed (otherwise `dispatched: true` and a note). Only `fixture: "next"` is supported.
 - Open Shortlists (`RecruitmentShortlistTool`). `game_shortlists_list {}` returns the active
   name and currently bound choices. `game_shortlist_select {"name":"Portugal U21"}` previews a
   switch (add `"apply":true` to apply once and verify the active title). `game_shortlists_manage`

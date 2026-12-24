@@ -524,6 +524,8 @@ internal static class Ops
                 return SquadRead.Run(request.Filter);
             case "send_event":
                 return SendEvent.Run(request.Raw);
+            case "binding_value":
+                return BindingValue.Run(request.Raw);
             case "ui_find":
             case "ui_press":
             case "ui_press_copy_tactic_source":

@@ -113,7 +113,8 @@ fn exchange(addr: &str, op: &str, request: &str) -> Result<Value, ToolError> {
 }
 
 /// The ops that only read: repeating one after a timeout cannot change the game.
-const READ_ONLY_OPS: [&str; 16] = [
+const READ_ONLY_OPS: [&str; 17] = [
+    "binding_value",
     "bound_reference_fields",
     "club_values",
     "ping",
@@ -518,11 +519,32 @@ pub fn save_game() -> Result<Value, ToolError> {
 /// key and event lives with the caller (see `lineup.rs`). The reply is the dispatch only, so the
 /// caller reads the effect back.
 pub fn send_event(event_id: u32, target: &str, value: Value) -> Result<Value, ToolError> {
+    send_event_target(event_id, json!({ "bound": target }), value)
+}
+
+/// Like [`send_event`], with the target resolved by binding node path instead of reference type.
+pub fn send_event_to_path(
+    event_id: u32,
+    target_path: &[String],
+    value: Value,
+) -> Result<Value, ToolError> {
+    send_event_target(event_id, json!({ "path": target_path }), value)
+}
+
+fn send_event_target(event_id: u32, target: Value, value: Value) -> Result<Value, ToolError> {
     let mut fields = Map::new();
     fields.insert("event_id".into(), json!(event_id));
-    fields.insert("target".into(), json!({ "bound": target }));
+    fields.insert("target".into(), target);
     fields.insert("value".into(), value);
     request("send_event", fields)
+}
+
+/// The read-only `binding_value` bridge primitive: resolve binding node names and report the
+/// value's public type/kind and candidate count without dispatching or exposing identities.
+pub fn binding_value(path: &[String]) -> Result<Value, ToolError> {
+    let mut fields = Map::new();
+    fields.insert("path".into(), json!(path));
+    request("binding_value", fields)
 }
 
 /// The `ui_find` bridge primitive (ADR 0011): the live UI elements that match `query` (`text`

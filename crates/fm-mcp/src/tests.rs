@@ -242,6 +242,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_agent_interact",
             "game_player_action",
             "game_scout_team",
+            "game_scout_fixture",
             "game_youth_candidates_read",
             "game_reserve_teams_list",
             "game_reserve_team_read",

@@ -32,6 +32,7 @@ pub(crate) mod report_sections;
 pub(crate) mod reserve;
 pub(crate) mod roles;
 pub(crate) mod save_load;
+pub(crate) mod scout_fixture;
 pub(crate) mod scouting;
 pub(crate) mod secondary_tabs;
 pub(crate) mod set_piece_priorities;

@@ -2855,6 +2855,21 @@ pub fn list() -> Vec<Value> {
                 }
             }),
         ),
+        tool(
+            "game_scout_fixture",
+            "Preview or dispatch the game's EventFmxHumanScoutFixture for the manager's bound \
+             next fixture. Preview verifies the unique Human PersonReference and Human.Team.\
+             NextFixture FixtureReference bindings without dispatching. apply: true dispatches \
+             the event and compares MainTeam.ScoutedTeamReports before and after when readable, \
+             reporting verified: true only when the list changed. Only the next fixture is \
+             supported; fixture: \"next\" is the only accepted value.",
+            json!({
+                "fixture": {
+                    "type": "string", "enum": ["next"], "default": "next",
+                    "description": "Fixture to scout; only \"next\" is supported."
+                }
+            }),
+        ),
         tool_requiring(
             "game_work_permit_read",
             "Return work permit/GBE eligibility, points, status, chance, costs, ESC and application data for the named player from the open PlayerReport (visible UI or bound native PersonReference). Missing evidence is not a refusal or approval.",
@@ -4936,6 +4951,24 @@ pub fn output(name: &str) -> Value {
             "dialog_confirmed": {"type": "boolean", "description": "Whether every dialog the action showed closed, including an informational follow-up."},
             "followup_dialog": {"type": ["object", "null"], "description": "The dialog that replaced the first once answered ({title, message, closed}); an informational one is acknowledged with its only button, a question is left open."},
             "opened_panels": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_scout_fixture" => json!({
+            "applied": {"type": "boolean"},
+            "dry_run": {"type": "boolean"},
+            "tool": {"type": "string"},
+            "fixture": {"type": "string"},
+            "event_id": {"type": "integer"},
+            "event_name": {"type": "string"},
+            "target": {"type": "object"},
+            "fixture_binding": {"type": "object"},
+            "dispatched": {"type": "boolean"},
+            "dispatch": {"type": "object"},
+            "readback_available": {"type": "boolean"},
+            "verified": {"type": "boolean"},
+            "scouted_team_reports_before": {},
+            "scouted_team_reports_after": {},
+            "note": {"type": "string"},
+            "next_step": {"type": "string"}
         }),
         "game_scout_team" => json!({
             "applied": {"type": "boolean"},

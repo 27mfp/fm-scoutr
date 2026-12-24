@@ -30,6 +30,7 @@ use crate::game::registration;
 use crate::game::reserve;
 use crate::game::roles;
 use crate::game::save_load;
+use crate::game::scout_fixture;
 use crate::game::scouting;
 use crate::game::set_piece_priorities;
 use crate::game::set_piece_routines;
@@ -1143,6 +1144,14 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: true,
         run: player_actions::scout_team,
+    },
+    Tool {
+        name: "game_scout_fixture",
+        title: "Scout the next fixture",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: scout_fixture::scout_fixture,
     },
     Tool {
         name: "game_youth_candidates_read",
