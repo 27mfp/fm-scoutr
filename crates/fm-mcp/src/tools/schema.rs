@@ -1619,12 +1619,14 @@ pub fn list() -> Vec<Value> {
             "Read named property values of the managed club, live: budgets, projections, wage \
              spending, whatever the club reference accepts. The names come from \
              game_debug_reference_fields; at most eight per call, and a name the club does not \
-             accept is reported with the reason rather than answered with a made-up null.",
+             accept is reported with the reason rather than answered with a made-up null. A dot \
+             path traverses a DynamicReference's carried fields, for example \
+             ProjectionBalance.ProjectionEndOfSeasonOne.PropertyValue.",
             json!({
                 "properties": {
                     "type": "array", "maxItems": 8,
                     "items": {"type": "string", "minLength": 1},
-                    "description": "The club property names to read, for example ProjectionTransferBudget."
+                    "description": "The club property names or dot paths to read, for example ProjectionTransferBudget or ProjectionBalance.ProjectionEndOfSeasonOne.PropertyValue."
                 }
             }),
             json!(["properties"]),
@@ -2876,7 +2878,7 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "game_finances_projection_read",
-            "Read the open finances card, selecting Projections when available. Never infer annual rows from the overview season projection, or zero from missing debt.",
+            "Read the open finances card, selecting Projections when available. When the overview shows only the season projection, it falls back to the native ClubReference projection references (EndOfSeasonOne/Two/Three for balance, turnover, expenditure, wage costs and transfer budget) plus NetDebt and TransferDebt, reporting a three-season horizon with complete_five_years false. Never infer annual rows from the overview season projection, or zero from missing debt.",
             json!({}),
             json!([]),
         ),
@@ -4926,7 +4928,7 @@ pub fn output(name: &str) -> Value {
             json!({"sections":{"type":"object"},"overview":{"type":"object"},"analysis_tab":{"type":"string"},"analysis_status":{"type":"string"},"analysis_texts":{"type":"array","items":{"type":"string"}},"analysis_formation_tables":{"type":"array","items":{"type":"object","properties":{"phase":{"type":"string","enum":["in_possession","out_of_possession"]},"headers":{"type":"array","items":{"type":"string"}},"rows":{"type":"array","items":{"type":"object","properties":{"formation":{"type":"string"},"frequency":{"type":"string"},"starts":{"type":"string"},"opportunities":{"type":"string"}}}}}}},"analysis_radars":{"type":"array","items":{"type":"object","properties":{"metrics":{"type":"array","items":{"type":"object","properties":{"label":{"type":"string"},"value":{"type":"string"}}}}}}},"analysis_position_panels":{"type":"array","items":{"type":"object","properties":{"heading":{"type":"string"},"positions":{"type":"array","items":{"type":"object","properties":{"label":{"type":"string"},"count":{"type":"integer","minimum":0}}}}}}},"analysis_goal_timing_panels":{"type":"array","items":{"type":"object","properties":{"heading":{"type":"string"},"times":{"type":"array","items":{"type":"object","properties":{"range":{"type":"string"},"count":{"type":"integer","minimum":0}}}}}}},"analysis_assist_panels":{"type":"array","items":{"type":"object","properties":{"heading":{"type":"string"},"types":{"type":"array","items":{"type":"object","properties":{"label":{"type":"string"},"count":{"type":"integer"}}}},"summary":{"type":"array","items":{"type":"string"}}}}},"analysis_subtab":{"type":"string"},"analysis_expected_tactic":{"type":"object","properties":{"formation":{"type":"string"},"tactical_note":{"type":"string"},"lineup":{"type":"array","items":{"type":"object","properties":{"slot":{"type":"string"},"displayed_player":{"type":"string"},"displayed_position":{"type":"string"}}}}}},"analysis_expected_tactical_style":{"type":"object","properties":{"style":{"type":"string"},"description":{"type":"string"},"instruction_groups":{"type":"array","items":{"type":"object","properties":{"heading":{"type":"string"},"instructions":{"type":"array","items":{"type":"string"}}}}}}},"not_rendered":{"type":"array","items":{"type":"string"},"description":"Canonical sections not read in this response. Focused tab data may be returned separately."},"set_piece_preferences":{"type":"array","items":{"type":"object","properties":{"label":{"type":"string"},"value":{"type":"string"}}}},"set_piece_insights":{"type":"object","properties":{"attacking":{"type":"array","items":{"type":"string"}},"defensive":{"type":"array","items":{"type":"string"}}}},"scope":{"type":"string"}})
         }
         "game_finances_projection_read" => {
-            json!({"annual":{"type":"array","items":{"type":"object"}},"season_projection":{"type":"string"},"projection_status":{"type":"string"},"complete_five_years":{"type":"boolean"},"net_debt":{"type":["string","null"]},"transfer_debt":{"type":["string","null"]},"scope":{"type":"string"}})
+            json!({"annual":{"type":"array","items":{"type":"object"}},"season_projection":{"type":"string"},"projection_status":{"type":"string"},"complete_five_years":{"type":"boolean"},"net_debt":{"type":["string","null"]},"transfer_debt":{"type":["string","null"]},"scope":{"type":"string"},"amount_format":{"type":"string","description":"native_club_reference_projection or native_club_reference_debt: game_raw, the game's own numeric string form from DynamicNumber, never reformatted."}})
         }
         "game_affiliates_manage" | "game_player_follow" | "game_playable_leagues_manage" => {
             json!({"affiliates":{"type":"array","items":{"type":"string"}},"available":{"type":"array","items":{"type":"string"}},"playable":{"type":"array","items":{"type":"string"}},"scheduled":{"type":"array","items":{"type":"string"}},"verified":{"type":"boolean"},"changed":{"type":"boolean"},"following":{"type":"boolean"},"state":{"type":"string"},"club":{"type":"string"},"player":{"type":"string"},"league":{"type":"string"},"scope":{"type":"string"}})

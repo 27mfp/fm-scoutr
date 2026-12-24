@@ -252,6 +252,13 @@ internal static partial class Inbox
         return false;
     }
 
+    private static void AdvanceValueName(Job job)
+    {
+        job.ValueNamesCursor++;
+        job.ValueSegment = 0;
+        job.ValueSource = null;
+    }
+
     /// <summary>Opens one named channel per budgeted action; the source's own list wins.</summary>
     private static bool ValuesOpenStep(Job job)
     {
@@ -272,24 +279,39 @@ internal static partial class Inbox
 
         job.Budget--;
         var name = job.ValueNames[job.ValueNamesCursor];
-        var field = new Field { Key = name, Kind = FieldKind.Value };
-        var ownId = SourcePropertyId(job.ValuesCursor, name);
+        var segments = name.Split('.');
+        if (segments.Length == 0 || Array.Exists(segments, string.IsNullOrEmpty))
+        {
+            job.Values.Add(NotDelivered(name, "the property path has an empty segment"));
+            AdvanceValueName(job);
+            return true;
+        }
+        var segment = segments[job.ValueSegment];
+        var source = job.ValueSegment == 0 ? job.ValuesCursor : job.ValueSource;
+        if (source == null)
+        {
+            job.Values.Add(NotDelivered(name, "the parent value is not a nested reference"));
+            AdvanceValueName(job);
+            return true;
+        }
+        var field = new Field { Key = segment, Kind = FieldKind.Value };
+        var ownId = SourcePropertyId(source, segment);
         if (ownId.HasValue)
         {
             field.Id = ownId.Value;
         }
         else if (!TryProperty(field))
         {
-            job.Values.Add(NotDelivered(name, "the club does not accept this property"));
-            job.ValueNamesCursor++;
+            job.Values.Add(NotDelivered(name, "the club or nested value does not accept this property"));
+            AdvanceValueName(job);
             return true;
         }
-        var opened = TryOpenChannel(job, job.ValuesCursor, field, job.Human, job.Team);
+        var opened = TryOpenChannel(job, source, field, job.Human, job.Team);
         if (opened == null)
         {
             LogValue(name + " open FAILED");
             job.Values.Add(NotDelivered(name, "the property channel could not be opened"));
-            job.ValueNamesCursor++;
+            AdvanceValueName(job);
             return true;
         }
         job.ValuePending = opened;
@@ -311,10 +333,30 @@ internal static partial class Inbox
             {
                 var channel = job.ValuePending;
                 job.ValuePending = null;
+                var name = job.ValueNames[job.ValueNamesCursor];
+                var segments = name.Split('.');
+                var last = job.ValueSegment >= segments.Length - 1;
                 LogValue(channel.Field.Key + " ready");
-                job.Values.Add(RenderValue(channel.Field.Key, channel.Value));
+                if (last)
+                {
+                    job.Values.Add(RenderValue(name, channel.Value));
+                    AdvanceValueName(job);
+                }
+                else
+                {
+                    var raw = Raw(channel.Value);
+                    if (raw == null)
+                    {
+                        job.Values.Add(NotDelivered(name, "the parent value is not a nested reference"));
+                        AdvanceValueName(job);
+                    }
+                    else
+                    {
+                        job.ValueSource = raw;
+                        job.ValueSegment++;
+                    }
+                }
                 job.Sweep.Add(channel);
-                job.ValueNamesCursor++;   // the name just answered; without this the same one reopens forever
                 job.Step = Step.ValuesOpen;
                 return true;
             }
@@ -323,8 +365,10 @@ internal static partial class Inbox
                 var channel = job.ValuePending;
                 job.ValuePending = null;
                 LogValue(channel.Field.Key + " TIMEOUT");
-                job.Values.Add(NotDelivered(channel.Field.Key, "the game did not deliver the value in time"));
+                var name = job.ValueNames[job.ValueNamesCursor];
+                job.Values.Add(NotDelivered(name, "the game did not deliver the value in time"));
                 job.Sweep.Add(channel);
+                AdvanceValueName(job);
                 job.Step = Step.ValuesOpen;
                 return true;
             }

@@ -283,11 +283,12 @@ reported as not delivered instead of hanging the read. The names come from
 12 and the chain uses one).
 
 - A `DynamicNumber` (the club's live numbers) is reported as the game's own string form of it
-  — never re-parsed here. A `DynamicReference` reports the property names it carries (its
-  value needs another resolved-value channel). Anything else reports its `DataType` rather
-  than being flattened.
-- A name the club does not accept comes back with the reason, not a made-up null. A watchdog
-  abort fails closed.
+  — never re-parsed here. A `DynamicReference` reports the property names it carries; a dot
+  path traverses those carried fields (for example
+  `ProjectionBalance.ProjectionEndOfSeasonOne.PropertyValue`) and returns the nested value.
+  Anything else reports its `DataType` rather than being flattened.
+- A name the club does not accept, or a dot path whose parent is not a nested reference, comes
+  back with the reason, not a made-up null. A watchdog abort fails closed.
 
 Captured live (Inter Miami, 2026-11-29; issue #18):
 

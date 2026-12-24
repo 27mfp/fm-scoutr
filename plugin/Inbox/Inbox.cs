@@ -338,6 +338,8 @@ internal static partial class Inbox
         public string ValuesClubIdentity;
         public long ValuesStartedAt;
         public bool ValuesClubTried;
+        public int ValueSegment;
+        public Il2CppSystem.Object ValueSource;
 
         // Board walk: one pending channel per link, the settled cursor between links, and the
         // final list of entries (records or references) read a few per tick.

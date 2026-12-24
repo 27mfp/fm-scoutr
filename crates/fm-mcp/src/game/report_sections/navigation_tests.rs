@@ -130,6 +130,7 @@ fn partial_default_views_are_not_invented_annual_rows_or_opponent_predictions() 
             let v = match q["op"].as_str().unwrap() {
                 "game_state" => json!({"is_live_match":false}),
                 "ui_find" => fake::find(&nodes, &q),
+                "club_values" => json!({"club": null, "values": [], "note": "not delivered"}),
                 op => panic!("unexpected {op}"),
             };
             json!({"id":id_of(line),"ok":true,"result":v}).to_string()
@@ -144,6 +145,63 @@ fn partial_default_views_are_not_invented_annual_rows_or_opponent_predictions() 
         assert_eq!(o["overview"]["next_match"]["opponent"], opponent);
         assert_eq!(o["sections"], json!({}));
     }
+}
+
+#[test]
+fn native_club_reference_projection_fills_annual_rows_and_debt_when_overview_has_only_season() {
+    let nodes = vec![
+        item("0", "ClubFinancesCard", None, &[]),
+        item("0/0", "ProjectionsValue", Some("€24M"), &["Projection"]),
+    ];
+    let s = ScriptedServer::start(move |line| {
+        let q: Value = serde_json::from_str(line).unwrap();
+        let v = match q["op"].as_str().unwrap() {
+            "game_state" => json!({"is_live_match":false}),
+            "ui_find" => fake::find(&nodes, &q),
+            "club_values" => json!({"club": "c", "values": [
+                {"name":"NetDebt","value":"0"},
+                {"name":"TransferDebt","value":"1500000"},
+                {"name":"ProjectionBalance.ProjectionEndOfSeasonOne.PropertyValue","value":"22051033"},
+                {"name":"ProjectionBalance.ProjectionEndOfSeasonTwo.PropertyValue","value":"35133560"},
+                {"name":"ProjectionBalance.ProjectionEndOfSeasonThree.PropertyValue","value":"44350039"},
+                {"name":"ProjectionTurnover.ProjectionEndOfSeasonOne.PropertyValue","value":"32235169"},
+                {"name":"ProjectionTurnover.ProjectionEndOfSeasonTwo.PropertyValue","value":"35458685"},
+                {"name":"ProjectionTurnover.ProjectionEndOfSeasonThree.PropertyValue","value":"33846928"},
+                {"name":"ProjectionExpenditure.ProjectionEndOfSeasonOne.PropertyValue","value":"11616248"},
+                {"name":"ProjectionExpenditure.ProjectionEndOfSeasonTwo.PropertyValue","value":"22376158"},
+                {"name":"ProjectionExpenditure.ProjectionEndOfSeasonThree.PropertyValue","value":"24630449"},
+                {"name":"ProjectionTotalWageCosts.ProjectionEndOfSeasonOne.PropertyValue","value":"7173300"},
+                {"name":"ProjectionTotalWageCosts.ProjectionEndOfSeasonTwo.PropertyValue","value":"7500000"},
+                {"name":"ProjectionTotalWageCosts.ProjectionEndOfSeasonThree.PropertyValue","value":"8000000"},
+                {"name":"ProjectionTransferBudget.ProjectionEndOfSeasonOne.PropertyValue","value":"19196572"},
+                {"name":"ProjectionTransferBudget.ProjectionEndOfSeasonTwo.PropertyValue","value":"20000000"},
+                {"name":"ProjectionTransferBudget.ProjectionEndOfSeasonThree.PropertyValue","value":"21000000"},
+                {"name":"ProjectionBalance.ProjectionEndOfSeasonOne.ThisSeason","value":"2026"},
+                {"name":"ProjectionBalance.ProjectionEndOfSeasonTwo.ThisSeason","value":"2027"},
+                {"name":"ProjectionBalance.ProjectionEndOfSeasonThree.ThisSeason","value":"2028"}
+            ], "note": null}),
+            op => panic!("unexpected {op}"),
+        };
+        json!({"id":id_of(line),"ok":true,"result":v}).to_string()
+    });
+    let _e = BridgeEnv::set(s.addr());
+    let f = engine::execute("game_finances_projection_read", &json!({})).unwrap();
+    assert_eq!(f["season_projection"], "€24M");
+    assert_eq!(f["scope"], "native_club_reference_projection");
+    assert_eq!(f["projection_status"], "native_three_season_projection");
+    assert_eq!(f["complete_five_years"], false);
+    assert_eq!(f["amount_format"], "game_raw");
+    assert_eq!(f["net_debt"], "0");
+    assert_eq!(f["transfer_debt"], "1500000");
+    assert_eq!(f["annual"].as_array().unwrap().len(), 3);
+    assert_eq!(f["annual"][0]["year"], "2026");
+    assert_eq!(f["annual"][0]["balance"], "22051033");
+    assert_eq!(f["annual"][0]["income"], "32235169");
+    assert_eq!(f["annual"][0]["expenditure"], "11616248");
+    assert_eq!(f["annual"][0]["wage_costs"], "7173300");
+    assert_eq!(f["annual"][0]["transfer_budget"], "19196572");
+    assert_eq!(f["annual"][2]["year"], "2028");
+    assert_eq!(f["annual"][2]["balance"], "44350039");
 }
 
 #[test]
@@ -244,6 +302,7 @@ fn overview_uses_the_same_visible_tiles_as_finances_read_even_if_projection_bind
                     }
                     fake::find(&nodes, &q)
                 }
+                "club_values" => json!({"club": null, "values": [], "note": "not delivered"}),
                 op => panic!("read-only snapshot attempted {op}"),
             };
             json!({"id":id_of(line),"ok":true,"result":v}).to_string()

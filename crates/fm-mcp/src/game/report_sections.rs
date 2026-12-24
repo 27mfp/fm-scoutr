@@ -711,7 +711,137 @@ fn overview_reply(season: &str) -> Value {
        "net_debt":null,"transfer_debt":null,"season_projection":season,"scope":"visible_finance_overview"})
 }
 
-pub(crate) fn finances(_: &Value) -> ToolResult {
+fn projection_path(metric: &str, season: &str, field: &str) -> String {
+    format!("{metric}.ProjectionEndOfSeason{season}.{field}")
+}
+
+fn native_projection_properties() -> Vec<String> {
+    let mut props = vec!["NetDebt".to_string(), "TransferDebt".to_string()];
+    for metric in [
+        "ProjectionBalance",
+        "ProjectionTurnover",
+        "ProjectionExpenditure",
+        "ProjectionTotalWageCosts",
+        "ProjectionTransferBudget",
+    ] {
+        for season in ["One", "Two", "Three"] {
+            props.push(projection_path(metric, season, "PropertyValue"));
+        }
+    }
+    for season in ["One", "Two", "Three"] {
+        props.push(projection_path("ProjectionBalance", season, "ThisSeason"));
+    }
+    props
+}
+
+fn native_projection_values() -> Option<BTreeMap<String, String>> {
+    let props = native_projection_properties();
+    let mut values = BTreeMap::new();
+    for chunk in props.chunks(8) {
+        let batch: Vec<String> = chunk.to_vec();
+        let reply = super::bridge::club_values(&batch).ok()?;
+        for row in reply["values"].as_array()? {
+            let name = row["name"].as_str()?;
+            if let Some(value) = row["value"].as_str() {
+                values.insert(name.to_string(), value.to_string());
+            }
+        }
+    }
+    Some(values)
+}
+
+fn native_finance_projections(season: Option<&str>) -> Option<Value> {
+    let values = native_projection_values()?;
+    let get = |path: String| values.get(&path).map(String::as_str);
+    let mut annual = Vec::new();
+    for word in ["One", "Two", "Three"] {
+        let Some(year) = get(projection_path("ProjectionBalance", word, "ThisSeason")) else {
+            continue;
+        };
+        let balance = get(projection_path("ProjectionBalance", word, "PropertyValue"));
+        let income = get(projection_path("ProjectionTurnover", word, "PropertyValue"));
+        let expenditure = get(projection_path(
+            "ProjectionExpenditure",
+            word,
+            "PropertyValue",
+        ));
+        if balance.is_none() && income.is_none() && expenditure.is_none() {
+            continue;
+        }
+        annual.push(json!({
+            "year": year,
+            "balance": balance,
+            "income": income,
+            "expenditure": expenditure,
+            "wage_costs": get(projection_path("ProjectionTotalWageCosts", word, "PropertyValue")),
+            "transfer_budget": get(projection_path("ProjectionTransferBudget", word, "PropertyValue")),
+        }));
+    }
+    let net_debt = get("NetDebt".to_string());
+    let transfer_debt = get("TransferDebt".to_string());
+    if annual.is_empty() && net_debt.is_none() && transfer_debt.is_none() {
+        return None;
+    }
+    let scope = if annual.is_empty() {
+        "native_club_reference_debt"
+    } else {
+        "native_club_reference_projection"
+    };
+    Some(json!({
+        "annual": annual,
+        "complete_five_years": false,
+        "net_debt": net_debt,
+        "transfer_debt": transfer_debt,
+        "season_projection": season,
+        "projection_status": if scope == "native_club_reference_projection" {
+            "native_three_season_projection"
+        } else {
+            "native_debt_only"
+        },
+        "scope": scope,
+        "amount_format": "game_raw",
+    }))
+}
+
+pub(crate) fn finances(arguments: &Value) -> ToolResult {
+    let mut value = finances_ui(arguments)?;
+    let annual_empty = value["annual"]
+        .as_array()
+        .is_none_or(|rows| rows.is_empty());
+    if (annual_empty || value["net_debt"].is_null() || value["transfer_debt"].is_null())
+        && let Some(native) = native_finance_projections(value["season_projection"].as_str())
+    {
+        if annual_empty {
+            if native["annual"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty())
+            {
+                let mut merged = native;
+                if merged["season_projection"].is_null() {
+                    merged["season_projection"] = value["season_projection"].clone();
+                }
+                value = merged;
+            } else {
+                if value["net_debt"].is_null() {
+                    value["net_debt"] = native["net_debt"].clone();
+                }
+                if value["transfer_debt"].is_null() {
+                    value["transfer_debt"] = native["transfer_debt"].clone();
+                }
+            }
+        } else {
+            if value["net_debt"].is_null() {
+                value["net_debt"] = native["net_debt"].clone();
+            }
+            if value["transfer_debt"].is_null() {
+                value["transfer_debt"] = native["transfer_debt"].clone();
+            }
+        }
+    }
+    Ok(value)
+}
+
+fn finances_ui(_: &Value) -> ToolResult {
     let ids = &["ClubFinancesCard", "FinanceProjectionsCard"];
     let root = panel(ids)?;
     let ns = texts(&root)?;
