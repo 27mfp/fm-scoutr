@@ -139,8 +139,19 @@ fn read_trade_values() -> Result<Value, ToolError> {
     Ok(parse_trade_values(&texts))
 }
 
-fn read_waiver_list() -> Result<Value, ToolError> {
-    let root = open_view(RECRUITMENT, WAIVER_LIST, "MLS waiver list")?;
+struct WaiverListSnapshot {
+    value: Value,
+    players_ready: bool,
+    order_ready: bool,
+}
+
+impl WaiverListSnapshot {
+    fn ready(&self) -> bool {
+        self.players_ready && self.order_ready
+    }
+}
+
+fn read_waiver_list_once(root: &str) -> Result<WaiverListSnapshot, ToolError> {
     let elements = shown(json!({ "type": "SIText", "under": root, "limit": 200 }))?;
     let texts: Vec<String> = elements.iter().filter_map(plain).collect();
     let count = elements
@@ -148,9 +159,49 @@ fn read_waiver_list() -> Result<Value, ToolError> {
         .find(|element| element.name.as_deref() == Some("numbers-text"))
         .and_then(plain)
         .and_then(|text| text.trim().parse::<i64>().ok());
-    let mut result = parse_waiver_list(&texts, count);
-    result["players"] = json!(parse_waiver_players(&elements));
-    Ok(result)
+    let mut parsed = parse_waiver_list(&texts, count);
+    let players = parse_waiver_players(&elements);
+    let players_ready = count.is_some_and(|n| {
+        if n == 0 {
+            players.is_empty()
+        } else {
+            players.len() == n as usize
+        }
+    });
+    let order_ready = parsed["pick_order"]
+        .as_array()
+        .is_some_and(|order| !order.is_empty());
+    parsed["players"] = json!(players);
+    Ok(WaiverListSnapshot {
+        value: parsed,
+        players_ready,
+        order_ready,
+    })
+}
+
+fn read_waiver_list_snapshot() -> Result<WaiverListSnapshot, ToolError> {
+    let root = open_view(RECRUITMENT, WAIVER_LIST, "MLS waiver list")?;
+    // The card renders its count before its virtualised rows and pick-order table; give the
+    // table a few frames to bind so a non-empty list does not read as zero parsed rows.
+    let mut last = WaiverListSnapshot {
+        value: Value::Null,
+        players_ready: false,
+        order_ready: false,
+    };
+    let settled = poll_for(20, || {
+        let snapshot = read_waiver_list_once(&root)?;
+        let ready = snapshot.ready();
+        if ready {
+            return Ok(Some(snapshot));
+        }
+        last = snapshot;
+        Ok(None)
+    })?;
+    Ok(settled.unwrap_or(last))
+}
+
+fn read_waiver_list() -> Result<Value, ToolError> {
+    Ok(read_waiver_list_snapshot()?.value)
 }
 
 fn pairs(texts: &[String]) -> Vec<(String, String)> {
@@ -585,6 +636,37 @@ fn read_player_actions(player: &str) -> Result<Value, ToolError> {
     Err(last.expect("loop records an error"))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WaiverClaimOutcome {
+    Removed,
+    StillListed,
+    Unsettled,
+}
+
+/// Read the claimed player from a settled waiver-list snapshot. Only a complete rendered list
+/// (every counted row parsed) that omits him counts as removal; a partially bound virtualised
+/// table stays unsettled.
+fn waiver_claim_outcome(list: &Value, player: &str) -> WaiverClaimOutcome {
+    let players = list["players"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if players.iter().any(|row| {
+        row["name"]
+            .as_str()
+            .is_some_and(|name| crate::game::recruitment::same_player(name, player))
+    }) {
+        return WaiverClaimOutcome::StillListed;
+    }
+    let Some(count) = list["players_found"].as_i64() else {
+        return WaiverClaimOutcome::Unsettled;
+    };
+    if count == 0 && players.is_empty() {
+        return WaiverClaimOutcome::Removed;
+    }
+    if count > 0 && players.len() == count as usize {
+        return WaiverClaimOutcome::Removed;
+    }
+    WaiverClaimOutcome::Unsettled
+}
+
 /// The `game_mls_waiver_claim` tool: open a player on `CompetitionWaiverListTool`, run the
 /// player's `Transfer -> Claim Player From Waivers` action (preview by default), and read the
 /// waiver list back after applying.
@@ -678,30 +760,28 @@ pub fn waiver_claim(arguments: &Value) -> ToolResult {
             break;
         }
     }
-    let after = read_waiver_list();
-    let (waiver_after, waiver_error, verified) = match after {
-        Ok(list) => {
-            let verified = if list["players_found"].as_i64() == Some(0) {
-                true
+    let after = read_waiver_list_snapshot();
+    let (waiver_after, waiver_error, outcome) = match after {
+        Ok(snapshot) => {
+            let outcome = if snapshot.players_ready {
+                waiver_claim_outcome(&snapshot.value, &shown_name)
             } else {
-                list["players"].as_array().is_some_and(|players| {
-                    !players.is_empty()
-                        && !players.iter().any(|row| {
-                            row["name"].as_str().is_some_and(|name| {
-                                crate::game::recruitment::same_player(name, &shown_name)
-                            })
-                        })
-                })
+                WaiverClaimOutcome::Unsettled
             };
-            (Some(list), None, verified)
+            (Some(snapshot.value), None, outcome)
         }
-        Err(error) => (None, Some(error.message), false),
+        Err(error) => (None, Some(error.message), WaiverClaimOutcome::Unsettled),
     };
+    let verified = outcome == WaiverClaimOutcome::Removed;
     let note = if verified {
         "The player is no longer on the waiver list after the claim.".to_string()
     } else if let Some(error) = waiver_error.as_deref() {
         format!(
             "The claim action ran and its confirmation was answered, but the waiver list re-read failed: {error}"
+        )
+    } else if outcome == WaiverClaimOutcome::StillListed {
+        format!(
+            "The claim action ran and its confirmation was answered, but {shown_name} is still on the waiver list; the claim may be pending or was not applied."
         )
     } else {
         "The claim action ran and its confirmation was answered; the waiver list re-read was not yet settled, so re-read it to see when the player leaves it.".to_string()
@@ -1394,6 +1474,76 @@ mod tests {
         assert_eq!(players[0]["knowledge"], json!("None"));
         assert_eq!(players[1]["name"], json!("Francesco Montali"));
         assert_eq!(players[1]["club"], json!("San Jose"));
+    }
+
+    #[test]
+    fn waiver_claim_outcome_needs_a_complete_list_without_the_player() {
+        assert_eq!(
+            waiver_claim_outcome(
+                &json!({ "players_found": 0, "players": [] }),
+                "Jonathan Sirois"
+            ),
+            WaiverClaimOutcome::Removed
+        );
+        assert_eq!(
+            waiver_claim_outcome(
+                &json!({ "players_found": 1, "players": [{ "name": "Francesco Montali" }] }),
+                "Jonathan Sirois"
+            ),
+            WaiverClaimOutcome::Removed
+        );
+        assert_eq!(
+            waiver_claim_outcome(
+                &json!({ "players_found": 2, "players": [{ "name": "Francesco Montali" }] }),
+                "Jonathan Sirois"
+            ),
+            WaiverClaimOutcome::Unsettled
+        );
+        assert_eq!(
+            waiver_claim_outcome(
+                &json!({ "players_found": 1, "players": [
+                    { "name": "Francesco Montali" },
+                    { "name": "Evan Louro" }
+                ] }),
+                "Jonathan Sirois"
+            ),
+            WaiverClaimOutcome::Unsettled
+        );
+        assert_eq!(
+            waiver_claim_outcome(
+                &json!({ "players_found": 1, "players": [] }),
+                "Jonathan Sirois"
+            ),
+            WaiverClaimOutcome::Unsettled
+        );
+        assert_eq!(
+            waiver_claim_outcome(
+                &json!({ "players_found": 1, "players": [{ "name": "Jonathan Sirois" }] }),
+                "Jonathan Sirois"
+            ),
+            WaiverClaimOutcome::StillListed
+        );
+        assert_eq!(
+            waiver_claim_outcome(
+                &json!({ "players_found": 0, "players": [{ "name": "Jonathan Sirois" }] }),
+                "Jonathan Sirois"
+            ),
+            WaiverClaimOutcome::StillListed
+        );
+        assert_eq!(
+            waiver_claim_outcome(
+                &json!({ "players_found": null, "players": [] }),
+                "Jonathan Sirois"
+            ),
+            WaiverClaimOutcome::Unsettled
+        );
+        assert_eq!(
+            waiver_claim_outcome(
+                &json!({ "players_found": null, "players": [{ "name": "Francesco Montali" }] }),
+                "Jonathan Sirois"
+            ),
+            WaiverClaimOutcome::Unsettled
+        );
     }
 
     fn dialog_elements(items: &[(&str, &[&str])]) -> Vec<Element> {
