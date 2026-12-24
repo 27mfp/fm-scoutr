@@ -2558,6 +2558,20 @@ pub fn list() -> Vec<Value> {
             }),
             json!(["player"]),
         ),
+        tool_requiring(
+            "game_mls_waiver_claim",
+            "Open a player currently on CompetitionWaiverListTool, run Transfer -> Claim Player \
+             From Waivers (preview unless apply: true), answer the confirmation dialog, and read \
+             the waiver list back to verify the player left it.",
+            json!({
+                "player": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The waiver-list player's name as the game shows it, for example \"Jonathan Sirois\"."
+                }
+            }),
+            json!(["player"]),
+        ),
         tool(
             "game_staff_responsibilities_read",
             "Open the Staff Responsibilities menu on ClubScreen (Responsabilidades) and read \
@@ -4678,6 +4692,21 @@ pub fn output(name: &str) -> Value {
             "preview": {"type": "object"},
             "after": {"type": "object"},
             "steps": {"type": "array"},
+            "note": {"type": "string"}
+        }),
+        "game_mls_waiver_claim" => json!({
+            "player": {"type": "string"},
+            "path": {"type": "array", "items": {"type": "string"}},
+            "offered": {"type": "boolean"},
+            "ran": {"type": "boolean"},
+            "dry_run": {"type": "boolean"},
+            "verified": {"type": "boolean"},
+            "dialog_title": {"type": ["string", "null"]},
+            "dialog_message": {"type": ["string", "null"]},
+            "dialog_confirmed": {"type": ["boolean", "null"]},
+            "waiver_after": {"type": ["object", "null"]},
+            "waiver_error": {"type": ["string", "null"]},
+            "preview": {"type": "object"},
             "note": {"type": "string"}
         }),
         "game_staff_responsibilities_read" => json!({

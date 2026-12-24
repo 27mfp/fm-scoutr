@@ -205,6 +205,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_budget_adjust",
             "game_mls_read",
             "game_mls_salary_cap_adjust",
+            "game_mls_waiver_claim",
             "game_work_permit_read",
             "game_trial_read",
             "game_trial_manage",

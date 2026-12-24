@@ -145,7 +145,9 @@ fn read_waiver_list() -> Result<Value, ToolError> {
         .find(|element| element.name.as_deref() == Some("numbers-text"))
         .and_then(plain)
         .and_then(|text| text.trim().parse::<i64>().ok());
-    Ok(parse_waiver_list(&texts, count))
+    let mut result = parse_waiver_list(&texts, count);
+    result["players"] = json!(parse_waiver_players(&elements));
+    Ok(result)
 }
 
 fn pairs(texts: &[String]) -> Vec<(String, String)> {
@@ -360,6 +362,74 @@ fn parse_waiver_list(texts: &[String], players_found: Option<i64>) -> Value {
     })
 }
 
+fn parse_waiver_players(elements: &[Element]) -> Vec<Value> {
+    let mut players: Vec<serde_json::Map<String, Value>> = Vec::new();
+    for element in elements {
+        if !element
+            .ancestors
+            .iter()
+            .any(|ancestor| ancestor == "CompetitionWaiverListTool_PlayerSearch")
+        {
+            continue;
+        }
+        let name = element.name.as_deref().unwrap_or_default();
+        let under = |wanted: &str| element.ancestors.iter().any(|ancestor| ancestor == wanted);
+        let Some(text) = plain(element) else {
+            continue;
+        };
+        if name == "primary-text" && under("PlayerNameButton") {
+            let mut row = serde_json::Map::new();
+            row.insert("name".into(), json!(text));
+            row.insert("nation".into(), Value::Null);
+            row.insert("club".into(), Value::Null);
+            row.insert("division".into(), Value::Null);
+            row.insert("position".into(), Value::Null);
+            row.insert("role".into(), Value::Null);
+            row.insert("age".into(), Value::Null);
+            row.insert("contract".into(), Value::Null);
+            row.insert("wage".into(), Value::Null);
+            row.insert("recommendation".into(), Value::Null);
+            row.insert("knowledge".into(), Value::Null);
+            players.push(row);
+            continue;
+        }
+        let Some(row) = players.last_mut() else {
+            continue;
+        };
+        let set_if_empty = |row: &mut serde_json::Map<String, Value>, key: &str, value: Value| {
+            if row.get(key).is_none_or(Value::is_null) {
+                row.insert(key.into(), value);
+            }
+        };
+        if name == "primary-text" && under("NationLink") {
+            set_if_empty(row, "nation", json!(text));
+        } else if name == "primary-text" && under("ClubLink") {
+            set_if_empty(row, "club", json!(text));
+        } else if name == "primary-text" && under("HasDivision") {
+            set_if_empty(row, "division", json!(text));
+        } else if name == "text" && under("data_display-cell-standard-small") {
+            set_if_empty(row, "position", json!(text));
+        } else if name == "grade-text" {
+            set_if_empty(row, "recommendation", json!(text));
+        } else if name == "scoutknowledge" {
+            set_if_empty(row, "knowledge", json!(text));
+        } else if name == "end-date-text" {
+            set_if_empty(row, "contract", json!(text));
+        } else if name == "text" && is_number(text.trim()) {
+            set_if_empty(row, "age", parse_int_or_text(&text));
+        } else if name == "text" && !text.contains('€') {
+            set_if_empty(row, "role", json!(text));
+        } else if name.is_empty() {
+            if text.contains('€') {
+                set_if_empty(row, "wage", json!(text));
+            } else {
+                set_if_empty(row, "contract", json!(text));
+            }
+        }
+    }
+    players.into_iter().map(Value::Object).collect()
+}
+
 fn euro_amount(text: &str) -> Option<i64> {
     crate::game::recruitment::parse_money(text)
 }
@@ -411,15 +481,19 @@ fn cap_dialog_snapshot(root: &str) -> Result<Value, ToolError> {
     Ok(parse_cap_dialog(&texts))
 }
 
-fn find_cap_action(player: &str) -> Result<Vec<String>, ToolError> {
-    let tree = player_actions::player_action(&json!({ "player": player }))?;
+fn find_action_in_tree(
+    tree: &Value,
+    wanted: &[&str],
+    player: &str,
+    action: &str,
+) -> Result<Vec<String>, ToolError> {
     let mut offered: Vec<String> = Vec::new();
     for folder in tree["actions"].as_array().into_iter().flatten() {
         let folder_label = folder["action"].as_str().unwrap_or_default();
         for child in folder["children"].as_array().into_iter().flatten() {
             let label = child["action"].as_str().unwrap_or_default();
             offered.push(label.to_string());
-            if labels::is_label(label, &CAP_ACTION_LABELS) {
+            if labels::is_label(label, wanted) {
                 return Ok(vec![folder_label.to_string(), label.to_string()]);
             }
         }
@@ -427,10 +501,192 @@ fn find_cap_action(player: &str) -> Result<Vec<String>, ToolError> {
     Err(ToolError::new(
         Code::PreconditionFailed,
         Backend::GameBridge,
-        format!("{player}'s action menu has no {CAP_ACTION:?} entry"),
-        "This action is MLS-only and needs a player under a club with MLS salary-cap rules; open game_player_action to see the menu the game offers.",
+        format!("{player}'s action menu has no {action:?} entry"),
+        "Open game_player_action to see the menu the game offers for this player.",
     )
     .with_details(json!({ "offered": offered })))
+}
+
+fn find_cap_action(player: &str) -> Result<Vec<String>, ToolError> {
+    let tree = player_actions::player_action(&json!({ "player": player }))?;
+    find_action_in_tree(&tree, &CAP_ACTION_LABELS, player, CAP_ACTION)
+}
+
+const WAIVER_CLAIM_ACTION: &str = "Claim Player From Waivers";
+const WAIVER_CLAIM_LABELS: [&str; 1] = ["Claim Player From Waivers"];
+
+fn run_player_action(player: &str, path: &[String], confirm: bool) -> Result<Value, ToolError> {
+    let arguments = json!({ "player": player, "path": path, "confirm": confirm });
+    if confirm {
+        return player_actions::player_action(&arguments);
+    }
+    let mut last = None;
+    for attempt in 0..3 {
+        match player_actions::player_action(&arguments) {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                last = Some(error);
+                if attempt < 2 {
+                    let _ = player_actions::player_action(&json!({ "player": player }));
+                    pause();
+                    pause();
+                }
+            }
+        }
+    }
+    Err(last.expect("loop records an error"))
+}
+
+fn read_player_actions(player: &str) -> Result<Value, ToolError> {
+    let mut last = None;
+    for attempt in 0..3 {
+        match player_actions::player_action(&json!({ "player": player })) {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                last = Some(error);
+                if attempt < 2 {
+                    pause();
+                    pause();
+                }
+            }
+        }
+    }
+    Err(last.expect("loop records an error"))
+}
+
+/// The `game_mls_waiver_claim` tool: open a player on `CompetitionWaiverListTool`, run the
+/// player's `Transfer -> Claim Player From Waivers` action (preview by default), and read the
+/// waiver list back after applying.
+pub fn waiver_claim(arguments: &Value) -> ToolResult {
+    let player = arguments
+        .get("player")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "player is required",
+                "Pass the waiver-list player's name as the game shows it, for example \"Jonathan Sirois\".",
+            )
+        })?;
+    let apply = arguments
+        .get("apply")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let root = open_view(RECRUITMENT, WAIVER_LIST, "MLS waiver claim")?;
+    let elements = shown(json!({ "type": "SIText", "under": root, "limit": 200 }))?;
+    let mut available: Vec<String> = Vec::new();
+    let mut link = None;
+    for element in &elements {
+        if element.name.as_deref() != Some("primary-text")
+            || !element
+                .ancestors
+                .iter()
+                .any(|ancestor| ancestor == "PlayerNameButton")
+        {
+            continue;
+        }
+        let Some(name) = plain(element) else {
+            continue;
+        };
+        available.push(name.clone());
+        if crate::game::recruitment::same_player(&name, player) {
+            link = Some(element.clone());
+            break;
+        }
+    }
+    let link = link.ok_or_else(|| {
+        ToolError::new(
+            Code::NotFound,
+            Backend::GameBridge,
+            format!("no waiver-list player matches {player:?}"),
+            "Call game_mls_read view \"waiver_list\" to see the players currently on the list.",
+        )
+        .with_details(json!({ "players": available }))
+    })?;
+    bridge::ui_pointer_required(&link.path, None, "click", None, None, false)?;
+    pause();
+    pause();
+    wait_for("MLS waiver claim", "the player report opening", || {
+        Ok(panel_open("PlayerReport")?.then_some(()))
+    })?;
+    pause();
+    let tree = read_player_actions(player)?;
+    let shown_name = tree["player"].as_str().unwrap_or(player).to_string();
+    let path = find_action_in_tree(
+        &tree,
+        &WAIVER_CLAIM_LABELS,
+        &shown_name,
+        WAIVER_CLAIM_ACTION,
+    )?;
+    if !apply {
+        let preview = run_player_action(&shown_name, &path, false)?;
+        return Ok(json!({
+            "player": shown_name,
+            "path": path,
+            "offered": true,
+            "ran": false,
+            "dry_run": true,
+            "preview": preview,
+            "note": "Dry run: the claim is offered and enabled. Call again with apply: true to claim the player.",
+        }));
+    }
+    pause();
+    let result = run_player_action(&shown_name, &path, true)?;
+    if result["ran"] != json!(true) {
+        return Err(not_confirmed(
+            "MLS waiver claim",
+            "the Claim Player From Waivers action did not run",
+        ));
+    }
+    // Let the game finish the claim before reading the list back.
+    for _ in 0..60 {
+        pause();
+        let state = bridge::game_state()?;
+        if !state["is_processing"].as_bool().unwrap_or(false) {
+            break;
+        }
+    }
+    let after = read_waiver_list();
+    let (waiver_after, waiver_error, verified) = match after {
+        Ok(list) => {
+            let verified = if list["players_found"].as_i64() == Some(0) {
+                true
+            } else {
+                list["players"].as_array().is_some_and(|players| {
+                    !players.is_empty()
+                        && !players.iter().any(|row| {
+                            row["name"].as_str().is_some_and(|name| {
+                                crate::game::recruitment::same_player(name, &shown_name)
+                            })
+                        })
+                })
+            };
+            (Some(list), None, verified)
+        }
+        Err(error) => (None, Some(error.message), false),
+    };
+    let note = if verified {
+        "The player is no longer on the waiver list after the claim.".to_string()
+    } else if let Some(error) = waiver_error.as_deref() {
+        format!(
+            "The claim action ran and its confirmation was answered, but the waiver list re-read failed: {error}"
+        )
+    } else {
+        "The claim action ran and its confirmation was answered; the waiver list re-read was not yet settled, so re-read it to see when the player leaves it.".to_string()
+    };
+    Ok(json!({
+        "player": shown_name,
+        "path": path,
+        "ran": true,
+        "dialog_title": result["dialog_title"],
+        "dialog_message": result["dialog_message"],
+        "dialog_confirmed": result["dialog_confirmed"],
+        "verified": verified,
+        "waiver_after": waiver_after,
+        "waiver_error": waiver_error,
+        "note": note,
+    }))
 }
 
 fn open_cap_dialog(player: &str, path: &[String]) -> Result<String, ToolError> {
@@ -962,6 +1218,154 @@ mod tests {
     }
 
     #[test]
+    fn waiver_players_parser_reads_rows_by_cell_structure() {
+        let mk = |name: Option<&str>, text: &str, ancestors: &[&str]| -> Element {
+            Element::parse(&json!({
+                "path": "0/7/0/row",
+                "name": name,
+                "type": "SIText",
+                "text": text,
+                "shown": true,
+                "enabled": true,
+                "ancestors": ancestors,
+            }))
+        };
+        let elements = vec![
+            mk(
+                Some("primary-text"),
+                "Jonathan Sirois",
+                &["PlayerNameButton", "CompetitionWaiverListTool_PlayerSearch"],
+            ),
+            mk(
+                Some("primary-text"),
+                "Canada",
+                &["NationLink", "CompetitionWaiverListTool_PlayerSearch"],
+            ),
+            mk(
+                Some("primary-text"),
+                "FC Dallas",
+                &["ClubLink", "CompetitionWaiverListTool_PlayerSearch"],
+            ),
+            mk(
+                Some("primary-text"),
+                "MLS",
+                &["HasDivision", "CompetitionWaiverListTool_PlayerSearch"],
+            ),
+            mk(
+                Some("text"),
+                "GK",
+                &[
+                    "data_display-cell-standard-small",
+                    "CompetitionWaiverListTool_PlayerSearch",
+                ],
+            ),
+            mk(
+                Some("text"),
+                "Goalkeeper",
+                &["frame", "CompetitionWaiverListTool_PlayerSearch"],
+            ),
+            mk(
+                Some("text"),
+                "25",
+                &["View", "CompetitionWaiverListTool_PlayerSearch"],
+            ),
+            mk(
+                None,
+                "Unknown",
+                &["View", "CompetitionWaiverListTool_PlayerSearch"],
+            ),
+            mk(
+                None,
+                "€4.2K - €5.75K p/w",
+                &["View", "CompetitionWaiverListTool_PlayerSearch"],
+            ),
+            mk(
+                Some("grade-text"),
+                "-",
+                &["NoGrade", "CompetitionWaiverListTool_PlayerSearch"],
+            ),
+            mk(
+                Some("scoutknowledge"),
+                "None",
+                &["View", "CompetitionWaiverListTool_PlayerSearch"],
+            ),
+            mk(
+                Some("primary-text"),
+                "Francesco Montali",
+                &["PlayerNameButton", "CompetitionWaiverListTool_PlayerSearch"],
+            ),
+            mk(
+                Some("primary-text"),
+                "U.S.A.",
+                &["NationLink", "CompetitionWaiverListTool_PlayerSearch"],
+            ),
+            mk(
+                Some("primary-text"),
+                "San Jose",
+                &["ClubLink", "CompetitionWaiverListTool_PlayerSearch"],
+            ),
+            mk(
+                Some("primary-text"),
+                "MLS",
+                &["HasDivision", "CompetitionWaiverListTool_PlayerSearch"],
+            ),
+            mk(
+                Some("text"),
+                "GK",
+                &[
+                    "data_display-cell-standard-small",
+                    "CompetitionWaiverListTool_PlayerSearch",
+                ],
+            ),
+            mk(
+                Some("text"),
+                "No-nonsense goalkeeper",
+                &["frame", "CompetitionWaiverListTool_PlayerSearch"],
+            ),
+            mk(
+                Some("text"),
+                "25",
+                &["View", "CompetitionWaiverListTool_PlayerSearch"],
+            ),
+            mk(
+                None,
+                "Unknown",
+                &["View", "CompetitionWaiverListTool_PlayerSearch"],
+            ),
+            mk(
+                None,
+                "€1.3K - €2K p/w",
+                &["View", "CompetitionWaiverListTool_PlayerSearch"],
+            ),
+            mk(
+                Some("grade-text"),
+                "-",
+                &["NoGrade", "CompetitionWaiverListTool_PlayerSearch"],
+            ),
+            mk(
+                Some("scoutknowledge"),
+                "None",
+                &["View", "CompetitionWaiverListTool_PlayerSearch"],
+            ),
+        ];
+        let players = parse_waiver_players(&elements);
+        assert_eq!(players.len(), 2);
+        assert_eq!(players[0]["name"], json!("Jonathan Sirois"));
+        assert_eq!(players[0]["nation"], json!("Canada"));
+        assert_eq!(players[0]["club"], json!("FC Dallas"));
+        assert_eq!(players[0]["division"], json!("MLS"));
+        assert_eq!(players[0]["position"], json!("GK"));
+        assert_eq!(players[0]["role"], json!("Goalkeeper"));
+        assert_eq!(players[0]["age"], json!(25));
+        assert_eq!(players[0]["contract"], json!("Unknown"));
+        assert_eq!(players[0]["wage"], json!("€4.2K - €5.75K p/w"));
+        assert_eq!(players[0]["recommendation"], json!("-"));
+        assert_eq!(players[0]["knowledge"], json!("None"));
+        assert_eq!(players[1]["name"], json!("Francesco Montali"));
+        assert_eq!(players[1]["club"], json!("San Jose"));
+    }
+
+    #[test]
     fn cap_dialog_parser_reads_preview_and_confirmation() {
         let before = strings(&[
             "Adjust McGuire's cap impact",
@@ -1056,6 +1460,10 @@ mod tests {
             }))
             .unwrap_err()
             .code,
+            Code::InvalidArgument
+        );
+        assert_eq!(
+            waiver_claim(&json!({})).unwrap_err().code,
             Code::InvalidArgument
         );
     }
