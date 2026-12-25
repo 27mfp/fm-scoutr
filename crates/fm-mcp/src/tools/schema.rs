@@ -2891,7 +2891,7 @@ pub fn list() -> Vec<Value> {
              Regenerated (is_newgen) and IsPersonFemale (is_person_female). Read-only; nothing is \
              clicked, sent or written. screen current reads the open screen, player_database opens \
              the Player database first, squad opens the squad screen first.",
-            json!({"screen":{"type":"string","enum":["current","player_database","squad"],"default":"current","description":"Which screen to read the bound person references from."}}),
+            json!({"screen":{"type":"string","enum":["current","player_database","squad"],"default":"current","description":"Which screen to read the bound person references from."},"limit":{"type":"integer","minimum":1,"maximum":64,"default":24,"description":"How many distinct bound person references to read in one call."}}),
         ),
         tool_requiring(
             "game_work_permit_read",
@@ -5061,6 +5061,7 @@ pub fn output(name: &str) -> Value {
             "screen": {"type": "string"},
             "scope": {"type": "string"},
             "persons": {"type": "integer"},
+            "limit": {"type": "integer"},
             "truncated": {"type": "boolean"},
             "rows": {"type": "array", "items": {"type": "object"}},
             "rows_count": {"type": "integer"},

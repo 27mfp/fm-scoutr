@@ -47,9 +47,11 @@ A 3D texture alone must not qualify a person. Match the exact cohorts to
 person objects in two successive snapshots, then repeat against untouched
 holdout saves including women's football and earlier builds. Confirm one
 r- mapping in game after reload, and confirm the two real-player controls
-are unchanged. Until then use explicit confirmed inputs only. No live proof of a
-calibrated flag is claimed, and no save writer, build allowlist or compatibility rule
-changes.
+are unchanged. Every item of that gate has since been collected live (the six-cohort table, the
+holdouts in 27.1.1 and 27.0.0, the women's careers, the in-game `r-` reload and the
+automatic classification path below), so the resolver's strict input is no longer the
+only source: `game_newgen_flags` reads the bound flags and `save_newgen_roster` builds
+the roster from them. No save writer, build allowlist or compatibility rule changes.
 
 ## Live read-only diagnostic: one visible profile
 
@@ -96,8 +98,9 @@ fields). It returns:
 Each observation is `observed`, `unavailable`, `wrong_type_or_value`, or
 `conflicting`. Only `observed` contains a value. The whole response can
 instead refuse the target, owner, identity or scan budget. In all cases
-`calibrated` and `eligible_for_manifest` are false; do not feed this payload
-to the manifest until all calibration gates below are complete.
+`calibrated` and `eligible_for_manifest` are false: the probe is a diagnostic and never
+certifies a manifest. The manifest is fed by `game_newgen_flags` and
+`save_newgen_roster`.
 
 ### FM27 build `27314995` live observation (pre-holdout)
 
@@ -215,12 +218,15 @@ wrote a roster of those 16 (`female_newgen: 16`), and `save_newgen_scan` with it
 `verified: 16`. A flagged person the catalog holds as staff is reported in `skipped_staff`
 and left out; a flagged id the catalog does not hold is refused.
 
-`calibrated` and `eligible_for_manifest` stay false on purpose: the graphics id the binding
-reports can differ from the save's `unique_id` by one (observed once, Jacob Ambæk
-`2000391037` → `2000391038`; the 16 women's candidates matched exactly). The roster path
-re-derives the name and birth date from the catalog and refuses an id the catalog does not
-hold, which bounds the damage but does not detect a shifted id that belongs to another real
-person; that residual risk is one reason `eligible_for_manifest` stays false.
+`calibrated` and `eligible_for_manifest` stay false because the probe is a diagnostic that
+never certifies a manifest (its own tests assert that); the manifest path is
+`game_newgen_flags` → `save_newgen_roster`. The earlier worry that the graphics id could differ
+from the save's `unique_id` by one was a confusion with the players table's own `uid` column:
+Jacob Ambæk's row `uid` is `2000391037` while his `unique_id` is `2000391038`, which is exactly
+what the binding reports. In every person checked against a catalog — 21 Benfica squad players,
+16 women's youth-intake candidates, Rhys Davies, Felix Mattmüller — the binding `UniqueId`
+equalled the catalog's `unique_id`; one bound person was the human manager (staff, flagged
+regenerated), which `save_newgen_roster` reports in `skipped_staff`.
 
 ### Reproduce safely in FM27
 

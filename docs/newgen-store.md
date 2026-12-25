@@ -66,9 +66,10 @@ person UID (including a conflicting pair of rows), a regenerated person without 
 flag, a zero UID, no classified rows, no positive person, a flagged id absent from both the
 players and the staff tables, and a roster path that is the catalog. A flagged person the
 catalog holds as staff is reported in `skipped_staff` and left out, because the roster is a
-player roster. The join key is the graphics id the binding reports; an id shifted onto another
-real person is not detected, which is why `newgen_evidence` keeps `eligible_for_manifest`
-false.
+player roster. The join key is the `UniqueId` the binding reports, which matched the catalog's
+`unique_id` in every checked person (21 Benfica squad players and the 16 women's youth-intake
+candidates); the probe `newgen_evidence` still reports `eligible_for_manifest: false` because
+it is a diagnostic and never certifies a manifest.
 
 ## Behavior
 

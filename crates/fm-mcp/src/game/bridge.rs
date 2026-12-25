@@ -778,7 +778,7 @@ pub fn staff_adverts_list() -> Result<Option<Value>, ToolError> {
 /// Read-only NewGen classification op (#313): opens one property channel per named property on
 /// each `FM.UI.PersonReference` the active screen binds. The property names and reply keys live
 /// here (ADR 0011), not in the plugin.
-pub fn newgen_flags() -> Result<Value, ToolError> {
+pub fn newgen_flags(limit: u64) -> Result<Value, ToolError> {
     let mut fields = Map::new();
     fields.insert(
         "properties".into(),
@@ -788,7 +788,7 @@ pub fn newgen_flags() -> Result<Value, ToolError> {
             { "property": "IsPersonFemale", "key": "is_person_female" },
         ]),
     );
-    fields.insert("limit".into(), json!(24));
+    fields.insert("limit".into(), json!(limit.clamp(1, 64)));
     request("newgen_flags", fields)
 }
 

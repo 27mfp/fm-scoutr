@@ -30,7 +30,12 @@ pub fn newgen_flags(arguments: &Value) -> ToolResult {
         super::ui::wait_for_panel(SQUAD, SQUAD)?;
         super::ui::pause();
     }
-    let reply = bridge::newgen_flags()?;
+    let limit = arguments
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|n| n.clamp(1, 64))
+        .unwrap_or(24);
+    let reply = bridge::newgen_flags(limit)?;
     if reply["complete"].as_bool() != Some(true) {
         return Err(ToolError::new(
             Code::NotConfirmed,
@@ -50,6 +55,7 @@ pub fn newgen_flags(arguments: &Value) -> ToolResult {
         "screen": screen,
         "scope": reply["scope"],
         "persons": reply["persons"],
+        "limit": limit,
         "truncated": reply["truncated"],
         "rows": rows,
         "rows_count": reply["rows"].as_array().map_or(0, Vec::len),
