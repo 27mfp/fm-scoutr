@@ -24,6 +24,7 @@ namespace FmAgent;
 /// <list type="bullet">
 /// <item><c>null</c>: the empty reference value.</item>
 /// <item><c>{"int": n}</c>: a number.</item>
+/// <item><c>{"string": "…"}</c>: a string.</item>
 /// <item><c>{"record": {"&lt;key&gt;": value, …}}</c>: a <c>DynamicReference</c> over a
 /// <c>Record</c>, keys as decimal <c>uint</c> (FourCC codes are the caller's business).</item>
 /// <item><c>{"person": "id:value,…"}</c>: an <c>FM.UI.PersonReference</c> from its persistent
@@ -145,11 +146,15 @@ internal static class SendEvent
         }
         if (spec is not JsonObject node || node.Count != 1)
         {
-            throw new ArgumentException("a send_event value is null or an object with one of int, record, person, node: " + spec.ToJsonString());
+            throw new ArgumentException("a send_event value is null or an object with one of int, string, record, person, node: " + spec.ToJsonString());
         }
         if (node["int"] is { } number)
         {
             return TypedValue.Create(number.GetValue<int>());
+        }
+        if (node["string"] is { } text)
+        {
+            return TypedValue.Create(text.GetValue<string>());
         }
         if (node["node"] is { } pathNode)
         {
@@ -179,7 +184,7 @@ internal static class SendEvent
         {
             return Inbox.MakeObjectTypedValue(Person(person.GetValue<string>()));
         }
-        throw new ArgumentException("a send_event value is null or an object with one of int, record, person, node: " + spec.ToJsonString());
+        throw new ArgumentException("a send_event value is null or an object with one of int, string, record, person, node: " + spec.ToJsonString());
     }
 
     private static FM.UI.PersonReference Person(string identity)

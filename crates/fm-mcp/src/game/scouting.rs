@@ -4590,6 +4590,23 @@ fn unfiltered_first_page(clear: bool) -> Result<SearchPage, ToolError> {
     ))
 }
 
+/// Open `PlayerSearchReport` and return its shown root path.
+pub(crate) fn open_player_search_report() -> Result<String, ToolError> {
+    if !crate::game::secondary_tabs::open_by_event(RECRUITMENT_SCREEN, PLAYER_SEARCH_REPORT)? {
+        bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
+        wait_for_panel(PLAYER_SEARCH_REPORT, RECRUITMENT_SCREEN)?;
+        pause();
+    }
+    let root = wait_for(PLAYER_SEARCH_REPORT, "PlayerSearchReport showing", || {
+        Ok(find(json!({ "name": PLAYER_SEARCH_REPORT, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown)
+            .map(|el| el.path))
+    })?;
+    pause();
+    Ok(root)
+}
+
 /// The `game_player_search` tool: open `PlayerSearchReport` (`RecruitmentScreen -> Base de dados
 /// de Jogadores`) via `SelectSubtabEvent`, optionally clear active filters and apply a built-in
 /// quick filter (`free_agents`/`expired_contract`, `loan_listed`, `transfer_listed`,
@@ -4640,18 +4657,7 @@ pub fn player_search(arguments: &Value) -> ToolResult {
             .filter(|s| !s.is_empty()),
     };
 
-    if !crate::game::secondary_tabs::open_by_event(RECRUITMENT_SCREEN, PLAYER_SEARCH_REPORT)? {
-        bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
-        wait_for_panel(PLAYER_SEARCH_REPORT, RECRUITMENT_SCREEN)?;
-        pause();
-    }
-    let root = wait_for(PLAYER_SEARCH_REPORT, "PlayerSearchReport showing", || {
-        Ok(find(json!({ "name": PLAYER_SEARCH_REPORT, "limit": 3 }))?
-            .into_iter()
-            .find(|el| el.shown)
-            .map(|el| el.path))
-    })?;
-    pause();
+    let root = open_player_search_report()?;
 
     // With nothing filtered the game keeps the Clear Filters button but disables it (#177).
     if canonical == Some("all") {

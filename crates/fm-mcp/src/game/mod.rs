@@ -34,6 +34,7 @@ pub(crate) mod roles;
 pub(crate) mod save_load;
 pub(crate) mod scout_fixture;
 pub(crate) mod scouting;
+pub(crate) mod search_filter;
 pub(crate) mod secondary_tabs;
 pub(crate) mod set_piece_priorities;
 pub(crate) mod set_piece_routines;

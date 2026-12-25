@@ -47,6 +47,7 @@ internal static partial class Inbox
         ("WorkPermitEscSlotsFull", "esc_slots_full"),
         ("WorkPermitEscMatchesPlayed", "esc_matches_played"),
         ("WorkPermitEscExplanation", "esc_explanation"),
+        ("WorkPermitSpeakTo", "speak_to_available"),
         ("EndDate", "end_date"),
     };
 
@@ -71,6 +72,8 @@ internal static partial class Inbox
         foreach (var (prop, _) in WorkPermitFieldSpecs)
         {
             if (!includeNestedOnly && prop == "EndDate")
+                continue;
+            if (includeNestedOnly && prop == "WorkPermitSpeakTo")
                 continue;
             set.Add(prop);
         }
@@ -393,6 +396,8 @@ internal static partial class Inbox
             {
                 if (!st.EnumIsNested && prop == "EndDate")
                     continue;
+                if (st.EnumIsNested && prop == "WorkPermitSpeakTo")
+                    continue;
                 if (!st.EnumMatched.TryGetValue(prop, out var id))
                     continue;
                 RecordSupportedProperty(st, prop);
@@ -558,6 +563,12 @@ internal static partial class Inbox
                 }
                 return;
             }
+        }
+
+        if (!item.FromNested && item.PropName == "WorkPermitSpeakTo")
+        {
+            st.Fields["speak_to_available"] = value != null && !value.IsNull && Raw(value) != null;
+            return;
         }
 
         if (item.IsNestedProbe || string.IsNullOrEmpty(item.CanonicalKey) || st.Fields.ContainsKey(item.CanonicalKey))

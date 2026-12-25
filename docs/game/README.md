@@ -1224,6 +1224,8 @@ promoting these rows in the coverage matrix.
 
 - Open the **specific player's** report and the relevant details before calling
   `game_work_permit_read { "player": "…" }` or `game_trial_read` with the same argument.
+  `game_work_permit_read` also reports `fields.speak_to_available` from `WorkPermitSpeakTo` when
+  its native fallback runs and that property exists.
   The tools return displayed values verbatim and identify unavailable fields. No raw person
   record, saved game or undisplayed forecast is used. Missing evidence is not “no trial”, a
   guaranteed permit, or a zero application cost. Use the existing inbox flow for a GBE item;
@@ -1244,6 +1246,14 @@ promoting these rows in the coverage matrix.
   returns `planned_count`; applying requires `expect: planned_count`, answers each player's
   scouting dialog, includes `scouting_budget_remaining` when the range card is readable on
   apply, and stops on the first failure with completed/remaining details.
+- Open the Player database first (`game_player_search`), then use `game_player_search_filter` to save,
+  load, reset or delete a named filter scope (`action`: `save`/`load`/`reset`/`delete`,
+  `scope`: `filter`/`attributes`/`conditions`, `name`). A dry run reports the native event IDs;
+  `apply: true` dispatches `EventFmxSearchSetName` + `EventFmxFilterStore*` for save,
+  `EventFmxFilterRestore*` for load, `EventFmxSearchReset` for reset and `EventFmxResetFilter` for
+  delete, returning dispatch receipts plus the Player database edit-search label read back before
+  and after (`verified` is true only when that label changed; otherwise the saved filter state is
+  reported as unconfirmed).
 - `game_scout_fixture {}` previews the manager's bound next fixture: it resolves the unique
   `Human` `PersonReference` and `Human.Team.NextFixture` `FixtureReference` without dispatching.
   With `apply: true` it dispatches `EventFmxHumanScoutFixture` and compares

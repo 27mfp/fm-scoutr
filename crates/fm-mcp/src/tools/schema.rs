@@ -721,6 +721,21 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool_requiring(
+            "game_player_search_filter",
+            "Save, load, reset or delete a Player database filter scope through the game's native \
+             events. Requires PlayerSearchReport open (call game_player_search first). Dry-run \
+             (apply: false) reports the events without sending; apply: true dispatches \
+             EventFmxSearchSetName/EventFmxFilterStore* for save, EventFmxFilterRestore* for \
+             load, EventFmxSearchReset for reset and EventFmxResetFilter for delete. Returns \
+             dispatch receipts and the edit-search label read back; inspect the Player database to verify the saved filter name or rows.",
+            json!({
+                "action": {"type": "string", "enum": ["save", "load", "reset", "delete"], "description": "Saved filter operation."},
+                "scope": {"type": "string", "enum": ["filter", "attributes", "conditions"], "default": "filter", "description": "Filter scope for save/load."},
+                "name": {"type": "string", "description": "Saved filter name; required for save/load, optional for reset/delete."}
+            }),
+            json!(["action"]),
+        ),
+        tool_requiring(
             "game_shortlist_manage",
             "Add, move, or remove one player (`player`) or a batch of 1–25 distinct players \
              (`players`) on the club's shortlists via PlayerReport -> Transfer / Transferência. \
@@ -4752,6 +4767,20 @@ pub fn output(name: &str) -> Value {
             "quick_filter_label": {},
             "count": {"type": "integer"},
             "players": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_player_search_filter" => json!({
+            "applied": {"type": "boolean"},
+            "dry_run": {"type": "boolean"},
+            "tool": {"type": "string"},
+            "action": {"type": "string"},
+            "scope": {"type": "string"},
+            "name": {"type": ["string", "null"]},
+            "events": {"type": "array", "items": {"type": "object"}},
+            "dispatched": {"type": "boolean"},
+            "verified": {"type": "boolean"},
+            "note": {"type": "string"},
+            "readback": {"type": "object"},
+            "next_step": {"type": "string"}
         }),
         "game_club_vision_read" => json!({
             "board_grade": {},

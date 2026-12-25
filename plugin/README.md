@@ -490,6 +490,7 @@ game accepts an event with either and changes nothing.
 |---|---|
 | `null` | the empty reference value |
 | `{"int": n}` | a number |
+| `{"string": "…"}` | a string |
 | `{"record": {"<uint key>": V, …}}` | a `DynamicReference` over a `Record`; keys are decimal, FourCC is the caller's |
 | `{"person": "id:value,…"}` | an `FM.UI.PersonReference`, checked to report the same identity back |
 | `{"node": ["Human","Team","NextFixture"]}` | the unique bound value at that binding node path |

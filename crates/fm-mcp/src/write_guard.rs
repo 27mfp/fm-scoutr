@@ -249,9 +249,10 @@ fn native_flag(name: &str, arguments: &Value) -> NativeFlag {
         | "game_mls_draft"
         | "game_mls_waiver_claim" => NativeFlag::ApplyDryRun,
         "game_agent_offers_manage" => NativeFlag::ConfirmDryRun,
-        "game_dof_target_manage" | "game_scout_team" | "game_scout_fixture" => {
-            NativeFlag::ApplyDryRun
-        }
+        "game_dof_target_manage"
+        | "game_scout_team"
+        | "game_scout_fixture"
+        | "game_player_search_filter" => NativeFlag::ApplyDryRun,
         "game_intermediary_manage" => NativeFlag::ApplyDryRun,
         "game_transferroom_manage" => NativeFlag::ApplyDryRun,
         "game_agent_interact" => NativeFlag::ApplyDryRun,

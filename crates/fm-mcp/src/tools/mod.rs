@@ -32,6 +32,7 @@ use crate::game::roles;
 use crate::game::save_load;
 use crate::game::scout_fixture;
 use crate::game::scouting;
+use crate::game::search_filter;
 use crate::game::set_piece_priorities;
 use crate::game::set_piece_routines;
 use crate::game::tactic_effectiveness;
@@ -264,6 +265,14 @@ pub const TOOLS: &[Tool] = &[
         read_only: true,
         destructive: false,
         run: scouting::player_search,
+    },
+    Tool {
+        name: "game_player_search_filter",
+        title: "Save, load, reset or delete a Player database filter",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: search_filter::player_search_filter,
     },
     Tool {
         name: "game_transferroom_read",

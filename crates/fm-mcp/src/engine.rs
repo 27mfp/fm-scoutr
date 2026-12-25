@@ -312,6 +312,7 @@ pub fn domain_for(name: &str) -> ActionDomain {
         | "game_shortlist_select"
         | "game_shortlists_manage"
         | "game_player_search"
+        | "game_player_search_filter"
         | "game_transferroom_read"
         | "game_trial_manage"
         | "game_dof_target_manage"
