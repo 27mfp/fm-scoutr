@@ -88,12 +88,26 @@ filesystem. Use one catalog for all profiles sharing a single pack.
 
 ## Live checks still needed
 
-Use an isolated session and disposable graphics folder, first with a pair
-of known NewGens, both sexes, two real-player controls and a second career
-reusing one person UID. Reload graphics and compare what FM draws before,
-after, and after restore. The tests exercise SQLite and actual synthetic
-PNGs/XML; they do not prove FM 27.2.1 renders the result. No redistribution
-of any third-party graphics is implied.
+Use an isolated session and disposable graphics folder, with a pair of known
+NewGens of both sexes, two real-player controls and a second career reusing one
+person UID. Reload graphics and compare what FM draws before, after, and after
+restore. The tests exercise SQLite and actual PNGs/XML. No redistribution of any
+third-party graphics is implied. The check below covers the male pool with one
+real-player control; the both-sexes pair, a second real-player control, the
+second-career UID reuse and an in-session graphics reload remain outstanding.
+
+### Real pack and in-game restore (2026-12-25)
+
+A real subset of 5,000 `NG_Regens` PNGs (downloaded temporarily outside the
+repository and deleted afterwards) imported cleanly into a flat `male` pool,
+assigned the two holdout NewGens and published `config.xml`. A manual replacement
+and a second sync published a changed `config.xml` (`267290b5…`) and created the
+previous-XML backup (`ea657348…`), and `newgen_restore --apply` restored it. Two
+isolated 1920×1080 English sessions on disposable copies of
+`scoutr-tmp-benfica.fm` showed the restored portrait rendering in game (Rhys
+Davies differed between the two XMLs; Felix Mattmüller and the real-player control
+Mason Mount differed by 0 pixels). `NG_Regens`' own ethnicity-folder layout and its
+Manager app were not used. No save was modified.
 
 ### Offline end-to-end check (2026-12-25)
 

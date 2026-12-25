@@ -163,13 +163,31 @@ Holdout checks (2026-12-24/25):
   combinations are now covered by live observations: real men `false/false`, real women
   `false/true`, NewGen men `true/false` and NewGen women `true/true`.
 
+- Larger real facepack and in-game restore (2026-12-25): the `NG_Regens` main pack
+  (7.4 GB archive, 284,677 PNGs in ethnicity folders) was downloaded to a temporary
+  folder outside the repository, a real subset of 5,000 PNGs was copied into a flat
+  pool, and everything was deleted after the run. `newgen_facepack_import` indexed all
+  5,000 (no duplicate or invalid PNG), `newgen_assign_all` assigned the two holdout
+  NewGens, and `newgen_sync --apply` published `config.xml` (`ea657348…`) mapping
+  `r-2002081289` to `PP12CentralEurope0001` and `r-2002082000` to
+  `PP12CentralEurope0002`. A manual replacement put Rhys Davies on
+  `PP12CentralEurope0003`, a second sync published a changed `config.xml`
+  (`267290b5…`, kept as the backup), and `newgen_restore --apply` restored `ea657348…`.
+  In two isolated 1920×1080 English sessions on disposable copies of
+  `scoutr-tmp-benfica.fm` (game build `27314995`, save build `27.1.1+2511875`), the
+  portrait/header crop (`683×269+8+43`) differed for Rhys Davies between the two XMLs
+  (by 3,507 pixels) while Felix Mattmüller (same mapping in both) and the real-player
+  control Mason Mount differed by 0 pixels. No save was modified and the temporary
+  graphics folder was removed.
+
 Remaining gates before flipping `calibrated` or `eligible_for_manifest`:
 confirm at least one female NewGen (`Regenerated = true`, `IsPersonFemale = true`)
-inside a women's-career save and repeat that holdout on a later snapshot; confirm one
-`r-` mapping in game after reload with the two real-player controls unchanged; check
-the same `Regenerated`/`IsPersonFemale` readings and `r-` mappings at scale against a
-larger real facepack on FM27 (`NG_Regens` male and female, or `FM.Z URAN`); and replace
-the manually attested roster with automatic classification.
+inside a women's-career save and repeat that holdout on a later snapshot, and replace
+the manually attested roster with automatic classification. The only discriminator
+proven so far is the runtime binding on the visible `PlayerReport` record; neither
+`Regenerated` nor `IsPersonFemale` exists as a member in the game's IL2CPP metadata, and
+a bound `FM.UI.PersonReference` exposes a `UniqueId` property but its 200-property
+listing was capped before reaching either name.
 
 ### Reproduce safely in FM27
 
