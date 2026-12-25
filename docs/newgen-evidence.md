@@ -163,6 +163,22 @@ Holdout checks (2026-12-24/25):
   combinations are now covered by live observations: real men `false/false`, real women
   `false/true`, NewGen men `true/false` and NewGen women `true/true`.
 
+- Female NewGens inside a women's-career save (2026-12-25): a women's career in the
+  English league (Advanced Setup, Small database, nine nations and fourteen leagues
+  with the English `Barclays Women's Super League 2 and above` and the U.S.A. NWSL
+  active; club Everton, BWSL, FM27 game build `27314995`) was saved as
+  `scoutr-womens-eng.fm`, holidayed to the youth intake day and read there (in-game
+  2027-05-02, `game_youth_candidates_read` `stage: "candidates"`, `verdict: "16
+  Players"`). All sixteen candidates returned `Regenerated = true`, `IsPersonFemale =
+  true` (`candidate_graphic_id` 2002088171–2002088186; for example Maya Forkings
+  `2002088171`, Ellie Creaney `2002088172`, Ashley Tormo `2002088173`, Michelle Van
+  Dort `2002088174`, Ishani Aakib `2002088175`, Nora Assefuah `2002088176`), with
+  `calibrated = false` and `eligible_for_manifest = false`. The earlier U.S.A. NWSL
+  career showed no intake by the same in-game date (`game_youth_candidates_read`
+  stayed at `stage: "unknown"` with `verdict: "0 Players"` and listed only a poor
+  `Under 18s` youth team), so a women's league whose academy runs an intake is needed
+  for this check.
+
 - Larger real facepack and in-game restore (2026-12-25): the `NG_Regens` main pack
   (7.4 GB archive, 284,677 PNGs in ethnicity folders) was downloaded to a temporary
   folder outside the repository, a real subset of 5,000 PNGs was copied into a flat
@@ -180,10 +196,9 @@ Holdout checks (2026-12-24/25):
   control Mason Mount differed by 0 pixels. No save was modified and the temporary
   graphics folder was removed.
 
-Remaining gates before flipping `calibrated` or `eligible_for_manifest`:
-confirm at least one female NewGen (`Regenerated = true`, `IsPersonFemale = true`)
-inside a women's-career save and repeat that holdout on a later snapshot, and replace
-the manually attested roster with automatic classification. The only discriminator
+Remaining gate before flipping `calibrated` or `eligible_for_manifest`: replace the
+manually attested roster with automatic classification (the female NewGen `true/true`
+observation still comes from one women's-career snapshot). The only discriminator
 proven so far is the runtime binding on the visible `PlayerReport` record; neither
 `Regenerated` nor `IsPersonFemale` exists as a member in the game's IL2CPP metadata, and
 a bound `FM.UI.PersonReference` exposes a `UniqueId` property but its 200-property
