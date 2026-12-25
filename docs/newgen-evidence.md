@@ -198,11 +198,15 @@ Holdout checks (2026-12-24/25):
 
 Remaining gate before flipping `calibrated` or `eligible_for_manifest`: replace the
 manually attested roster with automatic classification (the female NewGen `true/true`
-observation still comes from one women's-career snapshot). The only discriminator
-proven so far is the runtime binding on the visible `PlayerReport` record; neither
-`Regenerated` nor `IsPersonFemale` exists as a member in the game's IL2CPP metadata, and
-a bound `FM.UI.PersonReference` exposes a `UniqueId` property but its 200-property
-listing was capped before reaching either name.
+observation still comes from one women's-career snapshot). Neither `Regenerated` nor
+`IsPersonFemale` exists as a member in the game's IL2CPP metadata, but the live bound
+`FM.UI.PersonReference` does expose both names: `game_debug_reference_fields` with
+`bound: true` listed 50 properties across 392 bound occurrences on a player report,
+including `Regenerated`, `IsPersonFemale` and `UniqueId` (live English, FM27 build
+`27314995`). Reading their values needs a property channel on a bound person
+reference, and a bulk classification needs one reference per person; both are
+unimplemented, so the runtime `PlayerReport` binding remains the only proven
+discriminator.
 
 ### Reproduce safely in FM27
 
