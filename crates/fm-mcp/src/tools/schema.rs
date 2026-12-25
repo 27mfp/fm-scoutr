@@ -2885,6 +2885,14 @@ pub fn list() -> Vec<Value> {
                 }
             }),
         ),
+        tool(
+            "game_newgen_flags",
+            "Read the NewGen flags the game binds on FM.UI.PersonReference records: UniqueId, \
+             Regenerated (is_newgen) and IsPersonFemale (is_person_female). Read-only; nothing is \
+             clicked, sent or written. screen current reads the open screen, player_database opens \
+             the Player database first, squad opens the squad screen first.",
+            json!({"screen":{"type":"string","enum":["current","player_database","squad"],"default":"current","description":"Which screen to read the bound person references from."}}),
+        ),
         tool_requiring(
             "game_work_permit_read",
             "Return work permit/GBE eligibility, points, status, chance, costs, ESC and application data for the named player from the open PlayerReport (visible UI or bound native PersonReference). Missing evidence is not a refusal or approval.",
@@ -5026,6 +5034,17 @@ pub fn output(name: &str) -> Value {
             "next_step": {"type": "string"}
         }),
 
+        "game_newgen_flags" => json!({
+            "tool": {"type": "string"},
+            "screen": {"type": "string"},
+            "scope": {"type": "string"},
+            "persons": {"type": "integer"},
+            "truncated": {"type": "boolean"},
+            "rows": {"type": "array", "items": {"type": "object"}},
+            "rows_count": {"type": "integer"},
+            "classified": {"type": "integer"},
+            "note": {"type": "string"}
+        }),
         "game_work_permit_read" => {
             json!({"player":{"type":"string","description":"Name as displayed in the open report heading."},"requested_player":{"type":"string"},"name_match":{"type":"string","enum":["exact_title","compatible_abbreviation"]},"fields":{"type":"object"},"not_rendered":{"type":"array","items":{"type":"string"}},"scope":{"type":"string"},"verified":{"type":"boolean"}})
         }

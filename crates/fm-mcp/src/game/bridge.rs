@@ -113,7 +113,7 @@ fn exchange(addr: &str, op: &str, request: &str) -> Result<Value, ToolError> {
 }
 
 /// The ops that only read: repeating one after a timeout cannot change the game.
-const READ_ONLY_OPS: [&str; 17] = [
+const READ_ONLY_OPS: [&str; 18] = [
     "binding_value",
     "bound_reference_fields",
     "club_values",
@@ -131,6 +131,7 @@ const READ_ONLY_OPS: [&str; 17] = [
     "staff_adverts_list",
     "ui_find",
     "work_permit_read",
+    "newgen_flags",
 ];
 
 /// A reply that did not come in time. A read is safe to repeat; a write may have run in the game
@@ -774,8 +775,25 @@ pub fn staff_adverts_list() -> Result<Option<Value>, ToolError> {
     }
 }
 
+/// Read-only NewGen classification op (#313): opens one property channel per named property on
+/// each `FM.UI.PersonReference` the active screen binds. The property names and reply keys live
+/// here (ADR 0011), not in the plugin.
+pub fn newgen_flags() -> Result<Value, ToolError> {
+    let mut fields = Map::new();
+    fields.insert(
+        "properties".into(),
+        json!([
+            { "property": "UniqueId", "key": "unique_id" },
+            { "property": "Regenerated", "key": "is_newgen" },
+            { "property": "IsPersonFemale", "key": "is_person_female" },
+        ]),
+    );
+    fields.insert("limit".into(), json!(24));
+    request("newgen_flags", fields)
+}
+
 /// Read-only native work-permit / GBE query on the active `PlayerReport`'s uniquely bound
-/// `FM.UI.PersonReference` (and nested `FM.UI.WorkPermitReference`, if exposed). Returns
+/// `FM.UI.PersonReference` (and nested `FM.UI.WorkPermitReference`, if exposed).
 /// `Ok(None)` on an older bridge that predates `work_permit_read` (#164).
 pub(crate) fn work_permit_read() -> Result<Option<Value>, ToolError> {
     match request("work_permit_read", Map::new()) {

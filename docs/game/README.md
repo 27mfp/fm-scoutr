@@ -1223,6 +1223,17 @@ screen-specific bindings; support for those layouts is tested with synthetic PT/
 not a claim of live verification. Use an experiment save and verify both languages before
 promoting these rows in the coverage matrix.
 
+### NewGen flags (automatic classification)
+
+`game_newgen_flags {"screen": "current" | "player_database" | "squad"}` reads the three NewGen
+flag properties (`UniqueId`, `Regenerated`, `IsPersonFemale`) from the `FM.UI.PersonReference`
+records the open screen binds, through the bridge `newgen_flags` op. Read-only: nothing is
+clicked, sent or written. It returns one row per bound person that answered at least one channel,
+with `unique_id`, `is_newgen` and `is_person_female`, `truncated` when the bindings scan hit its
+node, person or time budget, a `note` when the screen binds no person at all, and refuses a read
+the game did not finish. The flags come from the game's own records; a person whose channel does
+not answer is reported without that field rather than guessed.
+
 ### Recruitment evidence: work permits, trials, contracts and named shortlists
 
 - Open the **specific player's** report and the relevant details before calling

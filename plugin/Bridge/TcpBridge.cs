@@ -536,6 +536,8 @@ internal static class Ops
                 return UiControl.Run(request.Op, request.Raw);
             case "newgen_evidence":
                 return NewGenEvidence.Run(request.Raw);
+            case "newgen_flags":
+                return Inbox.BeginNewGenFlags(request.Raw);
             case "game_state":
                 return GameState.Capture();
             case "open_tab":

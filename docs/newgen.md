@@ -45,8 +45,9 @@ will publish those assignments again. If exhausted, add eligible pictures
 and re-import the folder before syncing.
 
 The desktop NewGens tab and these tools share the same catalog guards.
-NewGen classification and live profile collection still require separate
-evidence. No running game is needed, and no secret or save is sent to any
+Assembling the trusted roster still requires separate evidence: the read-only
+`game_newgen_flags` tool (`docs/game/README.md`) reads the bound flags, but the roster
+is still the manually attested JSON. No running game is needed, and no secret or save is sent to any
 external service.
 
 ## Optional discovery preview on CLI and MCP

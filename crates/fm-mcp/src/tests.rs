@@ -209,6 +209,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_mls_draft",
             "game_mls_contract_budget",
             "game_mls_waiver_claim",
+            "game_newgen_flags",
             "game_work_permit_read",
             "game_trial_read",
             "game_trial_manage",

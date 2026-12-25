@@ -109,6 +109,15 @@ internal static partial class Inbox
             return;
         }
 
+        if (job.Mode == Mode.NewGenFlags)
+        {
+            // Fail closed: a partial flag read must never fall through to BuildFieldsReply.
+            job.Reply = null;
+            job.ReplyError = new TimeoutException("the NewGen flag read did not finish in time");
+            job.Step = Step.Cleanup;
+            return;
+        }
+
         if (job.Mode == Mode.Respond)
         {
             if (job.DispatchSent)
@@ -328,6 +337,15 @@ internal static partial class Inbox
                 try { value?.Dispose(); } catch { }
             }
             job.WorkPermit.RetainedValues.Clear();
+        }
+
+        if (job.NewGenFlags != null)
+        {
+            foreach (var value in job.NewGenFlags.Retained)
+            {
+                try { value?.Dispose(); } catch { }
+            }
+            job.NewGenFlags.Retained.Clear();
         }
 
         // Invariant: a job owns every channel it opened and closes all of them, so the

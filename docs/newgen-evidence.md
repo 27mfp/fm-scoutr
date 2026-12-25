@@ -196,17 +196,20 @@ Holdout checks (2026-12-24/25):
   control Mason Mount differed by 0 pixels. No save was modified and the temporary
   graphics folder was removed.
 
-Remaining gate before flipping `calibrated` or `eligible_for_manifest`: replace the
-manually attested roster with automatic classification (the female NewGen `true/true`
-observation still comes from one women's-career snapshot). Neither `Regenerated` nor
-`IsPersonFemale` exists as a member in the game's IL2CPP metadata, but the live bound
-`FM.UI.PersonReference` does expose both names: `game_debug_reference_fields` with
-`bound: true` listed 50 properties across 392 bound occurrences on a player report,
-including `Regenerated`, `IsPersonFemale` and `UniqueId` (live English, FM27 build
-`27314995`). Reading their values needs a property channel on a bound person
-reference, and a bulk classification needs one reference per person; both are
-unimplemented, so the runtime `PlayerReport` binding remains the only proven
-discriminator.
+Automatic classification (2026-12-25): the read-only bridge op `newgen_flags` and the
+`game_newgen_flags` tool read `UniqueId`, `Regenerated` and `IsPersonFemale` from the
+`FM.UI.PersonReference` records the open screen binds, three property channels per person
+(one per property), and return `{unique_id, is_newgen, is_person_female}` rows. Live English on
+FM27 build `27314995` (disposable copy of `scoutr-womens-eng-2027b.fm`): the squad
+screen returned 23 classified rows (`is_newgen: false, is_person_female: true` for the
+real women, one `is_newgen: true`), and the Player database screen 23 rows. Neither
+`Regenerated` nor `IsPersonFemale` is an IL2CPP member; the values come from the same
+property channels the game itself binds.
+
+Remaining gate before flipping `calibrated` or `eligible_for_manifest`: assemble the
+trusted roster from `game_newgen_flags` plus the catalog's names and birth dates instead
+of the manually attested JSON (the female NewGen `true/true` observation still comes
+from one women's-career snapshot).
 
 ### Reproduce safely in FM27
 

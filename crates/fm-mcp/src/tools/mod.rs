@@ -883,6 +883,14 @@ pub const TOOLS: &[Tool] = &[
         run: crate::game::mls::waiver_claim,
     },
     Tool {
+        name: "game_newgen_flags",
+        title: "Read bound NewGen flags",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: crate::game::newgen_flags::newgen_flags,
+    },
+    Tool {
         name: "game_work_permit_read",
         title: "Read visible work permit details",
         backend: Backend::GameBridge,

@@ -557,6 +557,16 @@ The MCP tools are `game_ui_find`, `game_ui_press`, `game_ui_pointer` and `game_u
 `game_tactic_create` and `game_set_pieces_setup` in `crates/fm-mcp/src/game/career.rs`; and
 `game_match_play` in `crates/fm-mcp/src/game/match_day.rs`. None of them needed a new op.
 
+### `newgen_flags` (read-only)
+
+`{"op":"newgen_flags","properties":[{"property":"…","key":"…"}],"limit":24}` walks the active
+bindings tree (time-bounded; at most `limit` distinct `FM.UI.PersonReference` instances, default
+24, capped at 64) and opens one property channel per named property per person. It returns
+`{scope, persons, truncated, complete, rows}` with the caller's keys per row. The op carries no
+NewGen meaning: the caller names the properties and keys (`crates/fm-mcp/src/game/bridge.rs`
+`newgen_flags` asks for the three flags `game_newgen_flags` reports). It never clicks, sends or
+writes, and a channel that does not answer leaves that key out of the row instead of guessing.
+
 ### `squad_read` (read-only)
 
 `{"op":"squad_read","filter":"…"}` walks the bindings tree and returns one row per person bound

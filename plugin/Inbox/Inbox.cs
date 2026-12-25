@@ -154,6 +154,7 @@ internal static partial class Inbox
         Lineup,
         Adverts,
         WorkPermit,
+        NewGenFlags,
     }
 
     private enum Step
@@ -194,6 +195,7 @@ internal static partial class Inbox
         LineupPitch,
         Adverts,
         WorkPermit,
+        NewGenFlags,
     }
 
     /// <summary>One private root node plus its bound property leaf.</summary>
@@ -233,6 +235,7 @@ internal static partial class Inbox
         public MarkState Mark;
         public AdvertsState Adverts;
         public WorkPermitState WorkPermit;
+        public NewGenFlagsState NewGenFlags;
         public bool IncludeSender;
         public bool IncludeDetail;
         public TaskCompletionSource<object> Completion;
@@ -596,6 +599,22 @@ internal static partial class Inbox
                     }
                     takeOver.WorkPermit.RetainedValues.Clear();
                 }
+                if (takeOver.NewGenFlags != null)
+                {
+                    foreach (var entry in takeOver.NewGenFlags.Pending)
+                    {
+                        if (entry.Channel != null && handed.Add(entry.Channel))
+                        {
+                            job.Sweep.Add(entry.Channel);
+                        }
+                    }
+                    takeOver.NewGenFlags.Pending.Clear();
+                    foreach (var value in takeOver.NewGenFlags.Retained)
+                    {
+                        try { value?.Dispose(); } catch { }
+                    }
+                    takeOver.NewGenFlags.Retained.Clear();
+                }
                 takeOver.Owned.Clear();
                 takeOver.Sweep.Clear();
             }
@@ -727,6 +746,7 @@ internal static partial class Inbox
                 case Step.LineupPitch: progressed = LineupPitchStep(job, stopAt); break;
                 case Step.Adverts: progressed = AdvertsStep(job); break;
                 case Step.WorkPermit: progressed = WorkPermitStep(job); break;
+                case Step.NewGenFlags: progressed = NewGenFlagsStep(job); break;
                 default: progressed = false; break;
             }
             if (!progressed)
@@ -768,6 +788,7 @@ internal static partial class Inbox
     {
         Mode.Adverts => Step.Adverts,
         Mode.WorkPermit => Step.WorkPermit,
+        Mode.NewGenFlags => Step.NewGenFlags,
         _ => Step.List,
     };
 
