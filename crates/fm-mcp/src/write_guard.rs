@@ -167,6 +167,9 @@ pub fn is_read_only_call(name: &str, arguments: &Value) -> bool {
                 )
         }
         "game_staff_hire" => matches!(str_arg(arguments, "action"), None | Some("read")),
+        "game_staff_advert_applicants" => {
+            matches!(str_arg(arguments, "action"), None | Some("review"))
+        }
         "game_board_request_make" => !has_non_null(arguments, "request"),
         "game_player_talk" => {
             !has_any_non_null(arguments, &["topic", "subtopic", "choices"])
@@ -249,7 +252,8 @@ fn native_flag(name: &str, arguments: &Value) -> NativeFlag {
         | "game_mls_draft"
         | "game_mls_waiver_claim" => NativeFlag::ApplyDryRun,
         "game_agent_offers_manage" => NativeFlag::ConfirmDryRun,
-        "game_dof_target_manage"
+        "game_staff_advert_applicants"
+        | "game_dof_target_manage"
         | "game_scout_team"
         | "game_scout_fixture"
         | "game_player_search_filter" => NativeFlag::ApplyDryRun,
@@ -840,6 +844,24 @@ mod tests {
         assert_eq!(schema["properties"]["apply"]["default"], json!(false));
         assert!(schema["properties"].get("confirm").is_none());
         assert!(schema["properties"].get("submit").is_none());
+    }
+
+    #[test]
+    fn game_staff_advert_applicants_reviews_read_only_and_writes_use_native_dry_run() {
+        let tool = find("game_staff_advert_applicants").unwrap();
+        assert!(!tool.read_only);
+        for args in [json!({}), json!({"action": "review"})] {
+            assert!(is_read_only_call("game_staff_advert_applicants", &args));
+            assert_eq_run(enforce_and_prepare(tool, &args).unwrap(), args);
+        }
+        for action in ["offer_interview", "contract_decision", "select"] {
+            let dry = json!({"action": action, "candidate_index": 0});
+            assert!(!is_read_only_call("game_staff_advert_applicants", &dry));
+            assert_eq!(
+                enforce_and_prepare(tool, &dry).unwrap(),
+                GuardDecision::Run(dry)
+            );
+        }
     }
 
     #[test]

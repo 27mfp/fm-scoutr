@@ -369,6 +369,7 @@ pub fn domain_for(name: &str) -> ActionDomain {
         | "game_staff_responsibility_assign"
         | "game_staff_adverts_manage"
         | "game_staff_advert_place"
+        | "game_staff_advert_applicants"
         | "game_staff_hire"
         | "game_staff_dismiss"
         | "save_staff_list"

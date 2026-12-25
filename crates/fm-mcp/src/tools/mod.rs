@@ -1099,6 +1099,14 @@ pub const TOOLS: &[Tool] = &[
         run: game_club::staff_advert_place,
     },
     Tool {
+        name: "game_staff_advert_applicants",
+        title: "Review staff advert applicants",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: crate::game::advert_applicants::run,
+    },
+    Tool {
         name: "game_staff_dismiss",
         title: "Dismiss or mutually terminate staff",
         backend: Backend::GameBridge,

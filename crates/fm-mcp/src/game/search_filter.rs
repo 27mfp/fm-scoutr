@@ -82,7 +82,36 @@ fn dispatch(event: (u32, &str), name: Option<&str>) -> Result<Value, ToolError> 
     Ok(sent)
 }
 
-fn read_report_label() -> Result<Value, ToolError> {
+/// The first bound player rows the report's table shows, in rendered order. This is the only
+/// filter-state readback available without a value binding: the edit-search button label stays
+/// `Edit Search` whether or not a saved filter is active.
+fn table_signature(root: &str) -> Result<Value, ToolError> {
+    let tables = ui::shown(json!({ "name": "playertable", "under": root, "limit": 8 }))?;
+    let table = tables.first();
+    if tables.len() > 1 {
+        return Err(ToolError::new(
+            Code::NotConfirmed,
+            Backend::GameBridge,
+            "the Player database shows more than one player table",
+            "Inspect the game screen and retry; the visible rows cannot be attributed to one table.",
+        ));
+    }
+    let scope = table.map_or(root, |t| t.path.as_str());
+    let names: Vec<String> = ui::shown(json!({ "type": "SIText", "under": scope, "limit": 200 }))?
+        .into_iter()
+        .filter(|el| {
+            el.name.as_deref() == Some("primary-text") && el.under("player-name-button-template")
+        })
+        .filter_map(|el| ui::plain(&el))
+        .collect();
+    Ok(json!({
+        "table_visible": table.is_some(),
+        "rows_shown": names.len(),
+        "first_rows": names.iter().take(5).cloned().collect::<Vec<_>>(),
+    }))
+}
+
+fn read_report_state() -> Result<Value, ToolError> {
     let root = ui::find(json!({ "name": "PlayerSearchReport", "limit": 3 }))?
         .into_iter()
         .find(|el| el.shown)
@@ -98,9 +127,11 @@ fn read_report_label() -> Result<Value, ToolError> {
         .into_iter()
         .find(|el| el.under("button-primary-label"))
         .and_then(|el| ui::plain(&el));
+    let table = table_signature(&root.path)?;
     Ok(json!({
         "panel": "PlayerSearchReport",
         "edit_search_label": label,
+        "table": table,
     }))
 }
 
@@ -189,7 +220,7 @@ pub fn player_search_filter(arguments: &Value) -> ToolResult {
             "Call game_player_search first to open the Player database, then retry.",
         ));
     }
-    let before = read_report_label()?;
+    let before = read_report_state()?;
     let mut sent = Vec::with_capacity(plan.len());
     for (id, event_name, event_name_value) in &plan {
         let reply = dispatch((*id, event_name), event_name_value.as_deref())?;
@@ -201,12 +232,18 @@ pub fn player_search_filter(arguments: &Value) -> ToolResult {
         }));
     }
     pause();
-    let after = read_report_label()?;
-    let changed = before["edit_search_label"] != after["edit_search_label"];
+    let after = read_report_state()?;
+    let label_changed = before["edit_search_label"] != after["edit_search_label"];
+    let table_changed = before["table"] != after["table"];
+    let changed = label_changed || table_changed;
     let readback = json!({
         "panel": "PlayerSearchReport",
         "edit_search_label_before": before["edit_search_label"],
         "edit_search_label_after": after["edit_search_label"],
+        "table_before": before["table"],
+        "table_after": after["table"],
+        "label_changed": label_changed,
+        "table_changed": table_changed,
         "changed": changed,
     });
     let mut reply = json!({
@@ -223,7 +260,7 @@ pub fn player_search_filter(arguments: &Value) -> ToolResult {
     });
     if !changed {
         reply["note"] = json!(
-            "The game accepted the saved-filter event(s); the Player database edit-search label did not change, so the saved filter state is not independently confirmed."
+            "The game accepted the saved-filter event(s); neither the edit-search label nor the visible player rows changed, so the saved filter state is not independently confirmed. Saving stores the current filter without changing it; load and reset are the actions that change the rows."
         );
     }
     Ok(reply)
@@ -346,6 +383,91 @@ mod tests {
     }
 
     #[test]
+    fn table_readback_reports_unchanged_and_changed_rows() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        for changed in [false, true] {
+            let flip = Arc::new(AtomicBool::new(false));
+            let state = flip.clone();
+            let srv = ScriptedServer::start(move |line| {
+                let q: Value = serde_json::from_str(line).unwrap();
+                let result = match q["op"].as_str().unwrap() {
+                    "game_state" => {
+                        json!({"phase": "in_game", "is_live_match": false, "open_panels": ["PlayerSearchReport"]})
+                    }
+                    "send_event" => {
+                        if changed {
+                            state.store(true, Ordering::SeqCst);
+                        }
+                        json!({"dispatched": true, "event_id": q["event_id"], "target": {"type": "Human", "candidates": 1}})
+                    }
+                    "ui_find" if q["name"] == json!("playertable") => json!({"matches": [
+                        {"path": "0/1/9", "shown": true, "type": "Panel", "name": "playertable", "ancestors": []}
+                    ]}),
+                    "ui_find" if q["type"] == json!("SIText") => {
+                        let rows: Vec<Value> = if state.load(Ordering::SeqCst) {
+                            vec!["Hugo Lloris"]
+                        } else {
+                            vec!["Robert Lewandowski"]
+                        }
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, name)| {
+                            json!({
+                                "path": format!("0/1/9/{i}"),
+                                "shown": true,
+                                "type": "SIText",
+                                "name": "primary-text",
+                                "text": name,
+                                "ancestors": ["player-name-button-template"]
+                            })
+                        })
+                        .chain([json!({
+                            "path": "0/1/2",
+                            "shown": true,
+                            "type": "SIText",
+                            "name": "label",
+                            "text": "Edit Search",
+                            "ancestors": ["button-primary-label"]
+                        })])
+                        .collect();
+                        json!({"matches": rows})
+                    }
+                    "ui_find" => json!({"matches": [
+                        {"path": "0/1", "shown": true, "type": "Panel", "name": "PlayerSearchReport", "ancestors": []}
+                    ]}),
+                    op => panic!("unexpected op {op}"),
+                };
+                json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+            });
+            let _env = BridgeEnv::set(srv.addr());
+            let out = engine::execute(
+                "game_player_search_filter",
+                &json!({"action": "load", "scope": "filter", "name": "Targets", "apply": true}),
+            )
+            .unwrap();
+            crate::tools::assert_reply_declared("game_player_search_filter", &out);
+            assert_eq!(out["readback"]["table_changed"], json!(changed));
+            assert_eq!(out["readback"]["label_changed"], json!(false));
+            assert_eq!(out["verified"], json!(changed));
+            assert_eq!(
+                out["readback"]["table_before"]["first_rows"],
+                json!(["Robert Lewandowski"])
+            );
+            assert_eq!(
+                out["readback"]["table_after"]["first_rows"],
+                json!([if changed {
+                    "Hugo Lloris"
+                } else {
+                    "Robert Lewandowski"
+                }])
+            );
+            if !changed {
+                assert!(out["note"].as_str().is_some());
+            }
+        }
+    }
+
+    #[test]
     fn apply_dispatches_expected_events_and_values_after_opening_player_search() {
         let sent = Arc::new(Mutex::new(Vec::new()));
         let log = sent.clone();
@@ -359,6 +481,7 @@ mod tests {
                     log.lock().unwrap().push(q.clone());
                     json!({"dispatched": true, "event_id": q["event_id"], "target": {"type": "Human", "candidates": 1}})
                 }
+                "ui_find" if q["name"] == json!("playertable") => json!({"matches": []}),
                 "ui_find" => json!({"matches": [
                     {"path": "0/1", "shown": true, "type": "Panel", "name": "PlayerSearchReport", "ancestors": []},
                     {"path": "0/1/2", "shown": true, "type": "SIText", "name": "label", "text": "Edit Search", "ancestors": ["button-primary-label"]}

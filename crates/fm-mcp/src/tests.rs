@@ -236,6 +236,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_staff_responsibilities_set",
             "game_staff_responsibility_assign",
             "game_staff_advert_place",
+            "game_staff_advert_applicants",
             "game_staff_dismiss",
             "game_staff_hire",
             "game_squad_dynamics_read",

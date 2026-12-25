@@ -1,6 +1,7 @@
 //! The game bridge backend: the transport to the FmAgent plugin, and the flows composed in Rust over
 //! its primitives (ADR 0011).
 
+pub(crate) mod advert_applicants;
 pub(crate) mod adverts;
 pub(crate) mod advice;
 pub(crate) mod agent;

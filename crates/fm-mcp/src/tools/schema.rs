@@ -3000,6 +3000,15 @@ pub fn list() -> Vec<Value> {
             json!([]),
         ),
         tool_requiring(
+            "game_staff_advert_applicants",
+            "Review the managed club's advert applicants from the native DebugJobCandidatesInfo property, \
+             or dispatch one interview, selection or contract-decision event against a verified applicant \
+             index. Fail-closed: nothing is sent while the game delivers no countable applicant list. \
+             Dispatch confirms delivery only: the game's payload grammar for these events is unverified.",
+            json!({"action":{"type":"string","description":"review is read-only; the other actions preview unless apply is true.","enum":["review","offer_interview","contract_decision","select"],"default":"review"},"candidate_index":{"type":"integer","minimum":0,"description":"0-based applicant index from action review; required for the write actions."},"expect_candidates":{"type":"integer","minimum":0,"description":"Optional count guard against the listed applicants."}}),
+            json!([]),
+        ),
+        tool_requiring(
             "game_cup_draw",
             "Open the available cup draw, start it, draw the next team, or draw all. Each dispatch is sent only once and confirmed separately.",
             json!({"action":{"type":"string","description":"One operation only; writes are previewed unless apply is true.","enum":["open","start","next_team","draw_all"]}}),
@@ -5066,6 +5075,15 @@ pub fn output(name: &str) -> Value {
             "removed":{"type":"string"},"summary":{"type":"object","properties":{
                 "created":{"type":"integer"},"total_listings":{"type":"integer"},"owner_verified":{"type":"boolean"}
             }}
+        }),
+        "game_staff_advert_applicants" => json!({
+            "tool":{"type":"string"},"action":{"type":"string"},"dry_run":{"type":"boolean"},
+            "applied":{"type":"boolean"},"dispatched":{"type":"boolean"},"verified":{"type":"boolean"},
+            "candidate_index":{"type":"integer"},"candidates":{"type":"object"},
+            "candidates_before":{"type":"object"},"candidates_after":{"type":"object"},
+            "event_id":{"type":"integer"},"event_name":{"type":"string"},
+            "target":{"type":"array","items":{"type":"string"}},"dispatch":{"type":"object"},
+            "next_step":{"type":"string"},"note":{"type":"string"}
         }),
         "game_staff_read" | "game_staff_search" => json!({
             "panel":{"type":"string"},"staff":{"type":"array","items":{"type":"object"}},
