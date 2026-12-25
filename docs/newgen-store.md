@@ -95,6 +95,22 @@ after, and after restore. The tests exercise SQLite and actual synthetic
 PNGs/XML; they do not prove FM 27.2.1 renders the result. No redistribution
 of any third-party graphics is implied.
 
+### Offline end-to-end check (2026-12-25)
+
+Using the untouched `scoutr-tmp-benfica.fm` snapshot (save_name `Miguel Paulo -
+Benfica (v02)`, build `27.1.1+2511875`, 46,966 players) in a temporary catalog,
+a synthetic male pack and a roster with the two `Regenerated = true` holdout
+NewGens (Rhys Davies `2002082000`, Felix Mattmüller `2002081289`):
+`newgen_scan` verified 2/46,966 players (`unknown: 46,964`), facepack import
+indexed 2 PNGs, `newgen_assign_all` assigned both, and `newgen_sync --apply`
+wrote `config.xml` with `r-2002081289/portrait` and `r-2002082000/portrait`
+(hash `1f1a1373…`). A third PNG (`a003.png`) was added and re-imported
+(indexing 3 PNGs), assigned to Rhys Davies with `replace:true`; a second sync
+created the previous-XML backup (`1f1a1373…`). `newgen_restore` preview and
+`--apply` restored that previous XML (hash `1f1a1373…`, backup `b55ca902…`).
+No save file was modified. The in-game view check with the same pack and a
+real-player control is recorded in [newgen-evidence.md](newgen-evidence.md).
+
 ## Find a local facepack first
 
 In the desktop NewGens tab, choose **Find local NewGen pack**. It searches

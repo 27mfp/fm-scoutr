@@ -123,10 +123,34 @@ refused as `target_not_report_header` and two-call handshake enforced):
   `IsPersonFemale = false`.
 - Female NewGen player: `Regenerated = true`, `IsPersonFemale = true`.
 
+Holdout checks (2026-12-24/25):
+- Untouched `scoutr-tmp-benfica.fm` (save_name `Miguel Paulo - Benfica (v02)`, build `27.1.1+2511875`, in-game 2029-12-02):
+  `newgen_evidence` returned `Regenerated = true`, `IsPersonFemale = false` for Rhys
+  Davies (`UniqueId 2002082000`) and Felix Mattmüller (`UniqueId 2002081289`), while
+  Mason Mount (`28103590`), Jacob Ambæk (`2000391038`), Zé Lucas (`2000443913`),
+  João Silva (`2000549940`) and Francisco Wang (`2000549946`) returned explicit
+  `Regenerated = false`, `IsPersonFemale = false`. High numeric IDs alone did not
+  predict the flag.
+- Untouched `Miguel Paulo - Benfica (v03).fm` (build `27.0.0+2486695`, in-game
+  2027-01-03): sampled real and youth players (Vangelis Pavlidis, Diogo Ferreira,
+  Francisco Wang, Hugo Gomes, Daniel Banjaqui, José Neto, Gabriel Índio, Miguel
+  Figueiredo, Rafael Quintas, Anísio Cabral, Isaac Ferreira) returned explicit
+  `Regenerated = false`, `IsPersonFemale = false`; no `true` NewGen was observed in
+  that early-save sample.
+
+- In-game portrait view (2026-12-25): an isolated 1920×1080 English session on a
+  disposable copy of `scoutr-tmp-benfica.fm` opened Rhys Davies, Felix Mattmüller
+  and real-player control Mason Mount with a synthetic dedicated pack mapping
+  `r-2002081289/portrait` and `r-2002082000/portrait` in `graphics/Scoutr E2E Test`,
+  then repeated the same three screenshots without the pack. In the portrait/header
+  crop (`683×269+8+43`) the mapped players differed by 2,764 and 3,666 pixels while
+  the real-player control differed by 15 pixels (rendering noise), showing the
+  mapped NewGen portraits rendered and the real-player control stayed unchanged.
+  The temporary graphics folder was removed after the session; no save was modified.
+
 Remaining gates before flipping `calibrated` or `eligible_for_manifest`:
-repeat against untouched holdout saves (including real women's-football
-controls and earlier builds) and verify one `r-<person UID>` portrait reload
-in game while confirming real-player controls remain unchanged.
+repeat against holdout saves with real women's-football controls and replace the
+manually attested roster with automatic classification.
 
 ### Reproduce safely in FM27
 
