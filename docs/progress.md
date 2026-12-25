@@ -105,7 +105,7 @@ The later unemployment test does not change that result. For [#158](https://gith
 
 | Area | Weight | Rows | Points | Coverage |
 |---|---|---|---|---|
-| Career and navigation | 10% | 19 | 16.5 | 87% |
+| Career and navigation | 10% | 19 | 16 | 84% |
 | Tactics | 15% | 24 | 22.5 | 94% |
 | Recruitment | 15% | 47 | 40.5 | 86% |
 | Squad | 15% | 25 | 23.5 | 94% |
@@ -114,9 +114,9 @@ The later unemployment test does not change that result. For [#158](https://gith
 | Staff | 5% | 8 | 7 | 88% |
 | Training | 10% | 11 | 10.5 | 95% |
 | National team | 5% | 4 | 2.5 | 62% |
-| **Total (weighted)** | 100% | 165 | 147 | **90%** |
+| **Total (weighted)** | 100% | 165 | 147 | **89%** |
 
-**Reconciliation (2026-12-25):** two rows promoted to `done` with live evidence from the isolated 1920×1080 English runs on FM27 build `27314995` — *Start a new career* (three careers created through Advanced Setup: NWSL, Premier League and BWSL) and *Read work permit / GBE status and apply or appeal* (signing a foreign free agent made FM27 grant the permit itself; the card has no apply/appeal control and appeals arrive as GBE inbox items). The matrix is **165 rows** (129 done, 36 partial, 0 missing; weighted **90%**).
+**Reconciliation (2026-12-25):** two rows promoted to `done` with live evidence from the isolated 1920×1080 English runs on FM27 build `27314995` — *Start a new career* (three careers created through Advanced Setup: NWSL, Premier League and BWSL) and *Read work permit / GBE status and apply or appeal* (signing a foreign free agent made FM27 grant the permit itself; the card has no apply/appeal control and appeals arrive as GBE inbox items). The matrix is **165 rows** (129 done, 36 partial, 0 missing; weighted **89%**).
 
 **Why the remaining 36 partial rows are partial:**
 - **FM27 exposes no control or state the tools can use:** tactic slot rename (unexposed dropdown); throw-in set-piece takers (no `taker-button`); MLS waiver claim (the dialog is accepted, the player stays listed and the save is unchanged); staff advert removal and applicant review (no remove button, `DebugJobCandidatesInfo` does not open); Follow/Favourite on a player report (absent from the captured menu); the inbox important star (does not change); saved Player database filters (store/restore has no observable effect); fixture scouting (the event dispatches, nothing changes); opponent directional goals/assists and set-piece zone totals; national-team job offers (no vacancy in 17 monthly checks); national-pool cross-screen identity comparison.
