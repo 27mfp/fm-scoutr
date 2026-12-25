@@ -3614,10 +3614,13 @@ mod advanced_club {
     const CLUB_HEADER_NAME: &str = "IconAndName";
     const NEXT_ANCESTOR: &str = "ClubNext";
 
-    /// The gender row labels, keyed into `label_ids.rs` (ADR 0013): they match in Portuguese and
-    /// English now, and in every captured language once `tools/lang/label_ids.py` gives them ids.
-    const MEN_LABELS: [&str; 2] = ["Homens", "Men"];
-    const WOMEN_LABELS: [&str; 2] = ["Mulheres", "Women"];
+    /// The gender row labels (ADR 0013). "Homens"/"Mulheres" and "Men"/"Women" are keys into
+    /// `label_ids.rs` with no captured id yet, so they match in Portuguese and English. FM27's
+    /// team choice screen draws the possessive form ("Men's" / "Women's"); no id can be captured
+    /// for those yet either, because `tools/lang/literals.py` stops at this file's first
+    /// `#[cfg(test)]` and never reaches this module.
+    const MEN_LABELS: [&str; 3] = ["Homens", "Men", "Men's"];
+    const WOMEN_LABELS: [&str; 3] = ["Mulheres", "Women", "Women's"];
 
     /// Which gender a gender row's (or the header's `GenderSwitch`) label names, through the
     /// game's string table. The gender level itself is told by structure ([`gender_level`]).
@@ -6535,6 +6538,18 @@ mod tests {
         assert_eq!(out["gender"], json!("Homens"));
         assert_eq!(out["league"], json!("National League"));
 
+        // The same, with the possessive header FM27 draws for a women's league: asking for
+        // women's is accepted because the header now reads as women's.
+        restart(&screen);
+        screen.lock().unwrap().header = (
+            "Women's".into(),
+            "Gibraltar".into(),
+            "National League".into(),
+        );
+        let out = choose_club(&json!({ "gender": "women" })).unwrap();
+        assert_eq!(out["gender"], json!("Women's"));
+        assert_eq!(out["league"], json!("National League"));
+
         // Finding 2: the dropdown must show the gender picked, not only the nation and league.
         restart(&screen);
         {
@@ -6574,6 +6589,23 @@ mod tests {
         // English, in either order the game might list them.
         let en = rows(&["Women", "Men"]);
         assert_eq!(advanced_club::gender_row(&en, Some(MENS), MENS).unwrap(), 1);
+        // FM27's team choice screen draws the possessive form, alone for a one-gender nation.
+        let possessive = rows(&["Women's"]);
+        assert_eq!(
+            advanced_club::gender_row(&possessive, Some(WOMENS), MENS).unwrap(),
+            0
+        );
+        // Women's first: the men-first positional fallback would pick the wrong row here, so
+        // these pin the possessive labels themselves.
+        let reversed = rows(&["Women's", "Men's"]);
+        assert_eq!(
+            advanced_club::gender_row(&reversed, Some(WOMENS), MENS).unwrap(),
+            0
+        );
+        assert_eq!(
+            advanced_club::gender_row(&reversed, Some(MENS), MENS).unwrap(),
+            1
+        );
         // No label id yet: men's first, as the league tabs.
         let nl = rows(&["Mannen", "Vrouwen"]);
         assert_eq!(

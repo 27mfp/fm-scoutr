@@ -1056,9 +1056,11 @@ words (with `ui_bindings` resolving subtab `ActionID`s, `ActionResponseValue` Fo
   through `label_ids.rs`, while "Terminar conversa" / "End Conversation" has no label id
   and falls back to its literal text (with `continue-text` as the structural exit);
 - the gender rows of the Advanced Setup team choice screen's league dropdown ("Homens" /
-  "Mulheres", `profile.rs` `advanced_club`): keys into `label_ids.rs` with no captured id yet, so
-  they match in Portuguese and English. The level is found by structure, and in any other
-  language the row is taken by its place (men's first) until a capture gives the labels ids;
+  "Mulheres", and the possessive "Men's" / "Women's" FM27 draws on that screen, `profile.rs`
+  `advanced_club`): keys into `label_ids.rs` with no captured id yet, so they match in Portuguese
+  and English. No id can be captured for them yet because `tools/lang/literals.py` stops at the
+  first `#[cfg(test)]` in `profile.rs` and never scans the module. The level is found by
+  structure, and in any other language the row is taken by its place (men's first);
 - two MLS player-action entries (`mls.rs` `game_mls_salary_cap_adjust` and
   `game_mls_waiver_claim`): `Adjust Salary Cap Impact` / `Ajustar impacto do tecto salarial` and
   `Claim Player From Waivers` / `Recrutar Jogadores dos Dispensados`. They are built dynamically
