@@ -199,6 +199,203 @@ fn verify(db: &rusqlite::Connection, roster: &Roster) -> Result<(usize, Players)
     Ok((count, players))
 }
 
+/// One live flag observation for a person: the public graphics id and the two binding flags
+/// read from the game (`game_newgen_flags`). An absent flag is not a classification.
+#[derive(Clone, Copy, Debug)]
+pub struct FlagRow {
+    pub unique_id: u32,
+    pub is_newgen: Option<bool>,
+    pub is_person_female: Option<bool>,
+}
+
+/// Builds the trusted roster from live NewGen flags and the catalog's name and birth date for
+/// each positively classified person, so the roster no longer has to be attested by hand. The
+/// catalog and roster paths are the host's, never tool arguments. Only people the game flagged
+/// as regenerated enter the roster; rows without a boolean flag are not classifications.
+pub fn write_roster(
+    catalog: &Path,
+    roster_file: &Path,
+    snapshot: i64,
+    profile: &str,
+    pack_sex: &str,
+    flags: &[FlagRow],
+    replace: bool,
+    apply: bool,
+) -> Result<Value> {
+    let profile = profile.trim();
+    if profile.is_empty() || profile.len() > 128 {
+        return Err("profile must be 1 to 128 characters".into());
+    }
+    if !matches!(pack_sex, "male" | "female") {
+        return Err("pack_sex must be male or female".into());
+    }
+    if roster_file == catalog
+        || (roster_file.exists()
+            && catalog.exists()
+            && std::fs::canonicalize(roster_file)? == std::fs::canonicalize(catalog)?)
+    {
+        return Err("the roster path is the catalog; refusing to overwrite it".into());
+    }
+    let db = Catalog::open_read_only(catalog)?;
+    let (career, build): (String, String) = db
+        .connection
+        .query_row(
+            "SELECT save_name,build FROM snapshots WHERE id=?",
+            [snapshot],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .ok_or("unknown snapshot")?;
+    let mut positives: BTreeMap<u32, bool> = BTreeMap::new();
+    let mut seen: BTreeSet<u32> = BTreeSet::new();
+    let mut classified = 0usize;
+    for row in flags {
+        if row.unique_id == 0 {
+            return Err("invalid person UID".into());
+        }
+        if !seen.insert(row.unique_id) {
+            return Err("duplicate roster person UID".into());
+        }
+        let Some(is_newgen) = row.is_newgen else {
+            continue;
+        };
+        classified += 1;
+        if !is_newgen {
+            continue;
+        }
+        let Some(female) = row.is_person_female else {
+            return Err("a regenerated person arrived without the female flag".into());
+        };
+        positives.insert(row.unique_id, female);
+    }
+    if classified == 0 {
+        return Err("no row carried a boolean flag; nothing was classified".into());
+    }
+    if positives.is_empty() {
+        return Err("no person was classified as a NewGen in these flags".into());
+    }
+    let dict: Vec<u8> = db.connection.query_row(
+        "SELECT dictionary FROM imported_tables WHERE name='players' AND save_id=?",
+        [snapshot],
+        |r| r.get(0),
+    )?;
+    let mut decoder = zstd::bulk::Decompressor::with_dictionary(&dict)?;
+    let mut statement = db
+        .connection
+        .prepare("SELECT unique_id,name,payload_bytes,payload FROM players WHERE save_id=?")?;
+    let mut rows = statement.query([snapshot])?;
+    let mut found: BTreeMap<u32, (String, String)> = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let Some(id) = row.get::<_, Option<u32>>(0)? else {
+            continue;
+        };
+        if !positives.contains_key(&id) {
+            continue;
+        }
+        let size = usize::try_from(row.get::<_, i64>(2)?)?;
+        if !(1..=crate::MAX_ROW_BYTES).contains(&size) {
+            return Err("invalid player payload length".into());
+        }
+        let data = decoder.decompress(row.get_ref(3)?.as_blob()?, size)?;
+        if data.len() != size {
+            return Err("truncated player".into());
+        }
+        #[derive(Deserialize)]
+        struct Bio {
+            unique_id: u32,
+            name: String,
+            birth_date: String,
+        }
+        let bio: Bio = serde_json::from_slice(&data)?;
+        let name: String = row.get(1)?;
+        if bio.unique_id != id || bio.name != name {
+            return Err("catalog projection does not match archived person".into());
+        }
+        found.insert(id, (name, bio.birth_date));
+    }
+    // A screen binds staff too, and the roster is a player roster: a flagged person the catalog
+    // holds as staff is reported and left out. A flagged person in neither table is refused,
+    // because that is also the shape of a graphics id that differs from the save's unique id.
+    let mut staff_uids: Vec<u32> = Vec::new();
+    if found.len() != positives.len() {
+        let mut statement = db
+            .connection
+            .prepare("SELECT unique_id FROM staff WHERE save_id=?")?;
+        let staff: BTreeSet<u32> = statement
+            .query_map([snapshot], |row| row.get::<_, Option<u32>>(0))?
+            .collect::<rusqlite::Result<Vec<Option<u32>>>>()?
+            .into_iter()
+            .flatten()
+            .collect();
+        for id in positives.keys() {
+            if found.contains_key(id) {
+                continue;
+            }
+            if staff.contains(id) {
+                staff_uids.push(*id);
+            } else {
+                return Err(format!(
+                    "classified person {id} is absent from this snapshot's players and staff"
+                )
+                .into());
+            }
+        }
+    }
+    let players: Vec<Value> = positives
+        .iter()
+        .filter(|(id, _)| found.contains_key(id))
+        .map(|(id, female)| {
+            let (name, birth_date) = &found[id];
+            json!({
+                "unique_id": id,
+                "name": name,
+                "birth_date": birth_date,
+                "is_newgen": true,
+                "is_person_female": female,
+            })
+        })
+        .collect();
+    if players.is_empty() {
+        return Err("no classified player is in this snapshot".into());
+    }
+    let roster = json!({
+        "profile": profile,
+        "career": career,
+        "snapshot": snapshot,
+        "build": build,
+        "pack_sex": pack_sex,
+        "players": players,
+    });
+    let bytes = serde_json::to_vec(&roster)?;
+    let digest = hash(&bytes);
+    let existing = files::existing(roster_file)?;
+    let would_change = existing.as_deref() != Some(bytes.as_slice());
+    let requires_replace = would_change && existing.is_some();
+    if apply && would_change {
+        if existing.is_some() && !replace {
+            return Err("a different roster already exists; pass replace to overwrite it".into());
+        }
+        let parent = roster_file
+            .parent()
+            .ok_or("the roster needs a parent folder")?;
+        files::atomic(parent, roster_file, &bytes, false)?;
+    }
+    Ok(json!({
+        "applied": apply && would_change,
+        "would_change": would_change,
+        "requires_replace": requires_replace,
+        "classified": classified,
+        "newgen": players.len(),
+        "female_newgen": players
+            .iter()
+            .filter(|row| row["is_person_female"] == json!(true))
+            .count(),
+        "skipped_staff": staff_uids,
+        "snapshot": snapshot,
+        "sha256": digest,
+    }))
+}
+
 fn checked<'a>(state: &'a State, p: &Player) -> Result<Option<&'a Assignment>> {
     let Some(a) = state.bindings.get(&p.identity) else {
         return Ok(None);

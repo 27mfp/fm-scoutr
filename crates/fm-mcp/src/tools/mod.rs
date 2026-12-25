@@ -1828,6 +1828,14 @@ pub const TOOLS: &[Tool] = &[
         run: newgen::scan,
     },
     Tool {
+        name: "save_newgen_roster",
+        title: "Build a NewGen roster from live flags",
+        backend: Backend::SaveReader,
+        read_only: false,
+        destructive: false,
+        run: newgen::roster,
+    },
+    Tool {
         name: "save_newgen_list",
         title: "List verified NewGen portraits",
         backend: Backend::SaveReader,

@@ -723,3 +723,214 @@ fn discovery_without_template_still_allows_valid_sync_and_legacy_state() {
     let old: State = serde_json::from_str(r#"{"images":{},"bindings":{}}"#).unwrap();
     assert!(!old.discovered);
 }
+
+#[test]
+fn a_roster_is_built_from_live_flags_and_the_catalog() {
+    let f = Fixture::new();
+    let roster = f.root.path().join("built.json");
+    let flags = [
+        FlagRow {
+            unique_id: 20,
+            is_newgen: Some(true),
+            is_person_female: Some(false),
+        },
+        FlagRow {
+            unique_id: 21,
+            is_newgen: Some(true),
+            is_person_female: Some(true),
+        },
+        FlagRow {
+            unique_id: 2002400001,
+            is_newgen: Some(false),
+            is_person_female: Some(false),
+        },
+        FlagRow {
+            unique_id: 999,
+            is_newgen: None,
+            is_person_female: None,
+        },
+    ];
+    let preview = write_roster(
+        &f.db, &roster, f.snapshot, "built", "male", &flags, false, false,
+    )
+    .unwrap();
+    assert_eq!(preview["classified"], 3);
+    assert_eq!(preview["newgen"], 2);
+    assert_eq!(preview["female_newgen"], 1);
+    assert!(!roster.exists(), "a preview writes nothing");
+    let applied = write_roster(
+        &f.db, &roster, f.snapshot, "built", "male", &flags, false, true,
+    )
+    .unwrap();
+    assert_eq!(applied["applied"], true);
+    let written: Value = serde_json::from_slice(&fs::read(&roster).unwrap()).unwrap();
+    assert_eq!(written["career"], "Synthetic");
+    assert_eq!(written["build"], "test");
+    assert_eq!(written["players"].as_array().unwrap().len(), 2);
+    // The roster the flags produced is accepted by the ordinary scan.
+    let scan = run(&f.db, &f.pack, &roster, f.snapshot, Action::Scan, false).unwrap();
+    assert_eq!(scan["verified"], 2);
+    // A different roster needs explicit consent.
+    let err = write_roster(
+        &f.db, &roster, f.snapshot, "other", "male", &flags, false, true,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("replace"));
+    write_roster(
+        &f.db, &roster, f.snapshot, "other", "male", &flags, true, true,
+    )
+    .unwrap();
+    // Refusals: nothing positive, an unclassified-only batch, and a person absent from the save.
+    let none = [FlagRow {
+        unique_id: 20,
+        is_newgen: Some(false),
+        is_person_female: Some(false),
+    }];
+    assert!(write_roster(&f.db, &roster, f.snapshot, "x", "male", &none, true, false).is_err());
+    let unclassified = [FlagRow {
+        unique_id: 20,
+        is_newgen: None,
+        is_person_female: None,
+    }];
+    assert!(
+        write_roster(
+            &f.db,
+            &roster,
+            f.snapshot,
+            "x",
+            "male",
+            &unclassified,
+            true,
+            false
+        )
+        .is_err()
+    );
+    let missing = [FlagRow {
+        unique_id: 999,
+        is_newgen: Some(true),
+        is_person_female: Some(false),
+    }];
+    assert!(
+        write_roster(
+            &f.db, &roster, f.snapshot, "x", "male", &missing, true, false
+        )
+        .is_err()
+    );
+    // A flagged person the catalog holds as staff is reported and left out of the roster.
+    {
+        let mut c = Catalog::open(&f.db).unwrap();
+        let tx = c.connection.transaction().unwrap();
+        insert_table(
+            &tx,
+            schema::table("staff").unwrap(),
+            f.snapshot,
+            &[json!({"uid":50,"unique_id":500,"name":"Coach","club_uid":5}).to_string()],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    let with_staff = [
+        FlagRow {
+            unique_id: 20,
+            is_newgen: Some(true),
+            is_person_female: Some(false),
+        },
+        FlagRow {
+            unique_id: 500,
+            is_newgen: Some(true),
+            is_person_female: Some(false),
+        },
+    ];
+    let staff_roster = f.root.path().join("staff.json");
+    let built = write_roster(
+        &f.db,
+        &staff_roster,
+        f.snapshot,
+        "built",
+        "male",
+        &with_staff,
+        false,
+        true,
+    )
+    .unwrap();
+    assert_eq!(built["skipped_staff"], json!([500]));
+    assert_eq!(built["newgen"], 1);
+    let written: Value = serde_json::from_slice(&fs::read(&staff_roster).unwrap()).unwrap();
+    assert_eq!(written["players"].as_array().unwrap().len(), 1);
+    assert_eq!(written["players"][0]["unique_id"], 20);
+    // A conflicting second row for the same person is a duplicate, not a positive.
+    let duplicate = [
+        FlagRow {
+            unique_id: 20,
+            is_newgen: Some(true),
+            is_person_female: Some(false),
+        },
+        FlagRow {
+            unique_id: 20,
+            is_newgen: Some(false),
+            is_person_female: Some(false),
+        },
+    ];
+    let err = write_roster(
+        &f.db,
+        &staff_roster,
+        f.snapshot,
+        "x",
+        "male",
+        &duplicate,
+        true,
+        false,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("duplicate"));
+    // A positive row without the female flag, and a zero UID, are refused.
+    let no_female = [FlagRow {
+        unique_id: 20,
+        is_newgen: Some(true),
+        is_person_female: None,
+    }];
+    let err = write_roster(
+        &f.db,
+        &staff_roster,
+        f.snapshot,
+        "x",
+        "male",
+        &no_female,
+        true,
+        false,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("female"));
+    let zero = [FlagRow {
+        unique_id: 0,
+        is_newgen: Some(true),
+        is_person_female: Some(false),
+    }];
+    assert!(
+        write_roster(
+            &f.db,
+            &staff_roster,
+            f.snapshot,
+            "x",
+            "male",
+            &zero,
+            true,
+            false
+        )
+        .is_err()
+    );
+    // The roster path may not be the catalog itself.
+    assert!(
+        write_roster(
+            &f.db,
+            &f.db,
+            f.snapshot,
+            "x",
+            "male",
+            &with_staff,
+            true,
+            true
+        )
+        .is_err()
+    );
+}

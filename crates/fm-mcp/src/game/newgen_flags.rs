@@ -1,6 +1,6 @@
 //! Automatic NewGen classification (#313): reads the NewGen flags the game binds on
-//! `FM.UI.PersonReference` records. Assembling the trusted roster from these rows plus the
-//! catalog is the remaining step; until then the roster is still the attested JSON.
+//! `FM.UI.PersonReference` records. `save_newgen_roster` turns these rows into the trusted
+//! roster.
 use super::{bridge, scouting};
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 use serde_json::{Value, json};

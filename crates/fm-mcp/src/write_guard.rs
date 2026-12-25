@@ -317,7 +317,8 @@ fn native_flag(name: &str, arguments: &Value) -> NativeFlag {
         | "save_newgen_assign"
         | "save_newgen_assign_all"
         | "save_newgen_sync"
-        | "save_newgen_restore" => NativeFlag::ApplyDryRun,
+        | "save_newgen_restore"
+        | "save_newgen_roster" => NativeFlag::ApplyDryRun,
         _ => NativeFlag::GuardOnly,
     }
 }

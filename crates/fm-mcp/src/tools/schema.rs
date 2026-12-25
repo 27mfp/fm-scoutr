@@ -3847,6 +3847,20 @@ pub fn list() -> Vec<Value> {
             json!(["snapshot"]),
         ),
         tool_requiring(
+            "save_newgen_roster",
+            "Build the trusted NewGen roster from live flags (game_newgen_flags rows) and the catalog's names and birth dates. Only people the game flagged as regenerated enter the roster; rows without a boolean flag are not classifications. Preview by default; apply writes the host's FM_SCOUTR_NEWGEN_ROSTER file, requiring replace to overwrite a different existing roster.",
+            json!({
+                "snapshot": {"type":"integer","minimum":1,"maximum":9_007_199_254_740_991_i64,"description":"Catalog snapshot ID the flags belong to."},
+                "profile": {"type":"string","minLength":1,"maxLength":128,"description":"Stable profile name for this playthrough."},
+                "pack_sex": {"type":"string","enum":["male","female"],"description":"Sex of the pack the roster will be used with."},
+                "flags": {"type":"array","items":{"type":"object","properties":{"unique_id":{"type":["integer","null"]},"is_newgen":{"type":["boolean","null"]},"is_person_female":{"type":["boolean","null"]}}},"description":"Rows from game_newgen_flags: {unique_id, is_newgen, is_person_female}."},
+                "truncated": {"type":"boolean","description":"True when the flag read reported truncated."},
+                "allow_truncated": {"type":"boolean","description":"Accept a truncated flag read; the roster may then miss people."},
+                "replace": {"type":"boolean","description":"Allow overwriting a different existing roster."}
+            }),
+            json!(["snapshot", "profile", "pack_sex", "flags"]),
+        ),
+        tool_requiring(
             "save_newgen_list",
             "List the verified cohort with graphic person UIDs, pool and assigned image. No hidden game attributes.",
             json!({
@@ -3974,6 +3988,14 @@ pub fn output(name: &str) -> Value {
         }),
         "save_undo" => json!({
             "output": {"type": "string"}, "bytes": {"type": "integer"}, "restored": {"type": "array"}
+        }),
+        "save_newgen_roster" => json!({
+            "applied": {"type": "boolean"}, "would_change": {"type": "boolean"},
+            "requires_replace": {"type": "boolean"},
+            "classified": {"type": "integer"}, "newgen": {"type": "integer"},
+            "female_newgen": {"type": "integer"}, "snapshot": {"type": "integer"},
+            "skipped_staff": {"type": "array", "items": {"type": "integer"}},
+            "sha256": {"type": "string"}
         }),
         name if name.starts_with("save_newgen_") => json!({
             "snapshot":{"type":"integer"},"total_players":{"type":"integer"},"verified":{"type":"integer"},

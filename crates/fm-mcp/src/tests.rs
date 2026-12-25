@@ -327,6 +327,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "save_bulk",
             "save_undo",
             "save_newgen_scan",
+            "save_newgen_roster",
             "save_newgen_list",
             "save_newgen_facepack_import",
             "save_newgen_facepack_status",

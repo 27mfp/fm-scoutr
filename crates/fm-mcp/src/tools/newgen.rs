@@ -67,6 +67,75 @@ fn run(args: &Value, action: Action<'_>) -> ToolResult {
     )
     .map_err(|e| invalid(e.to_string()))
 }
+/// `save_newgen_roster`: builds the trusted roster from live NewGen flags (`game_newgen_flags`)
+/// and the catalog's names and birth dates. The catalog and roster paths stay the host's.
+pub(super) fn roster(args: &Value) -> ToolResult {
+    let missing = |message: &str| {
+        ToolError::invalid(
+            message.to_string(),
+            "Pass snapshot, profile, pack_sex and the flags rows from game_newgen_flags.",
+        )
+    };
+    let snapshot = args["snapshot"]
+        .as_i64()
+        .ok_or_else(|| missing("snapshot out of range"))?;
+    let profile = args["profile"]
+        .as_str()
+        .ok_or_else(|| missing("profile is required"))?;
+    let pack_sex = args["pack_sex"]
+        .as_str()
+        .ok_or_else(|| missing("pack_sex is required"))?;
+    let rows = args["flags"]
+        .as_array()
+        .ok_or_else(|| missing("flags is required"))?;
+    let flag = |row: &Value, key: &str| -> Result<Option<bool>, ToolError> {
+        match row.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Bool(value)) => Ok(Some(*value)),
+            Some(_) => Err(missing(&format!("{key} must be a boolean"))),
+        }
+    };
+    let mut flags = Vec::with_capacity(rows.len());
+    for row in rows {
+        let unique_id = row["unique_id"]
+            .as_u64()
+            .and_then(|id| u32::try_from(id).ok());
+        let is_newgen = flag(row, "is_newgen")?;
+        let is_person_female = flag(row, "is_person_female")?;
+        let Some(unique_id) = unique_id else {
+            // An unbound reference carries no uid and no flags: nothing to classify.
+            if is_newgen.is_none() && is_person_female.is_none() {
+                continue;
+            }
+            return Err(missing("a classified row arrived without a person UID"));
+        };
+        flags.push(newgen::FlagRow {
+            unique_id,
+            is_newgen,
+            is_person_female,
+        });
+    }
+    let truncated = args["truncated"].as_bool().unwrap_or(false);
+    if truncated && !args["allow_truncated"].as_bool().unwrap_or(false) {
+        return Err(missing(
+            "the flag read was truncated, so the roster could miss people; raise the flag limit and read again, or pass allow_truncated: true",
+        ));
+    }
+    let replace = args["replace"].as_bool().unwrap_or(false);
+    let apply = args["apply"].as_bool().unwrap_or(false);
+    newgen::write_roster(
+        &location("FM_SCOUTR_NEWGEN_CATALOG")?,
+        &location("FM_SCOUTR_NEWGEN_ROSTER")?,
+        snapshot,
+        profile,
+        pack_sex,
+        &flags,
+        replace,
+        apply,
+    )
+    .map_err(|e| invalid(e.to_string()))
+}
+
 pub(super) fn scan(args: &Value) -> ToolResult {
     run(args, Action::Scan)
 }
@@ -128,12 +197,12 @@ mod tests {
     };
     use serde_json::json;
     #[test]
-    fn nine_guarded_actions_reject_arbitrary_files_and_origin_claims() {
+    fn ten_guarded_actions_reject_arbitrary_files_and_origin_claims() {
         let all: Vec<_> = tools::TOOLS
             .iter()
             .filter(|t| t.name.starts_with("save_newgen_"))
             .collect();
-        assert_eq!(all.len(), 9);
+        assert_eq!(all.len(), 10);
         for t in all {
             assert_eq!(t.backend, Backend::SaveReader);
             for args in [

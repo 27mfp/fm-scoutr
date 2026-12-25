@@ -211,7 +211,7 @@ fn validate_restore(old: &[u8], root: &Path, players: &Players) -> Result<()> {
     Ok(())
 }
 
-fn atomic(root: &Path, dest: &Path, bytes: &[u8], create: bool) -> Result<()> {
+pub(super) fn atomic(root: &Path, dest: &Path, bytes: &[u8], create: bool) -> Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(root)?;
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
@@ -225,7 +225,7 @@ fn atomic(root: &Path, dest: &Path, bytes: &[u8], create: bool) -> Result<()> {
     Ok(())
 }
 
-fn existing(path: &Path) -> Result<Option<Vec<u8>>> {
+pub(super) fn existing(path: &Path) -> Result<Option<Vec<u8>>> {
     match path.symlink_metadata() {
         Ok(_) => Ok(Some(small_file(path, 64 * 1024 * 1024)?)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),

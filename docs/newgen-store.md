@@ -4,7 +4,8 @@ Apply after the evidence resolver. The additional library edges (png,
 roxmltree, tempfile) all use versions already in the workspace lockfile.
 Use `cargo test --locked -p fm-store newgen`.
 
-This phase automates **assignment**, not **classification**. The caller
+The store automates **assignment**; the roster it consumes can be attested by hand
+or built from the flags the game binds (`write_roster`, below). The caller
 provides a trusted, complete, positively verified roster for one snapshot.
 A blank roster classifies nobody. It is unsafe to build one by filtering
 large IDs, missing pictures or clubs' sex. Read [the evidence notes](newgen-evidence.md).
@@ -53,9 +54,25 @@ Example with fictitious observations (replace every value with verified facts):
   Never activate a second map for the same people while an old pack is
   still active in the game. Do not remove the original before testing.
 
+## Building the roster from the game's flags
+
+`fm_store::newgen::write_roster` (tool `save_newgen_roster`) is the second entry point: it takes
+the rows `game_newgen_flags` read from the live game (`unique_id`, `is_newgen`,
+`is_person_female`), keeps only people the game flagged as regenerated, and takes each one's
+name and birth date from the catalog's archived projection (cross-checked against the row).
+The host's roster path is written atomically and only with `apply`; a different existing roster
+needs `replace`, and the roster path may not be the catalog itself. Refusals: a duplicate
+person UID (including a conflicting pair of rows), a regenerated person without the female
+flag, a zero UID, no classified rows, no positive person, a flagged id absent from both the
+players and the staff tables, and a roster path that is the catalog. A flagged person the
+catalog holds as staff is reported in `skipped_staff` and left out, because the roster is a
+player roster. The join key is the graphics id the binding reports; an id shifted onto another
+real person is not detected, which is why `newgen_evidence` keeps `eligible_for_manifest`
+false.
+
 ## Behavior
 
-`fm_store::newgen::run` is the public entry point. All reads and previews
+`fm_store::newgen::run` is the public entry point for the pack actions. All reads and previews
 use the read-only catalog. Only explicit apply creates additive SQLite
 tables. The catalog keeps a per-pack, per-profile, per-career index;
 an ID reused by a different name, date of birth or sex cannot inherit

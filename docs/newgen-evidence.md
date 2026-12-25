@@ -206,10 +206,21 @@ real women, one `is_newgen: true`), and the Player database screen 23 rows. Neit
 `Regenerated` nor `IsPersonFemale` is an IL2CPP member; the values come from the same
 property channels the game itself binds.
 
-Remaining gate before flipping `calibrated` or `eligible_for_manifest`: assemble the
-trusted roster from `game_newgen_flags` plus the catalog's names and birth dates instead
-of the manually attested JSON (the female NewGen `true/true` observation still comes
-from one women's-career snapshot).
+The roster is now built automatically (2026-12-25): `save_newgen_roster` joins the
+`game_newgen_flags` rows with the catalog's names and birth dates and writes the host's
+roster file. Live English on FM27 build `27314995` (catalog of `scoutr-womens-eng-2027b.fm`,
+snapshot 1, 56,690 players): `game_newgen_flags` on the youth candidates page returned all
+16 NewGen ids of the intake among 24 bound people (`truncated: true`), `save_newgen_roster`
+wrote a roster of those 16 (`female_newgen: 16`), and `save_newgen_scan` with it reported
+`verified: 16`. A flagged person the catalog holds as staff is reported in `skipped_staff`
+and left out; a flagged id the catalog does not hold is refused.
+
+`calibrated` and `eligible_for_manifest` stay false on purpose: the graphics id the binding
+reports can differ from the save's `unique_id` by one (observed once, Jacob Ambæk
+`2000391037` → `2000391038`; the 16 women's candidates matched exactly). The roster path
+re-derives the name and birth date from the catalog and refuses an id the catalog does not
+hold, which bounds the damage but does not detect a shifted id that belongs to another real
+person; that residual risk is one reason `eligible_for_manifest` stays false.
 
 ### Reproduce safely in FM27
 
