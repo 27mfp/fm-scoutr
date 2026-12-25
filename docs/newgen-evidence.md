@@ -47,8 +47,9 @@ A 3D texture alone must not qualify a person. Match the exact cohorts to
 person objects in two successive snapshots, then repeat against untouched
 holdout saves including women's football and earlier builds. Confirm one
 r- mapping in game after reload, and confirm the two real-player controls
-are unchanged. Until then use explicit confirmed inputs only. No live proof
-is claimed, and no save writer, build allowlist or compatibility rule changes.
+are unchanged. Until then use explicit confirmed inputs only. No live proof of a
+calibrated flag is claimed, and no save writer, build allowlist or compatibility rule
+changes.
 
 ## Live read-only diagnostic: one visible profile
 
@@ -147,10 +148,28 @@ Holdout checks (2026-12-24/25):
   the real-player control differed by 15 pixels (rendering noise), showing the
   mapped NewGen portraits rendered and the real-player control stayed unchanged.
   The temporary graphics folder was removed after the session; no save was modified.
+- Real women's-football holdout (2026-12-25): a women's career created in an isolated
+  1920×1080 fullscreen English session on FM27 build `27314995` (Advanced Setup, Small
+  database, eight leagues from eight nations: seven European men's leagues plus the
+  U.S.A. NWSL; game mode Original; club Boston Legacy, NWSL, in-game 2026-07-06) was
+  saved as `scoutr-womens.fm` and reopened untouched as a disposable copy. Five of the
+  twelve Boston Legacy players were probed (no NewGen woman was present on day one);
+  each returned explicit `Regenerated = false`, `IsPersonFemale = true`:
+  Casey Murphy (`UniqueId 2000204388`), Hannah Stambaugh (`2000230521`), Lilly Reale
+  (`2000436128`), Jorelyn Carabalí (`2000296526`) and Kaká (`2000359740`), with
+  `calibrated = false` and `eligible_for_manifest = false`. With the earlier
+  six-cohort observation table (which includes a female NewGen `true/true`) and the
+  holdout saves above (real men `false/false`, NewGen men `true/false`), all four flag
+  combinations are now covered by live observations: real men `false/false`, real women
+  `false/true`, NewGen men `true/false` and NewGen women `true/true`.
 
 Remaining gates before flipping `calibrated` or `eligible_for_manifest`:
-repeat against holdout saves with real women's-football controls and replace the
-manually attested roster with automatic classification.
+confirm at least one female NewGen (`Regenerated = true`, `IsPersonFemale = true`)
+inside a women's-career save and repeat that holdout on a later snapshot; confirm one
+`r-` mapping in game after reload with the two real-player controls unchanged; check
+the same `Regenerated`/`IsPersonFemale` readings and `r-` mappings at scale against a
+larger real facepack on FM27 (`NG_Regens` male and female, or `FM.Z URAN`); and replace
+the manually attested roster with automatic classification.
 
 ### Reproduce safely in FM27
 
